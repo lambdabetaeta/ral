@@ -462,16 +462,21 @@ entry unseen. The root comes first and is filtered by nothing. Entries append
 through `LexicalPath::join`, preserving the parent's spelling, including dots
 in Windows verbatim paths; `PathBuf::join` would normalize those away.
 `Entries` yields `Result<WalkEntry, process::Cancellation>`; `WalkEntry::name`
-borrows an optional cwd base (`Option<&CwdPath>`) and returns
-`Result<String, path::NotUtf8>`, with no runtime types. Relative names omit a
-leading `.` component but retain `..`.
+borrows an optional pair of the walk's root and its cwd-relative spelling
+(`Option<(&LexicalPath, &str)>`) and returns `Result<String, path::NotUtf8>`,
+with no runtime types. A relative name is that spelling followed by the entry's
+names beneath the root, never the entry with the cwd stripped off: a verbatim
+cwd (`\\?\C:\d`) folds `..` as Win32 reads it, so `..\x` anchors to a path
+the cwd no longer prefixes. Relative names omit a leading `.` component but
+retain `..`.
 A name reads back as itself: one a sigil would claim is spelled `./~/x`
 (`sigil::literal_relative`), and one no ral string can hold is refused when asked
 for. `Shell::admitted_walk` (`shell/runtime/walk.rs`) wraps this as `AdmittedWalk`:
-selects the live region, scope and name base (`Resolver::is_relative`: a
-cwd-relative root uses the existing `Context::cwd` directly, not a resolved
-`cwd/.`, giving cwd-relative names where possible; other roots give absolute
-ones), skips unseen entries, and converts cancellation to a non-catchable stop
+selects the live region, scope and naming (`Resolver::cwd_relative`: a root
+spelled against the whole cwd, after `~`/`xdg:` expansion, names its entries
+under that spelling; other roots, Windows `\x` and `D:x` included, give
+absolute names; `glob` passes its literal prefix, the spelling of its walk's
+root), skips unseen entries, and converts cancellation to a non-catchable stop
 and naming failures to contextual errors. `glob` and exarch's
 `grep-files`, `grep-hidden`, `find-files` and `explore-dir` use that adapter.
 

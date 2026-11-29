@@ -28,7 +28,9 @@ enum Step {
 }
 
 pub(crate) struct Glob {
-    /// The leading literal components, where the walk starts.
+    /// The leading literal components as written, which name the matches.
+    prefix: String,
+    /// `prefix` resolved, where the walk starts.
     root: LexicalPath,
     steps: Vec<Step>,
 }
@@ -36,7 +38,7 @@ pub(crate) struct Glob {
 /// A compiled source pattern, not yet anchored.  Only the text supplied as
 /// the pattern reaches `step`; resolution of `prefix` happens afterwards.
 struct Pattern {
-    prefix: PathBuf,
+    prefix: String,
     steps: Vec<Step>,
 }
 
@@ -53,6 +55,9 @@ impl Pattern {
                 s => steps.push(s),
             }
         }
+        let prefix = utf8(&prefix)
+            .expect("components of a UTF-8 pattern are UTF-8")
+            .to_owned();
         Ok(Self { prefix, steps })
     }
 }
@@ -65,17 +70,30 @@ impl Glob {
         resolver: &Resolver<'_>,
     ) -> Result<Self, GlobFailure> {
         let Pattern { prefix, steps } = Pattern::parse(raw)?;
-        let root =
-            resolver.resolve(utf8(&prefix).expect("components of a UTF-8 pattern are UTF-8"));
-        Ok(Self { root, steps })
+        let root = resolver.resolve(&prefix);
+        Ok(Self {
+            prefix,
+            root,
+            steps,
+        })
     }
 
     /// An absolute pattern spelled by the program, with no sigils or cwd.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn absolute(raw: &str) -> Result<Self, GlobFailure> {
         let Pattern { prefix, steps } = Pattern::parse(raw)?;
-        let root = LexicalPath::absolute(&prefix).ok_or(GlobFailure::NotAbsolute)?;
-        Ok(Self { root, steps })
+        let root =
+            LexicalPath::absolute(&PathBuf::from(&prefix)).ok_or(GlobFailure::NotAbsolute)?;
+        Ok(Self {
+            prefix,
+            root,
+            steps,
+        })
+    }
+
+    /// The leading literal components as written: the spelling of the walk's root.
+    pub(crate) fn prefix(&self) -> &str {
+        &self.prefix
     }
 
     /// The walk over the pattern's candidates, entering only directories

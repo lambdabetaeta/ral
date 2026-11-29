@@ -170,6 +170,11 @@ boot-time folder never did:
 - **Framing:** `guest_abi::packet`, at most `link::MTU` bytes per frame. The
   host allows `REQUEST_PATIENCE` (60 s) for a request and its reply
   together, which covers the bulk flush, the frozen budget and arrival.
+  Each read and write re-arms the socket timeout to what is left. XNU
+  refuses that `setsockopt` with `EINVAL` once the peer has hung up, even
+  with its reply still buffered; no I/O on such a socket can block, so on
+  macOS `Timed` reads that refusal as success, and the read then drains
+  the reply or reports EOF.
 - **Encoding** (`guest_abi::mounts`): little-endian; a kind byte from 0
   (`Mount`, `Unmount`, `Vacated`; `Done`, `Busy`, `Failed`, `InDoubt`), then
   the fields in order. A bool or `Survivors` is one byte; `Option<Mark>` is a

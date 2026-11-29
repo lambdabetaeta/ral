@@ -163,7 +163,7 @@ pub(super) fn builtin_glob(args: &[ValClos], shell: &Shell) -> Settled<ValClos> 
             })),
         )
     })?);
-    let mut walk = shell.admitted_walk(glob.walk(), "glob", raw);
+    let mut walk = shell.admitted_walk(glob.walk(), "glob", glob.prefix());
     let mut hits = Vec::new();
     while let Some(entry) = walk.next()? {
         if glob.matches(&entry.shown) {

@@ -28,8 +28,8 @@ pub use head::is_absolute;
 #[cfg(any(windows, test))]
 pub(crate) use head::is_volume_guid;
 pub(in crate::path) use head::{
-    HeadKind, absolute_under, is_bare_root, is_unparsed_head, is_working_directory, parse_bytes,
-    windows_head,
+    HeadKind, absolute_under, is_bare_root, is_cwd_relative, is_unparsed_head,
+    is_working_directory, parse_bytes, windows_head,
 };
 pub(crate) use head::{has_drive, windows_components};
 #[cfg(test)]

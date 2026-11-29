@@ -37,8 +37,15 @@ pub(crate) trait Timed: Read + Write {
 #[cfg(unix)]
 impl Timed for std::os::unix::net::UnixStream {
     fn set_timeouts(&self, left: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(left)?;
-        self.set_write_timeout(left)
+        self.set_read_timeout(left)
+            .and_then(|()| self.set_write_timeout(left))
+            .or_else(|error| match error.raw_os_error() {
+                // XNU refuses `SO_*TIMEO` once the peer has hung up, even with a reply still
+                // buffered; no read or write can then block, so the timeout is moot.
+                #[cfg(target_os = "macos")]
+                Some(libc::EINVAL) => Ok(()),
+                _ => Err(error),
+            })
     }
 }
 

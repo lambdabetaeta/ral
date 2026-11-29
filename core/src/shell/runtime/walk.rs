@@ -3,30 +3,31 @@
 use super::invalid;
 use super::{Break, Settled, Shell};
 use crate::fact::InvalidCause;
-use crate::path::CwdPath;
+use crate::path::LexicalPath;
 use crate::path::tree::{Entries, Found, Walk, WalkEntry};
 
 /// A walk judged by the shell's live grant, named as its caller asked.
 pub struct AdmittedWalk {
     entries: Entries,
-    base: Option<CwdPath>,
+    /// The root, and its spelling, where that is cwd-relative.
+    relative: Option<(LexicalPath, String)>,
     who: &'static str,
 }
 
 impl Shell {
-    /// Judge `walk` by the live grant.  A cwd-relative `named` gives
-    /// cwd-relative entry names where possible; other roots give absolute
-    /// ones.  `who` heads a name that no ral string can hold.
+    /// Judge `walk` by the live grant.  A root `named` cwd-relative gives
+    /// entry names under that spelling; other roots give absolute ones.
+    /// `who` heads a name that no ral string can hold.
     pub fn admitted_walk(&self, walk: Walk, who: &'static str, named: &str) -> AdmittedWalk {
-        let base = self
+        let relative = self
             .context
             .resolver()
-            .is_relative(named)
-            .then(|| self.context.cwd().clone());
+            .cwd_relative(named)
+            .map(|spelled| (walk.root().clone(), spelled));
         let region = self.context.grants.read_region(self.baseline());
         AdmittedWalk {
             entries: walk.readable_by(region).entries(self.scope.clone()),
-            base,
+            relative,
             who,
         }
     }
@@ -57,7 +58,11 @@ impl AdmittedWalk {
     /// A name no ral string can hold, headed by what the walk was for.
     pub fn name(&self, entry: &WalkEntry) -> Settled<String> {
         Ok(entry
-            .name(self.base.as_ref())
+            .name(
+                self.relative
+                    .as_ref()
+                    .map(|(root, spelled)| (root, spelled.as_str())),
+            )
             .map_err(|e| invalid(self.who, InvalidCause::Path((&e).into())))?)
     }
 }
@@ -66,7 +71,7 @@ impl AdmittedWalk {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::path::{LexicalPath, utf8};
+    use crate::path::{CwdPath, LexicalPath, utf8};
     use crate::process::{CancelCause, RootCause};
     use crate::shell::runtime::{Escape, Stop};
 

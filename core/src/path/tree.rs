@@ -26,14 +26,14 @@ use crate::authority::policy::{ReadRegion, Ungoverned};
 use crate::path::sigil::literal_relative;
 use crate::path::site::Silent;
 use crate::path::{
-    CwdPath, Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, ObjectId, Reading,
-    Stat, Unjudged, git, shown, walk, walk_dir,
+    Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, ObjectId, Reading, Stat,
+    Unjudged, git, shown, walk, walk_dir,
 };
 use crate::process::{Cancellation, DurableRoot, Scope};
 use crate::site::site;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Total bytes of every regular file under `root`, links not followed (a
 /// target may leave the tree), judged by no grant: a host-side sizing of its
@@ -81,6 +81,11 @@ impl Walk {
     /// Every entry beneath `root`.
     pub fn all(root: &LexicalPath) -> Self {
         Self::new(root, false)
+    }
+
+    /// Where the walk starts: its first entry, and a prefix of every other.
+    pub fn root(&self) -> &LexicalPath {
+        &self.root
     }
 
     /// Enter no directory deeper than `max`.
@@ -197,17 +202,29 @@ impl WalkEntry {
         matches!(&self.found, Found::Seen(stat) if stat.kind == Kind::File)
     }
 
-    /// The name a reader takes back unchanged: relative to `base` where the
-    /// walk was asked with one, else absolute.
+    /// The name a reader takes back unchanged: where the walk's `root` was
+    /// spelled cwd-relative, as `spelled`, that spelling then the entry's
+    /// names beneath `root`; else absolute.  Never read off the cwd, which
+    /// a verbatim one folds `..` past ([`anchor`](super::lex::anchor)).
     ///
     /// # Errors
     /// A name no ral string can hold.
-    pub fn name(&self, base: Option<&CwdPath>) -> Result<String, crate::path::NotUtf8> {
+    pub fn name(
+        &self,
+        relative: Option<(&LexicalPath, &str)>,
+    ) -> Result<String, crate::path::NotUtf8> {
         let path = self.shown.as_path();
-        let rel = base
-            .and_then(|base| site!(Silent::WalkedRelative, path => strip_prefix(base)).ok())
-            .unwrap_or(path);
-        let rel = site!(Silent::WalkedRelative, rel => strip_prefix(".")).unwrap_or(rel);
+        let named = relative.and_then(|(root, spelled)| {
+            let beneath =
+                site!(Silent::WalkedRelative, path => strip_prefix(root.as_path())).ok()?;
+            let mut named = PathBuf::from(spelled);
+            if !beneath.as_os_str().is_empty() {
+                named.push(beneath);
+            }
+            Some(named)
+        });
+        let named = named.as_deref().unwrap_or(path);
+        let rel = site!(Silent::WalkedRelative, named => strip_prefix(".")).unwrap_or(named);
         crate::path::utf8(rel)?;
         Ok(literal_relative(&shown(rel)))
     }

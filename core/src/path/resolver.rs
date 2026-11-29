@@ -47,9 +47,11 @@ impl<'a> Resolver<'a> {
         self.env.home()
     }
 
-    /// Whether `raw` resolves against `cwd`: no sigil head, and relative.
-    pub fn is_relative(&self, raw: &str) -> bool {
-        !lex::is_absolute(sigil::expand_path_prefix(raw, self.env))
+    /// `raw` with `~`/`xdg:` expanded, where that reads against the whole
+    /// `cwd` ([`lex::is_cwd_relative`]).
+    pub fn cwd_relative(&self, raw: &str) -> Option<String> {
+        Some(sigil::expand_path_prefix(raw, self.env))
+            .filter(|expanded| lex::is_cwd_relative(expanded))
     }
 
     /// Stages 1 and 2: expand `~`/`xdg:`, then anchor against `cwd`.  No

@@ -160,7 +160,7 @@ pub(in crate::path) enum Silent {
     /// A glob component that is not UTF-8 holds no wildcard, so the text check
     /// decides whether it can.  A conversion, not an access.
     GlobWildcard,
-    /// A walked name taken relative to the cwd the caller named: lexical.
+    /// A walked name taken beneath the root the caller spelled: lexical.
     WalkedRelative,
     /// The spellings above a root already walked, whose ignore files discovery
     /// reads.  The files are read through the walk, so this lists names and

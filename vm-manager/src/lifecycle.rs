@@ -617,7 +617,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_dropped_session_takes_its_sockets_with_it() {
-        let parent = tempfile::tempdir().unwrap();
+        // macOS's `$TMPDIR` leaves no room in `sun_path` for the session's name.
+        let parent = tempfile::tempdir_in("/tmp").unwrap();
         let session = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
         let dir = session.path().parent().unwrap().to_path_buf();
         let _listener = std::os::unix::net::UnixListener::bind(dir.join("v.sock_1730")).unwrap();

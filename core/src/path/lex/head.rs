@@ -66,6 +66,15 @@ pub fn is_absolute(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::HOST).is_absolute()
 }
 
+/// Whether `path` reads against the whole cwd on this host: neither a root
+/// nor a drive, so not `\x` or `D:x`, which borrow only part of it.
+pub(in crate::path) fn is_cwd_relative(path: impl AsRef<OsStr>) -> bool {
+    matches!(
+        parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::HOST).kind,
+        HeadKind::Relative
+    )
+}
+
 /// Whether `path` can be a working directory under the host's rules: what
 /// [`CwdPath`] checks.  POSIX: absolute.  Windows: a drive root, a share, or
 /// the verbatim spelling of either, the roots with an extent a name joins
