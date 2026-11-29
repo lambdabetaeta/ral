@@ -12,7 +12,7 @@ export CARGO_BUILD_WARNINGS := env('CARGO_BUILD_WARNINGS', 'deny')
 # What releases ship, so CI compiles what ships.
 features := 'ral/allutils'
 
-# Where `cargo install` puts binaries, and `install` the notices beside them.
+# Where `cargo install` puts binaries.
 cargo_home := env('CARGO_HOME', home_directory() / '.cargo')
 
 [private]
@@ -114,34 +114,20 @@ box +recipes:
 third-party package target out *features:
     cargo about generate --fail --locked --config packaging/about/about.toml --manifest-path {{package}}/Cargo.toml --target {{target}} {{ if features == '' { '' } else { '--features ' + quote(features) } }} --name notices --output-file {{quote(out)}} packaging/about
 
-# Build and install ral and exarch from source, with their notices.
+# Build and install ral and exarch from source.
 [unix]
 install: _install-crates
     #!/bin/sh
     set -eu
     cargo_home={{quote(cargo_home)}}
-    host=$(rustc --print host-tuple)
-    for package in ral exarch; do
-        mkdir -p "$cargo_home/share/$package"
-        cp LICENSE-APACHE LICENSE-MIT NOTICE "$cargo_home/share/$package"
-        notices=$(printf 'THIRDPARTY-%s' "$package" | tr a-z A-Z)
-        {{quote(just_executable())}} third-party "$package" "$host" "$cargo_home/share/$package/$notices"
-    done
-    cp vendor/edtui/LICENSE.md "$cargo_home/share/exarch/LICENSE-EDTUI"
     # ral-sh is a name, not a binary: the POSIX bridge lives in ral and keys on argv[0].
     ln -sfn ral "$cargo_home/bin/ral-sh"
     # Ad-hoc signing is a macOS ritual.
     if [ "$(uname -s)" = Darwin ]; then codesign -s - "$cargo_home/bin/ral"; fi
 
-# Build and install ral and exarch from source, with their notices.
+# Build and install ral and exarch from source.
 [windows]
 install: _install-crates
-    New-Item -ItemType Directory -Force '{{cargo_home}}/share/ral', '{{cargo_home}}/share/exarch' > $null
-    Copy-Item LICENSE-APACHE, LICENSE-MIT, NOTICE '{{cargo_home}}/share/ral'
-    Copy-Item LICENSE-APACHE, LICENSE-MIT, NOTICE '{{cargo_home}}/share/exarch'
-    Copy-Item vendor/edtui/LICENSE.md '{{cargo_home}}/share/exarch/LICENSE-EDTUI'
-    & {{quote(just_executable())}} third-party ral (rustc --print host-tuple) '{{cargo_home}}/share/ral/THIRDPARTY-RAL'
-    & {{quote(just_executable())}} third-party exarch (rustc --print host-tuple) '{{cargo_home}}/share/exarch/THIRDPARTY-EXARCH'
 
 _install-crates:
     cargo +stable install --force --locked --path ral
