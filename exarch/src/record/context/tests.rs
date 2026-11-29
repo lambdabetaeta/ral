@@ -32,6 +32,7 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
             turn: id,
             text: "material".into(),
             voice: Voice::Human,
+            preface: None,
         },
         Role::Assistant => Transcript::AssistantMessage {
             turn: id,
@@ -117,6 +118,7 @@ fn prompt(context: &mut Context, text: &str) {
             turn,
             text: text.into(),
             voice: Voice::Human,
+            preface: None,
         },
     )
     .expect("a prompt at rest");
@@ -183,7 +185,7 @@ fn cut(log: &mut AgentLog, from: u64, to: u64, note: Option<&str>) {
 
 fn rounds(log: &mut AgentLog, n: u64) {
     for k in 1..=n {
-        log.append_user(format!("prompt {k}"), None, Voice::Human)
+        log.append_user(format!("prompt {k}"), None, Voice::Human, None)
             .unwrap();
         log.append_assistant(ChatMessage::assistant(format!("reply {k}")), vec![], None)
             .unwrap();
@@ -1022,4 +1024,32 @@ fn the_read_free_live_fold_rejects_inheritance_without_touching_an_ancestor() {
     assert_eq!(context.log_len(), 0);
     assert_eq!(context.transcript_index(), Vec::<SpanRow>::new());
     assert_eq!(context.state, State::ReadyForUser);
+}
+
+#[test]
+fn a_preface_reaches_the_model_wrapped_ahead_of_the_human_text_and_never_the_label() {
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    let turn = context.next_id();
+    step(
+        &mut context,
+        Transcript::UserPrompt {
+            turn,
+            text: "hello".into(),
+            voice: Voice::Human,
+            preface: Some("the folders changed".into()),
+        },
+    )
+    .expect("a prompt at rest");
+    assert_eq!(
+        texts(&context),
+        [format!("{}\n\nhello", wrap_reminder("the folders changed"))]
+    );
+    assert_eq!(
+        context
+            .transcript_index()
+            .into_iter()
+            .map(|row| row.label)
+            .collect::<Vec<_>>(),
+        ["hello"]
+    );
 }

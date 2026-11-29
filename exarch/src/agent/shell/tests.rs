@@ -1,6 +1,7 @@
 //! Call-boundary bookkeeping and panic recovery.
 
 use super::*;
+use crate::agent::Prompt;
 use crate::agent::outcome::Outcome;
 use crate::agent::testkit::*;
 use crate::provider::scripted::{Reply, Script};
@@ -99,8 +100,13 @@ fn let_bound_context_read_does_not_echo_the_transcript() {
     let mut session = Agent::for_test("system").unwrap();
     {
         let log = &mut session.body.log;
-        log.append_user("material that must stay bound".into(), None, Voice::Human)
-            .unwrap();
+        log.append_user(
+            "material that must stay bound".into(),
+            None,
+            Voice::Human,
+            None,
+        )
+        .unwrap();
         log.append_assistant(
             genai::chat::ChatMessage::assistant("the answer stays in the binding"),
             Vec::new(),
@@ -151,8 +157,7 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &session.mailbox.home().child(),
-        Some(("compute then crash".into(), Voice::Human)),
-        None,
+        Prompt::human("compute then crash".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
@@ -174,8 +179,7 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     set_provider(&mut session, provider);
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("continue".into(), Voice::Human)),
-        None,
+        Prompt::human("continue".into()),
         &emit,
     );
     assert!(
@@ -290,8 +294,7 @@ fn panic_after_prune_does_not_resurrect_binding() {
     );
     let outcome = session.deliberate(
         &session.mailbox.home().child(),
-        Some(("compute then crash".into(), Voice::Human)),
-        None,
+        Prompt::human("compute then crash".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");

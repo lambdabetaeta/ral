@@ -544,13 +544,13 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             );
             assert!(desk.agent_stop("sibling").is_err());
             assert!(desk.agent_stop("mid").is_err());
-            grandchild.steer("go".into()).unwrap();
+            grandchild.steer("go".into(), None).unwrap();
             let Next::Take { exchange, .. } = grandchild.mailbox.next(Rest { pending: false })
             else {
                 panic!("a human message resumes the descendant")
             };
             assert!(grandchild.mailbox.begin());
-            grandchild.steer("human follow-up".into()).unwrap();
+            grandchild.steer("human follow-up".into(), None).unwrap();
             desk.agent_stop("grandchild").unwrap();
             assert!(exchange.is_cancelled());
             assert_eq!(grandchild.queued(), ["human follow-up"]);
@@ -959,7 +959,7 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
     port.command(root, crate::bus::Command::Model(pick.clone()))
         .unwrap();
     // FIFO puts the switch before the prompt, without polling the shared state.
-    port.submit(root, "start an inheriting helper".into())
+    port.submit(root, "start an inheriting helper".into(), None)
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut helper = None;

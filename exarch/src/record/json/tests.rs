@@ -675,10 +675,23 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             turn: u64::MAX,
             text: "prompt".into(),
             voice: Voice::Human,
+            preface: None,
+        },
+        Transcript::UserPrompt {
+            turn: 3,
+            text: "prompt".into(),
+            voice: Voice::Human,
+            preface: Some("the folders changed".into()),
         },
         Transcript::Steering {
             text: "steer".into(),
             voice: Voice::Harness,
+            preface: None,
+        },
+        Transcript::Steering {
+            text: "steer".into(),
+            voice: Voice::Human,
+            preface: Some("the folders changed".into()),
         },
         Transcript::Import {
             turn: 1,
@@ -731,6 +744,13 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             voice: None,
             text: "cmd".into(),
             from: Some(AgentId::new(2)),
+            preface: None,
+        }),
+        Control::Posted(Post {
+            voice: Some(Voice::Human),
+            text: "hello".into(),
+            from: None,
+            preface: Some("the folders changed".into()),
         }),
         Control::Taken {
             posts: NonEmpty::one(PostId(1)),

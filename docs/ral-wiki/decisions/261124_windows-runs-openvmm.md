@@ -1,9 +1,10 @@
 ---
 status: active
 supersedes: decisions/260725_windows-hyper-v-backend, decisions/260725_windows-machine-broker
+amended_by: [261125_hot-shared-folders]
 generated_at_commit: 723d5391
-verified_at_commit: 723d5391
-verified_at_date: 2026-11-24
+verified_at_commit: e08de85f
+verified_at_date: 2026-11-25
 anchors: [OpenVmm, SessionDisk, SESSION_BYTES, HypervisorPlatformOff, NoVmm, SocketPathTooLong, NoPlainSpelling, EndedBeforeDial, Unanswered, create_vm, EXIT_RESET]
 ---
 
@@ -23,6 +24,37 @@ Plan 9, VHD) and
 [[decisions/260725_windows-machine-broker|windows-machine-broker]] (the
 `SynodMachineBroker` service). Their premise stands: one folder and nothing
 else, and an empty machine rather than WSL's shared one.
+
+> **Amended 2026-11-25.** See
+> [[decisions/261125_hot-shared-folders|hot-shared-folders]]. The machine
+> boots with no folder; folders are shared and withdrawn while it runs. The
+> premise becomes the folders the user chose, at most eight, and nothing else.
+> - **No boot-time folder:** `CreateVM` carries no virtio-fs device, and
+>   `proto::Share`, `Machine.shares` and `MachineFiles.folder` are gone.
+>   `ral.workspace` and `Boot.workspace` are gone, and `CONTRACT` is 5.
+> - **The RPC surface adds `AddVpciDevice` and `RemoveVpciDevice`.** Each
+>   folder is a virtio-fs device hot-added on VPCI, with tag `s<n>`, the root
+>   in its plain spelling, `metadata` or `metadata;ro`, and an instance id
+>   derived injectively from `n`; neither is ever reused within a machine.
+>   `Devices`, the machine's half of sharing, keeps the boot RPC client for
+>   these calls, one at a time, beside the process and session disk.
+>   OpenVMM spawns them outside the serial path its other VM RPCs take,
+>   without their cancellation context, so it honours no deadline. Ours,
+>   `PLUG_PATIENCE` (15 s), is client-side, and its expiry is terminal: a
+>   call whose outcome is unknown (timeout, I/O failure, malformed answer)
+>   ends the machine with a checked `kill`. A `Status` answer changed
+>   nothing. Teardown remains the
+>   process handle's, never an RPC.
+> - **The mounts wire:** at the end of boot the host dials the guest's
+>   `MOUNTS` port (1733) through the `CONNECT`/`OK` relay, and keeps the
+>   connection. A failure is `Error::MountsUndialled`.
+> - **"The public boundary is unchanged" no longer holds.**
+>   `Hypervisor::boot` takes no spec, `Machine` gains `mount` and `unmount`,
+>   and `vm-manager` exports `Share`, `MAX_FOLDERS`, `MountError`,
+>   `UnmountError`, `StopEvidence` and `Withdrawn`.
+> - **Confinement:** OpenVMM's `VirtioFs.windows_options.user_token_name`
+>   lets each share be served under its own access token. It is unused; it is
+>   a per-share route to the restricted-token follow-up below.
 
 ## Context
 
@@ -258,12 +290,14 @@ the session directory. This is not yet done.
 - `vm-manager/src/openvmm/mod.rs` declares the modules: `proto`, `relay`
   and `ttrpc` compile wherever `openvmm` does, so their tests run on Linux;
   the rest is Windows-only.
-- `vm-manager/src/openvmm/hypervisor.rs` has `OpenVmm`, `available` and the
-  guest.
+- `vm-manager/src/openvmm/hypervisor.rs` has `OpenVmm`, `available`, the
+  guest and `Devices`, its half of folder sharing.
 - `vm-manager/src/openvmm/proto.rs` has `create_vm`, `Machine`, `Disk`,
-  `Share`, the `EXIT_*` codes and `exit`, their meaning.
+  `add_vpci_virtio_fs`, `remove_vpci`, `instance_id`, the `EXIT_*` codes and
+  `exit`, their meaning.
 - `vm-manager/src/openvmm/relay.rs` has the `CONNECT`/`OK` handshake.
-- `vm-manager/src/openvmm/ttrpc.rs` has `Client`, `Method` and `Failure`.
+- `vm-manager/src/openvmm/ttrpc.rs` has `Client`, `Method` and `Failure`;
+  `Timed` lives in `vm-manager/src/shares.rs`.
 - `vm-manager/src/openvmm/process.rs` has the job, the spawn, readiness and
   `kill`.
 - `vm-manager/src/openvmm/afunix.rs` has Winsock `AF_UNIX` and the budget.
@@ -277,7 +311,8 @@ the session directory. This is not yet done.
 - `vm-manager/src/error.rs` has `HypervisorPlatformOff`, `NoVmm`,
   `SocketPathTooLong`, `NoPlainSpelling`, `EndedBeforeDial`, `VmmFailed`
   and `PowerEvent`.
-- `guest-abi/src/boot.rs` has `CONTRACT` and `Boot.workspace`.
+- `guest-abi/src/boot.rs` has `CONTRACT`; `guest-abi/src/ports.rs` has
+  `MOUNTS`.
 - Staging: `scripts/build-openvmm.ps1`,
   `synod/tauri.bundle.windows.conf.json` and `packaging/about/`.
 

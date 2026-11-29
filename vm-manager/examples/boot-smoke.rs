@@ -1,7 +1,8 @@
 //! Smoke boots require signed, entitled macOS binaries, or the Windows Hypervisor Platform
 //! and a staged `openvmm.exe`.
 //! macOS: `dev/scripts/sign-virtualization.sh target/debug/examples/boot-smoke`
-//! Usage: `boot-smoke <kernel> <initramfs> <rootfs> <folder>`
+//! Usage: `boot-smoke <kernel> <initramfs> <rootfs> <folder>…`, two to `MAX_FOLDERS` folders:
+//! the first is shared writable as `A`, the rest read-only as `B`, `C`, ….
 //! Exits nonzero, after the machine is torn down, if any probe failed.
 
 #![allow(
@@ -11,6 +12,7 @@
 #![allow(clippy::disallowed_methods, reason = "example program")]
 
 use std::io::{Read as _, Write as _};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,10 @@ use ral_core::protocol::{Attach, EngineSpec, Program, Ran, Report, Root, Run};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
 use ral_core::{RequestedTerminalAccess, RunIo, RunStdin};
-use vm_manager::{BootArtifact, Booted, DialError, Machine, MachineSpec};
+use vm_manager::{
+    BootArtifact, Booted, DialError, Error, FolderName, MAX_FOLDERS, Machine, MountError, Share,
+    StopEvidence, Survivors, UnmountError,
+};
 
 #[cfg(unix)]
 type NetStream = std::os::unix::net::UnixStream;
@@ -33,7 +38,7 @@ type NetStream = std::net::TcpStream;
 const PROBE_PORT: u32 = 1732;
 
 /// No guest process listens here, so a dial must be refused.
-const SILENT_PORT: u32 = 1733;
+const SILENT_PORT: u32 = 1734;
 
 /// The guest listener answers it with `guest-echo:` and itself.
 const GREETING: &str = "hello-from-the-host";
@@ -110,12 +115,27 @@ while time.time() < deadline:
 print("host dial: %s" % ("SEEN" if seen_host else "NOT SEEN"), flush=True)
 "#;
 
+/// Writes to `/work` and to the read-only `B`; each line ends in the errno's name.
+const WRITE_PROBE: &str = r#"
+import errno, os
+
+for path in ["/work/.boot-smoke", "/work/B/.boot-smoke"]:
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.remove(path)
+        print("%s: WRITABLE" % path)
+    except OSError as e:
+        print("%s: %s" % (path, errno.errorcode.get(e.errno, e.errno)))
+"#;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Ok([kernel, initramfs, rootfs, folder]) = <[String; 4]>::try_from(args) else {
-        eprintln!("usage: boot-smoke <kernel> <initramfs> <rootfs> <folder>");
-        std::process::exit(2);
+    let [kernel, initramfs, rootfs, folders @ ..] = args.as_slice() else {
+        usage();
     };
+    if !(2..=MAX_FOLDERS).contains(&folders.len()) {
+        usage();
+    }
     let artifact = BootArtifact {
         kernel: kernel.into(),
         initramfs: initramfs.into(),
@@ -132,11 +152,8 @@ fn main() {
         }
     };
 
-    println!("booting the machine...");
-    let Booted { machine, wires } = match hypervisor.boot(&MachineSpec {
-        folder: folder.into(),
-        read_only: false,
-    }) {
+    println!("booting the machine, with no folder...");
+    let Booted { mut machine, wires } = match hypervisor.boot() {
         Ok(booted) => booted,
         Err(err) => {
             eprintln!("boot failed: {}", err.worded(|path| shown(path)));
@@ -148,9 +165,16 @@ fn main() {
     // session on EOF — nothing needs to be sent on it first.
     let net = NetStream::from(wires.net);
 
-    let mut failures = prove_the_host_can_dial_in(machine.as_ref(), wires.control, workspace);
+    let mut failures = match attach(wires.control, workspace) {
+        Ok(transport) => {
+            let mut failures = prove_the_host_can_dial_in(machine.as_ref(), &transport);
+            failures.extend(share_folders(machine.as_mut(), &transport, folders).err());
+            failures
+        }
+        Err(why) => vec![why],
+    };
 
-    println!("booted: the agent can reach the granted folder and nothing else on this computer");
+    println!("booted: the agent can reach the shared folders and nothing else on this computer");
     println!("ral-guest's own console lines print above as the guest runs.");
     println!("press enter to shut the machine down");
     let _ = std::io::stdin().read_line(&mut String::new());
@@ -172,17 +196,20 @@ fn main() {
     }
 }
 
-/// Dispatch and dial must overlap: dispatch returns only after the listener exits.
-/// Returns every failed probe.
-fn prove_the_host_can_dial_in(
-    machine: &dyn Machine,
+fn usage() -> ! {
+    eprintln!(
+        "usage: boot-smoke <kernel> <initramfs> <rootfs> <folder> <folder>…, with 2 to \
+         {MAX_FOLDERS} folders: the first is shared writable, the rest read-only"
+    );
+    std::process::exit(2);
+}
+
+fn attach(
     control: impl Into<ral_core::protocol::channel::WireStream>,
     workspace: GuestPath,
-) -> Vec<String> {
-    let transport = match WireTransport::adopt(control, Liveness::default()) {
-        Ok(transport) => transport,
-        Err(err) => return vec![format!("could not take control of the machine: {err}")],
-    };
+) -> Result<WireTransport, String> {
+    let transport = WireTransport::adopt(control, Liveness::default())
+        .map_err(|err| format!("could not take control of the machine: {err}"))?;
     let scratch = GuestPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
     let attach = Attach::root(
@@ -191,12 +218,15 @@ fn prove_the_host_can_dial_in(
             .with_env(EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap()),
     );
     transport.attach(attach);
-    if let Err(severed) = transport.await_attached() {
-        return vec![format!("the guest refused to attach: {severed}")];
-    }
+    transport
+        .await_attached()
+        .map_err(|severed| format!("the guest refused to attach: {severed}"))?;
+    Ok(transport)
+}
 
-    let run = Run {
-        program: Program::Source(format!("python3 << #####'{GUEST_LISTENER}'#####\n")),
+fn run(source: String) -> Run {
+    Run {
+        program: Program::Source(source),
         origin: SourceOrigin::named("<boot-smoke>"),
         wall: Some(Duration::from_secs(60)),
         cleanup_grace: Duration::from_secs(5),
@@ -207,12 +237,141 @@ fn prove_the_host_can_dial_in(
         stdin: RunStdin::Empty,
         trail: None,
         last: false,
+    }
+}
+
+/// Runs `source` in the guest's root engine and returns its standard output.
+fn in_guest(transport: &WireTransport, source: &str) -> Result<String, String> {
+    match dispatch_to_report(transport, run(source.to_owned()), Arc::new(()), None) {
+        Ok(Report::Ran(Ran {
+            ending: ral_core::fact::Ending::Ok(_),
+            captured,
+            ..
+        })) => Ok(captured.map_or_else(String::new, |captured| {
+            String::from_utf8_lossy(&captured.stdout.bytes).into_owned()
+        })),
+        Ok(
+            Report::Ran(Ran { rendered, .. })
+            | Report::Static { rendered, .. }
+            | Report::Faulted { rendered, .. },
+        ) => Err(format!("the guest ran {source:?} and failed: {rendered}")),
+        Ok(Report::Checked { .. }) => Err(format!("the guest only checked {source:?}")),
+        Err(severed) => Err(format!("the guest was lost running {source:?}: {severed}")),
+    }
+}
+
+fn refused(error: &Error) -> String {
+    format!("refused: {}", error.worded(|path| shown(path)))
+}
+
+fn ended(why: &str, stop: &StopEvidence) -> String {
+    format!("the machine ended ({stop:?}): {why}")
+}
+
+fn told_mount(error: &MountError) -> String {
+    match error {
+        MountError::Refused(error) => refused(error),
+        MountError::Ended { why, stop } => ended(why, stop),
+    }
+}
+
+fn told_unmount(error: &UnmountError) -> String {
+    match error {
+        UnmountError::Refused(error) => refused(error),
+        UnmountError::Busy(holders) => format!("busy, held by: {holders}"),
+        UnmountError::Ended { why, stop } => ended(why, stop),
+    }
+}
+
+fn mount(machine: &mut dyn Machine, name: &FolderName, share: &Share) -> Result<(), String> {
+    machine
+        .mount(name, share)
+        .map_err(|error| format!("mounting {} failed: {}", name.as_str(), told_mount(&error)))?;
+    println!(
+        "mounted {} at /work/{}{}",
+        shown(&share.folder),
+        name.as_str(),
+        if share.read_only { ", read-only" } else { "" }
+    );
+    Ok(())
+}
+
+/// Boot empty; mount A and hold it from a detached process; mount the rest and read A; withdraw
+/// A under `Spare` (busy) and `Stop`; re-add it; `/work` and `B` refuse writes.
+fn share_folders(
+    machine: &mut dyn Machine,
+    transport: &WireTransport,
+    folders: &[String],
+) -> Result<(), String> {
+    let shares: Vec<(FolderName, Share)> = folders
+        .iter()
+        .zip('A'..)
+        .map(|(folder, letter)| {
+            let share = Share {
+                folder: PathBuf::from(folder),
+                read_only: letter != 'A',
+            };
+            (FolderName::new(letter.to_string()).unwrap(), share)
+        })
+        .collect();
+    let [(a, share_a), rest @ ..] = shares.as_slice() else {
+        unreachable!("main admits at least two folders");
     };
+
+    println!("\nsharing folders while the machine runs...");
+    mount(machine, a, share_a)?;
+    in_guest(
+        transport,
+        "within [dir: #'/work/A'#] { detach #'hold /work/A as its cwd'# sleep ['600'] }",
+    )?;
+    for (name, share) in rest {
+        mount(machine, name, share)?;
+    }
+    in_guest(transport, "ls /work/A")?;
+    println!("A still reads with every folder mounted");
+
+    match machine.unmount(a, Survivors::Spare) {
+        Err(UnmountError::Busy(holders)) => println!("withdrawing A while held is busy: {holders}"),
+        Ok(withdrawn) => {
+            return Err(format!(
+                "A was withdrawn ({withdrawn:?}) though a detached process held it"
+            ));
+        }
+        Err(error) => return Err(format!("withdrawing a held A: {}", told_unmount(&error))),
+    }
+    let withdrawn = machine.unmount(a, Survivors::Stop).map_err(|error| {
+        format!(
+            "withdrawing A, stopping survivors: {}",
+            told_unmount(&error)
+        )
+    })?;
+    println!("A withdrawn after stopping survivors: {withdrawn:?}");
+    mount(machine, a, share_a)?;
+
+    let refusals = in_guest(
+        transport,
+        &format!("python3 << #####'{WRITE_PROBE}'#####\n"),
+    )?;
+    print!("{refusals}");
+    let lines: Vec<&str> = refusals.lines().collect();
+    if lines.len() == 2 && lines.iter().all(|line| line.ends_with(": EROFS")) {
+        Ok(())
+    } else {
+        Err(format!(
+            "/work and the read-only B should both refuse writes with EROFS, but: {refusals:?}"
+        ))
+    }
+}
+
+/// Dispatch and dial must overlap: dispatch returns only after the listener exits.
+/// Returns every failed probe.
+fn prove_the_host_can_dial_in(machine: &dyn Machine, transport: &WireTransport) -> Vec<String> {
+    let run = run(format!("python3 << #####'{GUEST_LISTENER}'#####\n"));
 
     println!("\nputting a vsock listener in the guest and dialling it from here...");
     // `dyn Machine` is Send but not Sync, so it stays here while the listener runs on another thread.
     std::thread::scope(|scope| {
-        let listening = scope.spawn(|| dispatch_to_report(&transport, run, Arc::new(()), None));
+        let listening = scope.spawn(|| dispatch_to_report(transport, run, Arc::new(()), None));
 
         // The guest's accept window exceeds this delay for Python to bind.
         std::thread::sleep(Duration::from_secs(3));

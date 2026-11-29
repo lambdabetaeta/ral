@@ -1,11 +1,16 @@
+use guest_abi::mounts::{FolderName, Survivors};
+
 use crate::dial::DialError;
 use crate::error::{Error, GuestConsole};
-use crate::spec::MachineSpec;
+use crate::spec::Share;
+
+/// The most folders a machine shares at once; VZ boots one slot device for each (Q1).
+pub const MAX_FOLDERS: usize = 8;
 
 pub trait Hypervisor {
     /// # Errors
-    /// Returns the spec or backend's boot refusal.
-    fn boot(&self, spec: &MachineSpec) -> Result<Booted, Error>;
+    /// Returns the backend's boot refusal.
+    fn boot(&self) -> Result<Booted, Error>;
 }
 
 #[cfg(unix)]
@@ -26,6 +31,43 @@ pub struct Booted {
     pub wires: Wires,
 }
 
+/// How an ended machine was seen to stop; only affirmative evidence is `Confirmed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopEvidence {
+    Confirmed,
+    Unconfirmed { why: String },
+}
+
+/// What a successful withdrawal proves; Synod words it, never more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdrawn {
+    /// The hypervisor removed the device: nothing in the machine, its kernel included, reaches the folder.
+    Removed,
+    /// No guest process holds the folder and a fresh mount reaches nothing; the hypervisor gives no
+    /// evidence about handles the guest kernel already holds (Q3). A `Confirmed` stop completes it.
+    Vacated,
+}
+
+/// Why [`Machine::mount`] shared nothing.
+#[derive(Debug, Clone)]
+pub enum MountError {
+    /// Nothing changed.
+    Refused(Error),
+    /// The change could not be confirmed; the machine has been ended and refuses every later call.
+    Ended { why: String, stop: StopEvidence },
+}
+
+/// Why [`Machine::unmount`] withdrew nothing.
+#[derive(Debug, Clone)]
+pub enum UnmountError {
+    /// Nothing changed.
+    Refused(Error),
+    /// Under `Survivors::Spare` only: these processes may hold the folder; nothing changed.
+    Busy(String),
+    /// The change could not be confirmed; the machine has been ended and refuses every later call.
+    Ended { why: String, stop: StopEvidence },
+}
+
 pub trait Machine: Send {
     /// # Errors
     /// Returns the typed failure from connecting to the guest's factory port.
@@ -36,6 +78,21 @@ pub trait Machine: Send {
     fn connect_guest(&self, port: u32) -> Result<Socket, DialError>;
 
     fn console(&self) -> GuestConsole;
+
+    /// Exposes `share` on the host, then mounts it in the guest at `/work/<name>`.
+    /// # Errors
+    /// Returns the refusal, or the end of the machine if the change could not be confirmed.
+    fn mount(&mut self, name: &FolderName, share: &Share) -> Result<(), MountError>;
+
+    /// Certifies the guest's unmount of `/work/<name>`, then withdraws it on the host.
+    /// # Errors
+    /// Returns the refusal, the survivors, or the end of the machine if the change could not be
+    /// confirmed.
+    fn unmount(
+        &mut self,
+        name: &FolderName,
+        survivors: Survivors,
+    ) -> Result<Withdrawn, UnmountError>;
 
     /// # Errors
     /// Returns [`Error`] if the machine did not stop cleanly.

@@ -5,9 +5,9 @@ const listen = TAURI ? TAURI.event.listen : () => Promise.resolve(() => {});
 // The sealed origin live pages run in; window/live.rs serves it.
 export const LIVE_FRAME_URL = TAURI ? TAURI.core.convertFileSrc("", "synod-live") : "about:blank";
 
-/** @returns {Promise<import("./bindings/PickedFolder.ts").PickedFolder | null>} */
-export function chooseFolder() {
-  return invoke("choose_folder");
+/** Empty when the chooser was cancelled. @returns {Promise<import("./bindings/PickedFolder.ts").PickedFolder[]>} */
+export function chooseFolders() {
+  return invoke("choose_folders");
 }
 
 /** @returns {Promise<import("./bindings/ModelMenu.ts").ModelMenu>} */
@@ -15,9 +15,16 @@ export function listModels() {
   return invoke("list_models");
 }
 
-/** @param {string} folder @param {import("./bindings/Choice.ts").Choice} choice @param {string} attempt @returns {Promise<void>} */
-export function startConversation(folder, choice, attempt) {
-  return invoke("start_conversation", { folder, choice, attempt });
+/** @param {import("./bindings/ChosenFolder.ts").ChosenFolder[]} folders @param {import("./bindings/Choice.ts").Choice} choice @param {string} attempt @returns {Promise<void>} */
+export function startConversation(folders, choice, attempt) {
+  return invoke("start_conversation", { folders, choice, attempt });
+}
+
+/** Queued behind everything sent before it; answered by a `folder_changed` carrying `request`.
+ * @param {string} attempt @param {import("./bindings/RequestId.ts").RequestId} request
+ * @param {import("./bindings/FolderChange.ts").FolderChange} change @returns {Promise<void>} */
+export function changeFolder(attempt, request, change) {
+  return invoke("change_folder", { attempt, request, change });
 }
 
 /** @param {string} attempt @param {string} message @returns {Promise<void>} */
@@ -35,9 +42,9 @@ export function recallQueued(attempt) {
   return invoke("recall_queued", { attempt });
 }
 
-/** @param {number} index @param {string} path @returns {Promise<void>} */
-export function openFile(index, path) {
-  return invoke("open_file", { index, path });
+/** @param {import("./bindings/TenureId.ts").TenureId} tenure @param {number} index @param {string} path @returns {Promise<void>} */
+export function openFile(tenure, index, path) {
+  return invoke("open_file", { tenure, index, path });
 }
 
 /** @param {string} url @returns {Promise<void>} */

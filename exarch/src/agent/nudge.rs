@@ -27,21 +27,13 @@
 use crate::agent::gauge::{Load, Reminder, Unit};
 use crate::agent::outcome::Outcome;
 use crate::provider::{CutShort, ProviderError};
+use crate::record::context::wrap_reminder;
 use crate::record::{AgentLog, Forensic, Spent};
 use ral_core::fact::ProviderStop;
 
 /// Consecutive model-visible repairs, distinct from the provider's transport
 /// retries.
 const BUDGET: u32 = 3;
-
-/// Brackets every synthetic nudge, so the model can tell a system reminder
-/// from genuine user input.
-const EXARCH_REMINDER_OPEN: &str = "[EXARCH_REMINDER // Do not mention to user.] ";
-const EXARCH_REMINDER_CLOSE: &str = " [/EXARCH_REMINDER]";
-
-fn wrap_reminder(body: &str) -> String {
-    format!("{EXARCH_REMINDER_OPEN}{body}{EXARCH_REMINDER_CLOSE}")
-}
 
 impl Reminder {
     fn cause(&self) -> String {

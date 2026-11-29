@@ -38,18 +38,10 @@ pub(crate) struct Disk<'a> {
     pub(crate) read_only: bool,
 }
 
-/// A virtio-fs share of a host folder.
-pub(crate) struct Share<'a> {
-    pub(crate) tag: &'a str,
-    pub(crate) root: &'a str,
-    pub(crate) read_only: bool,
-}
-
 pub(crate) struct Machine<'a> {
     pub(crate) memory_mb: u64,
     pub(crate) processors: u32,
     pub(crate) disks: &'a [Disk<'a>],
-    pub(crate) shares: &'a [Share<'a>],
     /// COM1's named pipe, which the VMM opens as a client.
     pub(crate) console_pipe: Option<&'a str>,
     pub(crate) kernel: &'a str,
@@ -70,27 +62,7 @@ pub(crate) fn create_vm(machine: &Machine<'_>) -> Vec<u8> {
             ],
         )
     };
-    let share = |share: &Share<'_>| {
-        let options = if share.read_only {
-            "metadata;ro"
-        } else {
-            "metadata"
-        };
-        message(
-            5,
-            &[
-                bytes(1, share.tag.as_bytes()),
-                bytes(2, share.root.as_bytes()),
-                bytes(3, options.as_bytes()),
-            ],
-        )
-    };
-    let devices: Vec<_> = machine
-        .disks
-        .iter()
-        .map(disk)
-        .chain(machine.shares.iter().map(share))
-        .collect();
+    let devices: Vec<_> = machine.disks.iter().map(disk).collect();
     let console = machine.console_pipe.map_or_else(Vec::new, |pipe| {
         message(
             4,
@@ -129,6 +101,55 @@ pub(crate) fn create_vm(machine: &Machine<'_>) -> Vec<u8> {
         ),
     ];
     message(1, &config)
+}
+
+/// `AddVpciDeviceRequest` bytes: a virtio-fs device serving `root` to the guest as `tag`.
+pub(crate) fn add_vpci_virtio_fs(
+    instance_id: &str,
+    tag: &str,
+    root: &str,
+    read_only: bool,
+) -> Vec<u8> {
+    let options = if read_only { "metadata;ro" } else { "metadata" };
+    let fs = message(
+        7,
+        &[
+            bytes(1, tag.as_bytes()),
+            bytes(2, root.as_bytes()),
+            bytes(3, options.as_bytes()),
+        ],
+    );
+    [
+        message(1, &[message(1, &[fs])]),
+        bytes(2, instance_id.as_bytes()),
+    ]
+    .concat()
+}
+
+/// `RemoveVpciDeviceRequest` bytes.
+pub(crate) fn remove_vpci(instance_id: &str) -> Vec<u8> {
+    bytes(1, instance_id.as_bytes())
+}
+
+/// How many devices `instance_id` can name.
+pub(crate) const DEVICES: u32 = 1 << 29;
+/// The fixed fields of every instance id this backend mints.
+const RAL: u32 = 0x7261_6c00;
+const RAL_TAIL: &str = "8a1b-5f2e93c7d604";
+
+/// The VPCI instance id of a machine's `n`th device, or `None` from `DEVICES` on.
+///
+/// WHP names a device `data2 << 16 | data3 & 0xfff8` and refuses a duplicate
+/// (`vmm_core/src/device_builder.rs:109` at `OpenVMM` `efe0b08d`), so `n` fills exactly those
+/// bits: distinct `n`s never collide.
+pub(crate) fn instance_id(n: u32) -> Option<String> {
+    (n < DEVICES).then(|| {
+        format!(
+            "{RAL:08x}-{:04x}-{:04x}-{RAL_TAIL}",
+            n & 0xffff,
+            (n >> 16) << 3
+        )
+    })
 }
 
 const VARINT: u64 = 0;
@@ -263,7 +284,7 @@ fn varint(rest: &mut &[u8]) -> Result<u64, &'static str> {
 mod tests {
     use super::*;
 
-    fn machine<'a>(shares: &'a [Share<'a>], console_pipe: Option<&'a str>) -> Machine<'a> {
+    fn machine(console_pipe: Option<&str>) -> Machine<'_> {
         const DISKS: &[Disk<'_>] = &[
             Disk {
                 lun: 0,
@@ -280,7 +301,6 @@ mod tests {
             memory_mb: 6144,
             processors: 4,
             disks: DISKS,
-            shares,
             console_pipe,
             kernel: "k",
             initrd: "i",
@@ -326,24 +346,13 @@ mod tests {
     ];
 
     #[test]
-    fn create_vm_with_console_and_writable_share() {
-        let shares = [Share {
-            tag: "w",
-            root: r"C:\w",
-            read_only: false,
-        }];
+    fn create_vm_with_console() {
         let expected: &[&[&[u8]]] = &[
-            &[&[0x0a, 0x6d]], // CreateVMRequest 1: VMConfig, 109 bytes
+            &[&[0x0a, 0x58]], // CreateVMRequest 1: VMConfig, 88 bytes
             HEAD,
-            &[&[0x1a, 0x2b]], // 3: DevicesConfig, 43 bytes
+            &[&[0x1a, 0x16]], // 3: DevicesConfig, 22 bytes
             DISKS,
             &[
-                &[0x2a, 0x13],       //   5: VirtioFs, 19 bytes
-                &[0x0a, 0x01, b'w'], //     1: tag
-                &[0x12, 0x04],       //     2: root_path, 4 bytes
-                br"C:\w",
-                &[0x1a, 0x08], //     3: mount_options, 8 bytes
-                b"metadata",
                 &[0x22, 0x10], // 4: SerialConfig, 16 bytes
                 &[0x1a, 0x0e], //   3: Config, 14 bytes; 1: port = 0 (COM1) omitted
                 &[0x12, 0x0a], //     2: socket_path, 10 bytes
@@ -353,37 +362,122 @@ mod tests {
             TAIL,
         ];
         assert_eq!(
-            create_vm(&machine(&shares, Some("//./pipe/c"))),
+            create_vm(&machine(Some("//./pipe/c"))),
             expected.concat().concat()
         );
     }
 
     #[test]
-    fn create_vm_without_console_and_read_only_share() {
-        let shares = [Share {
-            tag: "w",
-            root: r"C:\w",
-            read_only: true,
-        }];
+    fn create_vm_without_console() {
         let expected: &[&[&[u8]]] = &[
-            &[&[0x0a, 0x5e]], // CreateVMRequest 1: VMConfig, 94 bytes
+            &[&[0x0a, 0x46]], // CreateVMRequest 1: VMConfig, 70 bytes
             HEAD,
-            &[&[0x1a, 0x2e]], // 3: DevicesConfig, 46 bytes
+            &[&[0x1a, 0x16]], // 3: DevicesConfig, 22 bytes; 4: SerialConfig absent
             DISKS,
-            &[
-                &[0x2a, 0x16],       //   5: VirtioFs, 22 bytes
-                &[0x0a, 0x01, b'w'], //     1: tag
-                &[0x12, 0x04],       //     2: root_path, 4 bytes
-                br"C:\w",
-                &[0x1a, 0x0b], //     3: mount_options, 11 bytes; 4: SerialConfig absent
-                b"metadata;ro",
-            ],
             TAIL,
         ];
+        assert_eq!(create_vm(&machine(None)), expected.concat().concat());
+    }
+
+    const ID: &str = "72616c00-0003-0000-8a1b-5f2e93c7d604";
+
+    #[test]
+    fn add_vpci_virtio_fs_writable() {
+        let expected: &[&[u8]] = &[
+            &[0x0a, 0x18],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 24 bytes
+            &[0x0a, 0x16],             //   1: VirtioDevice virtio, 22 bytes
+            &[0x3a, 0x14],             //     7: VirtioFs fs, 20 bytes
+            &[0x0a, 0x02, b's', b'3'], //       1: tag
+            &[0x12, 0x04],             //       2: root_path, 4 bytes
+            br"C:\w",
+            &[0x1a, 0x08], //       3: mount_options, 8 bytes; 4: windows_options absent
+            b"metadata",
+            &[0x12, 0x24], // 2: instance_id, 36 bytes
+            ID.as_bytes(),
+        ];
         assert_eq!(
-            create_vm(&machine(&shares, None)),
-            expected.concat().concat()
+            add_vpci_virtio_fs(ID, "s3", r"C:\w", false),
+            expected.concat()
         );
+    }
+
+    #[test]
+    fn add_vpci_virtio_fs_read_only() {
+        let expected: &[&[u8]] = &[
+            &[0x0a, 0x1b],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 27 bytes
+            &[0x0a, 0x19],             //   1: VirtioDevice virtio, 25 bytes
+            &[0x3a, 0x17],             //     7: VirtioFs fs, 23 bytes
+            &[0x0a, 0x02, b's', b'3'], //       1: tag
+            &[0x12, 0x04],             //       2: root_path, 4 bytes
+            br"C:\w",
+            &[0x1a, 0x0b], //       3: mount_options, 11 bytes
+            b"metadata;ro",
+            &[0x12, 0x24], // 2: instance_id, 36 bytes
+            ID.as_bytes(),
+        ];
+        assert_eq!(
+            add_vpci_virtio_fs(ID, "s3", r"C:\w", true),
+            expected.concat()
+        );
+    }
+
+    #[test]
+    fn remove_vpci_names_only_the_instance() {
+        let expected: &[&[u8]] = &[
+            &[0x0a, 0x24], // RemoveVpciDeviceRequest 1: instance_id, 36 bytes
+            ID.as_bytes(),
+        ];
+        assert_eq!(remove_vpci(ID), expected.concat());
+    }
+
+    /// WHP's device id for an instance id, as `vmm_core/src/device_builder.rs:109` computes it.
+    fn device_id(instance_id: &str) -> u64 {
+        let group = |index: usize| {
+            u64::from_str_radix(instance_id.split('-').nth(index).unwrap(), 16).unwrap()
+        };
+        group(1) << 16 | group(2) & 0xfff8
+    }
+
+    #[test]
+    fn instance_ids_are_golden_guids() {
+        assert_eq!(instance_id(3).unwrap(), ID);
+        assert_eq!(
+            instance_id(0).unwrap(),
+            "72616c00-0000-0000-8a1b-5f2e93c7d604"
+        );
+        assert_eq!(
+            instance_id(DEVICES - 1).unwrap(),
+            "72616c00-ffff-fff8-8a1b-5f2e93c7d604"
+        );
+        assert_eq!(instance_id(DEVICES), None);
+        assert_eq!(instance_id(u32::MAX), None);
+        for n in [0, DEVICES - 1] {
+            let id = instance_id(n).unwrap();
+            let lengths: Vec<_> = id.split('-').map(str::len).collect();
+            assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+        }
+    }
+
+    #[test]
+    fn device_ids_recover_their_instance_index() {
+        // A left inverse of `n ↦ device_id(instance_id(n))` makes it injective; every bit of `n` is
+        // exercised alone and together.
+        let recovered = |device: u64| (device >> 16) | (device & 0xfff8) >> 3 << 16;
+        let indices = (0..29).map(|bit| 1 << bit).chain([
+            0,
+            0xffff,
+            0x1_0000,
+            0x1234_5678 & (DEVICES - 1),
+            DEVICES - 1,
+        ]);
+        for n in indices {
+            let device = device_id(&instance_id(n).unwrap());
+            assert_eq!(
+                recovered(device),
+                u64::from(n),
+                "index {n:#x}, device {device:#x}"
+            );
+        }
     }
 
     #[test]

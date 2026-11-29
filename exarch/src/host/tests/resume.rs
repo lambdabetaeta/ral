@@ -3,7 +3,7 @@
 
 use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::outcome::Outcome;
-use crate::agent::{Admission, Agent, LaunchConfig, RootEngine};
+use crate::agent::{Admission, Agent, LaunchConfig, Prompt, RootEngine};
 use crate::app::{EXARCH, Scratch};
 use crate::bus::{Emitter, Signal, channel};
 use crate::host::Host;
@@ -53,8 +53,7 @@ fn drive(session: &mut Agent, prompt: &str) {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some((prompt.to_string(), Voice::Human)),
-        None,
+        Prompt::human(prompt.to_string()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)));
@@ -209,7 +208,7 @@ fn the_host_resumes_a_crashed_run_and_carries_on() {
         panic!("one open session, got {}", host.children().len())
     };
     host.port()
-        .submit(root, "continue after the crash".into())
+        .submit(root, "continue after the crash".into(), None)
         .unwrap();
 
     let (mut resumed, mut answered) = (None, false);
@@ -301,6 +300,7 @@ fn resume_child() {
         turn: 3,
         text: "crash prompt".into(),
         voice: Voice::Human,
+        preface: None,
     });
     let path = dir.path().join("sessions/0/record.jsonl");
     let mut file = OpenOptions::new()

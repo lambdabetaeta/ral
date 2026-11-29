@@ -72,10 +72,19 @@ impl Port {
         self.registry.get(agent).is_some()
     }
 
+    /// Queue the human's `text`; the model alone reads `preface`, the harness's, before it.
+    ///
     /// # Errors
     /// Returns `Ended` once the agent has ended.
-    pub fn submit(&self, agent: AgentId, text: String) -> Result<(), Refused> {
-        self.live(agent).map_err(|_| Refused::Ended)?.steer(text)
+    pub fn submit(
+        &self,
+        agent: AgentId,
+        text: String,
+        preface: Option<String>,
+    ) -> Result<(), Refused> {
+        self.live(agent)
+            .map_err(|_| Refused::Ended)?
+            .steer(text, preface)
     }
 
     /// # Errors

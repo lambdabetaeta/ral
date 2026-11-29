@@ -1,5 +1,5 @@
 import { $, showError, clearError } from "./dom.js";
-import { listModels, onModelsRefreshed, chooseFolder } from "./ipc.js";
+import { listModels, onModelsRefreshed, chooseFolders } from "./ipc.js";
 import { enterConversation } from "./conversation.js";
 
 // One option per account/model; keys are ids because display labels may coincide.
@@ -128,19 +128,19 @@ function currentChoice() {
 
 $("pick-folder").addEventListener("click", async () => {
   clearError("start-error");
-  let chosen;
+  let picked;
   try {
-    chosen = await chooseFolder();
+    picked = await chooseFolders();
   } catch (err) {
     showError("start-error", String(err));
     return;
   }
-  if (!chosen) return;
+  if (picked.length === 0) return;
   // The menu can empty while the folder dialog is open.
   const choice = currentChoice();
   if (!choice) {
     showError("start-error", "Which assistant should answer? None is on offer yet — sign in, or wait for its models to load.");
     return;
   }
-  enterConversation(chosen, choice);
+  enterConversation(picked.map(({ path }) => ({ path, read_only: false })), choice);
 });

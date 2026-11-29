@@ -1,0 +1,59 @@
+/** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
+/** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
+/** @typedef {import("./bindings/FolderChange.ts").FolderChange} FolderChange */
+/** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
+/** @typedef {import("./bindings/RequestId.ts").RequestId} RequestId */
+/** A change sent and not yet answered; `label` is the host folder as the user knows it. */
+/** @typedef {{ request: RequestId, change: FolderChange, label: string }} Pending */
+/** @typedef {{ kind: "shared", tenure: TenureDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean }} Chip */
+
+/** @param {TenureDto[]} tenures */
+export const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
+
+/** The tenures whose withdrawal waits. @param {Pending[]} pending */
+const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.tenure] : []));
+
+/** What starting again shares: every folder still shared, less those the user asked to stop sharing.
+ * @param {TenureDto[]} tenures @param {Pending[]} pending @returns {ChosenFolder[]} */
+export const kept = (tenures, pending) => {
+  const left = leaving(pending);
+  return shared(tenures).filter((t) => !left.has(t.id)).map(({ path, read_only }) => ({ path, read_only }));
+};
+
+/** Read-only folders have no account to show. @param {TenureDto[]} tenures */
+export const accounted = (tenures) => tenures.filter((t) => !t.read_only);
+
+/** @param {Pending[]} pending @param {RequestId} request */
+export const settle = (pending, request) => pending.filter((p) => p.request !== request);
+
+/** Shared folders, marked while a withdrawal waits, then folders waiting to be added, in request order.
+ * @param {TenureDto[]} tenures @param {Pending[]} pending @returns {Chip[]} */
+export function chips(tenures, pending) {
+  const left = leaving(pending);
+  /** @type {Chip[]} */
+  const sharing = shared(tenures).map((tenure) => ({ kind: "shared", tenure, leaving: left.has(tenure.id) }));
+  /** @type {Chip[]} */
+  const adding = pending.flatMap(({ request, change, label }) =>
+    change.change === "add" ? [{ kind: "adding", request, label, read_only: change.folder.read_only }] : []);
+  return [...sharing, ...adding];
+}
+
+/** The transcript's record of a change made, from the tenures published with its outcome.
+ * @param {Extract<FolderOutcome, { outcome: "added" | "withdrawn" }>} outcome @param {TenureDto[]} tenures
+ * @returns {string | null} */
+export function notice(outcome, tenures) {
+  const tenure = tenures.find((t) => t.id === outcome.tenure);
+  if (!tenure) return null;
+  switch (outcome.outcome) {
+    case "added":
+      return `Now sharing “${tenure.name}”${tenure.read_only ? ", read-only" : ""}.`;
+    // The shell words what the withdrawal proves; never strengthen it here.
+    case "withdrawn":
+      return tenure.withdrawn?.say ?? null;
+    default: {
+      /** @type {never} */
+      const unhandled = outcome;
+      return unhandled;
+    }
+  }
+}

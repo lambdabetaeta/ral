@@ -430,6 +430,7 @@ fn chrome_holds_its_place_among_the_records() {
             turn: 1,
             text: "one".into(),
             voice: Voice::Human,
+            preface: None,
         }),
     );
     sb.push_chrome(Chrome::Note("between".into()));
@@ -439,6 +440,7 @@ fn chrome_holds_its_place_among_the_records() {
             turn: 3,
             text: "two".into(),
             voice: Voice::Human,
+            preface: None,
         }),
     );
 
@@ -467,6 +469,7 @@ fn prompt(text: &str) -> Transcript {
         turn: 1,
         text: text.into(),
         voice: Voice::Human,
+        preface: None,
     }
 }
 

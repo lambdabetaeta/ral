@@ -1,6 +1,9 @@
 import { $ } from "./dom.js";
-import { state } from "./core.js";
 import { openFile } from "./ipc.js";
+import { accounted } from "./folders.js";
+
+/** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
+/** @typedef {import("./bindings/ChangeFile.ts").ChangeFile} ChangeFile */
 
 // Changes are already real; timestamp-only touches cannot prove that contents differ.
 /** @type {Record<import("./bindings/ChangeKind.ts").ChangeKind, {glyph: string, verb: string}>} */
@@ -15,26 +18,25 @@ const KINDS = {
 const TOUCHED_LEGEND = "≈ means something wrote to the file without changing its size. "
   + "Synod does not read your files, so it cannot tell you whether the contents differ.";
 
-const UNAVAILABLE = "Synod could not look over your folder after the last message, so this list cannot say what has changed.";
+const NOTHING_SHARED = "Nothing has changed yet.";
+const ALL_READ_ONLY = "Every folder shared is read-only, so the assistant cannot change anything in them.";
+const NOTHING_CHANGED = "Nothing has changed in this folder yet.";
 
-/** @type {import("./bindings/WindowReport.ts").WindowReport} */
-const EMPTY = Object.freeze({ files: [], unreadable: [] });
-
-/** @type {import("./bindings/WindowReport.ts").WindowReport | null} */
-let report = EMPTY;
+/** @type {TenureDto[]} */
+let tenures = [];
 
 // Retain shown-row identities so refreshes do not replay arrival animations.
 let shownRows = new Set();
 
 export function resetReport() {
-  report = EMPTY;
+  tenures = [];
   shownRows = new Set();
   renderReport();
 }
 
-/** @param {import("./bindings/WindowReport.ts").WindowReport | null} next */
-export function showReport(next) {
-  report = next;
+/** @param {TenureDto[]} next */
+export function showFolders(next) {
+  tenures = next;
   renderReport();
 }
 
@@ -44,13 +46,21 @@ function showBanner(text) {
   b.classList.add("show");
 }
 
+/** @param {string} tag @param {string} cls @param {string} content */
+function text(tag, cls, content) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = content;
+  return el;
+}
+
+/** @param {string} cls @param {string} content */
+const note = (cls, content) => text("p", cls, content);
+
 // Disk names become text nodes, never markup.
+/** @param {string[]} names */
 function renderGap(names) {
-  const gap = $("report-gap");
-  gap.textContent = "";
-  gap.classList.toggle("show", names.length > 0);
-  if (names.length === 0) return;
-  gap.append("Synod could not read ");
+  const gap = note("report-gap show", "Synod could not read ");
   names.forEach((name, i) => {
     if (i > 0) gap.append(i === names.length - 1 ? " and " : ", ");
     const code = document.createElement("code");
@@ -60,66 +70,100 @@ function renderGap(names) {
   gap.append(" while looking at the folder, so anything in "
     + (names.length === 1 ? "it" : "them")
     + " is not shown here.");
+  return gap;
 }
 
 function renderReport() {
   $("review-banner").classList.remove("show");
-  const files = report?.files ?? [];
+  const sections = accounted(tenures);
+  const files = sections.flatMap((t) => t.account?.account === "kept" ? t.account.report.files : []);
 
-  // An unavailable account must never be displayed as no changes.
   const empty = $("report-empty");
-  const failed = $("report-error");
-  failed.textContent = report === null ? UNAVAILABLE : "";
-  failed.classList.toggle("show", report === null);
-  renderGap(report?.unreadable ?? []);
-  empty.style.display = report !== null && files.length === 0 ? "" : "none";
+  empty.textContent = tenures.length ? ALL_READ_ONLY : NOTHING_SHARED;
+  empty.style.display = sections.length ? "none" : "";
 
   const legend = $("report-legend");
   const anyTouched = files.some((f) => f.kind === "touched");
   legend.textContent = anyTouched ? TOUCHED_LEGEND : "";
   legend.classList.toggle("show", anyTouched);
 
-  $("bulk").style.display = files.length === 0 ? "none" : "";
-  $("review-count").textContent = files.length === 1
-    ? "1 change in this folder"
-    : files.length + " changes in this folder";
-
   const shown = shownRows;
-  shownRows = new Set(files.map((f) => f.path));
-  const list = $("cards");
-  list.innerHTML = "";
+  shownRows = new Set(sections.flatMap((t) =>
+    t.account?.account === "kept" ? t.account.report.files.map((f) => rowKey(t, f)) : []));
+  $("reports").replaceChildren(...sections.map((t) => renderSection(t, shown)));
+}
+
+/** @param {TenureDto} tenure @param {ChangeFile} file */
+const rowKey = (tenure, file) => tenure.id + "/" + file.path;
+
+/** Sections follow the tenures, which only ever grow, so none moves or vanishes.
+ * @param {TenureDto} tenure @param {Set<string>} shown */
+function renderSection(tenure, shown) {
+  const section = document.createElement("section");
+  section.className = "folder-report" + (tenure.withdrawn ? " gone" : "");
+  const account = tenure.account;
+  const files = account?.account === "kept" ? account.report.files : [];
+  section.append(sectionHead(tenure, account?.account === "kept" ? files.length : null));
+  if (tenure.withdrawn) section.append(note("report-note", tenure.withdrawn.say));
+  if (account === null) {
+    section.append(note("report-empty", NOTHING_CHANGED));
+    return section;
+  }
+  // An unavailable account must never be displayed as no changes.
+  if (account.account === "unavailable") {
+    section.append(note("report-gap show", "Synod could not look over this folder after the last message ("
+      + account.why + "), so this list cannot say what has changed."));
+    return section;
+  }
+  if (account.report.unreadable.length) section.append(renderGap(account.report.unreadable));
+  if (files.length === 0) section.append(note("report-empty", NOTHING_CHANGED));
+
   // Group by folder but preserve original report indices for button requests.
   const rows = files.map((file, index) => ({ file, index }))
     .sort((a, b) => dirOf(a.file.path).localeCompare(dirOf(b.file.path))
       || baseOf(a.file.path).localeCompare(baseOf(b.file.path)));
   let group = null;
-  let surface = list;
+  let surface = section;
   for (const { file, index } of rows) {
     const dir = dirOf(file.path);
     if (dir !== group) {
       group = dir;
       surface = document.createElement("div");
       surface.className = "group-list";
-      list.append(groupHeading(dir), surface);
+      section.append(groupHeading(dir, tenure), surface);
     }
-    surface.appendChild(renderCard(file, index, shown.has(file.path)));
+    surface.appendChild(renderCard(tenure, file, index, shown.has(rowKey(tenure, file))));
   }
+  return section;
+}
+
+/** @param {TenureDto} tenure @param {number | null} count */
+function sectionHead(tenure, count) {
+  const head = document.createElement("div");
+  head.className = "folder-head";
+  const name = text("span", "folder-name", tenure.name);
+  name.title = tenure.label;
+  const state = text("span", "folder-state", tenure.withdrawn ? "no longer shared"
+    : count === null ? ""
+    : count === 1 ? "1 change" : count + " changes");
+  head.append(name, state);
+  return head;
 }
 
 const dirOf = (path) => path.slice(0, path.lastIndexOf("/") + 1);
 const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 
-function groupHeading(dir) {
+/** @param {string} dir @param {TenureDto} tenure */
+function groupHeading(dir, tenure) {
   const el = document.createElement("div");
   el.className = "group";
-  const folder = /** @type {import("./bindings/PickedFolder.ts").PickedFolder} */ (state.folder).label;
-  el.textContent = dir || baseOf(folder.replace(/\/+$/, "")) + "/";
-  el.title = dir || folder;
+  el.textContent = dir || tenure.name + "/";
+  el.title = dir || tenure.label;
   return el;
 }
 
-/** @param {import("./bindings/ChangeFile.ts").ChangeFile} file */
-function renderCard(file, index, settled) {
+/** @param {TenureDto} tenure @param {ChangeFile} file @param {number} index @param {boolean} settled */
+function renderCard(tenure, file, index, settled) {
   const k = KINDS[file.kind];
   const row = document.createElement(file.open ? "button" : "div");
   row.className = "card" + (file.kind === "touched" ? " touched" : "") + (settled ? " settled" : "")
@@ -136,20 +180,21 @@ function renderCard(file, index, settled) {
 
   row.append(glyph, nameCell(file));
 
-  // The shell checks the file; the row names only the report index and shown name.
+  // The shell checks the file; the row names only its tenure, report index and shown name.
   if (file.open) {
     const label = file.open === "open" ? "Open" : "Show in folder";
     row.setAttribute("type", "button");
     row.title += "\n" + label;
     row.setAttribute("aria-label", label + " " + file.path + ", " + k.verb.toLowerCase());
     row.addEventListener("click", async () => {
-      try { await openFile(index, file.path); }
+      try { await openFile(tenure.id, index, file.path); }
       catch (err) { showBanner(String(err)); }
     });
   }
   return row;
 }
 
+/** @param {ChangeFile} file */
 function nameCell(file) {
   const cell = document.createElement("span");
   cell.className = "name";

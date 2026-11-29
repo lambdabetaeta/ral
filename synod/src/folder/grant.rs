@@ -1,6 +1,7 @@
-//! Authority is derived from one resolved host folder; capabilities name guest paths only.
+//! Each shared folder is one resolved host root; capabilities name guest paths only.
 
 use crate::site::{Silent, site};
+use guest_abi::mounts::FolderName;
 use ral_core::authority::grant::freeze::Anchor;
 use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
 use ral_core::authority::policy::{Gpu, Ungoverned};
@@ -195,44 +196,102 @@ impl Grant {
         self.root.as_path()
     }
 
-    /// The final component exists: open refuses the disk root.
-    pub(crate) fn name(&self) -> String {
-        ral_core::path::file_name(self.root.as_path())
-            .map_or_else(|| self.root.to_string(), ral_core::path::shown)
+    /// The folder as the user knows it.
+    pub(crate) fn label(&self) -> String {
+        self.root.to_string()
     }
 
-    /// The guest's ceiling, a grant value the guest resolves in its own
-    /// namespace: the folder and the scratch, the office toolbox, no editor
-    /// and no GPU.  `shell` is omitted: the guest VM bounds every survivor a
-    /// detach could birth.
-    #[allow(
-        clippy::unused_self,
-        reason = "a ceiling requires an admitted grant even though guest paths are fixed"
-    )]
-    pub(crate) fn ceiling(&self) -> GrantValue {
-        let places = || {
-            [guest_abi::layout::WORK, guest_abi::layout::SCRATCH]
-                .map(|p| Anchor::Absolute.place(p.to_owned()))
-                .to_vec()
-        };
-        Axes {
-            exec: Some(ExecTable {
-                allow: (TOOLBOX.iter())
-                    .map(|name| Target::Name((*name).to_owned()))
-                    .collect(),
-                deny: Vec::new(),
-            }),
-            fs: Some(FsTable {
-                read: places(),
-                write: places(),
-                deny: Vec::new(),
-            }),
-            gpu: Some(Gpu::Withheld),
-            editor: Some(BTreeSet::new()),
-            ..Axes::default()
-        }
-        .into()
+    /// Refuse a root that equals, contains or lies inside a shared one, under every spelling.
+    /// Load-bearing for authority: no component of this root's path is then writable by the
+    /// guest when the hypervisor opens it by path.
+    pub(crate) fn clear_of<'a>(
+        &self,
+        shared: impl IntoIterator<Item = (&'a FolderName, &'a Self)>,
+    ) -> Result<(), String> {
+        let new = &self.root;
+        shared.into_iter().try_for_each(|(name, other)| {
+            let old = &other.root;
+            let (inside, around) = (old.contains_folded(new), new.contains_folded(old));
+            let name = name.as_str();
+            match (inside, around) {
+                (false, false) => Ok(()),
+                (true, true) => Err(format!(
+                    "`{new}` is already shared, as \u{201c}{name}\u{201d}. A folder is shared \
+                     once."
+                )),
+                (true, false) => Err(format!(
+                    "`{new}` lies inside `{old}`, which is already shared as \
+                     \u{201c}{name}\u{201d}, so the assistant can already reach it there. To \
+                     share it on its own, stop sharing \u{201c}{name}\u{201d} first."
+                )),
+                (false, true) => Err(format!(
+                    "`{new}` holds `{old}`, which is already shared as \u{201c}{name}\u{201d}; \
+                     shared folders may not hold one another. Stop sharing \
+                     \u{201c}{name}\u{201d} first, or choose a folder beside it."
+                )),
+            }
+        })
     }
+
+    /// Whether either root equals or lies inside the other, under every spelling.
+    pub(crate) fn meets(&self, other: &Self) -> bool {
+        self.root.contains_folded(&other.root) || other.root.contains_folded(&self.root)
+    }
+
+    /// This root's leaf, at most `NAME_BASE` bytes, then ` 2`, ` 3`, … until it is not `taken`.
+    pub(crate) fn mint(&self, taken: &[&FolderName]) -> FolderName {
+        let leaf = ral_core::path::file_name(self.root.as_path())
+            .map(|leaf| {
+                ral_core::path::shown(leaf).replace(|c: char| c.is_control() || c == '/', " ")
+            })
+            .filter(|leaf| !matches!(leaf.trim(), "" | "." | ".."))
+            .unwrap_or_else(|| "folder".to_owned());
+        let base = &leaf[..leaf.floor_char_boundary(NAME_BASE)];
+        (1..=taken.len() + 1)
+            .map(|n| match n {
+                1 => base.to_owned(),
+                n => format!("{base} {n}"),
+            })
+            .map(|text| {
+                FolderName::new(text).expect(
+                    "a non-empty leaf without controls or `/`, under 256 bytes, is one component",
+                )
+            })
+            .find(|name| !taken.contains(&name))
+            .expect("of these distinct names, the taken ones leave one")
+    }
+}
+
+/// Room for a ` n` suffix within a folder name's 255 bytes.
+const NAME_BASE: usize = 200;
+
+/// The guest's ceiling, a grant value the guest resolves in its own namespace:
+/// `/work`, whose folders are mounted read-only or writable by the machine,
+/// and the scratch; the office toolbox; no editor and no GPU.  `shell` is
+/// omitted: the guest VM bounds every survivor a detach could birth.
+pub(crate) fn ceiling() -> GrantValue {
+    let places = || {
+        [guest_abi::layout::WORK, guest_abi::layout::SCRATCH]
+            .map(|p| Anchor::Absolute.place(p.to_owned()))
+            .to_vec()
+    };
+    Axes {
+        exec: Some(ExecTable {
+            allow: (TOOLBOX.iter())
+                .map(|name| Target::Name((*name).to_owned()))
+                .collect(),
+            deny: Vec::new(),
+        }),
+        fs: Some(FsTable {
+            read: places(),
+            write: places(),
+            deny: Vec::new(),
+        }),
+        gpu: Some(Gpu::Withheld),
+        editor: Some(BTreeSet::new()),
+        ..Axes::default()
+    }
+    .into()
 }
 
 #[derive(Debug, Default)]
@@ -524,7 +583,44 @@ mod tests {
         )
         .expect("an ordinary folder must open");
         assert_eq!(grant.root(), admissions);
-        assert_eq!(grant.name(), "Admissions");
+        assert_eq!(grant.mint(&[]).as_str(), "Admissions");
+    }
+
+    #[test]
+    fn a_name_is_minted_from_the_leaf_past_the_names_taken() {
+        let (_dir, grant) = granted("grant-mint");
+        let taken =
+            ["Admissions", "Admissions 2"].map(|name| FolderName::new(name.into()).unwrap());
+        assert_eq!(grant.mint(&taken.each_ref()).as_str(), "Admissions 3");
+        let dir = workshop("grant-mint-long");
+        let long = dir.path().join("é".repeat(120));
+        std::fs::create_dir(&long).expect("a long folder");
+        let name = Grant::open(&long).expect("it opens").mint(&[]);
+        assert_eq!(name.as_str(), "é".repeat(100));
+    }
+
+    #[test]
+    fn a_root_equal_to_inside_or_around_a_shared_one_is_refused() {
+        let dir = workshop("grant-overlap");
+        let at = |rel: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(&path).expect("fixture folder");
+            Grant::open(&path).expect("fixture folder must open")
+        };
+        let (shared, beside) = (at("Admissions"), at("Finance"));
+        let name = FolderName::new("Admissions".into()).expect("a name");
+        let live = [(&name, &shared)];
+        beside.clear_of(live).expect("a folder beside a shared one");
+        for (other, says) in [
+            (at("Admissions"), "already shared"),
+            (at("Admissions/2026"), "lies inside"),
+        ] {
+            let why = other.clear_of(live).expect_err("an overlap");
+            assert!(why.contains(says) && why.contains("Admissions"), "{why}");
+        }
+        let around = Grant::open(dir.path()).expect("the workshop opens");
+        let why = around.clear_of(live).expect_err("an overlap");
+        assert!(why.contains("holds"), "{why}");
     }
 
     fn granted(tag: &str) -> (tempfile::TempDir, Grant) {
@@ -540,8 +636,8 @@ mod tests {
     fn the_policy_admits_the_guest_namespace_and_denies_the_host_one() {
         let (_dir, grant) = granted("grant-fs");
         let mut shell = ral_core::test_helper::core_shell();
-        let layer = (shell.decode_grant(grant.ceiling().as_ref(), "the ceiling"))
-            .expect("the ceiling resolves");
+        let layer =
+            (shell.decode_grant(ceiling().as_ref(), "the ceiling")).expect("the ceiling resolves");
         // Probe reads and test writes directly: locate would fail first on these absent paths.
         shell.with_layer(layer, |sh| {
             for admitted in ["/work/letter.docx", "/tmp/draft.docx"] {
@@ -582,8 +678,7 @@ mod tests {
     /// wire spelling.
     #[test]
     fn the_guest_prefixes_are_spelled_the_guests_way_on_every_host() {
-        let (_dir, grant) = granted("grant-guest-spelling");
-        let ceiling = FOValue::from(grant.ceiling());
+        let ceiling = FOValue::from(ceiling());
         let fs = (ceiling.field("fs")).expect("the office grant restricts the filesystem");
         let guest = [guest_abi::layout::WORK, guest_abi::layout::SCRATCH];
         for which in ["read", "write"] {
@@ -598,8 +693,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_office_toolbox_is_admitted_and_the_developer_one_is_not() {
-        let (_dir, grant) = granted("grant-exec");
-        let ceiling = FOValue::from(grant.ceiling());
+        let ceiling = FOValue::from(ceiling());
         let exec = (ceiling.field("exec")).expect("the office grant restricts exec");
         let allowed = tagged(exec.field("allow"), "name");
         assert!(exec.field("deny").is_none(), "{exec:?}");
@@ -635,7 +729,6 @@ mod tests {
         use ral_core::authority::policy::GrantStack;
         use ral_core::protocol::probe::Grants;
         use std::os::unix::fs::PermissionsExt;
-        let (_dir, grant) = granted("grant-golden");
         let bin = tempfile::tempdir().expect("a stub bin");
         for name in TOOLBOX {
             let stub = bin.path().join(name);
@@ -646,7 +739,7 @@ mod tests {
         let cwd = ral_core::path::CwdPath::new(PathBuf::from(guest_abi::layout::WORK)).unwrap();
         let env = EnvVars::from_pairs([("PATH", path)]).unwrap();
         let ctx = FreezeCtx::at(env, cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
-        let ceiling = FOValue::from(grant.ceiling());
+        let ceiling = FOValue::from(ceiling());
         let layer = ral_core::shell::grant::decode_grant(&ceiling, "the ceiling", &ctx)
             .expect("the ceiling resolves");
         let mut stack = GrantStack::root();

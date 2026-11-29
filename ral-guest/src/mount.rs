@@ -4,10 +4,19 @@ use std::ffi::CStr;
 
 use rustix::fs::{Mode, mkdir};
 use rustix::io::Errno;
-use rustix::mount::{MountFlags, mount};
+use rustix::mount::{
+    MountFlags, MountPropagationFlags, mount, mount_bind, mount_change, mount_remount,
+};
 
-use guest_abi::boot::Boot;
+use crate::engine::ENGINE_CGROUP;
 use guest_abi::layout::{EXEC_CGROUP, EXEC_CONTROLLERS, SCRATCH, WORK};
+
+/// Root-only: it holds the stage and `/work`'s writable alias.
+pub(crate) const PRIVATE: &str = "/run/ral";
+/// Where a share is mounted before its idle-mark check, out of every unprivileged process's sight.
+pub(crate) const STAGE: &str = "/run/ral/stage";
+/// The writable alias of `/work`, where PID 1 creates and removes mountpoints.
+pub(crate) const ALIAS: &str = "/run/ral/work";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Options {
@@ -78,8 +87,8 @@ pub(crate) fn procfs() -> Mount {
     }
 }
 
-/// Mount parents first; /tmp and /work stay executable for office and build tooling.
-pub(crate) fn plan(boot: &Boot) -> Vec<Mount> {
+/// Mount parents first; /tmp stays executable for office and build tooling.
+pub(crate) fn plan() -> Vec<Mount> {
     let kernel = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
     let scratch = MountFlags::NOSUID | MountFlags::NODEV;
     vec![
@@ -128,25 +137,50 @@ pub(crate) fn plan(boot: &Boot) -> Vec<Mount> {
             flags: kernel,
             data: Options::Fixed(c"nsdelegate"),
         },
-        // virtiofs takes its tag as the source; there is no device.
-        Mount {
-            source: boot.workspace.clone(),
-            target: WORK,
-            fstype: "virtiofs",
-            flags: scratch,
-            data: Options::None,
-        },
     ]
 }
 
-/// Delegate the same controllers the engine requires; failure refuses uncapped execution.
-pub(crate) fn exec_cgroup() -> Result<(), String> {
+/// The tmpfs behind `/work`; mode 0755 lets every process traverse `/work`.
+pub(crate) fn alias() -> Mount {
+    Mount {
+        source: "tmpfs".into(),
+        target: ALIAS,
+        fstype: "tmpfs",
+        flags: MountFlags::NOSUID | MountFlags::NODEV,
+        data: Options::Fixed(c"mode=0755"),
+    }
+}
+
+/// `/work` is a read-only view of [`alias`]; shared folders are mounted on the view.
+/// Private propagation lets `MS_MOVE` take a staged share out of `/run/ral`.
+pub(crate) fn work() -> Result<(), String> {
+    mount_change(
+        "/",
+        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+    )
+    .map_err(|err| format!("could not make the guest's mounts private: {err}"))?;
+    for dir in [PRIVATE, STAGE] {
+        mkdir(dir, Mode::from_raw_mode(0o700))
+            .map_err(|err| format!("could not create the root-only directory {dir}: {err}"))?;
+    }
+    alias().apply()?;
+    ensure_dir(WORK)?;
+    mount_bind(ALIAS, WORK).map_err(|err| format!("could not show {ALIAS} at {WORK}: {err}"))?;
+    let view = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV;
+    mount_remount(WORK, MountFlags::BIND | view, c"")
+        .map_err(|err| format!("could not make {WORK} read-only, nosuid and nodev: {err}"))
+}
+
+/// Delegate the controllers the engine requires; failure refuses uncapped execution.
+/// Engines live beside commands, so maintenance can freeze them alone.
+pub(crate) fn cgroups() -> Result<(), String> {
     std::fs::write("/sys/fs/cgroup/cgroup.subtree_control", EXEC_CONTROLLERS).map_err(|err| {
         format!(
             "could not delegate {EXEC_CONTROLLERS} from the cgroup2 root to {EXEC_CGROUP}: {err}"
         )
     })?;
-    ensure_dir(EXEC_CGROUP)
+    ensure_dir(EXEC_CGROUP)?;
+    ensure_dir(ENGINE_CGROUP)
 }
 
 pub(crate) fn scratch_temp() -> Result<(), String> {
@@ -193,20 +227,15 @@ pub(crate) fn root_filesystem(mounts: &str) -> Option<Root> {
 mod tests {
     use super::*;
 
-    fn boot() -> Boot {
-        Boot {
-            workspace: "work".into(),
-            port: 1729,
-            epoch: 0,
-            engine: guest_abi::boot::DEFAULT_ENGINE.into(),
-            net: None,
-        }
+    /// Everything mounted from data after /proc, in order.
+    fn mounted() -> Vec<Mount> {
+        plan().into_iter().chain([alias()]).collect()
     }
 
     #[test]
     fn a_filesystem_is_mounted_before_anything_inside_it() {
         let targets: Vec<_> = std::iter::once(procfs().target)
-            .chain(plan(&boot()).into_iter().map(|m| m.target))
+            .chain(mounted().into_iter().map(|m| m.target))
             .collect();
         for (position, inner) in targets.iter().enumerate() {
             for outer in &targets[position + 1..] {
@@ -222,28 +251,27 @@ mod tests {
 
     #[test]
     fn the_plan_does_not_repeat_procfs() {
-        assert!(plan(&boot()).iter().all(|m| m.target != procfs().target));
+        assert!(mounted().iter().all(|m| m.target != procfs().target));
     }
 
     #[test]
     fn no_target_is_mounted_twice() {
-        let plan = plan(&boot());
-        let mut targets: Vec<_> = plan.iter().map(|m| m.target).collect();
+        let mut targets: Vec<_> = mounted().iter().map(|m| m.target).collect();
         targets.sort_unstable();
-        let mounted = targets.len();
+        let count = targets.len();
         targets.dedup();
-        assert_eq!(targets.len(), mounted, "a target appears twice in the plan");
+        assert_eq!(targets.len(), count, "a target appears twice in the plan");
     }
 
     #[test]
     fn only_the_device_filesystems_may_carry_device_nodes() {
         assert!(
-            plan(&boot())
+            mounted()
                 .iter()
                 .all(|m| m.flags.contains(MountFlags::NOSUID)),
             "a filesystem is mounted without nosuid"
         );
-        let with_devices: Vec<_> = plan(&boot())
+        let with_devices: Vec<_> = mounted()
             .into_iter()
             .filter(|m| !m.flags.contains(MountFlags::NODEV))
             .map(|m| m.target)
@@ -253,23 +281,24 @@ mod tests {
 
     #[test]
     fn only_the_kernels_interfaces_are_noexec() {
-        let executable: Vec<_> = plan(&boot())
+        let executable: Vec<_> = mounted()
             .into_iter()
             .filter(|m| !m.flags.contains(MountFlags::NOEXEC))
             .map(|m| m.target)
             .collect();
-        assert_eq!(executable, vec!["/dev", "/dev/shm", "/run", "/tmp", WORK]);
+        assert_eq!(executable, vec!["/dev", "/dev/shm", "/run", "/tmp", ALIAS]);
     }
 
     #[test]
-    fn the_workspace_is_the_virtiofs_tag_mounted_at_work() {
-        let workspace = plan(&boot())
-            .into_iter()
-            .find(|m| m.target == WORK)
-            .expect("the plan mounts the workspace");
-        assert_eq!(workspace.source, "work");
-        assert_eq!(workspace.fstype, "virtiofs");
-        assert_eq!(workspace.data, Options::None);
+    fn the_stage_and_the_alias_are_root_only_and_work_is_not() {
+        for path in [STAGE, ALIAS] {
+            assert_eq!(
+                std::path::Path::new(path).parent(),
+                Some(std::path::Path::new(PRIVATE)),
+                "{path} is not directly inside {PRIVATE}"
+            );
+        }
+        assert!(!std::path::Path::new(WORK).starts_with(PRIVATE));
     }
 
     #[test]

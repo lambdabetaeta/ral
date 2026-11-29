@@ -158,14 +158,14 @@ mod tests {
         crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
         let fleet = crate::agent::fleet::Fleet::for_test();
         let trunk = test_agent(&fleet, TestAgentSpec::new("trunk")).expect("a fresh trunk");
-        trunk.steer("open an exchange".into()).unwrap();
+        trunk.steer("open an exchange".into(), None).unwrap();
         let crate::bus::Next::Take { exchange, .. } =
             trunk.mailbox.next(crate::bus::Rest { pending: false })
         else {
             panic!("the queued prompt must mint an exchange");
         };
         assert!(trunk.mailbox.begin());
-        trunk.steer("queued human text".into()).unwrap();
+        trunk.steer("queued human text".into(), None).unwrap();
         let _signals = face(&fleet.registry);
 
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0, "raise SIGINT");

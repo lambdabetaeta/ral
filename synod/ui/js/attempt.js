@@ -7,16 +7,6 @@ export function acceptsUpdate(current, attempt) {
   return current.attempt === attempt && current.phase !== "ended";
 }
 
-/** @param {Attempt} current @param {string} attempt
- * @param {import("./bindings/SynodEvent.ts").SynodEvent} event
- * @param {() => void} withdrawReport
- * @param {(event: import("./bindings/SynodEvent.ts").SynodEvent) => void} narrate */
-export function acceptEvent(current, attempt, event, withdrawReport, narrate) {
-  if (!acceptsUpdate(current, attempt)) return;
-  if (event.type === "failure") withdrawReport();
-  narrate(event);
-}
-
 // Terminal attempts are absorbing; only addressed completions settle a job.
 /** @param {Attempt} current @param {Action} action @returns {Attempt | null} */
 export function advance(current, action) {

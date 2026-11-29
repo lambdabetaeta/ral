@@ -1,5 +1,6 @@
 ---
 status: active
+amended_by: [261124_windows-runs-openvmm, 261125_hot-shared-folders]
 ---
 
 # The boot contract has a version, and the build is where skew is caught
@@ -176,3 +177,16 @@ guest argv agreement still ship together.
 >
 > Packaging refuses media built at contract 3, so both the amd64 and the arm64
 > media must be rebuilt.
+
+> **Amended 2026-11-25.** See
+> [[decisions/261125_hot-shared-folders|hot-shared-folders]]. `CONTRACT` is
+> 5. The machine boots with no folder, so:
+> - `Boot.workspace`, `ral.workspace` and `layout::WORKSPACE_NAME` are
+>   deleted; the tag's rules live in `guest_abi::mounts::Tag`;
+> - `ports::MOUNTS` (1733) is new, and the `mounts` module's wire format is
+>   part of the contract: changes to `mounts` or `ports::MOUNTS` bump
+>   `CONTRACT`, as `guest-abi/src/lib.rs` records;
+> - `command_line` writes no folder.
+>
+> Packaging refuses media built at contract 4, so both the amd64 and the
+> arm64 media must be rebuilt.

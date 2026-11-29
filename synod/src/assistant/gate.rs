@@ -1,8 +1,12 @@
-//! The gated job loop: each settled job is walked and certified before the next is released.
+//! The gated job loop and the ordered ingress (L7): each settled job is walked and certified
+//! before the next is released, and a folder change heading the window's queue waits for
+//! that, for the messages ahead of it, and for a hold on the fleet.
 
-use crate::wire::{JobId, WindowReport};
+use crate::assistant::prompt::{self, Shared};
+use crate::wire::{FolderChange, FolderOutcome, JobId, RequestId, TenureDto};
+use exarch::host::{Gate, Hold};
 use exarch::port::{BusReceiver, Signal, Sink};
-use exarch::record::{AgentId, Control, Forensic, Record, Transient};
+use exarch::record::{AgentId, Control, Forensic, Record, Transcript, Transient, Voice};
 use ral_core::carrier::Severed;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -17,10 +21,26 @@ pub(crate) trait Seat {
     fn engine_lost(&self, cause: &Severed) -> String;
     /// Admit the next job.
     fn release(&self) -> Result<(), String>;
-    /// Walk after a settled job; the report replaces the last.
-    fn settled(&mut self) -> Result<(), String>;
-    fn report(&self) -> Option<WindowReport>;
-    fn invalidate(&mut self);
+    /// Withdraw an unused release; `None` once the root has ended.
+    fn revoke(&self) -> Option<Gate>;
+    /// Whether human messages wait in the root's mailbox, or it has ended: either way, release.
+    fn waiting(&self) -> bool;
+    fn hold(&self) -> Option<Hold>;
+    /// Walk every shared writable folder after a settled job.
+    fn settled(&mut self);
+    /// A human's change, judged and prepared before any of it is exposed.
+    type Ready;
+    /// Needs no hold: nothing it touches is shared yet.
+    fn ready(&mut self, change: &FolderChange) -> Self::Ready;
+    /// Make a prepared change while no agent takes up an item.
+    fn change(&mut self, ready: Self::Ready, held: &Hold) -> FolderOutcome;
+    /// Every tenure, with its account.
+    fn folders(&self) -> Vec<TenureDto>;
+    /// What the agent should know is shared.
+    fn shared(&self) -> Shared;
+    /// The conversation is ending: no account of a shared folder stands as current, and `why`
+    /// says so.
+    fn invalidate(&mut self, why: &str);
 }
 
 /// The window, as the loop publishes to it.
@@ -28,28 +48,89 @@ pub(crate) trait Stage {
     /// Whether this conversation still owns the window.
     fn current(&self) -> bool;
     fn failure(&self, message: String);
+    /// Publishes `folders` alone.
+    fn folders(&self, folders: Vec<TenureDto>);
     /// False once the window has moved on.
     fn job_began(&self, job: JobId) -> bool;
-    fn job_done(&self, job: JobId, stopped: bool, report: Option<WindowReport>);
+    /// Publishes `folders`, which carry the job's accounts, then the job's end.
+    fn job_done(&self, job: JobId, stopped: bool, folders: Vec<TenureDto>);
+    /// The folder change heading the window's queue, if one does.
+    fn change(&self) -> Option<(RequestId, FolderChange)>;
+    /// Publishes `folders` and the outcome, retires the change, then submits the messages
+    /// behind it up to the next change, the first carrying `preface`.
+    fn changed(
+        &self,
+        request: RequestId,
+        outcome: FolderOutcome,
+        folders: Vec<TenureDto>,
+        preface: Option<String>,
+    ) -> Result<(), String>;
+    /// The agent has taken up a prefaced message.
+    fn heard(&self);
 }
 
-/// Release the first job, then walk and release after each settlement until the
-/// conversation ends. `Err(explained)` says whether a failure was already shown.
-pub(crate) fn run(
-    seat: &mut impl Seat,
+/// The root's release, as the loop has seen it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Release {
+    /// None given since the last certified settlement: no job can open.
+    Shut,
+    /// Given, and not yet seen taken.
+    Open,
+    /// Taken by a job, whose certified settlement shuts it.
+    Taken,
+}
+
+/// The newest preface, as the agent has read it: `told` advances only once it is `Read`
+/// and the job that read it is certified.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Note {
+    Unheard,
+    Heard,
+    Read,
+}
+
+/// What the agent is told is shared before its first message.
+const UNTOLD: Shared = Shared::new();
+
+/// The preface owed to the agent's first message, which `run` then tends.
+pub(crate) fn opening(seat: &impl Seat) -> Option<String> {
+    prompt::preface(&UNTOLD, &seat.shared())
+}
+
+/// Why an account was voided when the conversation ended as it was meant to end.
+pub(crate) const ENDED: &str = "the conversation ended";
+
+/// Invalidates the accounts for `why` and publishes them, so none shown stands as current.
+pub(crate) fn void(seat: &mut impl Seat, stage: &impl Stage, why: &str) {
+    seat.invalidate(why);
+    stage.folders(seat.folders());
+}
+
+/// Release the first job, then walk and release after each settlement, making each folder
+/// change in its turn, until the conversation ends. `Err(explained)` says whether a failure
+/// was already shown.
+pub(crate) fn run<S: Seat>(
+    seat: &mut S,
     stage: &impl Stage,
     sink: &mut impl Sink,
 ) -> Result<(), bool> {
-    if let Err(message) = seat.release() {
-        stage.failure(message);
-        seat.invalidate();
-        return Err(true);
-    }
-
     let root = seat.root();
     let mut synced = 0;
     let mut pending = None;
+    let mut release = Release::Shut;
+    let mut told = UNTOLD;
+    let mut note = Note::Unheard;
+    let mut ready = None;
     loop {
+        if pending.is_none()
+            && let Err(failure) = tend(seat, stage, &mut release, &told, &mut ready)
+        {
+            if let Some(message) = failure {
+                stage.failure(message);
+            }
+            void(seat, stage, ENDED);
+            return Err(true);
+        }
         let sig = match seat.feed().recv_timeout(POLL) {
             Ok(sig) => sig,
             Err(RecvTimeoutError::Timeout) => {
@@ -61,7 +142,7 @@ pub(crate) fn run(
             Err(RecvTimeoutError::Disconnected) => {
                 if stage.current() {
                     stage.failure("The assistant's event feed disconnected.".into());
-                    seat.invalidate();
+                    void(seat, stage, ENDED);
                     return Err(true);
                 }
                 return Ok(());
@@ -70,7 +151,7 @@ pub(crate) fn run(
         if let Some(message) = terminal_failure(&sig, root, |cause| seat.engine_lost(cause)) {
             sink.accept(sig);
             stage.failure(message);
-            seat.invalidate();
+            void(seat, stage, ENDED);
             return Err(true);
         }
         let root_died =
@@ -80,12 +161,19 @@ pub(crate) fn run(
         {
             synced = synced.max(*through);
         }
+        if let Signal::Transient(id, Transient::ExchangeEnded) = &sig
+            && *id == root
+            && note == Note::Heard
+        {
+            note = Note::Read;
+        }
         if let Signal::Commit(id, commit) = &sig
             && *id == root
         {
             for rec in commit.records() {
                 match rec.value() {
                     Record::Control(Control::JobOpened) => {
+                        release = Release::Taken;
                         if !stage.job_began(exarch::record::JobId::from(commit.number()).into()) {
                             return Ok(());
                         }
@@ -93,13 +181,32 @@ pub(crate) fn run(
                     Record::Control(Control::JobSettled { job, stopped }) => {
                         pending = Some((commit.number(), *job, *stopped));
                     }
+                    Record::Transcript(
+                        Transcript::UserPrompt {
+                            voice: Voice::Human,
+                            preface: Some(_),
+                            ..
+                        }
+                        | Transcript::Steering {
+                            voice: Voice::Human,
+                            preface: Some(_),
+                            ..
+                        },
+                    ) => {
+                        note = Note::Heard;
+                        stage.heard();
+                    }
                     _ => {}
                 }
             }
         }
         sink.accept(sig);
         if root_died {
-            return if stage.current() { Err(false) } else { Ok(()) };
+            if !stage.current() {
+                return Ok(());
+            }
+            void(seat, stage, ENDED);
+            return Err(false);
         }
         if let Some((commit, job, stopped)) = pending
             && commit <= synced
@@ -107,40 +214,77 @@ pub(crate) fn run(
             pending = None;
             if let Some(message) = drain_failures(seat, root, sink, &mut synced) {
                 stage.failure(message);
-                seat.invalidate();
+                void(seat, stage, ENDED);
                 return Err(true);
             }
-            let walk = seat.settled();
-            if let Err(message) = finish_walk(
-                walk,
-                || drain_failures(seat, root, sink, &mut synced),
-                |message| stage.failure(message),
-                || stage.job_done(job.into(), stopped, seat.report()),
-                || seat.release(),
-            ) {
+            if note == Note::Read {
+                told = seat.shared();
+                note = Note::Unheard;
+            }
+            seat.settled();
+            if let Some(message) = drain_failures(seat, root, sink, &mut synced) {
                 stage.failure(message);
-                seat.invalidate();
+                void(seat, stage, ENDED);
                 return Err(true);
             }
+            stage.job_done(job.into(), stopped, seat.folders());
+            release = Release::Shut;
         }
     }
 }
 
-fn finish_walk(
-    walk: Result<(), String>,
-    certify: impl FnOnce() -> Option<String>,
-    failure: impl FnOnce(String),
-    done: impl FnOnce(),
-    release: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    if let Some(message) = certify() {
-        return Err(message);
+/// Release the next job, or make the change heading the queue once no job can run and no
+/// message is ahead of it. `ready` keeps a change prepared while the hold is refused.
+/// `Err(None)`: a change ended the conversation and said so.
+fn tend<S: Seat>(
+    seat: &mut S,
+    stage: &impl Stage,
+    release: &mut Release,
+    told: &Shared,
+    ready: &mut Option<(RequestId, S::Ready)>,
+) -> Result<(), Option<String>> {
+    loop {
+        let Some((request, change)) = stage.change() else {
+            return open(seat, release);
+        };
+        // Behind a pending change, human messages wait in the window: `waiting` can only fall.
+        match *release {
+            Release::Taken => return Ok(()),
+            _ if seat.waiting() => return open(seat, release),
+            // Only `JobOpened` shows the release taken; until then, revoke again.
+            Release::Open => match seat.revoke() {
+                Some(Gate::Revoked) => *release = Release::Shut,
+                Some(Gate::Shut | Gate::Busy) | None => return Ok(()),
+            },
+            Release::Shut => {}
+        }
+        let prepared = match ready.take() {
+            Some((id, prepared)) if id == request => prepared,
+            _ => seat.ready(&change),
+        };
+        let Some(hold) = seat.hold() else {
+            *ready = Some((request, prepared));
+            return Ok(());
+        };
+        let outcome = seat.change(prepared, &hold);
+        drop(hold);
+        let ends = outcome.ends();
+        let preface = prompt::preface(told, &seat.shared());
+        stage
+            .changed(request, outcome, seat.folders(), preface)
+            .map_err(Some)?;
+        if ends {
+            return Err(None);
+        }
     }
-    if let Err(message) = walk {
-        failure(message);
+}
+
+fn open(seat: &impl Seat, release: &mut Release) -> Result<(), Option<String>> {
+    if *release == Release::Shut {
+        seat.release().map_err(Some)?;
+        *release = Release::Open;
     }
-    done();
-    release()
+    Ok(())
 }
 
 fn terminal_failure(
@@ -208,6 +352,7 @@ mod tests {
     use crate::test_fixture::scripted_host;
     use exarch::provider::scripted::{Reply, Script};
     use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::rc::Rc;
 
     struct Ignore;
@@ -238,6 +383,10 @@ mod tests {
         log: Log,
         /// Whether the root's gate admits a job.
         admit: Box<dyn Fn() -> bool + 'a>,
+        /// What revoking finds.
+        gate: Gate,
+        waiting: Cell<bool>,
+        hold: Box<dyn Fn() -> Option<Hold> + 'a>,
     }
 
     impl<'a> FakeSeat<'a> {
@@ -247,6 +396,9 @@ mod tests {
                 root: AgentId::new(1),
                 log: log.clone(),
                 admit: Box::new(admit),
+                gate: Gate::Revoked,
+                waiting: Cell::new(false),
+                hold: Box::new(|| None),
             }
         }
     }
@@ -269,14 +421,39 @@ mod tests {
                 Err("refused".into())
             }
         }
-        fn settled(&mut self) -> Result<(), String> {
+        fn revoke(&self) -> Option<Gate> {
+            self.log
+                .borrow_mut()
+                .push(format!("revoke {:?}", self.gate));
+            Some(self.gate)
+        }
+        fn waiting(&self) -> bool {
+            self.waiting.get()
+        }
+        fn hold(&self) -> Option<Hold> {
+            (self.hold)()
+        }
+        fn settled(&mut self) {
             self.log.borrow_mut().push("walk".into());
-            Ok(())
         }
-        fn report(&self) -> Option<WindowReport> {
-            None
+        type Ready = FolderChange;
+        fn ready(&mut self, change: &FolderChange) -> FolderChange {
+            self.log.borrow_mut().push("ready".into());
+            change.clone()
         }
-        fn invalidate(&mut self) {
+        fn change(&mut self, change: FolderChange, _: &Hold) -> FolderOutcome {
+            self.log.borrow_mut().push(format!("change {change:?}"));
+            FolderOutcome::Refused {
+                message: "nothing".into(),
+            }
+        }
+        fn folders(&self) -> Vec<TenureDto> {
+            Vec::new()
+        }
+        fn shared(&self) -> Shared {
+            Shared::new()
+        }
+        fn invalidate(&mut self, _: &str) {
             self.log.borrow_mut().push("invalidate".into());
         }
     }
@@ -287,6 +464,7 @@ mod tests {
         after_done: Box<dyn Fn(usize)>,
         /// Whether the window still wants jobs.
         began: bool,
+        changes: RefCell<VecDeque<(RequestId, FolderChange)>>,
     }
 
     impl FakeStage {
@@ -296,6 +474,7 @@ mod tests {
                 current: Rc::new(Cell::new(true)),
                 after_done: Box::new(|_| {}),
                 began: true,
+                changes: RefCell::default(),
             }
         }
     }
@@ -307,11 +486,14 @@ mod tests {
         fn failure(&self, message: String) {
             self.log.borrow_mut().push(format!("failure: {message}"));
         }
+        fn folders(&self, _: Vec<TenureDto>) {
+            self.log.borrow_mut().push("folders".into());
+        }
         fn job_began(&self, _: JobId) -> bool {
             self.log.borrow_mut().push("began".into());
             self.began
         }
-        fn job_done(&self, _: JobId, stopped: bool, _: Option<WindowReport>) {
+        fn job_done(&self, _: JobId, stopped: bool, _: Vec<TenureDto>) {
             let done = {
                 let mut log = self.log.borrow_mut();
                 log.push(format!("done stopped={stopped}"));
@@ -319,6 +501,132 @@ mod tests {
             };
             (self.after_done)(done);
         }
+        fn change(&self) -> Option<(RequestId, FolderChange)> {
+            self.changes.borrow().front().cloned()
+        }
+        fn changed(
+            &self,
+            _: RequestId,
+            _: FolderOutcome,
+            _: Vec<TenureDto>,
+            _: Option<String>,
+        ) -> Result<(), String> {
+            self.changes.borrow_mut().pop_front();
+            self.log.borrow_mut().push("changed".into());
+            Ok(())
+        }
+        fn heard(&self) {
+            self.log.borrow_mut().push("heard".into());
+        }
+    }
+
+    fn withdrawal() -> (RequestId, FolderChange) {
+        let request = serde_json::from_str("7").expect("a safe request number");
+        let change =
+            serde_json::from_str(r#"{"change": "withdraw", "tenure": 0, "survivors": "spare"}"#)
+                .expect("a withdrawal");
+        (request, change)
+    }
+
+    #[test]
+    fn a_change_waits_for_a_taken_release_then_revokes_an_unused_one_and_holds() {
+        let run_dir = ral_core::own::OwnDir::for_test("gate-change").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (_tx, rx) = exarch::port::channel();
+        let log = Log::default();
+        let stage = FakeStage::new(&log);
+        stage.changes.borrow_mut().push_back(withdrawal());
+        let mut seat = FakeSeat::new(&rx, &log, || true);
+        seat.hold = Box::new(|| host.try_hold());
+
+        let mut ready = None;
+        let mut release = Release::Taken;
+        let mut step = |release: &mut Release, seat: &mut FakeSeat<'_>| {
+            tend(seat, &stage, release, &Shared::new(), &mut ready)
+        };
+        assert_eq!(step(&mut release, &mut seat), Ok(()));
+        assert!(log.borrow().is_empty(), "a taken release is awaited");
+
+        seat.waiting.set(true);
+        release = Release::Open;
+        assert_eq!(step(&mut release, &mut seat), Ok(()));
+        assert!(log.borrow().is_empty(), "messages ahead keep the release");
+
+        seat.waiting.set(false);
+        for gate in [Gate::Busy, Gate::Shut] {
+            seat.gate = gate;
+            assert_eq!(step(&mut release, &mut seat), Ok(()));
+            assert!(
+                release == Release::Open,
+                "only `JobOpened` shows the release taken"
+            );
+        }
+
+        seat.gate = Gate::Revoked;
+        assert_eq!(step(&mut release, &mut seat), Ok(()));
+        assert_eq!(
+            *log.borrow(),
+            [
+                "revoke Busy",
+                "revoke Shut",
+                "revoke Revoked",
+                "ready",
+                "change Withdraw { tenure: TenureId(0), survivors: Spare }",
+                "changed",
+                "release",
+            ]
+        );
+        assert!(release == Release::Open);
+        drop(seat);
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_change_is_prepared_once_and_kept_while_the_hold_is_refused() {
+        let run_dir = ral_core::own::OwnDir::for_test("gate-ready").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (_tx, rx) = exarch::port::channel();
+        let log = Log::default();
+        let stage = FakeStage::new(&log);
+        stage.changes.borrow_mut().push_back(withdrawal());
+        let refused = Cell::new(true);
+        let mut seat = FakeSeat::new(&rx, &log, || true);
+        seat.hold = Box::new(|| (!refused.replace(false)).then(|| host.try_hold()).flatten());
+        let (mut release, mut ready) = (Release::Shut, None);
+        for _ in 0..2 {
+            assert_eq!(
+                tend(&mut seat, &stage, &mut release, &Shared::new(), &mut ready),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            *log.borrow(),
+            [
+                "ready",
+                "change Withdraw { tenure: TenureId(0), survivors: Spare }",
+                "changed",
+                "release",
+            ]
+        );
+        drop(seat);
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn messages_ahead_of_a_change_are_released_first() {
+        let (_tx, rx) = exarch::port::channel();
+        let log = Log::default();
+        let stage = FakeStage::new(&log);
+        stage.changes.borrow_mut().push_back(withdrawal());
+        let mut seat = FakeSeat::new(&rx, &log, || true);
+        seat.waiting.set(true);
+        let mut release = Release::Shut;
+        assert_eq!(
+            tend(&mut seat, &stage, &mut release, &Shared::new(), &mut None),
+            Ok(())
+        );
+        assert_eq!(*log.borrow(), ["release"]);
+        assert!(release == Release::Open);
     }
 
     #[test]
@@ -332,7 +640,7 @@ mod tests {
                 .then(Reply::text("two")),
         );
         let (port, root) = (host.port(), host.children()[0]);
-        port.submit(root, "first".into()).expect("live root");
+        port.submit(root, "first".into(), None).expect("live root");
         let log = Log::default();
         let mut seat = FakeSeat::new(host.feed(), &log, || host.release(root));
         seat.root = root;
@@ -342,7 +650,7 @@ mod tests {
         // The second prompt arrives once the first job is reported; the second report ends the run.
         stage.after_done = Box::new(move |done| match done {
             1 => prompter
-                .submit(root, "second".into())
+                .submit(root, "second".into(), None)
                 .expect("a settled root takes a prompt"),
             _ => current.set(false),
         });
@@ -371,7 +679,7 @@ mod tests {
         let dir = ral_core::own::OwnDir::for_test("gate-watermark-source").unwrap();
         let host = scripted_host(&dir, None, Script::new().then(Reply::text("one")));
         let root = host.children()[0];
-        host.port().submit(root, "work".into()).unwrap();
+        host.port().submit(root, "work".into(), None).unwrap();
         assert!(host.release(root));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let settled = loop {
@@ -438,7 +746,7 @@ mod tests {
                     assert_eq!(result, Err(true));
                     assert_eq!(
                         *log.borrow(),
-                        ["release", "failure: sync failed", "invalidate"]
+                        ["release", "failure: sync failed", "invalidate", "folders"]
                     );
                 }
                 None => {
@@ -448,7 +756,8 @@ mod tests {
                         [
                             "release",
                             "failure: The assistant's event feed disconnected.",
-                            "invalidate"
+                            "invalidate",
+                            "folders",
                         ]
                     );
                 }
@@ -495,11 +804,14 @@ mod tests {
             run(&mut seat, &FakeStage::new(&log), &mut Ignore),
             Err(true)
         );
-        assert_eq!(*log.borrow(), ["release", "failure: refused", "invalidate"]);
+        assert_eq!(
+            *log.borrow(),
+            ["release", "failure: refused", "invalidate", "folders"]
+        );
     }
 
     #[test]
-    fn a_root_death_ends_quietly_only_when_the_window_has_moved_on() {
+    fn a_root_death_voids_the_accounts_unless_the_window_has_moved_on() {
         for (current, expected) in [(true, Err(false)), (false, Ok(()))] {
             let (tx, rx) = exarch::port::channel();
             let log = Log::default();
@@ -512,7 +824,12 @@ mod tests {
             ))
             .expect("feed is open");
             assert_eq!(run(&mut seat, &stage, &mut Ignore), expected);
-            assert_eq!(*log.borrow(), ["release"]);
+            let voided: &[&str] = if current {
+                &["release", "invalidate", "folders"]
+            } else {
+                &["release"]
+            };
+            assert_eq!(*log.borrow(), voided);
         }
     }
 
@@ -573,7 +890,13 @@ mod tests {
         );
         assert_eq!(
             *log.borrow(),
-            ["release", "accept", "failure: uncertified", "invalidate"]
+            [
+                "release",
+                "accept",
+                "failure: uncertified",
+                "invalidate",
+                "folders"
+            ]
         );
     }
 
@@ -582,7 +905,7 @@ mod tests {
         let run_dir = ral_core::own::OwnDir::for_test("gate-declined-job").expect("run directory");
         let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("one")));
         let (port, root) = (host.port(), host.children()[0]);
-        port.submit(root, "first".into()).expect("live root");
+        port.submit(root, "first".into(), None).expect("live root");
         let log = Log::default();
         let mut seat = FakeSeat::new(host.feed(), &log, || host.release(root));
         seat.root = root;
@@ -611,50 +934,5 @@ mod tests {
         assert!(
             snapshot_failure(signals, root, &mut Ignore, &mut 0, |_| "engine".into()).is_none()
         );
-    }
-
-    #[test]
-    fn an_unavailable_walk_publishes_failure_then_done_and_releases_for_retry() {
-        let events = RefCell::new(Vec::new());
-        assert_eq!(
-            finish_walk(
-                Err("walk failed".into()),
-                || {
-                    events.borrow_mut().push("certify".into());
-                    None
-                },
-                |message| events.borrow_mut().push(message),
-                || events.borrow_mut().push("done without report".into()),
-                || {
-                    events.borrow_mut().push("release".into());
-                    Ok(())
-                },
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            *events.borrow(),
-            ["certify", "walk failed", "done without report", "release"]
-        );
-    }
-
-    #[test]
-    fn a_failed_walk_still_checks_certification_before_done_or_release() {
-        let events = RefCell::new(Vec::new());
-        let result = finish_walk(
-            Err("walk failed".into()),
-            || {
-                events.borrow_mut().push("certify");
-                Some("helper failed".into())
-            },
-            |_| events.borrow_mut().push("walk failure"),
-            || events.borrow_mut().push("done"),
-            || {
-                events.borrow_mut().push("release");
-                Ok(())
-            },
-        );
-        assert_eq!(result, Err("helper failed".into()));
-        assert_eq!(*events.borrow(), ["certify"]);
     }
 }

@@ -154,10 +154,10 @@ fn queued_recall_is_fresh_and_keeps_history_bookkeeping() {
     app.prompt_state.paste("submitted");
     app.prompt_state.submit();
     let port = app.tabs.port().clone();
-    port.submit(agent.id(), "one".into()).unwrap();
+    port.submit(agent.id(), "one".into(), None).unwrap();
     port.command(agent.id(), Command::Read(Read::Resources))
         .unwrap();
-    port.submit(agent.id(), "two".into()).unwrap();
+    port.submit(agent.id(), "two".into(), None).unwrap();
     assert_eq!(
         port.queued(agent.id()).unwrap(),
         ["one", "/resources", "two"]
@@ -176,7 +176,7 @@ fn queued_recall_is_fresh_and_keeps_history_bookkeeping() {
     assert_eq!(prompt.history.entries(), ["submitted"]);
     // Undo left vi normal mode; return to insertion before testing draft guards.
     key(prompt, KeyCode::Char('i'), KeyModifiers::NONE);
-    port.submit(agent.id(), "waiting".into()).unwrap();
+    port.submit(agent.id(), "waiting".into(), None).unwrap();
     app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &ctx());
     assert_eq!(port.queued(agent.id()).unwrap(), ["/resources", "waiting"]);
     app.prompt_state.set_prompt("");
@@ -199,8 +199,8 @@ fn queued_recall_preserves_coalesced_text_and_starts_local_undo() {
         let agent = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
         prompt.paste("submitted");
         prompt.submit();
-        agent.steer("one".into()).unwrap();
-        agent.steer("two\n\n界\n".into()).unwrap();
+        agent.steer("one".into(), None).unwrap();
+        agent.steer("two\n\n界\n".into(), None).unwrap();
         let expected = "one\ntwo\n\n界\n";
         assert_eq!(agent.queued(), [expected]);
         assert!(prompt.edit_queued_prompt(|| agent.recall().unwrap()));

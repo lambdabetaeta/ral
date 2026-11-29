@@ -4,13 +4,14 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "macos", windows))]
 use guest_abi::boot::{Boot, DEFAULT_ENGINE, Net, command_line};
 #[cfg(any(target_os = "macos", windows))]
-use guest_abi::{layout::WORKSPACE_NAME, ports};
+use guest_abi::ports;
 
 use crate::error::Error;
 use crate::site::{Silent, site};
 
+/// A host folder to share into a running machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineSpec {
+pub struct Share {
     pub folder: PathBuf,
     pub read_only: bool,
 }
@@ -25,13 +26,13 @@ pub const SIZE: Resources = Resources {
     memory_mib: 6144,
 };
 
-impl MachineSpec {
+impl Share {
     /// # Errors
     /// Returns a folder refusal.
     pub fn resolve(&self) -> Result<PathBuf, Error> {
         let path = &self.folder;
         let root =
-            site!(Silent::GrantedFolderResolve, std::fs::canonicalize(path)).map_err(|cause| {
+            site!(Silent::SharedFolderResolve, std::fs::canonicalize(path)).map_err(|cause| {
                 match cause.kind() {
                     io::ErrorKind::NotFound => Error::NoSuchFolder(path.clone()),
                     _ => Error::FolderUnreadable {
@@ -40,7 +41,7 @@ impl MachineSpec {
                     },
                 }
             })?;
-        let is_folder = site!(Silent::GrantedFolderStat, &root => is_dir());
+        let is_folder = site!(Silent::SharedFolderStat, &root => is_dir());
         if is_folder {
             Ok(root)
         } else {
@@ -81,7 +82,6 @@ impl BootArtifact {
 pub(crate) fn boot_line(console: &str, epoch: u64) -> String {
     command_line(
         &Boot {
-            workspace: WORKSPACE_NAME.into(),
             port: ports::CONTROL,
             epoch: i64::try_from(epoch).unwrap_or(i64::MAX),
             engine: DEFAULT_ENGINE.into(),
@@ -102,8 +102,8 @@ mod tests {
         path
     }
 
-    fn folder(path: PathBuf) -> MachineSpec {
-        MachineSpec {
+    fn folder(path: PathBuf) -> Share {
+        Share {
             folder: path,
             read_only: false,
         }

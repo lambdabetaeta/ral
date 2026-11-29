@@ -20,8 +20,9 @@ rootfs:
 boot *flags:
     wsl.exe -- bash -lc 'cd "$(wslpath "{{source_directory()}}")" && bash build-boot.sh {{flags}}'
 
-# Boot the Windows machine layer and hold it open (needs WHP and a staged openvmm.exe; no elevation).
+# Boot the Windows machine layer empty, share folders into it live, and hold it open (needs WHP
+# and a staged openvmm.exe; no elevation). The first folder is shared writable, the rest read-only.
 [no-cd]
 [windows]
-smoke KERNEL=(source_directory() / 'out/boot/kernel') INITRAMFS=(source_directory() / 'out/boot/initramfs.img') ROOTFS=(source_directory() / 'out/rootfs/rootfs.img') FOLDER=justfile_directory():
-    cargo run -p vm-manager --example boot-smoke -- {{KERNEL}} {{INITRAMFS}} {{ROOTFS}} {{FOLDER}}
+smoke KERNEL=(source_directory() / 'out/boot/kernel') INITRAMFS=(source_directory() / 'out/boot/initramfs.img') ROOTFS=(source_directory() / 'out/rootfs/rootfs.img') *FOLDERS=((justfile_directory() / 'docs') + ' ' + source_directory()):
+    cargo run -p vm-manager --example boot-smoke -- {{KERNEL}} {{INITRAMFS}} {{ROOTFS}} {{FOLDERS}}

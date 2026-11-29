@@ -16,7 +16,7 @@ fn run_commits_job_opened_before_the_first_prompt_record() {
     let host = host(root);
     // Keep the test log's scratch alive after joining.
     let _fleet = host.fleet().clone();
-    handle.steer("first prompt".into()).unwrap();
+    handle.steer("first prompt".into(), None).unwrap();
     let deadline = Instant::now() + WAIT;
     let mut settled = false;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {

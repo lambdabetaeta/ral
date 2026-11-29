@@ -186,6 +186,7 @@ fn export_refuses_to_overwrite() {
             turn: 1,
             text: "exportable prompt".into(),
             voice: Voice::Human,
+            preface: None,
         })
         .unwrap();
     recorder.sync().unwrap();

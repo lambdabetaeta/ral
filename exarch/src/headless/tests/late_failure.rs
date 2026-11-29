@@ -50,7 +50,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
         assert!(err.contains("Agent log:"), "{err}");
         assert!(err.contains("[done] 0 turns"), "{err}");
         assert!(!root_handle.is_live());
-        assert!(root_handle.steer("later".into()).is_err());
+        assert!(root_handle.steer("later".into(), None).is_err());
         assert_eq!(
             host.end(),
             [recorder.check_available().unwrap_err().to_string()],
@@ -85,7 +85,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut headless = Headless::new(root_id, &mut out, &mut err);
-        root_handle.steer("finish first".into()).unwrap();
+        root_handle.steer("finish first".into(), None).unwrap();
         let signals = receive_until(&host, |signal| {
             has_fact(signal, root_id, |record| {
                 matches!(record, Record::Control(Control::Status { .. }))
@@ -122,12 +122,14 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
             Some(failure.to_string().as_str())
         );
         assert!(recorder.check_available().is_err());
-        assert!(root_handle.steer("no next job".into()).is_err());
+        assert!(root_handle.steer("no next job".into(), None).is_err());
         assert!(
             independent.is_live(),
             "a writer fault ends only its owner's life"
         );
-        independent.steer("continue independently".into()).unwrap();
+        independent
+            .steer("continue independently".into(), None)
+            .unwrap();
         receive_until(&host, |signal| {
             has_fact(signal, independent.id(), |record| {
                 matches!(record, Record::Control(Control::Status {

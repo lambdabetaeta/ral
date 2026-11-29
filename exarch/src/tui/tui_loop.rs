@@ -72,7 +72,7 @@ pub(crate) fn run(
         ),
     };
     if let Some(seed) = seed
-        && let Err(error) = tui.app.tabs.port().submit(id, seed)
+        && let Err(error) = tui.app.tabs.port().submit(id, seed, None)
     {
         tui.app.push_error(id, &error.to_string());
     }

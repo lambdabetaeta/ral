@@ -43,7 +43,7 @@ fn context_survey_rows_every_item_in_the_context() {
             .expect("evict");
             log.import_note(genai::chat::ChatMessage::user("inherited\ncontext"))
                 .expect("import");
-            log.append_user("live".into(), None, Voice::Human)
+            log.append_user("live".into(), None, Voice::Human, None)
                 .expect("live prompt");
         }
         let expected_bytes = desk.loan.get().unwrap().log.context().history_bytes();
@@ -187,7 +187,7 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
             .get()
             .unwrap()
             .log
-            .append_user("live".into(), None, Voice::Human)
+            .append_user("live".into(), None, Voice::Human, None)
             .expect("live prompt");
         let error = desk
             .ask(transcript_read_request(&[5]))
@@ -537,7 +537,7 @@ fn context_doors_keep_refusal_separate_from_recording_unavailability() {
         let mut body = desk.loan.get().unwrap();
         append_prompt_and_answer(&mut body.log, "complete", "answer");
         body.log
-            .append_user("currently written".into(), None, Voice::Human)
+            .append_user("currently written".into(), None, Voice::Human, None)
             .unwrap();
         drop(body);
         for (request, context, advice, other_advice) in [

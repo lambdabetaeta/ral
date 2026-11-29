@@ -27,6 +27,12 @@ It owns its grant (one folder → `Capabilities`), its persona and toolbox
 (`synod/data/*.md`), its CLI, and its session assembly. It owns no turn loop, no
 provider code, and no renderer. → [[map/synod|synod]].
 
+> **Amended 2026-11-25.** See
+> [[decisions/261125_hot-shared-folders|hot-shared-folders]]. Synod shares
+> several folders, added and withdrawn while its machine runs. Its grant is
+> one fixed ceiling over the guest's `/work` and scratch; each folder's root
+> is judged by `Grant::open` on the host.
+
 ## Why not the alternatives
 
 **A shared `agent-core` crate, with exarch and synod both above it.** This is the

@@ -28,6 +28,7 @@ pub(crate) mod testkit;
 pub(crate) mod tools;
 
 pub use crate::bus::Admission;
+pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
 #[cfg(test)]

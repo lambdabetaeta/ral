@@ -12,7 +12,7 @@ fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
             text: "first exchange".into(),
         })
         .unwrap();
-    mailbox.address().steer("mid-job".into()).unwrap();
+    mailbox.address().steer("mid-job".into(), None).unwrap();
     let (_input, _second) = take(&mailbox);
     assert!(mailbox.begin());
     assert_eq!(mailbox.address().status().unwrap().job, Some(id));
@@ -56,7 +56,7 @@ fn stop_with_a_stale_id_leaves_the_job_exchange_and_queued_text_unchanged() {
     let current = start(&mailbox);
     let id = address.status().unwrap().job.unwrap();
     assert_ne!(id, stale);
-    address.steer("keep".into()).unwrap();
+    address.steer("keep".into(), None).unwrap();
     assert_eq!(address.stop(stale).unwrap(), None);
     assert!(!current.is_cancelled());
     assert_eq!(address.queued(), ["keep"]);
@@ -69,9 +69,9 @@ fn stop_between_a_mid_job_pop_and_exchange_execution_cancels_the_minted_exchange
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
     let first = start(&mailbox);
-    address.steer("next".into()).unwrap();
+    address.steer("next".into(), None).unwrap();
     let (input, exchange) = take(&mailbox);
-    assert!(matches!(input, Input::Human(text) if text == "next"));
+    assert!(matches!(input, Input::Human { text, .. } if text == "next"));
     let id = address.status().unwrap().job.unwrap();
     assert_eq!(address.stop(id).unwrap(), Some(Vec::new()));
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
@@ -86,9 +86,9 @@ fn stop_at_rest_including_after_a_pop_before_begin_is_refused() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
     assert!(!address.stop_current());
-    address.steer("first".into()).unwrap();
+    address.steer("first".into(), None).unwrap();
     let (_input, exchange) = take(&mailbox);
-    address.steer("queued".into()).unwrap();
+    address.steer("queued".into(), None).unwrap();
     assert!(!address.stop_current());
     assert!(!exchange.is_cancelled());
     assert_eq!(address.queued(), ["queued"]);
@@ -104,10 +104,10 @@ fn stop_recalls_only_human_text_and_preserves_helpers_and_the_job() {
     let helper_exchange = Lease::under(&helper_life);
     let job = address.status().unwrap().job;
     let id = job.unwrap();
-    address.steer("first".into()).unwrap();
+    address.steer("first".into(), None).unwrap();
     address.post(surface()).unwrap();
-    address.steer("second".into()).unwrap();
-    address.steer("third".into()).unwrap();
+    address.steer("second".into(), None).unwrap();
+    address.steer("third".into(), None).unwrap();
     address.post(message("peer", false)).unwrap();
     address.post(task("opening task")).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
@@ -197,8 +197,8 @@ fn every_post_kind_racing_settlement_is_taken_in_the_job_or_opens_the_next() {
     type Expect = fn(&Input) -> bool;
     let posts: [(Post, Expect); 3] = [
         (
-            |address| address.steer("x".into()).unwrap(),
-            |input| matches!(input, Input::Human(text) if text == "x"),
+            |address| address.steer("x".into(), None).unwrap(),
+            |input| matches!(input, Input::Human { text, .. } if text == "x"),
         ),
         (
             |address| address.post(wakeup(1, "tick")).unwrap(),

@@ -6,10 +6,10 @@
 //! warnings ride the steering channel at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
-use crate::agent::Agent;
 use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
+use crate::agent::{Agent, Prompt};
 use crate::bus::{Drained, Emitter};
 use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
 use crate::record::ToolResult as SessionToolResult;
@@ -29,7 +29,7 @@ enum Turn {
 }
 
 impl Agent {
-    /// Run one deliberation: optionally commit `prompt` and its voice, then drive
+    /// Run one deliberation: commit `prompt`, then drive
     /// round-trips to quiescence, reading the client at each request.
     ///
     /// # Errors
@@ -38,12 +38,11 @@ impl Agent {
     pub fn deliberate(
         &mut self,
         exchange: &Scope,
-        prompt: Option<(String, Voice)>,
-        continues: Option<u64>,
+        prompt: Prompt,
         emit: &Emitter,
     ) -> Result<Outcome, Fault> {
         self.couple(emit);
-        let deliberated = self.deliberation(exchange, prompt, continues, emit);
+        let deliberated = self.deliberation(exchange, prompt, emit);
         // Every return repairs; an unwind is `attempt`'s.
         self.abort_unready()?;
         deliberated
@@ -52,16 +51,19 @@ impl Agent {
     fn deliberation(
         &mut self,
         exchange: &Scope,
-        prompt: Option<(String, Voice)>,
-        continues: Option<u64>,
+        prompt: Prompt,
         emit: &Emitter,
     ) -> Result<Outcome, Fault> {
         // Entry is the one point every route into a deliberation crosses, so a
         // reply staged by a batch a cancel or an error cut short dies here.
         self.body.reply = None;
-        if let Some((text, voice)) = prompt {
-            self.body.log.append_user(text, continues, voice)?;
-        }
+        let Prompt {
+            text,
+            voice,
+            preface,
+            continues,
+        } = prompt;
+        self.body.log.append_user(text, continues, voice, preface)?;
         let mut retried = false;
         loop {
             // Every turn boundary is weighed, this one included: the turn a
@@ -274,7 +276,9 @@ impl Agent {
                 Drained::Model(pick) => self.switch_model(pick),
                 Drained::Input(input) => {
                     if let Some(prompt) = self.admit(input) {
-                        self.body.log.append_steering(prompt.text, prompt.voice)?;
+                        self.body
+                            .log
+                            .append_steering(prompt.text, prompt.voice, prompt.preface)?;
                         #[cfg(test)]
                         if let Some(hook) = AFTER_STEERING.take() {
                             hook();
@@ -291,7 +295,7 @@ impl Agent {
         if !steering.is_empty() {
             self.body
                 .log
-                .append_steering(steering.join("\n"), Voice::Harness)?;
+                .append_steering(steering.join("\n"), Voice::Harness, None)?;
         }
         Ok(ControlFlow::Continue(()))
     }

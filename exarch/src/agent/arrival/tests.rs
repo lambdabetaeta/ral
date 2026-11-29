@@ -67,7 +67,14 @@ fn arrival_records_display_facts() {
         })),
     );
 
-    assert!(session.admit(Input::Human("hello".into())).is_some());
+    assert!(
+        session
+            .admit(Input::Human {
+                text: "hello".into(),
+                preface: None,
+            })
+            .is_some()
+    );
     assert!(
         session
             .admit(Input::Child {

@@ -108,7 +108,7 @@ fn a_zero_window_reads_pressure_in_bytes() {
     session
         .body
         .log
-        .append_user("x".repeat(400 * 1024), None, Voice::Human)
+        .append_user("x".repeat(400 * 1024), None, Voice::Human, None)
         .unwrap();
     let Ok(Pressure::Over(load)) = session.pressure() else {
         panic!("a heavy log is over the byte line");

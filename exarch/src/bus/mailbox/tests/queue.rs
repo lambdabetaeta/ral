@@ -11,16 +11,16 @@ pub(super) fn model_pick() -> crate::provider::Pick {
 fn adjacent_human_fragments_coalesce_without_crossing_other_inputs() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.steer("first α".into()).unwrap();
-    address.steer(String::new()).unwrap();
-    address.steer("second β".into()).unwrap();
+    address.steer("first α".into(), None).unwrap();
+    address.steer(String::new(), None).unwrap();
+    address.steer("second β".into(), None).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
-    address.steer("third".into()).unwrap();
+    address.steer("third".into(), None).unwrap();
     assert_eq!(address.queued(), ["first α\n\nsecond β", "third"]);
     assert_eq!(depth(&mailbox, Source::User), 2);
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "first α\n\nsecond β"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "first α\n\nsecond β"));
     assert!(matches!(take(&mailbox).0, Input::Wakeup { text, .. } if text == "tick"));
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "third"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "third"));
     assert_eq!(depth(&mailbox, Source::User), 0);
 }
 
@@ -28,13 +28,13 @@ fn adjacent_human_fragments_coalesce_without_crossing_other_inputs() {
 fn recall_extracts_only_human_text_preserving_other_inputs() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.steer("first".into()).unwrap();
+    address.steer("first".into(), None).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
-    address.steer("second".into()).unwrap();
-    address.steer("third".into()).unwrap();
+    address.steer("second".into(), None).unwrap();
+    address.steer("third".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
     address.post(message("peer", false)).unwrap();
-    address.steer("fourth".into()).unwrap();
+    address.steer("fourth".into(), None).unwrap();
     assert_eq!(
         address.recall().unwrap(),
         ["first", "second\nthird", "fourth"]
@@ -89,13 +89,13 @@ fn drain_takes_messages_batches_reads_and_wakeups_until_the_first_rewrite() {
     address.command(Command::Read(Read::Resources)).unwrap();
     let pick = model_pick();
     address.command(Command::Model(pick.clone())).unwrap();
-    address.steer("before".into()).unwrap();
+    address.steer("before".into(), None).unwrap();
     address
         .command(Command::Rewrite(Rewrite::Rewind(7)))
         .unwrap();
-    address.steer("after".into()).unwrap();
+    address.steer("after".into(), None).unwrap();
     assert!(
-        matches!(mailbox.drain().as_slice(), [Drained::Input(Input::Message(message)), Drained::Input(Input::Surface { generation: 4, .. }), Drained::Input(Input::Wakeup { .. }), Drained::Read(Read::Resources), Drained::Model(model), Drained::Input(Input::Human(text))]
+        matches!(mailbox.drain().as_slice(), [Drained::Input(Input::Message(message)), Drained::Input(Input::Surface { generation: 4, .. }), Drained::Input(Input::Wakeup { .. }), Drained::Read(Read::Resources), Drained::Model(model), Drained::Input(Input::Human { text, .. })]
         if model == &pick && message.from == AgentId::new(9) && message.from_name == "review"
         && text == "before")
     );
@@ -104,7 +104,7 @@ fn drain_takes_messages_batches_reads_and_wakeups_until_the_first_rewrite() {
         mailbox.next(QUIET),
         Next::Command(Command::Rewrite(Rewrite::Rewind(7)))
     ));
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "after"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "after"));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn cancelled_exchange_drains_nothing_but_the_next_exchange_takes_queued_input() 
 fn clear_drops_reports_gone_wakeups_and_batches_but_keeps_all_typed_input() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.steer("old".into()).unwrap();
+    address.steer("old".into(), None).unwrap();
     address.post(child(ChildStatus::Stopped)).unwrap();
     address.gone(AgentId::new(8));
     address.post(wakeup(1, "tick")).unwrap();
@@ -138,21 +138,21 @@ fn clear_drops_reports_gone_wakeups_and_batches_but_keeps_all_typed_input() {
     address.post(message("peer", false)).unwrap();
     address.post(task("opening task")).unwrap();
     address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    address.steer("new".into()).unwrap();
+    address.steer("new".into(), None).unwrap();
     #[allow(
         clippy::redundant_closure_for_method_calls,
         reason = "the method item is not general enough for transact's higher-ranked lifetime"
     )]
     mailbox.transact(|txn| txn.clear()).unwrap().unwrap();
     assert!(
-        matches!(mailbox.drain().as_slice(), [Drained::Input(Input::Human(text)), Drained::Input(Input::Message(message)), Drained::Input(Input::Task(task))]
+        matches!(mailbox.drain().as_slice(), [Drained::Input(Input::Human { text, .. }), Drained::Input(Input::Message(message)), Drained::Input(Input::Task(task))]
         if text == "old" && message.text == "peer" && task.text == "opening task")
     );
     assert!(matches!(
         mailbox.next(QUIET),
         Next::Command(Command::Rewrite(Rewrite::Clear))
     ));
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "new"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "new"));
     assert!(mailbox.source_depths().iter().all(|(_, count)| *count == 0));
 }
 
@@ -160,8 +160,8 @@ fn clear_drops_reports_gone_wakeups_and_batches_but_keeps_all_typed_input() {
 fn source_depths_count_every_kind_without_changing_the_queue() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.steer("a".into()).unwrap();
-    address.steer("b".into()).unwrap();
+    address.steer("a".into(), None).unwrap();
+    address.steer("b".into(), None).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
     address.post(child(ChildStatus::Stopped)).unwrap();
     address.gone(AgentId::new(8));
@@ -185,7 +185,7 @@ fn source_depths_count_every_kind_without_changing_the_queue() {
     );
     let snapshot = mailbox.source_depths();
     assert_eq!(snapshot, mailbox.source_depths());
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "a\nb"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "a\nb"));
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn human_peer_and_child_inputs_count_as_prompting() {
     address.post(surface()).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
     assert!(!mailbox.has_input());
-    address.steer("human".into()).unwrap();
+    address.steer("human".into(), None).unwrap();
     assert!(mailbox.has_input());
     assert_eq!(address.recall().unwrap(), ["human"]);
     assert!(!mailbox.has_input());
@@ -211,10 +211,13 @@ fn human_peer_and_child_inputs_count_as_prompting() {
 fn ending_refuses_posts_and_ignores_queued_work() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.steer("queued".into()).unwrap();
+    address.steer("queued".into(), None).unwrap();
     address.end(CancelCause::Cancelled);
     assert!(matches!(mailbox.next(QUIET), Next::Ended));
-    assert!(matches!(address.steer("late".into()), Err(Refused::Ended)));
+    assert!(matches!(
+        address.steer("late".into(), None),
+        Err(Refused::Ended)
+    ));
     assert_eq!(address.queued(), [] as [String; 0]);
     assert_eq!(address.recall().unwrap(), [] as [String; 0]);
     assert!(!address.release());

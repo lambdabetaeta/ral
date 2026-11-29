@@ -276,6 +276,7 @@ impl Sink for Headless<'_> {
             // boundary retires a live edge nothing here holds, and the turn
             // it closes is counted off `Forensic::TurnStarted` instead.
             Transient::Boundary
+            | Transient::ExchangeEnded
             | Transient::Token(_)
             | Transient::Thinking(_)
             | Transient::State(_)
@@ -519,7 +520,7 @@ fn run_to(
     };
     let port = host.port();
     let mut headless = Headless::new(root, stdout, stderr);
-    let refused = port.submit(root, prompt).err();
+    let refused = port.submit(root, prompt, None).err();
     // A refused submit awaits the end, which reports the real fault.
     let done = |h: &Headless<'_>| {
         if refused.is_some() {

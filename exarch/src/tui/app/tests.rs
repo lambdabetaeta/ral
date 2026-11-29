@@ -75,7 +75,7 @@ fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Cont
 
 /// Keep the exchange lease alive while the UI addresses its recorded job.
 fn open_exchange(app: &mut App, root: &TestAgent) -> crate::bus::Lease {
-    root.steer("busy".into()).unwrap();
+    root.steer("busy".into(), None).unwrap();
     let crate::bus::Next::Take { exchange, .. } = root.mailbox.next(REST) else {
         panic!("the queued prompt starts an exchange");
     };
@@ -178,12 +178,13 @@ fn recording_failure_ends_only_its_tab_and_leaves_an_independent_root_usable() {
 }
 
 fn recording_failure_with_independent_root(poison: bool) {
+    use crate::agent::Prompt;
     use crate::agent::outcome::Outcome;
     use crate::agent::testkit::human_child;
     use crate::agent::testkit::{scripted, set_provider, trunk};
     use crate::bus::FleetBus;
     use crate::provider::scripted::{Reply, Script};
-    use crate::record::{Memory, Voice};
+    use crate::record::Memory;
     use ral_core::process::DurableRoot;
 
     let root = trunk(false);
@@ -216,9 +217,10 @@ fn recording_failure_with_independent_root(poison: bool) {
     let thread = root
         .launch(
             born,
-            Some(crate::bus::Input::Human(
-                "must be recorded before sending".into(),
-            )),
+            Some(crate::bus::Input::Human {
+                text: "must be recorded before sending".into(),
+                preface: None,
+            }),
             &emit,
         )
         .expect("the owner thread starts");
@@ -283,9 +285,8 @@ fn recording_failure_with_independent_root(poison: bool) {
     assert!(matches!(
         other.deliberate(
             &DurableRoot::default().child(),
-            Some(("independent work".into(), Voice::Human)),
-            None,
-            &bus.emitter(other.id()),
+            Prompt::human("independent work".into()),
+            &bus.emitter(other.id())
         ),
         Ok(Outcome::Complete)
     ));
@@ -299,11 +300,12 @@ fn recording_failure_with_independent_root(poison: bool) {
 
 #[test]
 fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
+    use crate::agent::Prompt;
     use crate::agent::outcome::Outcome;
     use crate::agent::testkit::{ral_call, scripted, set_provider, trunk};
     use crate::bus::{FleetBus, Input, Next};
     use crate::provider::scripted::{Reply, Script};
-    use crate::record::{ChildStatus, Display, Voice};
+    use crate::record::{ChildStatus, Display};
     use ral_core::process::DurableRoot;
     use ral_core::test_helper::eventually;
 
@@ -453,9 +455,8 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         assert!(matches!(
             parent.deliberate(
                 &DurableRoot::default().child(),
-                Some(("independent work".into(), Voice::Human)),
-                None,
-                &bus.emitter(parent.id()),
+                Prompt::human("independent work".into()),
+                &bus.emitter(parent.id())
             ),
             Ok(Outcome::Complete)
         ));
@@ -522,9 +523,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             };
             app.tabs.set_focus(focused.id());
             let job = app.tabs.focused_job().expect("JobOpened addresses Stop");
-            focused.steer("one".into()).unwrap();
+            focused.steer("one".into(), None).unwrap();
             focused.command(Command::Read(Read::Resources)).unwrap();
-            focused.steer("two\n界\n".into()).unwrap();
+            focused.steer("two\n界\n".into(), None).unwrap();
             app.prompt_state.set_prompt("unfinished draft");
 
             app.key(key, &ctx());
@@ -559,9 +560,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 "one\n\ntwo\n界\n\n\nunfinished draft"
             );
 
-            focused.steer("next".into()).unwrap();
+            focused.steer("next".into(), None).unwrap();
             let Next::Take {
-                input: Input::Human(text),
+                input: Input::Human { text, .. },
                 exchange: next,
             } = focused.mailbox.next(REST)
             else {
@@ -637,7 +638,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
 
     let (mut app, _, root) = app();
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-    root.steer("waiting at rest".into()).unwrap();
+    root.steer("waiting at rest".into(), None).unwrap();
     app.prompt_state.set_prompt("draft");
     app.key(esc, &ctx());
     assert_eq!(root.queued(), ["waiting at rest"]);
@@ -664,7 +665,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
         job.get() + 1,
         Control::JobSettled { job, stopped: true },
     );
-    root.steer("future prompt".into()).unwrap();
+    root.steer("future prompt".into(), None).unwrap();
     app.key(esc, &ctx());
     assert_eq!(root.queued(), ["future prompt"]);
     assert_eq!(app.prompt_state.prompt_text(), "draft");
@@ -695,12 +696,12 @@ fn popup_and_overlay_own_escape_before_stop() {
     let emit = crate::bus::Emitter::new(tx, root.id());
     root.recorder().attach(emit.fleet_sink());
     let handle = root.handle();
-    handle.steer("busy".into()).unwrap();
+    handle.steer("busy".into(), None).unwrap();
     let crate::bus::Next::Take { exchange, .. } = root.mailbox.next(REST) else {
         panic!("the queued prompt starts an exchange");
     };
     assert!(root.mailbox.begin());
-    handle.steer("queued".into()).unwrap();
+    handle.steer("queued".into(), None).unwrap();
     for signal in rx.drain_pending() {
         apply_signal(&mut app, &rx, signal);
     }
@@ -717,6 +718,7 @@ fn popup_and_overlay_own_escape_before_stop() {
             turn: 1,
             text: "hello".into(),
             voice: Voice::Human,
+            preface: None,
         })))
         .unwrap();
     app.commit(root.id(), &commit);
@@ -1064,7 +1066,7 @@ fn matrix_cursor_does_not_change_focus_until_enter() {
 fn esc_leaves_the_matrix_without_moving_focus_or_stopping_the_job() {
     let (mut app, _, root) = app();
     let exchange = open_exchange(&mut app, &root);
-    root.steer("queued".into()).unwrap();
+    root.steer("queued".into(), None).unwrap();
     born(
         &mut app,
         AgentId::new(root.id().get() + 1),
@@ -1295,6 +1297,7 @@ fn a_clear_wipes_the_pins_and_the_state() {
             turn: 1,
             text: "before".into(),
             voice: Voice::Human,
+            preface: None,
         })
         .expect("the log appends");
     hear(&mut app);
@@ -1362,6 +1365,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
                 turn: 1,
                 text: "hello".into(),
                 voice: Voice::Human,
+                preface: None,
             })),
         ),
     );

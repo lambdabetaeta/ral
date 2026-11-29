@@ -110,6 +110,11 @@ function renderBlock(block) {
       bubble.textContent = block.text;
       return msg;
     }
+    case "notice": {
+      const { msg, bubble } = messageShell("msg notice");
+      bubble.textContent = block.text;
+      return msg;
+    }
     case "card": {
       const msg = document.createElement("div");
       msg.className = "msg";
@@ -172,7 +177,7 @@ function preparationText(stage) {
     case "starting":
       return "Starting…";
     case "reading_folder":
-      return `Reading the folder: ${stage.files} files seen so far…`;
+      return `Reading “${stage.name}”: ${stage.files} files seen so far…`;
     default: {
       /** @type {never} */
       const unhandled = stage;

@@ -32,6 +32,11 @@ impl Fleet {
             .then(|| spawn().inspect(|&pid| self.pids.push(pid)))
     }
 
+    /// Under the lock, `act` cannot follow [`Fleet::close`].
+    pub(super) fn while_open<T>(&self, act: impl FnOnce() -> T) -> Option<T> {
+        self.open.then(act)
+    }
+
     pub(super) fn close(&mut self) -> Vec<Pid> {
         self.open = false;
         self.pids.clone()
@@ -46,7 +51,7 @@ impl Fleet {
 
 pub(super) type Engines = Arc<Mutex<Fleet>>;
 
-fn accept_backoff(err: &io::Error) -> Option<Duration> {
+pub(super) fn accept_backoff(err: &io::Error) -> Option<Duration> {
     match err.raw_os_error()? {
         libc::ECONNABORTED | libc::EPROTO | libc::EAGAIN => Some(Duration::ZERO),
         libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOBUFS => Some(RESOURCE_BACKOFF),
@@ -106,5 +111,13 @@ mod tests {
         assert_eq!(fleet.close(), [pid(2), pid(3)]);
         assert_eq!(fleet.admit(|| -> Result<Pid, ()> { unreachable!() }), None);
         assert_eq!(fleet.pids, [pid(2), pid(3)]);
+    }
+
+    #[test]
+    fn nothing_runs_while_open_after_the_close() {
+        let mut fleet = Fleet::new(pid(2));
+        assert_eq!(fleet.while_open(|| 1), Some(1));
+        fleet.close();
+        assert_eq!(fleet.while_open(|| -> i32 { unreachable!() }), None);
     }
 }

@@ -70,6 +70,11 @@ export function addSystemMessage(text) {
   pushBlock({ kind: "system", text });
 }
 
+/** Something the user did, recorded where it fell in the conversation; not an error. */
+export function addNotice(text) {
+  pushBlock({ kind: "notice", text });
+}
+
 // Surfaced cards close both streams, preserving temporal order.
 export function addCardBlock(marks) {
   if (!marks.length) return; // an empty card would render as bare chrome

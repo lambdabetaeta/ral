@@ -33,7 +33,8 @@ fn assistant_with_tool(id: &str) -> ChatMessage {
 }
 
 fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
-    s.append_user(user.into(), None, Voice::Human).unwrap();
+    s.append_user(user.into(), None, Voice::Human, None)
+        .unwrap();
     s.append_assistant(ChatMessage::assistant(answer), vec![], None)
         .unwrap();
 }
@@ -78,7 +79,7 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     });
     s.import_note(ChatMessage::user("inherited")).unwrap();
     complete_round(&mut s, "prompt", "answer");
-    s.append_user("tool prompt".into(), None, Voice::Human)
+    s.append_user("tool prompt".into(), None, Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -87,7 +88,8 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
         content: "result".into(),
     }])
     .unwrap();
-    s.append_steering("steer".into(), Voice::Human).unwrap();
+    s.append_steering("steer".into(), Voice::Human, None)
+        .unwrap();
     s.append_assistant(ChatMessage::assistant("finished"), vec![], None)
         .unwrap();
 
@@ -144,7 +146,7 @@ fn continues_resolution_requires_the_live_prompt() {
     let mut joins = fresh_root();
     complete_round(&mut joins, "one", "one");
     joins
-        .append_user("nudge".into(), Some(1), Voice::Human)
+        .append_user("nudge".into(), Some(1), Voice::Human, None)
         .unwrap();
     assert_eq!(joins.context().current_prompt(), Some(1));
     assert_eq!(
@@ -159,7 +161,7 @@ fn continues_resolution_requires_the_live_prompt() {
         .evict(span(1, 2), None, EditAuthority::Model)
         .unwrap();
     rewound
-        .append_user("fresh".into(), Some(1), Voice::Human)
+        .append_user("fresh".into(), Some(1), Voice::Human, None)
         .unwrap();
     assert_eq!(rewound.context().current_prompt(), Some(3));
 
@@ -167,7 +169,7 @@ fn continues_resolution_requires_the_live_prompt() {
     complete_round(&mut intervened, "one", "one");
     complete_round(&mut intervened, "two", "two");
     intervened
-        .append_user("fresh".into(), Some(1), Voice::Human)
+        .append_user("fresh".into(), Some(1), Voice::Human, None)
         .unwrap();
     assert_eq!(intervened.context().current_prompt(), Some(5));
 
@@ -178,7 +180,7 @@ fn continues_resolution_requires_the_live_prompt() {
         .evict(span(3, 4), None, EditAuthority::Model)
         .unwrap();
     moved_past
-        .append_user("fresh".into(), Some(1), Voice::Human)
+        .append_user("fresh".into(), Some(1), Voice::Human, None)
         .unwrap();
     assert_eq!(
         moved_past.context().current_prompt(),
@@ -191,7 +193,8 @@ fn continues_resolution_requires_the_live_prompt() {
 #[test]
 fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
     let mut live = fresh_root();
-    live.append_user("live".into(), None, Voice::Human).unwrap();
+    live.append_user("live".into(), None, Voice::Human, None)
+        .unwrap();
     let failure = live
         .evict(span(1, 1), None, EditAuthority::Model)
         .unwrap_err();
@@ -262,7 +265,7 @@ fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
 #[test]
 fn a_transcript_read_answers_one_element_per_turn() {
     let mut s = fresh_root();
-    s.append_user("first prompt".into(), None, Voice::Human)
+    s.append_user("first prompt".into(), None, Voice::Human, None)
         .unwrap();
     s.record_emitter().emit_or_end(Forensic::TurnStarted {
         turn: s.context().next_id(),
@@ -455,7 +458,8 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     complete_round(&mut s, "fresh", "fresh");
     assert_eq!(s.context().current_prompt(), Some(5));
 
-    s.append_user("work".into(), None, Voice::Human).unwrap();
+    s.append_user("work".into(), None, Voice::Human, None)
+        .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
     assert_eq!(
@@ -470,7 +474,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
 #[test]
 fn the_newest_withdrawn_turn_reads_back() {
     let mut s = fresh_root();
-    s.append_user("abandoned".into(), None, Voice::Human)
+    s.append_user("abandoned".into(), None, Voice::Human, None)
         .unwrap();
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     complete_round(&mut s, "next", "answer");
@@ -481,7 +485,7 @@ fn the_newest_withdrawn_turn_reads_back() {
         .read_transcript(&[3])
         .expect("nothing is being written");
     assert_eq!(openings(&read), vec!["answer"]);
-    s.append_steering("late".into(), Voice::Human)
+    s.append_steering("late".into(), Voice::Human, None)
         .expect_err("steering cannot extend a withdrawn turn");
 }
 
@@ -718,7 +722,8 @@ fn transcript_index_lists_every_item_with_how_it_is_held() {
         EditAuthority::Model,
     )
     .unwrap();
-    s.append_user("live".into(), None, Voice::Human).unwrap();
+    s.append_user("live".into(), None, Voice::Human, None)
+        .unwrap();
 
     let index = s.context().transcript_index();
     assert_eq!(
@@ -754,7 +759,8 @@ fn transcript_index_lists_every_item_with_how_it_is_held() {
 #[test]
 fn a_transcript_read_refuses_the_turn_being_written() {
     let mut s = fresh_root();
-    s.append_user("work".into(), None, Voice::Human).unwrap();
+    s.append_user("work".into(), None, Voice::Human, None)
+        .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
     s.append_tool_results(vec![ToolResult {
@@ -903,7 +909,7 @@ fn a_plan_never_takes_the_newest_turn() {
 #[test]
 fn abandoned_work_is_kept_whole_and_read_whole() {
     let mut s = fresh_root();
-    s.append_user("interrupted".into(), None, Voice::Human)
+    s.append_user("interrupted".into(), None, Voice::Human, None)
         .unwrap();
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     assert!(s.context().is_ready());
@@ -929,7 +935,7 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
 #[test]
 fn abandoned_work_keeps_its_tool_turns_in_context() {
     let mut s = fresh_root();
-    s.append_user("run the tool".into(), None, Voice::Human)
+    s.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -960,7 +966,8 @@ fn abandoned_work_keeps_its_tool_turns_in_context() {
 fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
     for bytes in [0, 17] {
         let mut log = fresh_root();
-        log.append_user("run".into(), None, Voice::Human).unwrap();
+        log.append_user("run".into(), None, Voice::Human, None)
+            .unwrap();
         log.append_assistant(assistant_with_tool("owed"), vec!["owed".into()], None)
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
@@ -982,7 +989,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             serde_json::to_value(&prefix).unwrap()
         );
         assert!(
-            log.append_user("must refuse".into(), None, Voice::Human)
+            log.append_user("must refuse".into(), None, Voice::Human, None)
                 .is_err()
         );
 
@@ -1016,7 +1023,8 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
 fn partial_quiesce_keeps_the_committed_result_without_fabricating_a_capstone() {
     let pending = || {
         let mut log = fresh_root();
-        log.append_user("run".into(), None, Voice::Human).unwrap();
+        log.append_user("run".into(), None, Voice::Human, None)
+            .unwrap();
         log.append_assistant(assistant_with_tool("owed"), vec!["owed".into()], None)
             .unwrap();
         log
@@ -1045,7 +1053,7 @@ fn partial_quiesce_keeps_the_committed_result_without_fabricating_a_capstone() {
         serde_json::to_value(control.context().rendered()).unwrap()
     );
     assert!(
-        log.append_user("must refuse".into(), None, Voice::Human)
+        log.append_user("must refuse".into(), None, Voice::Human, None)
             .is_err()
     );
     let committed = records(&log);
@@ -1077,7 +1085,7 @@ fn partial_quiesce_keeps_the_committed_result_without_fabricating_a_capstone() {
 #[test]
 fn quiesce_answers_tool_calls_that_never_ran_and_nothing_else() {
     let mut s = fresh_root();
-    s.append_user("run the tool".into(), None, Voice::Human)
+    s.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -1100,7 +1108,8 @@ fn quiesce_answers_tool_calls_that_never_ran_and_nothing_else() {
         )),
         "the answer is owed; a closing assistant turn is not"
     );
-    s.append_user("next".into(), None, Voice::Human).unwrap();
+    s.append_user("next".into(), None, Voice::Human, None)
+        .unwrap();
 }
 
 /// A `reply` ends the work it was asked for, so its capstone is earned —
@@ -1109,7 +1118,7 @@ fn quiesce_answers_tool_calls_that_never_ran_and_nothing_else() {
 #[test]
 fn a_reply_keeps_its_capstone_and_stays_visible() {
     let mut s = fresh_root();
-    s.append_user("do the work".into(), None, Voice::Human)
+    s.append_user("do the work".into(), None, Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -1243,7 +1252,7 @@ fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
     )
     .unwrap()
     .0;
-    live.append_user("run the tool".into(), None, Voice::Human)
+    live.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
     live.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -1267,7 +1276,7 @@ fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
             .any(|record| matches!(record, Record::Transcript(Transcript::ToolResults { .. })))
     );
     resumed
-        .append_user("continue".into(), None, Voice::Human)
+        .append_user("continue".into(), None, Voice::Human, None)
         .unwrap();
     let recorded = records(&resumed);
     assert!(matches!(
@@ -1423,6 +1432,7 @@ fn resume_refuses_a_stale_id_as_foreign_data() {
         turn: 1,
         text: "stale".into(),
         voice: Voice::Human,
+        preface: None,
     });
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
     file.write_all(&crate::record::commit_line(std::slice::from_ref(&stale)))
@@ -1537,7 +1547,7 @@ fn resume_refuses_an_interior_tool_answer_lost_from_disk() {
     )
     .unwrap()
     .0;
-    live.append_user("first".into(), None, Voice::Human)
+    live.append_user("first".into(), None, Voice::Human, None)
         .unwrap();
     live.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
         .unwrap();
@@ -1762,7 +1772,7 @@ fn a_seed_cut_never_owes_a_tool_result() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     parent
-        .append_user("two".into(), None, Voice::Human)
+        .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
@@ -1794,7 +1804,7 @@ fn a_seed_cut_never_owes_a_tool_result_with_no_edit() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     parent
-        .append_user("two".into(), None, Voice::Human)
+        .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
@@ -1837,7 +1847,7 @@ fn a_seeded_turn_reads_back_from_its_origin() {
     .0;
     complete_round(&mut parent, "one", "one");
     parent
-        .append_user("two".into(), None, Voice::Human)
+        .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
@@ -1968,7 +1978,7 @@ fn turns_split_across_a_fork_read_back_out_of_both_files() {
     .unwrap()
     .0;
     parent
-        .append_user("work on the parser".into(), None, Voice::Human)
+        .append_user("work on the parser".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
@@ -2038,7 +2048,7 @@ fn an_empty_parent_context_still_floors_the_childs_first_id() {
     let mut child = mnemon(&parent, AgentId::new(1));
     assert_eq!(child.context().context_survey().rows.len(), 0);
     child
-        .append_user("first".into(), None, Voice::Human)
+        .append_user("first".into(), None, Voice::Human, None)
         .unwrap();
     assert_eq!(child.context().current_prompt(), Some(5));
 }
@@ -2544,7 +2554,7 @@ fn a_forks_resident_rows_are_read_through_their_pointers() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     parent
-        .append_user("two".into(), None, Voice::Human)
+        .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
@@ -2638,7 +2648,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
             state: ContextState::ReadyForUser,
         })
     );
-    log.append_user("question".into(), None, Voice::Human)
+    log.append_user("question".into(), None, Voice::Human, None)
         .unwrap();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), Vec::new(), None),
@@ -2740,7 +2750,7 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
     let before = log.context().log_len();
     log.record_emitter().fail_after(0);
     let Err(Uncommitted::Unavailable(unavailable)) =
-        log.append_user("question".into(), None, Voice::Human)
+        log.append_user("question".into(), None, Voice::Human, None)
     else {
         panic!("an append failure ends the recorder, not a refusal")
     };

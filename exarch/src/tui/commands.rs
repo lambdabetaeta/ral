@@ -496,7 +496,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
             // A line is refused if its focused agent has ended.
             None => {
-                if let Err(error) = app.tabs.port().submit(focused, text) {
+                if let Err(error) = app.tabs.port().submit(focused, text, None) {
                     app.push_error(focused, &error.to_string());
                 }
             }

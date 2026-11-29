@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use guest_abi::mounts::Mark;
+
 use crate::error::{Act, Error, GuestConsole, HostFile, Wire};
 use crate::machine::{Socket, Wires};
 use crate::site::{Silent, site};
@@ -25,12 +27,14 @@ pub(crate) const SESSION_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub(crate) const RPC_SOCKET: &str = "r.sock";
 /// `OpenVMM`'s hybrid vsock relay; a guest→host listener for port `n` is `v.sock_n`.
 pub(crate) const VSOCK: &str = "v.sock";
-const STOP_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 const REMOVE_GRACE: Duration = Duration::from_secs(2);
 const REMOVE_PULSE: Duration = Duration::from_millis(100);
 const ORPHAN_AGE: Duration = Duration::from_hours(1);
 const LEASE: &str = "lease";
 const DISK: &str = "session.img";
+/// VZ's idle share: a directory holding one empty file, named by the boot's mark.
+const IDLE: &str = "idle";
 
 pub(crate) fn unix_seconds() -> u64 {
     SystemTime::now()
@@ -174,6 +178,17 @@ impl SessionDisk {
         &self.disk
     }
 
+    /// Makes the idle share; its errors name the directory, never the mark.
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn idle(&self, mark: &Mark) -> Result<PathBuf, Error> {
+        let idle = self.dir.join(IDLE);
+        let refused = || Error::host_file(HostFile::SessionDirectory, Act::Create, &idle);
+        private_directory(&idle).map_err(refused())?;
+        site!(Silent::IdleShare, OpenOptions::new().write(true).create_new(true) => open(&idle.join(mark.as_str())))
+            .map_err(refused())?;
+        Ok(idle)
+    }
+
     #[cfg(windows)]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -189,6 +204,7 @@ impl Drop for SessionDisk {
         drop(self.lease.take());
         let outcome = sockets
             .and(outcome)
+            .and_then(|()| remove_idle(&self.dir.join(IDLE)))
             .and_then(|()| remove_file(&self.dir.join(LEASE)))
             .and_then(|()| site!(Silent::SessionDiskRelease, fs::remove_dir(&self.dir)));
         if let Err(why) = outcome {
@@ -235,6 +251,34 @@ fn remove_sockets(dir: &Path) -> io::Result<()> {
         .filter_map(Result::ok)
         .filter(is_socket)
         .try_for_each(|entry| remove_file(&entry.path()))
+}
+
+/// Anything but mark files keeps the idle share.
+fn remove_idle(idle: &Path) -> io::Result<()> {
+    let marks = match idle_marks(idle) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        marks => marks?,
+    };
+    marks
+        .iter()
+        .try_for_each(|mark| site!(Silent::IdleShare, fs::remove_file(mark)))?;
+    site!(Silent::IdleShare, fs::remove_dir(idle))
+}
+
+fn idle_marks(idle: &Path) -> io::Result<Vec<PathBuf>> {
+    site!(Silent::IdleShare, fs::read_dir(idle))?
+        .map(|entry| {
+            let entry = entry?;
+            let name = entry.file_name();
+            let marked = site!(Silent::IdleShare, &name => to_str())
+                .is_some_and(|name| Mark::new(name.to_owned()).is_ok());
+            if marked && entry.file_type()?.is_file() && !is_reparse(&entry) {
+                Ok(entry.path())
+            } else {
+                Err(io::Error::other("the idle share holds an unknown entry"))
+            }
+        })
+        .collect()
 }
 
 fn remove_disk(path: &Path) -> io::Result<()> {
@@ -292,6 +336,7 @@ fn session_epoch(name: &str) -> Option<u64> {
 fn sweep_directory(dir: &Path) -> io::Result<u64> {
     let mut disk = None;
     let mut lease = None;
+    let mut idle = None;
     let mut sockets = Vec::new();
     let mut empty = true;
     for entry in site!(Silent::SessionDiskSweep, fs::read_dir(dir))? {
@@ -301,12 +346,18 @@ fn sweep_directory(dir: &Path) -> io::Result<u64> {
             sockets.push(entry.path());
             continue;
         }
-        if !entry.file_type()?.is_file() || is_reparse(&entry) {
+        let kind = entry.file_type()?;
+        let name = entry.file_name();
+        if name == IDLE && kind.is_dir() && !is_reparse(&entry) {
+            idle_marks(&entry.path())?;
+            idle = Some(entry.path());
+            continue;
+        }
+        if !kind.is_file() || is_reparse(&entry) {
             return Err(io::Error::other(
                 "session directory contains a link or non-file entry",
             ));
         }
-        let name = entry.file_name();
         if name == LEASE {
             lease = Some(entry.path());
         } else if name == DISK && disk.is_none() {
@@ -342,6 +393,9 @@ fn sweep_directory(dir: &Path) -> io::Result<u64> {
     drop(probe);
     for socket in sockets {
         site!(Silent::SessionDiskSweep, fs::remove_file(&socket))?;
+    }
+    if let Some(idle) = idle {
+        remove_idle(&idle)?;
     }
     let bytes = if let Some(disk) = disk {
         let bytes = site!(Silent::SessionDiskMeasure, fs::metadata(&disk))?.len();
@@ -569,6 +623,37 @@ mod tests {
         let _listener = std::os::unix::net::UnixListener::bind(dir.join("v.sock_1730")).unwrap();
         drop(session);
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+
+    const MARK: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_dropped_session_takes_its_idle_share_with_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let session = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
+        let idle = session.idle(&Mark::new(MARK.to_owned()).unwrap()).unwrap();
+        assert_eq!(fs::read(idle.join(MARK)).unwrap(), b"");
+        drop(session);
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_abandoned_idle_share_is_reclaimed_and_one_holding_more_is_kept() {
+        let parent = tempfile::tempdir().unwrap();
+        let ours = abandoned(parent.path(), "ral-vm-session-0-123-ours");
+        fs::create_dir(ours.join(IDLE)).unwrap();
+        fs::write(ours.join(IDLE).join(MARK), b"").unwrap();
+        let stranger = abandoned(parent.path(), "ral-vm-session-0-123-stranger");
+        fs::create_dir(stranger.join(IDLE)).unwrap();
+        fs::write(stranger.join(IDLE).join(MARK), b"").unwrap();
+        fs::write(stranger.join(IDLE).join("precious"), b"keep").unwrap();
+        sweep(parent.path());
+        assert!(!ours.exists());
+        assert!(stranger.join(DISK).exists());
+        assert_eq!(
+            fs::read(stranger.join(IDLE).join("precious")).unwrap(),
+            b"keep"
+        );
     }
 
     #[test]

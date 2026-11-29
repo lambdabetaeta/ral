@@ -7,8 +7,9 @@ pub use crate::agent::{Admission, EngineLost, Factory, LaunchConfig, RootEngine,
 use crate::agent::{FIRST_NAME, Parent};
 use ral_core::sync::LockExt;
 
-use crate::agent::{Agent, AgentHandle};
+use crate::agent::{Agent, AgentHandle, Ended};
 use crate::bus::{BusReceiver, FleetBus};
+pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
 use crate::provider::Provider;
 use crate::record::{AgentId, Born, Resumed};
@@ -126,6 +127,26 @@ impl Host {
             .registry
             .get(root)
             .is_some_and(|handle| handle.release())
+    }
+
+    /// Withdraw a gated root's unused release, unless an input that may open a
+    /// job is in hand or a job is open: then `Busy`, and nothing changes.
+    ///
+    /// # Errors
+    /// Returns `Ended` once the root has ended.
+    pub fn revoke(&self, root: AgentId) -> Result<Gate, Ended> {
+        self.fleet
+            .registry
+            .get(root)
+            .and_then(|handle| handle.revoke())
+            .ok_or(Ended(root))
+    }
+
+    /// Hold every agent of the fleet between items, unless one has an item in hand.
+    /// While held no agent takes up an item, so no exchange or command runs and no
+    /// engine is dialled; an open job may still settle. Dropping the hold ends it.
+    pub fn try_hold(&self) -> Option<Hold> {
+        self.fleet.barrier.try_hold()
     }
 
     pub fn run_dir(&self) -> &OwnDir {

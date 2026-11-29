@@ -1738,7 +1738,7 @@ mod tests {
             ("check".into(), "checked"),
             ("review".into(), "reviewed"),
         ] {
-            log.append_user(prompt, None, Voice::Human).unwrap();
+            log.append_user(prompt, None, Voice::Human, None).unwrap();
             log.append_assistant(ChatMessage::assistant(answer), vec![], None)
                 .unwrap();
         }

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e09e5acacd6c419dd33338be7efa6919a39901cf
-verified_at_date: 2026-11-10
+verified_at_commit: e08de85f
+verified_at_date: 2026-11-25
 anchors: [Commit, Emitter::commit, Emitter::emit, Sum, Log::append, Log::sync, Signal::Synced, OwnDir::xdg_synced, Log::read, Log::complete_len, Log::extent, LocusReader, LocusReader::record, Signal::Commit, Signal::Transient, Record, Transcript, Control, Display, Forensic, ChildStatus, Control::Status, Transient, Context::step, Blocks::step, Blocks::try_step, Model::narrows, BLOCKS_WINDOW, Delta, Sink::fact, Blocks::model, Model, Mail, Schedules, Folds, Replay, replay, context::resume, Mirror::try_step, Scrollback::commit, export_to, AgentLog::clear, AgentLog::rewind, Context, Turn, Body, Pointer, Eviction, SpanRow, Held, Locus, Table::evict, Table::withdraw, Table::frontier, read_seeds, render_eviction, Context::plan_forced_eviction, Context::resolve_cut, Context::place, Context::rewindable, Unavailable, Emitter::bind, Uncommitted, AgentMailbox, AgentAddress, Control::JobOpened, Control::JobSettled, Forensic::EngineSevered, Forensic::TeardownFailed, Fatal, AgentLog::human_children, Mail::owes]
 ---
 
@@ -157,7 +157,8 @@ class that can say it.**
 
 - `Transcript` is the provider-facing history, and every input of every request:
   the system prompt (`System`), prompts and steering lines each tagged with the
-  `Voice` that spoke them (`Human`, `Wakeup`, `Peer`, `Harness`), a
+  `Voice` that spoke them (`Human`, `Wakeup`, `Peer`, `Harness`) and
+  optionally carrying a harness `preface`, a
   harness-authored `Import` opening a turn of its own (the resume note), the
   ancestry link (`Inherited`), assistant messages, tool results, and the context
   edits `Evicted`, `Rewound` and `Cleared`. The model fold consumes this class
@@ -202,8 +203,9 @@ captured prefix and its retention metadata exactly; replay adds no further
 truncation.
 
 `Transient` is deliberately outside `Record`: token and thinking deltas,
-state changes, boundaries, child lifecycle, stop reasons, live pins/resources,
-and terminal recording failures. These are drawn or routed while the process
+state changes, boundaries, child lifecycle, stop reasons, the end of each
+exchange (`ExchangeEnded`), live pins/resources, and terminal recording
+failures. These are drawn or routed while the process
 is alive. They are not a hidden fifth record class, and no resume attempts
 to reconstruct them.
 
@@ -225,6 +227,15 @@ request, dispatch, join or `Context` access.
   `Taken` before handing payloads over; recall and clear commit `Withdrawn`.
   At every live-cell unlock, queued posts equal `mail.pending()` in order.
   `Gone` is unrecorded join plumbing and does not split a human post run.
+- A human `Post` may carry a `preface`, the harness's note ahead of the
+  human's text (Synod's list of shared folders). It is recorded with the
+  post and on the `UserPrompt` or `Steering` its uptake commits, and omitted
+  from JSON when absent, in `RawTranscript` too. A run of human posts
+  carries its head's preface in its type, so only a run's head is
+  prefaced: two prefaces never merge and a preface never moves to text
+  posted before it. `chat_messages` renders the preface wrapped in the
+  harness reminder, a blank line, then the text; recall and the queue return
+  the text alone.
 - A helper's opening `Input::Task(AgentMessage)` is its parent's post:
   `Posted` carries `voice: Peer`, `from: parent` and the task verbatim.
   Uptake admits its text bare; later `Input::Message` text is wrapped with
@@ -588,9 +599,9 @@ are immutable resources and one agent's overflow cannot narrow another's.
 The view path is `Blocks::try_step` over all four classes (`Blocks::step` is its
 live form and panics on refusal, as every live fold refusal is an exarch bug); control
 records are judged by `Model`'s own step. One exhaustive match
-over `Transcript`: a `UserPrompt` or `Steering` draws a prompt block iff its
-`Voice` is not `Harness` (nudges, reminders, child results and surface notices
-are spoken for elsewhere); a forced `Evicted` draws one line naming its
+over `Transcript`: a `UserPrompt` or `Steering` draws a prompt block of its
+text, never its preface, iff its `Voice` is not `Harness` (nudges, reminders,
+child results and surface notices are spoken for elsewhere); a forced `Evicted` draws one line naming its
 span (`[turns 1–40 left the context (harness)]`), while the model's own is drawn
 by its `HarnessCall` act row; `Rewound` truncates the blocks
 from its anchor and opens `BlockKind::Rewound`; `Cleared` drops every block and

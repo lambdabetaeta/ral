@@ -457,6 +457,7 @@ impl App {
             Transient::Boundary => {
                 self.with_scrollback(id, Scrollback::close_lanes);
             }
+            Transient::ExchangeEnded => {}
         }
     }
 

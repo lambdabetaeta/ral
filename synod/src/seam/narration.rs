@@ -50,6 +50,7 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<SynodEvent>
         | Transcript::Steering {
             text,
             voice: Voice::Human,
+            ..
         } if role == Role::Trunk => Some(SynodEvent::Human { text: text.clone() }),
         Transcript::UserPrompt { .. }
         | Transcript::Steering { .. }
@@ -182,6 +183,7 @@ fn transient(role: Role, t: &Transient) -> Option<SynodEvent> {
         Transient::Thinking(_)
         | Transient::Pin { .. }
         | Transient::Unpin { .. }
+        | Transient::ExchangeEnded
         | Transient::Died { .. } => None,
     }
 }
@@ -249,7 +251,8 @@ impl Router {
                 | Transient::Pin { .. }
                 | Transient::Unpin { .. }
                 | Transient::Fault { .. }
-                | Transient::Elided { .. } => {}
+                | Transient::Elided { .. }
+                | Transient::ExchangeEnded => {}
             }
         }
         transient(role, t)
@@ -326,10 +329,12 @@ mod tests {
                 turn: 1,
                 text: "hello".into(),
                 voice: Voice::Human,
+                preface: None,
             },
             Transcript::Steering {
                 text: "hello".into(),
                 voice: Voice::Human,
+                preface: None,
             },
         ] {
             assert!(matches!(
@@ -340,16 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn a_prompts_preface_never_reaches_the_window() {
+        let prompt = Transcript::UserPrompt {
+            turn: 1,
+            text: "hello".into(),
+            voice: Voice::Human,
+            preface: Some("The folders shared with you".into()),
+        };
+        assert!(matches!(
+            project(Role::Trunk, &Record::Transcript(prompt)),
+            Some(SynodEvent::Human { text }) if text == "hello"
+        ));
+    }
+
+    #[test]
     fn a_helper_prompt_projects_nothing() {
         for transcript in [
             Transcript::UserPrompt {
                 turn: 1,
                 text: "hello".into(),
                 voice: Voice::Human,
+                preface: None,
             },
             Transcript::Steering {
                 text: "hello".into(),
                 voice: Voice::Human,
+                preface: None,
             },
         ] {
             assert!(project(Role::Helper, &Record::Transcript(transcript)).is_none());

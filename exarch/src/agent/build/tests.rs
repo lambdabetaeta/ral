@@ -115,7 +115,7 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
     let mut parent = trunk(false);
     {
         let log = &mut parent.body.log;
-        log.append_user("what did we learn?".into(), None, Voice::Human)
+        log.append_user("what did we learn?".into(), None, Voice::Human, None)
             .unwrap();
         log.append_assistant(
             ChatMessage::assistant("the invariant matters"),
@@ -459,7 +459,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     parent
         .body
         .log
-        .append_user("ancestor".into(), None, Voice::Human)
+        .append_user("ancestor".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .body

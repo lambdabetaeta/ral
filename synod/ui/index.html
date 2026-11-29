@@ -35,8 +35,8 @@
 ██    ██     ██     ██   ███  ██    ██  ██   ██ 
  ██████      ██     ██    ██   ██████   ██████  </pre>
         <h1 class="title">Let's work in a folder together.</h1>
-        <p class="lede">Choose the folder to work in. The assistant only reads and
-          changes files inside it, and tells you afterwards what it changed.</p>
+        <p class="lede">Choose the folders to work in. The assistant only reads and
+          changes files inside them, and tells you afterwards what it changed.</p>
         <div class="field" id="assistant-field" style="display: none;">
           <label for="assistant-select" class="field-label">Assistant</label>
           <span class="select-shell"><select id="assistant-select"></select></span>
@@ -47,7 +47,7 @@
         </div>
         <p id="menu-note"></p>
         <div class="actions" id="actions">
-          <button type="button" class="btn-primary" id="pick-folder">Choose a folder…</button>
+          <button type="button" class="btn-primary" id="pick-folder">Choose folders…</button>
           <button type="button" class="btn-quiet" id="sign-in">Sign in with ChatGPT</button>
         </div>
         <p id="sign-in-say"></p>
@@ -119,7 +119,16 @@
     <section id="screen-conversation" class="screen">
       <div class="topbar">
         <div class="meta">
-          <span class="folder" id="convo-folder"></span>
+          <div class="folders">
+            <span class="chips" id="convo-chips"></span>
+            <details class="add-folder" id="add-folder" hidden>
+              <summary>Add folder</summary>
+              <div class="menu">
+                <button type="button" id="add-writable">A folder it may change…</button>
+                <button type="button" id="add-read-only">A folder it may only read…</button>
+              </div>
+            </details>
+          </div>
           <div class="facts" id="convo-facts">
             <span class="fact model">
               <span class="fact-label">model</span>
@@ -141,24 +150,19 @@
           <div class="report-head">
             <h2>What's changed</h2>
           </div>
-          <p class="report-empty" id="report-empty">Nothing has changed in this folder yet.</p>
+          <p class="report-empty" id="report-empty">Nothing has changed yet.</p>
 
-          <p class="report-gap" id="report-gap"></p>
-          <p class="report-gap" id="report-error"></p>
           <p class="report-gap" id="report-legend"></p>
 
           <div class="banner" id="review-banner"></div>
 
-          <div class="bulk" id="bulk" style="display: none;">
-            <span class="count" id="review-count"></span>
-          </div>
-
-          <div class="cards" id="cards"></div>
+          <div class="reports" id="reports"></div>
         </div>
 
         <div class="convo-col">
           <div class="transcript" id="transcript"></div>
 
+          <div class="ending" id="convo-ending" role="alert" hidden></div>
           <div class="queued" id="queued" hidden></div>
           <div class="composer">
             <textarea id="message" placeholder="What would you like done?" rows="1"></textarea>

@@ -213,19 +213,19 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
-    child.steer("work".into()).unwrap();
+    child.steer("work".into(), None).unwrap();
     let Next::Take { exchange, .. } = child.mailbox.next(REST) else {
         panic!("a human prompt starts an exchange");
     };
     assert!(child.mailbox.begin());
-    child.steer("queued".into()).unwrap();
+    child.steer("queued".into(), None).unwrap();
     assert!(child.stop_current());
     assert_eq!(child.queued(), ["queued"]);
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert!(root.is_live());
     assert!(child.is_live());
     assert!(grandchild.is_live());
-    child.steer("next".into()).unwrap();
+    child.steer("next".into(), None).unwrap();
     let Next::Take { exchange: next, .. } = child.mailbox.next(REST) else {
         panic!("the next prompt starts a fresh exchange");
     };
@@ -249,7 +249,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     assert_eq!(answered.live, 3, "a report does not end its owner");
     assert_eq!(answered.replied, 1);
     assert_eq!(roster::summary(&root, &fleet).replied, 0);
-    child.steer("a quiet human follow-up".into()).unwrap();
+    child.steer("a quiet human follow-up".into(), None).unwrap();
     assert!(matches!(child.mailbox.next(REST), Next::Take { .. }));
     assert!(child.mailbox.begin());
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
@@ -302,12 +302,12 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let root = agent(&fleet, "root", None);
     let resting = root.status().unwrap().rest;
     assert!(root.status().unwrap().last_exchange.is_none());
-    root.steer("hi".into()).unwrap();
+    root.steer("hi".into(), None).unwrap();
     assert!(root.status().unwrap().last_exchange.is_none());
     assert_eq!(root.status().unwrap().rest, resting);
     assert!(matches!(
         root.mailbox.next(REST),
-        Next::Take { input: Input::Human(text), .. } if text == "hi"
+        Next::Take { input: Input::Human { text, .. }, .. } if text == "hi"
     ));
     assert!(
         root.status().unwrap().last_exchange.is_none(),

@@ -13,6 +13,15 @@ status: active
 > longer re-mints through the host's fold, and a guest prefix is re-frozen only
 > by `refreeze` in the guard that matches it, inside the machine.
 
+> **Amended 2026-11-25**
+> ([[decisions/261125_hot-shared-folders|hot-shared-folders]]). `MachineSpec`,
+> with its `resolve` and `guest_path`, is gone; the machine boots with no
+> folder. The host sends the guest a checked `FolderName`, one path
+> component, and PID 1 mounts the folder at `/work/<name>`, so the host
+> judges no guest path; `vm_manager::Share::resolve` judges only the host
+> folder. The two passages below that cite `MachineSpec`
+> describe the code as it then stood.
+
 # A grant prefix is folded by the rule of the namespace that will match it
 
 **Synod's grant names paths inside the Linux guest, so those prefixes are minted

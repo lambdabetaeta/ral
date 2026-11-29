@@ -29,7 +29,7 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     assert_eq!(parent.fleet.launch.idle, Duration::ZERO);
     let helper = marshalled_child(&parent, "short-lived", "`inherit");
     let rest = Rest { pending: false };
-    helper.handle().steer("task".into()).unwrap();
+    helper.handle().steer("task".into(), None).unwrap();
     let Next::Take { exchange, .. } = helper.mailbox.next(rest) else {
         panic!("admitted input takes precedence over the idle limit");
     };

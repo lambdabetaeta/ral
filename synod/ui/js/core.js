@@ -1,14 +1,8 @@
 import { $ } from "./dom.js";
 
 // WebView2 disables native dialogs; use the separately injected plugin and await its result.
-export const confirmDialog = globalThis.__TAURI__?.dialog?.confirm ?? (() => Promise.resolve(true));
-
-export const state = {
-  /** @type {import("./bindings/PickedFolder.ts").PickedFolder | null} */
-  folder: null,
-  /** @type {import("./bindings/Choice.ts").Choice | null} */
-  choice: null,
-};
+// Without it, nothing is confirmed.
+export const confirmDialog = globalThis.__TAURI__?.dialog?.confirm ?? (() => Promise.resolve(false));
 
 // Pin to the foot while streaming; scrolling up releases it until the reader returns.
 export const transcriptEl = $("transcript");

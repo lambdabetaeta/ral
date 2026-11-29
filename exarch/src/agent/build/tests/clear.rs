@@ -50,7 +50,10 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
     let (emit, _rx) = crate::bus::dummy_emitter();
     let helper = launch_child(&mut parent, child, None, &emit);
     let peer = test_agent(&parent.fleet, TestAgentSpec::new("peer")).unwrap();
-    parent.handle().steer("human before clear".into()).unwrap();
+    parent
+        .handle()
+        .steer("human before clear".into(), None)
+        .unwrap();
     parent
         .handle()
         .message(&peer, "peer before clear".into())
@@ -85,7 +88,7 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
     assert!(parent.fleet.registry.name("helper").is_ok());
     let inputs = parent.mailbox.drain();
     assert!(
-        matches!(&inputs[..], [Drained::Input(Input::Human(text)), Drained::Input(Input::Message(message))]
+        matches!(&inputs[..], [Drained::Input(Input::Human { text, .. }), Drained::Input(Input::Message(message))]
         if text == "human before clear" && message.text == "peer before clear")
     );
 }
@@ -102,7 +105,7 @@ fn a_batch_from_the_old_generation_is_declined_but_the_new_sink_is_live() {
     assert_eq!(agent.generation, 1);
     assert_eq!(agent.handle().queued(), ["keep queued"]);
     let queued = agent.mailbox.drain();
-    assert!(matches!(&queued[..], [Drained::Input(Input::Human(_))]));
+    assert!(matches!(&queued[..], [Drained::Input(Input::Human { .. })]));
     old.deliver(vec![FOValue::Unit]);
     let Some(Drained::Input(input)) = agent.mailbox.drain().pop() else {
         panic!("late old batch")
@@ -179,7 +182,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
                 .is_some()
         );
         body.log
-            .append_user("keep history".into(), None, Voice::Human)
+            .append_user("keep history".into(), None, Voice::Human, None)
             .unwrap();
         if pending_call {
             body.log
@@ -605,8 +608,8 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         let poster = scope.spawn(move || {
             preparation.recv_timeout(Duration::from_secs(10)).unwrap();
             assert_eq!(outgoing.session_ended().unwrap(), None);
-            assert!(handle.steer("during boot".into()).is_ok());
-            assert!(handle.steer("another fragment".into()).is_ok());
+            assert!(handle.steer("during boot".into(), None).is_ok());
+            assert!(handle.steer("another fragment".into(), None).is_ok());
             assert_eq!(
                 handle.queued(),
                 ["discard this old tail\nduring boot\nanother fragment"]
@@ -625,7 +628,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
                     values: vec![FOValue::Unit],
                 })
                 .unwrap();
-            assert!(handle.steer("during teardown".into()).is_ok());
+            assert!(handle.steer("during teardown".into(), None).is_ok());
             release_old.send(()).unwrap();
         });
         session.clear().unwrap();
@@ -649,7 +652,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
             .mailbox
             .drain()
             .into_iter()
-            .all(|drained| matches!(drained, Drained::Input(Input::Human(_))))
+            .all(|drained| matches!(drained, Drained::Input(Input::Human { .. })))
     );
 }
 

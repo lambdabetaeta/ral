@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn open_for_drain(session: &Agent) -> crate::bus::Lease {
-    session.handle().steer("open".into()).unwrap();
+    session.handle().steer("open".into(), None).unwrap();
     let crate::bus::Next::Take {
-        input: Input::Human(_),
+        input: Input::Human { .. },
         exchange,
     } = session.mailbox.next(crate::bus::Rest { pending: false })
     else {
@@ -64,8 +64,7 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let (emit, _) = crate::bus::dummy_emitter();
     let result = session.deliberate(
         &session.mailbox.home().child(),
-        Some(("request".into(), Voice::Human)),
-        None,
+        Prompt::human("request".into()),
         &emit,
     );
     assert!(
@@ -91,8 +90,7 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
     let emit = Emitter::new(tx, session.id());
     let result = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("refused".into(), Voice::Human)),
-        None,
+        Prompt::human("refused".into()),
         &emit,
     );
     assert!(matches!(result, Err(Fault::Unavailable(_))), "{result:?}");
@@ -128,8 +126,7 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
     let emit = Emitter::new(tx, session.id());
     let result = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("run both".into(), Voice::Human)),
-        None,
+        Prompt::human("run both".into()),
         &emit,
     );
     let _ = T2_CANCEL.take();
@@ -185,12 +182,7 @@ fn a_severed_engine_cuts_its_batch_short_and_answers_the_loss() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let result = session.deliberate(
-        &exchange,
-        Some(("run both".into(), Voice::Human)),
-        None,
-        &emit,
-    );
+    let result = session.deliberate(&exchange, Prompt::human("run both".into()), &emit);
     let _ = T2_CANCEL.take();
     let _ = T2_ARRIVAL.take();
     assert!(
@@ -253,7 +245,7 @@ fn builtin_t2_queue_prompt(
 ) -> Settled<ValClos> {
     T2_QUEUE.with(|cell| {
         if let Some(handle) = cell.borrow().as_ref() {
-            handle.steer("queued prompt".into()).unwrap();
+            handle.steer("queued prompt".into(), None).unwrap();
         }
     });
     Ok(ValClos::UNIT)
@@ -328,13 +320,13 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
     super::AFTER_STEERING.set(Some(Box::new(move || {
         assert_eq!(stop_handle.stop(job).unwrap(), Some(vec![]));
         stop_exchange.cancel(CancelCause::Cancelled);
-        stop_handle.steer("fresh".into()).unwrap();
+        stop_handle.steer("fresh".into(), None).unwrap();
     })));
     let sink = emit.fleet_sink();
     T2_ARRIVAL.set(Some(Box::new(move || {
-        handle.steer("first".into()).unwrap();
+        handle.steer("first".into(), None).unwrap();
         let _posted = handle.command(Command::Read(crate::bus::Read::Resources));
-        handle.steer("second".into()).unwrap();
+        handle.steer("second".into(), None).unwrap();
         recorder.attach(sink);
     })));
     let provider = scripted(
@@ -343,7 +335,7 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
     );
     set_provider(&mut session, provider);
     let outcome = session
-        .deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit)
+        .deliberate(&exchange, Prompt::human("go".into()), &emit)
         .unwrap();
     assert!(matches!(outcome, Outcome::Cancelled));
     assert!(exchange.is_cancelled());
@@ -356,6 +348,7 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
             Record::Transcript(Transcript::Steering {
                 text,
                 voice: Voice::Human,
+                ..
             }) => Some(text.as_str()),
             _ => None,
         })
@@ -393,8 +386,7 @@ fn sub_agent_returns_through_reply() {
     let emit = Emitter::new(tx, child.id());
     let outcome = child.deliberate(
         &child.mailbox.home().child(),
-        Some(("write a report".into(), Voice::Human)),
-        None,
+        Prompt::human("write a report".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
@@ -414,12 +406,7 @@ fn sub_agent_returns_through_reply() {
             .then(Reply::text("acknowledged")),
     );
     set_provider(&mut parent, provider);
-    let outcome = parent.deliberate(
-        &exchange,
-        Some(("parent task".into(), Voice::Human)),
-        None,
-        &emit,
-    );
+    let outcome = parent.deliberate(&exchange, Prompt::human("parent task".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
         parent.handle().status().unwrap().job,
@@ -459,7 +446,7 @@ fn reply_preserves_live_descendants_and_queued_input() {
         TestAgentSpec::child("sibling", &parent.handle(), parent.mailbox.home().child()),
     )
     .unwrap();
-    child.handle().steer("next task".into()).unwrap();
+    child.handle().steer("next task".into(), None).unwrap();
     let provider = scripted(
         "test-model",
         Script::new().then(Reply::tool_calls(vec![ral_call(
@@ -473,9 +460,8 @@ fn reply_preserves_live_descendants_and_queued_input() {
     assert!(matches!(
         child.deliberate(
             &child.mailbox.home().child(),
-            Some(("return early".into(), Voice::Human)),
-            None,
-            &emit,
+            Prompt::human("return early".into()),
+            &emit
         ),
         Ok(Outcome::Replied)
     ));
@@ -497,9 +483,9 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     let exchange = open_for_drain(&session);
     session
         .handle()
-        .steer("actually, stop after this".into())
+        .steer("actually, stop after this".into(), None)
         .unwrap();
-    session.handle().steer("and report".into()).unwrap();
+    session.handle().steer("and report".into(), None).unwrap();
     let provider = scripted(
         "test-model",
         Script::new()
@@ -509,7 +495,7 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     set_provider(&mut session, provider);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let ms = session.rendered_messages();
     assert_eq!(
@@ -527,7 +513,7 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
         Some("actually, stop after this\nand report")
     );
     assert!(crate::bus::drain_records(&rx).into_iter().any(|r| matches!(r,
-        Record::Transcript(Transcript::Steering { text, voice: Voice::Human }) if text.contains("and report")
+        Record::Transcript(Transcript::Steering { text, voice: Voice::Human, .. }) if text.contains("and report")
     )));
     assert!(session.is_ready());
 }
@@ -543,7 +529,8 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
             usize::midpoint(PRESSURE_THRESHOLD_FALLBACK, EVICT_THRESHOLD) / (EXCHANGES * 2),
         );
         for _ in 0..EXCHANGES {
-            log.append_user(bulk.clone(), None, Voice::Human).unwrap();
+            log.append_user(bulk.clone(), None, Voice::Human, None)
+                .unwrap();
             log.append_assistant(
                 genai::chat::ChatMessage::assistant(bulk.clone()),
                 vec![],
@@ -570,8 +557,7 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("go".into(), Voice::Human)),
-        None,
+        Prompt::human("go".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
@@ -602,16 +588,14 @@ fn provider_error_mid_deliberation_does_not_wedge_session() {
     let emit = Emitter::new(tx, session.id());
     let first = session.deliberate(
         &session.mailbox.home().child(),
-        Some(("first exchange".into(), Voice::Human)),
-        None,
+        Prompt::human("first exchange".into()),
         &emit,
     );
     assert!(matches!(first, Err(Fault::Provider(_))), "{first:?}");
     assert!(session.is_ready());
     let second = session.deliberate(
         &session.mailbox.home().child(),
-        Some(("second exchange after error".into(), Voice::Human)),
-        None,
+        Prompt::human("second exchange after error".into()),
         &emit,
     );
     assert!(matches!(second, Ok(Outcome::Complete)), "{second:?}");
@@ -629,6 +613,7 @@ fn overflow_context(session: &mut Agent) {
             },
             None,
             Voice::Human,
+            None,
         )
         .unwrap();
         log.append_assistant(
@@ -667,8 +652,7 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("go".into(), Voice::Human)),
-        None,
+        Prompt::human("go".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
@@ -700,8 +684,7 @@ fn a_second_overflow_ends_the_exchange_with_the_prior_window_stamped() {
     let emit = Emitter::new(tx, session.id());
     match session.deliberate(
         &DurableRoot::default().child(),
-        Some(("go".into(), Voice::Human)),
-        None,
+        Prompt::human("go".into()),
         &emit,
     ) {
         Err(Fault::Provider(ProviderError::Overflow { limit, listed, .. })) => {
@@ -716,7 +699,7 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     let mut session = Agent::for_test("system").unwrap();
     {
         let log = &mut session.body.log;
-        log.append_user("old context".into(), None, Voice::Human)
+        log.append_user("old context".into(), None, Voice::Human, None)
             .unwrap();
         log.append_assistant(genai::chat::ChatMessage::assistant("answer"), vec![], None)
             .unwrap();
@@ -739,8 +722,7 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("new context".into(), Voice::Human)),
-        None,
+        Prompt::human("new context".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)));
@@ -765,7 +747,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert!(session.handle().status().unwrap().report.is_none());
     let provider = scripted(
@@ -777,8 +759,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     set_provider(&mut session, provider);
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("continue".into(), Voice::Human)),
-        None,
+        Prompt::human("continue".into()),
         &emit,
     );
     assert!(
@@ -795,7 +776,7 @@ fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
     T2_CANCEL.set(Some(Box::new(move || {
         assert!(handle.stop_current());
         assert_eq!(handle.queued(), ["queued prompt"]);
-        handle.steer("fresh prompt".into()).unwrap();
+        handle.steer("fresh prompt".into(), None).unwrap();
     })));
     T2_QUEUE.with(|cell| *cell.borrow_mut() = Some(session.handle()));
     let provider = scripted(
@@ -810,11 +791,11 @@ fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     let Next::Take {
-        input: Input::Human(text),
+        input: Input::Human { text, .. },
         exchange,
     } = session.mailbox.next(Rest { pending: false })
     else {
@@ -822,7 +803,7 @@ fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
     };
     assert_eq!(text, "queued prompt\nfresh prompt");
     assert!(!exchange.is_cancelled());
-    let outcome = session.deliberate(&exchange, Some((text, Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human(text), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let rendered = session.rendered_messages();
     let position = |text: &str| {
@@ -857,7 +838,7 @@ fn a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step()
     let exchange = open_for_drain(&session);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -911,7 +892,7 @@ fn a_read_queued_after_a_prompt_runs_after_it_lands() {
     let exchange = open_for_drain(&session);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -971,7 +952,7 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
         set_provider(&mut session, provider);
         let (tx, rx) = crate::bus::channel();
         let emit = Emitter::new(tx, session.id());
-        let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+        let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
         assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
         let rendered = serde_json::to_string(&session.rendered_messages()).unwrap();
         assert!(
@@ -1091,7 +1072,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Some(("go".into(), Voice::Human)), None, &emit);
+    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     assert!(
         matches!(outcome, Err(Fault::Severed(ref c)) if *c == cause),
         "{outcome:?}"
@@ -1127,7 +1108,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             0 => recipient
                 .message(&owner, "boundary delivery".into())
                 .unwrap(),
-            1 => recipient.steer("boundary delivery".into()).unwrap(),
+            1 => recipient.steer("boundary delivery".into(), None).unwrap(),
             2 => address
                 .post(Input::Wakeup {
                     id: crate::bus::ScheduleId::new(17),
@@ -1163,8 +1144,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         let emit = Emitter::new(tx, child.id());
         let outcome = child.deliberate(
             &child.mailbox.home().child(),
-            Some(("original task".into(), Voice::Human)),
-            None,
+            Prompt::human("original task".into()),
             &emit,
         );
         assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
@@ -1192,8 +1172,10 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             let prompt = child.admit(input).expect("live input survives reply");
             let outcome = child.deliberate(
                 &child.mailbox.home().child(),
-                Some((prompt.text, prompt.voice)),
-                None,
+                Prompt {
+                    continues: None,
+                    ..prompt
+                },
                 &emit,
             );
             assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
@@ -1218,7 +1200,7 @@ fn a_rewrite_queued_before_reply_boundary_input_runs_before_admission() {
     let handle = child.handle();
     T2_ARRIVAL.set(Some(Box::new(move || {
         let _posted = handle.command(Command::Rewrite(crate::bus::Rewrite::Rewind(1)));
-        handle.steer("after rewind".into()).unwrap();
+        handle.steer("after rewind".into(), None).unwrap();
     })));
     let provider = scripted(
         "test-model",
@@ -1238,9 +1220,8 @@ fn a_rewrite_queued_before_reply_boundary_input_runs_before_admission() {
     assert!(matches!(
         child.deliberate(
             &child.mailbox.home().child(),
-            Some(("before rewind".into(), Voice::Human)),
-            None,
-            &emit,
+            Prompt::human("before rewind".into()),
+            &emit
         ),
         Ok(Outcome::Replied)
     ));
@@ -1254,7 +1235,14 @@ fn a_rewrite_queued_before_reply_boundary_input_runs_before_admission() {
     let prompt = child.admit(input).unwrap();
     assert!(child.mailbox.begin());
     assert!(matches!(
-        child.deliberate(&exchange, Some((prompt.text, prompt.voice)), None, &emit),
+        child.deliberate(
+            &exchange,
+            Prompt {
+                continues: None,
+                ..prompt
+            },
+            &emit
+        ),
         Ok(Outcome::Replied)
     ));
     let view = serde_json::to_string(&child.rendered_messages()).unwrap();
@@ -1268,7 +1256,7 @@ fn a_returning_roots_reply_leaves_arrivals_queued_without_an_extra_request() {
     let mut root = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let handle = root.handle();
     T2_ARRIVAL.set(Some(Box::new(move || {
-        handle.steer("later task".into()).unwrap();
+        handle.steer("later task".into(), None).unwrap();
     })));
     let provider = scripted(
         "test-model",
@@ -1284,8 +1272,7 @@ fn a_returning_roots_reply_leaves_arrivals_queued_without_an_extra_request() {
     let emit = Emitter::new(tx, root.id());
     let outcome = root.deliberate(
         &root.mailbox.home().child(),
-        Some(("one task".into(), Voice::Human)),
-        None,
+        Prompt::human("one task".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
@@ -1330,8 +1317,7 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
         assert!(matches!(
             agent.deliberate(
                 &DurableRoot::default().child(),
-                Some(("go".into(), Voice::Human)),
-                None,
+                Prompt::human("go".into()),
                 &emit
             ),
             Ok(Outcome::Complete)
@@ -1438,8 +1424,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     assert!(matches!(
         session.deliberate(
             &DurableRoot::default().child(),
-            Some(("go".into(), Voice::Human)),
-            None,
+            Prompt::human("go".into()),
             &emit
         ),
         Ok(Outcome::Complete)

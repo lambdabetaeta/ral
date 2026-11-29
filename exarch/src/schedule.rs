@@ -623,6 +623,7 @@ mod tests {
                 id,
                 home,
                 journal,
+                std::sync::Arc::default(),
                 crate::agent::Admission::Free,
                 None,
                 (mail, schedules, model),
@@ -1273,7 +1274,7 @@ mod tests {
                 "exarch-agents `reply 'fresh'",
             )]));
         set_provider(&mut agent, scripted("test-model", script));
-        agent.handle().steer("start".into()).unwrap();
+        agent.handle().steer("start".into(), None).unwrap();
         let host = host(agent);
         let handle = host
             .fleet()
@@ -1292,7 +1293,7 @@ mod tests {
         );
         // A due timer would race the rest; the human's post is the next input.
         host.port()
-            .submit(host.children()[0], "reply now".into())
+            .submit(host.children()[0], "reply now".into(), None)
             .unwrap();
         let records = job_records(&host);
         assert!(
@@ -1316,7 +1317,7 @@ mod tests {
             "the report clears even schedules that have not fired"
         );
         host.port()
-            .submit(host.children()[0], "fresh prompt".into())
+            .submit(host.children()[0], "fresh prompt".into(), None)
             .unwrap();
         let fresh = job_records(&host);
         assert_ne!(settled_job(&fresh), first_job);
@@ -1348,7 +1349,7 @@ mod tests {
             .transact(|txn| agent.body.schedules.fire(txn, Timestamp::now()))
             .unwrap()
             .unwrap();
-        agent.handle().steer("fresh prompt".into()).unwrap();
+        agent.handle().steer("fresh prompt".into(), None).unwrap();
         set_provider(
             &mut agent,
             scripted(
@@ -1412,8 +1413,9 @@ mod tests {
             mailbox
                 .transact(|txn| {
                     if report {
-                        txn.report(ChildStatus::Stopped, |_| {
-                            Input::Human("unused notice".into())
+                        txn.report(ChildStatus::Stopped, |_| Input::Human {
+                            text: "unused notice".into(),
+                            preface: None,
                         })
                     } else {
                         txn.clear()

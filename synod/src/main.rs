@@ -1,4 +1,4 @@
-//! The assistant edits the granted folder in place; the window accounts for changes without undo.
+//! The assistant edits the shared folders in place; the window accounts for changes without undo.
 
 #![cfg_attr(
     all(not(debug_assertions), target_os = "windows"),
@@ -69,9 +69,10 @@ fn main() {
         .manage(state::SignIn::default())
         .setup(|app| Ok(open_main_window(app.handle())?))
         .invoke_handler(tauri::generate_handler![
-            conversation::choose_folder,
+            conversation::choose_folders,
             conversation::list_models,
             conversation::start_conversation,
+            conversation::change_folder,
             conversation::send_message,
             conversation::stop_job,
             conversation::recall_queued,

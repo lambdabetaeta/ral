@@ -315,6 +315,9 @@ pub struct Post {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<AgentId>,
+    /// The harness's, ahead of a human's `text`; only the model reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preface: Option<String>,
 }
 
 impl Post {
@@ -354,12 +357,18 @@ pub enum Transcript {
         turn: u64,
         text: String,
         voice: Voice,
+        /// The harness's, read by the model ahead of `text`; no view shows it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preface: Option<String>,
     },
     /// A user line extending the newest turn: a steering line, or a nudge
     /// continuing the prompt in hand.
     Steering {
         text: String,
         voice: Voice,
+        /// As a prompt's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preface: Option<String>,
     },
     /// A harness-authored message opening a turn of its own: the resume note.
     Import {
@@ -679,6 +688,8 @@ pub enum Transient {
     },
     /// The durable copy already rides [`Transcript::AssistantMessage`].
     StopReason(String),
+    /// The owner is done with the exchange an input opened, however it ended.
+    ExchangeEnded,
     /// Drawn, not recorded.
     Resources {
         card: Card,

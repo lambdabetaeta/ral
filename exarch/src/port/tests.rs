@@ -14,11 +14,11 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
     let agent = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     let id = agent.id();
-    port.submit(id, "queued before end".into()).unwrap();
+    port.submit(id, "queued before end".into(), None).unwrap();
     port.end(id).unwrap();
     assert!(!fleet.registry.is_empty());
     assert!(matches!(
-        port.submit(id, "late".into()),
+        port.submit(id, "late".into(), None),
         Err(Refused::Ended)
     ));
     assert_eq!(port.queued(id), Err(Ended(id)));
@@ -46,7 +46,7 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_handle_and_port
         let result = if command {
             port.command(agent.id(), Command::Read(Read::Context))
         } else {
-            port.submit(agent.id(), "queued".into())
+            port.submit(agent.id(), "queued".into(), None)
         };
         assert!(matches!(result, Err(Refused::Unsynced(_))));
         assert!(
@@ -72,7 +72,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
         .unwrap()
         .unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
-    port.submit(second.id(), "working".into()).unwrap();
+    port.submit(second.id(), "working".into(), None).unwrap();
     let Next::Take { exchange, .. } = second.mailbox.next(Rest { pending: false }) else {
         panic!("the second agent takes its queued prompt")
     };
@@ -105,7 +105,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     let host = testkit::host(root);
     let id = host.children()[0];
     let port = host.port();
-    port.submit(id, "go".into()).unwrap();
+    port.submit(id, "go".into(), None).unwrap();
     let deadline = Instant::now() + WAIT;
     let mut expected = Usage::default();
     loop {

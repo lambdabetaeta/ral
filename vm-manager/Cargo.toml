@@ -13,13 +13,11 @@ name = "vm_manager"
 path = "src/lib.rs"
 
 [dependencies]
+guest-abi = { path = "../guest-abi" }
 tempfile = { workspace = true }
 # Pure Rust permits cross-checking without a target C toolchain; only decoding is needed.
 ruzstd = { workspace = true }
 sha2   = { workspace = true }
-
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
-guest-abi = { path = "../guest-abi" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2               = "0.6"

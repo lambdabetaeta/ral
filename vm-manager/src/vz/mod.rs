@@ -1,17 +1,21 @@
 //! Every !Send VZ object lives on one worker; machine operations use its serial queue.
 //!
-//! Listeners and weak delegates outlive the running machine; boot waits for both guest dials.
-//! Validation and boot require the process virtualization entitlement.
+//! Listeners and weak delegates outlive the running machine; boot waits for both guest dials,
+//! then dials the guest's mounts port. Folders occupy `MAX_FOLDERS` fixed slots, each idle until
+//! it serves one (Q1). Validation and boot require the process virtualization entitlement.
 
 use std::ffi::c_void;
+use std::io;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueAttr};
+use guest_abi::mounts::{FolderName, Mark, Survivors, Tag};
 use guest_abi::ports;
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -23,17 +27,23 @@ use objc2_virtualization::{
 use crate::dial::DialError;
 use crate::error::{Error, GuestConsole, Wire};
 use crate::lifecycle::{
-    Missed, SESSION_BYTES, SessionDisk, await_dials, stop_within, sweep, unix_seconds,
+    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, SESSION_BYTES, STOP_GRACE, SessionDisk, await_dials,
+    stop_within, sweep, unix_seconds,
 };
-use crate::machine::{self, Booted, Hypervisor, Machine, Socket};
-use crate::spec::{BootArtifact, MachineSpec, SIZE};
+use crate::machine::{
+    self, Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, UnmountError,
+    Withdrawn,
+};
+use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
+use crate::spec::{BootArtifact, SIZE, Share};
 
 mod config;
 mod queue;
 
-use config::{Plan, build_configuration, ns_error, validate};
+use config::{Plan, build_configuration, directory_share, ns_error, validate};
 use queue::{
     Ready, SocketReadiness, dial, force_stop, new_listener, on_queue, read_state, request_stop,
+    set_share,
 };
 
 const HYPERVISOR: &str = "Virtualization.framework";
@@ -84,26 +94,48 @@ pub fn entitled() -> bool {
     }
 }
 
+/// 128 bits from the system's randomness, fresh each boot.
+fn fresh_mark() -> Result<Mark, Error> {
+    let mut bits = [0u8; 16];
+    // SAFETY: getentropy writes at most `bits.len()` bytes, which is under its 256-byte limit.
+    if unsafe { libc::getentropy(bits.as_mut_ptr().cast(), bits.len()) } != 0 {
+        return Err(Error::backend(
+            HYPERVISOR,
+            format!(
+                "the idle share's mark could not be drawn from the system's randomness: {}",
+                io::Error::last_os_error()
+            ),
+        ));
+    }
+    let digits = bits
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0xf])
+        .map(|nibble| char::from(b"0123456789abcdef"[usize::from(nibble)]))
+        .collect();
+    Ok(Mark::new(digits).expect("16 bytes in hexadecimal are a mark's 32 digits"))
+}
+
 impl Hypervisor for Vz {
     /// # Errors
-    /// Returns the spec, session-disk, configuration or guest-boot refusal.
-    fn boot(&self, spec: &MachineSpec) -> Result<Booted, Error> {
-        let folder = spec.resolve()?;
+    /// Returns the session-disk, configuration, guest-boot or mounts-dial refusal.
+    fn boot(&self) -> Result<Booted, Error> {
         let session = SessionDisk::create(&self.session_dir, |disk| disk.set_len(SESSION_BYTES))?;
+        let mark = fresh_mark()?;
+        let idle = session.idle(&mark)?;
 
         let plan = Plan {
             kernel: self.artifact.kernel.clone(),
             initramfs: self.artifact.initramfs.clone(),
             rootfs: self.artifact.rootfs.clone(),
             session,
-            folder,
-            read_only: spec.read_only,
+            idle,
             vcpus: SIZE.vcpus,
             memory_mib: SIZE.memory_mib,
             epoch: unix_seconds(),
         };
 
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<machine::Wires, Error>>(1);
+        let (ready_tx, ready_rx) =
+            mpsc::sync_channel::<Result<(machine::Wires, OwnedFd), Error>>(1);
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         let thread = thread::Builder::new()
             .name("ral-vz-machine".to_string())
@@ -115,15 +147,36 @@ impl Hypervisor for Vz {
                 )
             })?;
 
-        let outcome = ready_rx.recv().unwrap_or_else(|_| {
-            Err(Error::backend(
+        let outcome = match ready_rx.recv_timeout(BOOT_PATIENCE) {
+            Ok(outcome) => outcome,
+            // Left unjoined: a late worker finds `cmd_tx` dropped and stops the machine itself.
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(Error::backend(
+                    HYPERVISOR,
+                    format!(
+                        "the thread that owns the machine did not report within {}s whether the \
+                         guest booted, so the machine's queue may be stuck and the machine may \
+                         still be running",
+                        BOOT_PATIENCE.as_secs()
+                    ),
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(Error::backend(
                 HYPERVISOR,
                 "the machine thread ended before it reported whether the guest booted",
-            ))
-        });
+            )),
+        };
         match outcome {
-            Ok(wires) => Ok(Booted {
+            Ok((wires, mounts)) => Ok(Booted {
                 machine: Box::new(Guest {
+                    shares: Shares::new(
+                        UnixStream::from(mounts),
+                        Slots {
+                            commands: cmd_tx.clone(),
+                            mark,
+                            taken: [false; MAX_FOLDERS],
+                        },
+                    ),
                     control: Some(Control { cmd_tx, thread }),
                 }),
                 wires,
@@ -136,18 +189,41 @@ impl Hypervisor for Vz {
     }
 }
 
+/// The worker's own boot waits, its forced stop on failure, and `PLUG_PATIENCE` for its queue calls.
+const BOOT_PATIENCE: Duration = BOOT_TIMEOUT
+    .saturating_add(GUEST_DIAL_PATIENCE)
+    .saturating_add(STOP_GRACE)
+    .saturating_add(PLUG_PATIENCE);
+
+/// The worker's dial, and `PLUG_PATIENCE` for it to reach the command.
+const CONNECT_PATIENCE: Duration = GUEST_DIAL_PATIENCE.saturating_add(PLUG_PATIENCE);
+
+/// Every command runs on the worker thread, where the !Send machine lives.
 enum Command {
     Stop(SyncSender<Result<(), Error>>),
-    /// Dial on the worker thread, where the !Send machine lives.
     Connect {
         port: u32,
         reply: SyncSender<Result<OwnedFd, DialError>>,
     },
+    /// Points `slot` at `folder`.
+    Share {
+        slot: usize,
+        folder: PathBuf,
+        read_only: bool,
+        reply: SyncSender<Result<(), Outcome>>,
+    },
+    /// Points `slot` back at the idle share.
+    Unshare {
+        slot: usize,
+        reply: SyncSender<Result<(), Outcome>>,
+    },
+    /// Stops the machine at once and ends the worker, so a later stop finds nothing to stop.
+    Force(SyncSender<StopEvidence>),
 }
 
 fn run(
     plan: &Plan,
-    ready: &SyncSender<Result<machine::Wires, Error>>,
+    ready: &SyncSender<Result<(machine::Wires, OwnedFd), Error>>,
     commands: &Receiver<Command>,
 ) {
     let config = match build_configuration(plan).and_then(|config| {
@@ -182,14 +258,25 @@ fn run(
         &net_listener,
         &events_tx,
         &events_rx,
-    );
+    )
+    .and_then(|wires| {
+        dial(&queue, &machine, ports::MOUNTS)
+            .map(|mounts| (wires, mounts))
+            .map_err(|why| Error::MountsUndialled {
+                hypervisor: HYPERVISOR,
+                why: why.to_string(),
+                console: Some(Box::new(GuestConsole::Unkept)),
+                hypervisor_log: None,
+            })
+    });
     match outcome {
-        Ok(wires) => {
-            let _ = ready.send(Ok(wires));
-            wait_for_stop(&queue, &machine, commands);
+        Ok(booted) => {
+            let _ = ready.send(Ok(booted));
+            serve(&queue, &machine, &plan.idle, commands);
         }
         Err(error) => {
-            force_stop(&queue, &machine);
+            // The refusal is the report; the worker drops the machine either way.
+            let _ = force_stop(&queue, &machine);
             let _ = ready.send(Err(error));
         }
     }
@@ -281,12 +368,32 @@ fn boot_machine(
     )
 }
 
-fn wait_for_stop(queue: &DispatchQueue, machine: &VZVirtualMachine, commands: &Receiver<Command>) {
+fn serve(
+    queue: &DispatchQueue,
+    machine: &VZVirtualMachine,
+    idle: &Path,
+    commands: &Receiver<Command>,
+) {
     let answer = loop {
         match commands.recv() {
             Ok(Command::Stop(answer)) => break Some(answer),
             Ok(Command::Connect { port, reply }) => {
                 let _ = reply.send(dial(queue, machine, port));
+            }
+            Ok(Command::Share {
+                slot,
+                folder,
+                read_only,
+                reply,
+            }) => {
+                let _ = reply.send(reshare(queue, machine, slot, &folder, read_only));
+            }
+            Ok(Command::Unshare { slot, reply }) => {
+                let _ = reply.send(reshare(queue, machine, slot, idle, true));
+            }
+            Ok(Command::Force(reply)) => {
+                let _ = reply.send(force_stop(queue, machine));
+                return;
             }
             Err(_) => break None,
         }
@@ -311,16 +418,118 @@ fn stop_gracefully(queue: &DispatchQueue, machine: &VZVirtualMachine) -> Result<
             )),
             _ => Ok(false),
         },
-        || {
-            force_stop(queue, machine);
-            Ok(())
+        || match force_stop(queue, machine) {
+            StopEvidence::Confirmed => Ok(()),
+            StopEvidence::Unconfirmed { why } => Err(Error::backend(
+                HYPERVISOR,
+                format!("the forced stop was not confirmed: {why}"),
+            )),
         },
     )
+}
+
+/// A folder VZ cannot name is refused before any device changes.
+fn reshare(
+    queue: &DispatchQueue,
+    machine: &VZVirtualMachine,
+    slot: usize,
+    folder: &Path,
+    read_only: bool,
+) -> Result<(), Outcome> {
+    let share = directory_share(folder, read_only).map_err(Outcome::Refused)?;
+    set_share(queue, machine, slot, Slots::tag(&slot).as_str(), &share)
+        .map_err(|why| Outcome::Refused(Error::backend(HYPERVISOR, why)))
+}
+
+/// VZ's half of sharing: fixed slots, each on the idle share until it serves a folder.
+struct Slots {
+    commands: Sender<Command>,
+    mark: Mark,
+    /// Freed on withdrawal, before the guest's `Vacated`: `Shares` ends the machine unless that
+    /// confirms the slot idle, so a free slot is always an idle one (L4).
+    taken: [bool; MAX_FOLDERS],
+}
+
+impl Slots {
+    /// The worker's answer within `PLUG_PATIENCE`, or a clause saying whether it managed to `act`
+    /// is unknown.
+    fn ask<T>(
+        &self,
+        act: &str,
+        command: impl FnOnce(SyncSender<T>) -> Command,
+    ) -> Result<T, String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        let gone = || {
+            format!(
+                "whether {HYPERVISOR} managed to {act} is unknown: the thread that owns the \
+                 machine ended before it answered"
+            )
+        };
+        self.commands.send(command(reply)).map_err(|_| gone())?;
+        answer
+            .recv_timeout(PLUG_PATIENCE)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => format!(
+                    "whether {HYPERVISOR} managed to {act} is unknown: the thread that owns the \
+                     machine did not answer within {}s, so the machine's queue may be stuck",
+                    PLUG_PATIENCE.as_secs()
+                ),
+                RecvTimeoutError::Disconnected => gone(),
+            })
+    }
+}
+
+impl Exposure for Slots {
+    /// The slot's index, below `MAX_FOLDERS`.
+    type Device = usize;
+
+    fn tag(slot: &usize) -> Tag {
+        numbered(slot)
+    }
+
+    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<usize, Outcome> {
+        let slot = self
+            .taken
+            .iter()
+            .position(|taken| !taken)
+            .ok_or(Outcome::Refused(Error::TooManyFolders { max: MAX_FOLDERS }))?;
+        self.ask(&format!("point slot {slot} at the folder"), |reply| {
+            Command::Share {
+                slot,
+                folder: folder.to_path_buf(),
+                read_only,
+                reply,
+            }
+        })
+        .unwrap_or_else(|why| Err(Outcome::Unknown(why)))?;
+        self.taken[slot] = true;
+        Ok(slot)
+    }
+
+    fn withdraw(&mut self, &slot: &usize) -> Result<(), Outcome> {
+        self.ask(
+            &format!("point slot {slot} back at the idle share"),
+            |reply| Command::Unshare { slot, reply },
+        )
+        .unwrap_or_else(|why| Err(Outcome::Unknown(why)))?;
+        self.taken[slot] = false;
+        Ok(())
+    }
+
+    fn idle(&self) -> Option<&Mark> {
+        Some(&self.mark)
+    }
+
+    fn end(&mut self) -> StopEvidence {
+        self.ask("stop the machine", Command::Force)
+            .unwrap_or_else(|why| StopEvidence::Unconfirmed { why })
+    }
 }
 
 /// A Send handle to the worker that owns every !Send VZ object.
 pub struct Guest {
     control: Option<Control>,
+    shares: Shares<UnixStream, Slots>,
 }
 
 struct Control {
@@ -328,20 +537,35 @@ struct Control {
     thread: JoinHandle<()>,
 }
 
+// A healthy worker answers a stop within the guest's grace plus the forced stop's.
+const _: () = assert!(2 * STOP_GRACE.as_nanos() < PLUG_PATIENCE.as_nanos());
+
 impl Guest {
-    /// Stop and join once; shutdown takes the control before Drop.
+    /// Stop and join once; shutdown takes the control before Drop. A worker that does not answer
+    /// within `PLUG_PATIENCE` is left unjoined.
     fn stop(&mut self) -> Result<(), Error> {
-        let Some(control) = self.control.take() else {
+        let Some(Control { cmd_tx, thread }) = self.control.take() else {
             return Ok(());
         };
         let (answer_tx, answer_rx) = mpsc::sync_channel::<Result<(), Error>>(1);
-        // A failed send still joins the worker; an exited worker has no machine left to force.
-        let result = control
-            .cmd_tx
+        let answer = cmd_tx
             .send(Command::Stop(answer_tx))
-            .map_or(Ok(()), |()| answer_rx.recv().unwrap_or(Ok(())));
-        let _ = control.thread.join();
-        result
+            .map_or(Ok(Ok(())), |()| answer_rx.recv_timeout(PLUG_PATIENCE));
+        match answer {
+            Err(RecvTimeoutError::Timeout) => Err(Error::backend(
+                HYPERVISOR,
+                format!(
+                    "the thread that owns the machine did not answer the stop within {}s, so the \
+                     machine's queue may be stuck and the machine may still be running",
+                    PLUG_PATIENCE.as_secs()
+                ),
+            )),
+            // A worker gone before it answered has no machine left to stop.
+            answer => {
+                let _ = thread.join();
+                answer.unwrap_or(Ok(()))
+            }
+        }
     }
 }
 
@@ -351,7 +575,8 @@ impl Machine for Guest {
     }
 
     /// # Errors
-    /// Returns the channel, guest-dial, timeout or descriptor-duplication error.
+    /// Returns the channel, guest-dial, timeout or descriptor-duplication error; a worker that
+    /// does not answer within `CONNECT_PATIENCE` is a timeout.
     fn connect_guest(&self, port: u32) -> Result<Socket, DialError> {
         let control = self
             .control
@@ -365,13 +590,30 @@ impl Machine for Guest {
                 reply: reply_tx,
             })
             .map_err(|_| DialError::MachineThreadStopped)?;
-        reply_rx
-            .recv()
-            .map_err(|_| DialError::MachineThreadStopped)?
+        match reply_rx.recv_timeout(CONNECT_PATIENCE) {
+            Ok(outcome) => outcome,
+            Err(RecvTimeoutError::Timeout) => Err(DialError::TimedOut {
+                port,
+                within: CONNECT_PATIENCE,
+            }),
+            Err(RecvTimeoutError::Disconnected) => Err(DialError::MachineThreadStopped),
+        }
     }
 
     fn console(&self) -> GuestConsole {
         GuestConsole::Unkept
+    }
+
+    fn mount(&mut self, name: &FolderName, share: &Share) -> Result<(), MountError> {
+        self.shares.mount(name, share)
+    }
+
+    fn unmount(
+        &mut self,
+        name: &FolderName,
+        survivors: Survivors,
+    ) -> Result<Withdrawn, UnmountError> {
+        self.shares.unmount(name, survivors)
     }
 
     /// # Errors

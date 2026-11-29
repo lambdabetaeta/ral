@@ -14,6 +14,7 @@ fn prompt(turn: u64, text: &str) -> Transcript {
         turn,
         text: text.into(),
         voice: Voice::Human,
+        preface: None,
     }
 }
 

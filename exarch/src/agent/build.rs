@@ -281,6 +281,7 @@ impl Agent {
             log.id(),
             home,
             log.record_emitter(),
+            Arc::clone(&fleet.barrier),
             admission,
             parent.as_ref().map(|parent| parent.0.address.clone()),
             folds,
@@ -523,7 +524,7 @@ impl Agent {
     }
     #[cfg(test)]
     pub(crate) fn seed(&self, prompt: String) {
-        let _ = self.handle.steer(prompt);
+        let _ = self.handle.steer(prompt, None);
     }
     #[cfg(test)]
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {

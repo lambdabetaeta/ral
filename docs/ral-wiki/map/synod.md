@@ -1,24 +1,26 @@
 ---
-generated_at_commit: 723d5391e6080f7f299325283f9c0bf84e43e886
-generated_at_date: 2026-11-24
+generated_at_commit: e08de85f
+generated_at_date: 2026-11-25
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, synod/, vm-image/]
 ---
 
 # Map: synod
 
-**Synod grants one folder to an office assistant inside a hardware VM and
-accounts for its changes after each job.** It embeds
-[[map/exarch|exarch]] as a library, supplying its own persona, grant and
-window. The folder is worked in place; the account reads metadata, not file
-contents, and offers no restoration operation.
+**Synod shares the folders a person chooses with an office assistant inside a
+hardware VM, adds and withdraws them while it runs, and accounts for each
+folder's changes after each job.** It embeds [[map/exarch|exarch]] as a
+library, supplying its own persona, grant and window. Folders are worked in
+place; an account reads metadata, not file contents, and offers no
+restoration operation. Sharing and withdrawal are decided in
+[[decisions/261125_hot-shared-folders|hot-shared-folders]].
 
 ## The crates
 
 One runtime agreement connects the host, guest, engine and image tools
 ([[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]]).
 
-- `guest-abi` — dependency-free, std-only runtime constants, boot grammar
-  and packet framing.
+- `guest-abi` — dependency-free, std-only runtime constants, boot grammar,
+  packet framing and the mounts wire.
 - `ral-core` — the engine, wire transport, path judgments and pure egress
   policy data; it depends on `guest-abi`.
 - `exarch` — provider machinery, agents, the threaded fleet host, policy
@@ -37,13 +39,15 @@ One runtime agreement connects the host, guest, engine and image tools
 
 One PID 1 assembles and supervises the guest without an exec between stages.
 
-- `guest-abi/src/{boot,ports,link,layout,packet}.rs` owns the runtime
+- `guest-abi/src/{boot,ports,link,layout,packet,mounts}.rs` owns the runtime
   agreement. `boot::Net` validates routing once and preserves it through
-  private fields. Changes to boot, the factory port, layout or framing bump
-  `boot::CONTRACT` beside its writer and reader.
-- `Boot.workspace` is the virtiofs tag of the granted folder on both
-  platforms, within virtiofs's 36-byte limit (`CONTRACT` 4). The engine path
-  defaults because it belongs to the image.
+  private fields. Changes to boot, layout, framing, `mounts`, the factory
+  port or the mounts port bump `boot::CONTRACT` beside its writer and reader.
+- The boot line names no folder (`CONTRACT` 5). `mounts` carries the host's
+  folder requests to PID 1 on `ports::MOUNTS`: `Request::{Mount, Unmount,
+  Vacated}` and `Reply::{Done, Busy, Failed, InDoubt}`, over the checked
+  `Tag`, `FolderName` and `Mark`. The engine path defaults because it belongs
+  to the image.
 - `ral.port` and `ral.net` name separate host-side control and network ports:
   confusing them connects different protocols.
   Without a network, the engine receives no proxy environment for a missing peer.
@@ -63,10 +67,32 @@ One PID 1 assembles and supervises the guest without an exec between stages.
 - The host supplies the boot clock because the guest has no reliable RTC.
   It is set once; long sessions can drift, and further correction belongs on
   the protocol rather than under a second clock authority in PID 1.
-- `init/serve.rs` orders clock, mounts, cgroups, sysctls, control dial,
-  networking, factory and root engine. `reap::mask` blocks signals before
+- `init/serve.rs` orders clock, mounts, cgroups, the read-only `/work`,
+  sysctls, the mounts listener, control dial, networking, root engine,
+  factory and the `ral-mounts` thread. `reap::mask` blocks signals before
   threads; children unmask before exec. `engine.rs` constructs one closed
   command/environment and hands each engine its stream unread on fd 3.
+  Each engine joins `ENGINE_CGROUP` (`/sys/fs/cgroup/ral-engine`, beside
+  `ral-exec`) first thing in `pre_exec`, through a `cgroup.procs` descriptor
+  opened before the fork; a failed join fails the spawn.
+- `mount.rs::work` makes propagation private, the root-only `/run/ral` and
+  its stage, and a tmpfs alias at `/run/ral/work` bound onto `/work` and
+  remounted `RDONLY | NOSUID | NODEV`. `/work` holds only the folders'
+  mountpoints.
+- `init/mounts.rs` binds `MOUNTS` before the control dial and runs the
+  `ral-mounts` thread, which serves the host's requests in order and powers
+  the guest off after an `InDoubt` reply. `folders.rs` stages a share at
+  `/run/ral/stage`, checks VZ's idle mark there, moves it onto
+  `/work/<name>`, `statfs`es the other live folders, and certifies a
+  withdrawal with a non-lazy unmount, scanning `/proc` for holders on
+  `EBUSY`: `Busy` only when every holder found is a detached command (in
+  `ral-exec`), its text only the list of those commands; a holder outside
+  it, such as an engine, gives `Failed`, naming it. `maintenance.rs` freezes
+  `ral-engine` and stops `ral-exec`'s survivors, each wait bounded.
+  `FROZEN_BUDGET` (10 s) is checked once, after the frozen `syncfs` and
+  before `umount2`; that flush, the unmount and the holder scan may overrun
+  it. Only the host's `REQUEST_PATIENCE` (60 s) ends the window, by ending
+  the machine.
 - Each guest engine installs core's per-command jail: fresh credentials,
   cgroup budgets, `NO_NEW_PRIVS`, descriptor marking and seccomp, plus a private
   network namespace for ``net: `offline``. The admitted utility and descendants
@@ -77,8 +103,10 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   binding precedes the root spawn. `MachineFactory` dials this listener to
   create one engine per helper. `init/halt.rs` owns reaping, deepest-first
   engine cgroup cleanup and TERM/grace/KILL shutdown with `cgroup.kill`.
-  Engine cleanup spares the shared `ral-exec/detached` survivor leaf; halt
-  kills the whole `ral-exec` tree, including that leaf.
+  Engine cleanup spares the shared `ral-exec/detached` survivor leaf. Halt
+  closes the fleet, thaws `ral-engine` (a freeze is written only while the
+  fleet is open, under its lock), then kills the whole `ral-exec` tree,
+  including that leaf, and `ral-engine`.
 - `pump::start` owns tun/net descriptors in two threads, one writer per
   direction, with raw `read_exact`. Any I/O end or caught panic records the
   first fatal notification through `reap::fail` and signals PID 1 with TERM.
@@ -125,10 +153,24 @@ session fail its case instead of hanging the suite.
 The crate root is the public facade; backend children import their owning
 modules directly. **Only real machines are constructed.**
 
-- `spec.rs` owns `MachineSpec { folder, read_only }`, media resolution,
-  `SIZE` (4 vCPUs, 6144 MiB) and `boot_line`, the caller of the sole ABI
-  command-line writer. `machine.rs` owns `Booted`, `Wires`, `Socket` and
-  the `Hypervisor`/`Machine` traits; every machine method is required.
+- `spec.rs` owns `Share { folder, read_only }` and its `resolve`, media
+  resolution, `SIZE` (4 vCPUs, 6144 MiB) and `boot_line`, the caller of the
+  sole ABI command-line writer. `machine.rs` owns `Booted`, `Wires`,
+  `Socket`, `MAX_FOLDERS` (8), `StopEvidence`, `Withdrawn`, `MountError
+  { Refused, Ended }`, `UnmountError { Refused, Busy, Ended }` and the
+  `Hypervisor`/`Machine` traits; `Hypervisor::boot(&self)` boots with no
+  folder, and every machine method is required.
+- `shares.rs::Shares` is the backend-independent order of every sharing
+  change over the mounts wire: expose then mount; certify the unmount, then
+  withdraw; roll back a refused mount; and end the machine, with
+  `StopEvidence`, on any change it cannot confirm. Every later call returns
+  that ending. `mount` resolves the folder before refusing a duplicate
+  name. A backend supplies only an `Exposure`: its `Device` (a `u32` index on
+  OpenVMM, a `usize` slot on VZ) and `tag`, built by `numbered`, the one
+  total tag constructor, with no tag parsed back; expose, withdraw, its idle
+  mark if any, and end. `PLUG_PATIENCE` (15 s) bounds each backend's half,
+  client-side. The guest's text gives the cause; the host adds the
+  consequence.
 - `direct(artifact)` and `detect(media)` check availability before
   construction and resolve artifacts before another process opens them.
   `detect` checks availability before invoking its lazy `BootMedia`, so a
@@ -157,7 +199,8 @@ modules directly. **Only real machines are constructed.**
   reclaims aged, unleased directories without following links or other
   reparse points, and one predicate admits our own socket entries
   (`r.sock`, `v.sock`, `v.sock_<digits>`, each an `AF_UNIX` reparse point)
-  to both `Drop` and `sweep`.
+  to both `Drop` and `sweep`. On macOS it also holds `idle/`, VZ's idle
+  share, which `Drop` and `sweep` recognise by shape.
 - `error.rs` owns data-only `Error`; `worded(spell)` renders at the caller's
   boundary. `GuestConsole::{Kept, Unkept}` distinguishes a retained empty
   console from no retained copy. `GuestConsole::report` supplies engine-loss
@@ -165,11 +208,23 @@ modules directly. **Only real machines are constructed.**
   `NoVmm { looked_in }`, `SocketPathTooLong { path }` (set both `TMP` and
   `TEMP`, since Windows reads `TMP` first), `NoPlainSpelling` (a path Win32
   would read as another) and `VmmFailed` (OpenVMM's own failure, with its
-  log's tail), each naming its remedy.
+  log's tail), each naming its remedy. Sharing adds `TooManyFolders`,
+  `MountRefused`, `UnmountRefused` and `MountsUndialled`, which reads as a
+  socket-transport fault, since the guest listens on `MOUNTS` before it
+  dials; an outdated image is named by `stale_image` under `Undialled` and
+  `EndedBeforeDial` on the control wire.
 - `vz/{mod,config,queue}.rs` owns the macOS arm64 machine, configuration
   and serial-queue operations. It requires the virtualization entitlement,
-  shares the folder through virtiofs, attaches RO rootfs and RW sparse
-  session disks, and multiplexes both accepted wires on one vsock device.
+  boots `MAX_FOLDERS` virtio-fs slot devices (`s0…s7`) on a per-boot idle
+  share, attaches RO rootfs and RW sparse session disks, and multiplexes both
+  accepted wires on one vsock device, dialling the mounts port after them.
+  `Slots` points a slot at a folder with `setShare` on the machine's queue;
+  the guest's mount confirms it against the idle mark, and `Vacated`
+  confirms each withdrawal. `force_stop` observes its completion.
+  Every wait on the machine thread is bounded: `PLUG_PATIENCE` for share,
+  unshare, force and the stop on shutdown or drop (kept above twice
+  `STOP_GRACE` at compile time); `BOOT_PATIENCE` for the boot report;
+  `CONNECT_PATIENCE` for a guest dial.
   Its console goes to stdout without a retained copy.
   The generated `objc2` binding avoids a Swift shim and its second toolchain;
   configuration construction needs no entitlement, but validation already does.
@@ -178,11 +233,16 @@ modules directly. **Only real machines are constructed.**
   spawned by absolute path into a kill-on-close Job Object it joins at
   creation, and ready once `r.sock` accepts
   ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]).
-  `proto.rs` and `ttrpc.rs` hand-encode `CreateVM`/`ResumeVM` over `r.sock`;
+  `proto.rs` and `ttrpc.rs` hand-encode `CreateVM`, `ResumeVM`,
+  `AddVpciDevice` and `RemoveVpciDevice` over `r.sock`;
   with `relay.rs`'s `CONNECT`/`OK` parser they compile under
   `cfg(any(windows, test))`, so their golden tests run on Linux. The machine has
-  direct kernel boot, raw rootfs and session disks on VMBus SCSI, VPCI
-  virtio-fs (`metadata` or `metadata;ro`), the hybrid vsock relay at
+  direct kernel boot, raw rootfs and session disks on VMBus SCSI, a VPCI
+  virtio-fs device hot-added per folder by `Devices` (tag `s<n>` and
+  `instance_id(n)`, never reused; `metadata` or `metadata;ro`), which owns
+  the boot's RPC client and `live: Option<(Vmm, SessionDisk)>`, taken by
+  the first stop (`Devices::end`, or `Guest::stop` through
+  `Shares::exposure()`); the hybrid vsock relay at
   `v.sock`, a COM1 console that OpenVMM opens on Synod's pipe, and no
   network adapter. Guest power events exit the process (0 shutdown, 64/65/66
   reset/crash/watchdog), and the exit code is the stop. The console tees
@@ -206,7 +266,7 @@ and composes the desktop application.
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| L0 folder | `folder/{grant,manifest,changes}.rs` | Authority and the account of the folder; only core and guest ABI workspace dependencies |
+| L0 folder | `folder/{grant,manifest,changes}.rs` | Authority and the account of each folder; only core and guest ABI workspace dependencies |
 | L1 wire | `wire.rs` | Every `TS` type, pure DTO constructors, `WindowReport::of`, `OPENABLE`, `open_as` |
 | L2 assistant | `assistant/{accounts,menu,prompt,conversation,baseline,guest,signin}.rs` | Product assembly and conversation lifecycle |
 | L3 seam | `seam/{narration,ipc}.rs` | Event folding and event-name constants |
@@ -236,16 +296,18 @@ and composes the desktop application.
 
 The account distinguishes **unseen changes from known absence**.
 
-- `folder/grant.rs::Grant::open` resolves the root and refuses sensitive
-  territory, with a temporary-directory carve-out. Its capabilities name
+- `folder/grant.rs::Grant::open` resolves a root and refuses sensitive
+  territory, with a temporary-directory carve-out. `clear_of` refuses a root
+  equal to, inside or around a live one, under every spelling; `mint` names
+  a folder by its leaf (at most 200 bytes, then ` 2`, ` 3` on collision);
+  `label` is the root as the user knows it. The free `ceiling()` names
   guest `/work` and `/tmp`, the office toolbox, no editor, no GPU and no
-  direct engine network authority. The `Grant::machine_spec` implementation
-  lives in `assistant/conversation.rs`, keeping machine types out of L0.
+  direct engine network authority.
   Settings can execute at sign-in; temp descendants hold documents without
   that authority. Bare toolbox names keep image additions from widening the
   grant; Python and `find -exec` mean this list is a job policy, not containment.
   Ral supplies shell composition; pip's user installs work under fresh guest
-  UIDs where apt cannot. Empty deny paths preserve the folder the user granted.
+  UIDs where apt cannot. Empty deny paths preserve the folders the user shared.
 - `folder/manifest.rs::Manifest::of_folder_via` walks through typed sites,
   recording paths, kinds, sizes, nanosecond mtimes and modes. It records
   empty folders and link targets without following links. `Stop` and a
@@ -288,7 +350,10 @@ is judged; shared machinery stays with exarch and vm-manager.
   toolbox and live-page rules (`data/live.md`).
   `exarch::prompt::{RAL_REFERENCE, EDIT_REPLACE}` supply shared text. The host
   section states only guest truths; no host folder path enters the prompt, and
-  HOME is the guest scratch.
+  HOME is the guest scratch. The system prompt names no folder:
+  `prompt::preface(told, shared)` writes the harness note listing the shared
+  folders as `/work/<name>`, their access and what changed, whenever the
+  shared map differs from what the agent was told.
   String replacement avoids line witnesses for mostly opaque office formats;
   optional house rules come from trusted config, and surface guidance then
   live-page guidance come last for recency. The host supplies only time,
@@ -300,24 +365,27 @@ is judged; shared machinery stays with exarch and vm-manager.
   search, if offered, is separate from guest routing and its destination list.
   Asking the user for unavailable web content is task guidance, not a claim
   that the network cannot send data.
-- `assistant/conversation.rs::Conversation::begin` opens the grant, selects
-  a machine and account, opens the network ledger and run log under
-  `RunLock`, starts `Baseline`, boots, then starts `Guest`. Provider requests
+- `assistant/conversation.rs::Conversation::begin` judges and names every
+  chosen folder (at most `MAX_FOLDERS`), selects a machine and account, opens
+  the network ledger and run log under `RunLock` (anchored to the first
+  root), starts each writable folder's `Baseline`, boots with no folder, then
+  starts `Guest`. `admit` then shares the chosen folders through the hot-add
+  path; any refusal ends the start. Provider requests
   share a `provider::Pool` for the conversation, separate from the guest's
   ral engines. The ledger opens
   over `SYNOD.own(XdgKind::State)` as `netgate::LEDGER` and passes beside
   policy in `netgate::Config`. Networking must
   start successfully; the root cannot schedule itself or resume on reset,
   and may delegate with exarch's `SPAWN_FUEL`.
-- `assistant/baseline.rs::Baseline` owns its walk thread, stop switch and
-  settled outcome. The walk starts alongside boot and is joined before the
-  first guest act. `Drop` stops and joins only an abandoned walk; it cannot
-  turn a settled baseline into a stopped one.
+- `assistant/baseline.rs::Baseline` owns one opening walk's thread and stop
+  switch. It starts alongside boot; `settle` joins it before its folder is
+  shared. `Drop` stops and joins only an abandoned walk.
 - `assistant/guest.rs::Guest::start` consumes `Booted { machine, wires }`.
   `RootEngine::guest` adopts control at `guest_abi::layout::{WORK, SCRATCH}`;
   `netgate::run` adopts net. `MachineFactory(Mutex<Box<dyn Machine>>)`
   implements exarch's `Factory` through `Machine::dial_engine`; the mutex
-  supplies `Sync`. `dial_failure` exhaustively projects the VM-owned error to
+  supplies `Sync`, and `Guest::{mount, unmount}` reach the machine through
+  it. `Guest::{hold, revoke}` call `Host::try_hold` and `Host::revoke`. `dial_failure` exhaustively projects the VM-owned error to
   core's portable `EngineFactoryFailure`, retaining native evidence and
   borrowing I/O causes through `ral_core::io::failure`. The dependency points
   from synod to both owners, never from vm-manager to ral-core.
@@ -330,19 +398,32 @@ is judged; shared machinery stays with exarch and vm-manager.
   signals. Launch types come from
   `exarch::host`; commands/signals come from `exarch::port`. Helper idle is
   `HELPER_IDLE`.
-- `Conversation::settle_baseline` joins the opening walk before Ready.
-  `release` checks that baseline and calls the guest's host release to admit
-  one job. `Seat::invalidate` clears the report and calls `Port::end(root)`,
-  ending that root's subtree, not the whole fleet. Scheduling and reset-resume
-  are off by launch policy, not refused by host construction.
+- `Conversation` holds an append-only `Vec<Tenure>`, one per sharing; a
+  tenure's index is its `TenureId`. `Ledger::ReadOnly` keeps no account;
+  `Ledger::Kept { baseline, latest }` holds the baseline settled before
+  exposure and the latest walk; `Ledger::Void { why }` is an account the
+  conversation's end left unknown. A change is prepared, then made:
+  `Seat::ready` needs no hold and judges, clears, names and, for a writable
+  folder only, walks a new folder; `Seat::change` runs under the hold and
+  only exposes (`share`) or withdraws. `withdraw` unmounts, records
+  `Withdrawn`, and takes the closing walk. A change that ends the machine
+  records its `StopEvidence`. `Tenure::reachable` keeps a vacated tenure
+  within the machine's reach until it is confirmed stopped, and `ready`
+  refuses a root that `Grant::meets` it (Q3). `release` calls the guest's
+  host release to admit one job. `Seat::invalidate` voids every account of
+  a folder still shared and calls `Port::end(root)`, ending that root's
+  subtree, not the whole fleet; a withdrawn folder's closing account stands.
+  Scheduling and reset-resume are off by launch policy, not refused by host
+  construction.
 - Every agent records jobs. Root `JobOpened` announces the commit-number
   `JobId`; `JobSettled` follows an empty queue and no pending helper. Owed
   reports are heard and retirement announced before settlement is joined; resting
   helpers' engines may remain alive. Stop cancels only the latest exchange,
   recalls human text and leaves helpers working within the same marked job.
-- `Conversation::settled` walks after settlement, replacing the account
-  against the opening baseline. Failure leaves the report unavailable;
-  a later success restores it. The next release follows the walk.
+- `Conversation::settled` walks every shared writable tenure after
+  settlement, replacing its account against its baseline. A failed walk is
+  that tenure's unavailable account; a later success restores it. The next
+  release follows the walks.
 - `engine_lost` captures `EngineLost` into `engine.log` while the machine
   exists. `Guest::capture` reads the loss and run directory without borrowing
   the root. Capture failure is secondary to the original loss.
@@ -351,7 +432,7 @@ is judged; shared machinery stays with exarch and vm-manager.
   the registry, not the factory-bearing launch, so cannot prevent recovery
   ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]).
   It stops/joins netgate and shuts down the machine afterwards. `Conversation::end` drops
-  the baseline after guest teardown. Wire `Detach → Ended` certifies engine
+  any unsettled baselines after guest teardown. Wire `Detach → Ended` certifies engine
   and worker teardown; EOF alone does not. Teardown failures propagate from
   engines through thread joins.
 
@@ -364,7 +445,8 @@ Publication and ownership agree at one generation boundary.
   prose is suppressed, helper cards become process cards, usage still counts,
   and plumbing faults remain visible. `SubagentDone` becomes `HelperDone`.
   A trunk `UserPrompt` or `Steering` with `Voice::Human` projects as
-  `SynodEvent::Human { text }`; helper prompts project nothing. Transcript
+  `SynodEvent::Human { text }`, never its preface; helper prompts project
+  nothing. Transcript
   position is uptake, not submission. A human item drawn just before
   cancellation is appended before the exchange scope is polled; it is recorded
   and projected once without starting a provider round.
@@ -382,18 +464,26 @@ Publication and ownership agree at one generation boundary.
 - `window/state.rs` owns `Accounts`, `Running`, `Owner`, `Handle`, `Close`,
   `Review` and `SignIn`. `Owner::{Open, Closing}` admits one close owner;
   its five-second grace bounds the wait for teardown. `Handle` holds an
-  `Inlet`: `Booting(Vec<String>)` buffers human messages, then
-  `Live { port: Port, agent: AgentId }` submits them through the port.
-  Queue observation and recall work in both states; ending a live inlet calls
-  `Port::end(agent)`. Stop names the live root's matching running `JobId`.
-  Supersession ends the old inlet and stops its baseline, then joins outside
-  the owner lock before opening the next conversation.
+  `Inlet { root, held, preface }`, the one ordered ingress: `root` is `None`
+  while the machine boots; `held` keeps, in order, every message and folder
+  change from the oldest pending change on (while booting, everything); a
+  message with nothing held goes straight to `Port::submit`. `Preface` is
+  `Quiet`, `Due` or `Sent`: a due note rides the next submitted message, a
+  recalled one is owed again, and uptake quiets it. Recall and Stop withdraw
+  the mailbox's messages, then the held ones; changes stay queued. Ending
+  the inlet calls `Port::end(agent)`. Supersession ends the old inlet and
+  stops its baselines, then joins outside the owner lock before opening the
+  next conversation. `Review` maps each `TenureId` to its held account.
 - `window/conversation.rs::Emitter` publishes only while its generation owns
-  the slot. `install(port, agent)` transfers buffered messages through the
-  port under the slot lock. Every update carries the window's attempt.
-  `registered` checks that attempt for `send_message` and `recall_queued`.
+  the slot. `install(port, agent, preface)` forwards held messages through
+  the port under the slot lock, the first carrying the preface. Every update
+  carries the window's attempt. `registered` checks that attempt for
+  `send_message`, `recall_queued` and `change_folder(attempt, request,
+  change)`, which queues a numbered `FolderChange` behind everything sent
+  before it. `choose_folders` opens a multi-folder picker.
   `stop_job(attempt, job)` is synchronous: under the slot lock it calls
-  `Port::stop(agent, job)`, which stops and recalls, then publishes the queue.
+  `Inlet::stop`, which stops through `Port::stop(agent, job)` and recalls,
+  then publishes the queue.
   A missing/different attempt, booting inlet or stale id returns no prompts. Stop and recall
   withdraw human text oldest first. Job identity and Stop/close arbitration
   belong to exarch's root mailbox, not a second window state machine.
@@ -401,36 +491,71 @@ Publication and ownership agree at one generation boundary.
   `ConversationUpdate::Queue { messages }` replaces the strip, oldest first.
   Commands, installation, human uptake and job completion refresh it;
   an older snapshot cannot publish after a newer one.
-- `drive` installs the port and root id, settles the baseline, publishes Ready,
-  and hands over to `assistant/gate.rs::run(seat, stage, sink)`, which releases and
+- `drive` admits the chosen folders, publishes `Folders`, installs the port
+  and root id with the opening preface (`gate::opening`, against
+  `gate::UNTOLD`) listing every folder, publishes Ready, and hands
+  over to `assistant/gate.rs::run(seat, stage, sink)`, which releases and
   receives the host feed. `Seat` is what the loop needs of the conversation,
   `Stage` what it publishes to the window, so the loop is tested off-window
   (`window/` builds only where tauri does). Root `JobOpened` publishes `JobBegan`;
   root `JobSettled` is retained with its commit number until the root's inclusive
   `Signal::Synced` watermark covers it. Only then does it drain a finite pending
-  snapshot, walk, drain another, publish `JobDone`, then release. Failure drains
+  snapshot, walk, drain another, publish `Folders` then `JobDone`, then
+  release. Failure drains
   retain the root watermark; failed sync/death never certifies an unsynced job. Any `TeardownFailed` or nonempty
   `Died { failures }` is terminal; root `EngineSevered` captures/reports loss.
-  Certification failure clears the conversation report and generation-owned
-  backend review before its event withdraws the displayed account. An ordinary
-  walk error publishes an unavailable account and `JobDone(None)`, then releases
-  for retry; post-walk certification is checked even when the walk fails. Signals also pass
-  through narration.
+  Every ending that `run` explains goes through `gate::void`: invalidate
+  (`Ledger::Void`), then republish `Folders`. The failure event also clears
+  the generation-owned backend review. An
+  ordinary walk error publishes that tenure's unavailable account, then
+  releases for retry; post-walk certification is checked even when a walk
+  fails. Signals also pass through narration.
+- **The gate also makes folder changes in their turn (L7).** It tracks the
+  root's release as `Release::{Shut, Open, Taken}`; only `Control::JobOpened`
+  marks it `Taken`. A change heading the queue waits for a taken release's
+  certified settlement, lets messages already in the mailbox go first, and
+  revokes an open release; any answer but `Gate::Revoked` is retried at the
+  next poll. It prepares the change (`Seat::ready`), keeping it while
+  `Host::try_hold` is refused, then makes it under the hold
+  (`Seat::change`). It publishes `Folders` and `FolderChanged`, then
+  forwards the held messages up to the next change with a fresh preface. An
+  `Ended` outcome ends the conversation through `gate::void`.
+- **What the agent was told** (`told`) starts empty. It advances to the
+  shared map only when a prefaced human prompt was recorded, the root's
+  `Transient::ExchangeEnded` followed, and the job's settlement was
+  certified.
 - `wire::JobId` converts to/from `exarch::record::JobId`; its wire form stays
-  numeric. `ConversationUpdate` carries `JobBegan`, `Queue` and `JobDone`.
-
-- `JobDone { job, stopped, report: Option<WindowReport> }` carries
-  the account and backend Stop verdict with addressed completion. `None` means
-  the folder could not be walked, never no changes.
-  `Emitter::job_done` replaces `Review` and publishes under the same
-  generation lock, taking Running before Review, then refreshes the queue.
-  Registration clears Review
-  inside its own critical section; a superseded worker cannot replace it.
-- `Ended { explained }` terminates the attempt. Driver panics publish a failure
-  and give `explained: true`; `false` denotes unexplained termination. `Held` retains the
-  report's folder root after a worker ends so its cards remain openable.
-- `window/files.rs::open_file` accepts `(index, shown name)` against the
-  held report. Its descendant walk refuses symlinks, reparse points and
+  numeric. `ConversationUpdate` carries `JobBegan`, `Queue`, `JobDone`,
+  `Folders` and `FolderChanged`.
+- `JobDone { job, stopped }` carries the backend Stop verdict with addressed
+  completion; it follows the `Folders` that carry the job's accounts.
+  `Folders { tenures }` replaces the window's list: each `TenureDto` has its
+  id, name, label, path, access, `withdrawn: Option<Withdrawal>` and
+  `account: Option<FolderAccount>` (`Kept { report }` or
+  `Unavailable { why }`; `None` while read-only or before its first walk).
+  `Withdrawal::of` words `Withdrawn` without overstating it: `Removed`, or
+  `Vacated` after a `Confirmed` ending, is `Revoked`; otherwise `Vacated`
+  says no program in the machine holds the folder and the machine cannot
+  reach it afresh, and that while it runs macOS gives no confirmation that
+  it has let go completely. An ordinary shutdown rewords nothing.
+  `FolderChanged { request, outcome }` echoes the window's `RequestId`
+  (at most 2⁵³ − 1), or `null` for a folder the conversation began with,
+  whose refusal ends the start with the same confirmed or unconfirmed
+  ending, with `FolderOutcome::{Added, Withdrawn, Refused, Busy { tenure,
+  message }, Ended { confirmed, message }}`. `FolderOutcome::busy` frames
+  the guest's list of commands once.
+  `Emitter` replaces `Review` and publishes under the same generation lock,
+  taking Running before Review. Registration clears Review inside its own
+  critical section; a superseded worker cannot replace it.
+- `Ended { explained }` terminates the attempt; `false` denotes unexplained
+  termination. `drive` runs `attend` under `catch_unwind`, keeping a begun
+  `Conversation` outside the unwind: after a panic it voids that
+  conversation's accounts through `gate::void`, shuts its machine down,
+  then publishes the failure and gives `explained: true`. `Held` retains
+  each report's folder root after a worker ends so its cards remain
+  openable.
+- `window/files.rs::open_file` accepts `(tenure, index, shown name)` against
+  that tenure's held report. Its descendant walk refuses symlinks, reparse points and
   non-plain files. Allowlisted documents open in the default application;
   other files are revealed. Windows applies Mark of the Web. `open_url`
   admits only web and email schemes.
@@ -469,9 +594,10 @@ The frontend uses ES modules without a bundler or npm; `index.html` loads
 - `js/ipc.js` alone holds the Tauri bridge and spells command/event names,
   with one typed function per command or event. `dom.js` owns DOM lookup,
   screens, buttons and error display; `status.js` owns facts and status;
-  `core.js` owns state, confirmation and transcript pinning.
+  `core.js` owns confirmation and transcript pinning. The conversation's
+  choice, tenures and pending folder changes are `conversation.js`'s own.
   WebView2 disables native confirm; the dialog plugin is injected separately,
-  and its absence permits the restart button rather than silently disabling it.
+  and without it `confirmDialog` resolves `false`, so nothing is confirmed.
 - Screens feed the projector, which feeds the chat document and renderers.
   `chat-document.js::onChange` registers the projector's render callback,
   removing its import back into the projector.
@@ -479,6 +605,29 @@ The frontend uses ES modules without a bundler or npm; `index.html` loads
   `job_began` and `job_done` move job activity; accepted and
   ready attempts admit composition even while busy. Terminal attempts cannot
   revive. Sending queues text without drawing a transcript prompt.
+- **Folders are shown and changed in the header.** The start screen's
+  chooser picks several folders, each shared writable. `folders.js` is pure
+  logic, tested by `tests/folders_test.ts`: `chips` lists the shared
+  tenures, marked while a withdrawal waits, then the additions waiting, in
+  request order; `kept(tenures, pending)` is what Start again shares; `accounted` drops
+  read-only tenures; `notice` words a change made, taking a withdrawal's
+  wording from its `TenureDto` and never strengthening it.
+- A chip is keyed by tenure and shows a lock glyph when read-only; its ×
+  withdraws with `spare`. The Add folder menu, shown only while composition
+  is admitted, adds writable or read-only folders. Each change is sent at
+  once through `changeFolder(attempt, request, change)` with a fresh,
+  never-reused request number, and shows as a pending chip until the
+  `folder_changed` carrying that number settles it; `withdrawals.js` does not
+  serialise folder changes. `Folders` replaces the tenures. An `added` or
+  `withdrawn` outcome draws a neutral `notice` block in the transcript;
+  `refused` draws a system message; `busy` opens the survivor dialog, whose
+  text is the shell's and which resends the withdrawal with `stop` on
+  confirmation; `ended` shows the ending banner, styled apart when the stop
+  was unconfirmed. A terminal attempt drops pending changes.
+- Start again shares the folders still shared, less those with a pending
+  withdrawal (before any `Folders`, the folders the conversation began
+  with). With none left it opens the chooser from the conversation screen;
+  a new start supersedes the old conversation, and a cancel keeps it.
 - `Queue` replaces the dimmed, text-only queue strip; Edit or Up in an empty
   composer recalls it. `Human` closes open prose and work before drawing the
   recorded prompt. Failed sends restore their text ahead of the live draft.
@@ -494,11 +643,15 @@ The frontend uses ES modules without a bundler or npm; `index.html` loads
   in the composer; text sent after Stop can continue the same job.
   Ending an attempt restores the last queue snapshot and clears the strip
   ([[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]]).
-- `change-report.js::showReport` consumes the completion's report without
-  another command. `null` displays the unavailable-account sentence and no
-  cards; an empty report displays “Nothing has changed…”. Reset reuses a
-  frozen empty report and creates a fresh shown-row set. Unread paths appear
-  as a gap beside the account rather than claims about changes there.
+- `change-report.js::showFolders` draws one section per writable tenure from
+  `Folders`, without another command; read-only folders are omitted, and
+  sections only grow. A withdrawn tenure's section says “no longer shared”
+  with the shell's wording. An unavailable account displays its reason and
+  no cards, never “Nothing has changed”; a tenure not yet walked says nothing
+  has changed. An account the conversation's end voided arrives in `Folders`
+  as `Unavailable`. Unread paths appear as a gap beside the account rather
+  than claims about changes there. A card opens through
+  `openFile(tenure, index, path)`.
 - `SynodEvent::State` carries the typed `AgentStateDto`, never a label; the
   projector derives status text by an exhaustive switch. Window startup is not
   an agent state, so it rides `SynodEvent::Preparing { Preparation }`.
@@ -584,10 +737,14 @@ Boot compatibility is checked by the image tools before bundling.
 The source describes behavior; a successful build alone does not witness a
 machine boot.
 
-- The macOS path has prior end-to-end exercise. The Windows OpenVMM backend
-  awaits native acceptance on a standard account: a boot, virtio-fs metadata
-  on NTFS, host-to-guest dials, the named-pipe console and job containment.
-  `vm-manager/examples/boot-smoke.rs` is the boot probe.
+- The macOS path has prior end-to-end exercise of a boot-time folder. The
+  Windows OpenVMM backend awaits native acceptance on a standard account: a
+  boot, virtio-fs metadata on NTFS, host-to-guest dials, the named-pipe
+  console and job containment. Live folder sharing awaits native acceptance
+  on both platforms, VZ's `setShare` on a running machine above all
+  ([[decisions/261125_hot-shared-folders|hot-shared-folders]]).
+  `vm-manager/examples/boot-smoke.rs` boots empty and exercises sharing with
+  two to eight folders.
 - The image README holds build instructions.
 - [[map/exarch/agent|exarch / agent]], [[map/exarch/frontend|exarch / frontend]]
   and [[design/engine-protocol|engine-protocol]] locate the reusable guest

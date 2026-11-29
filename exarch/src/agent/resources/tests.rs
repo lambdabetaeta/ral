@@ -19,7 +19,8 @@ fn context_survey_records_a_display_commit() {
     let mut session = Agent::for_test("system").unwrap();
     {
         let log = &mut session.body.log;
-        log.append_user("one".into(), None, Voice::Human).unwrap();
+        log.append_user("one".into(), None, Voice::Human, None)
+            .unwrap();
         log.append_assistant(genai::chat::ChatMessage::assistant("answer"), vec![], None)
             .unwrap();
     }
@@ -173,7 +174,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     // The settled spawn's deferred `Surface` batch may also sit queued —
     // a legitimate arrival, not the probe's doing — so stability
     // compares snapshots rather than pinning the whole vector.
-    session.handle().steer("hold".into()).unwrap();
+    session.handle().steer("hold".into(), None).unwrap();
     session
         .mailbox
         .address()

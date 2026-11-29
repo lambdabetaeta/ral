@@ -149,6 +149,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
         id,
         DurableRoot::default().child(),
         log.record_emitter(),
+        std::sync::Arc::default(),
         Admission::Free,
         None,
         (mail, schedules, model),

@@ -54,6 +54,7 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
+    #[cfg(test)]
     pub(crate) fn of_folder(root: &Path) -> Result<Self, String> {
         Self::of_folder_via(root, &Stop::default(), &mut |_so_far| {})
     }

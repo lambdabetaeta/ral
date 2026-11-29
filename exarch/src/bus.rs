@@ -5,6 +5,7 @@
 //! coalescing `channel` to a `Sink` as `Signal`s (`signal`, `channel`,
 //! `emitter`, `sink`).
 
+mod barrier;
 mod channel;
 mod emitter;
 mod lease;
@@ -14,16 +15,18 @@ mod signal;
 mod sink;
 mod transaction;
 
+pub use barrier::Hold;
 pub use channel::BusReceiver;
 #[cfg(any(test, feature = "test-util"))]
 pub use channel::{BusSender, channel};
 pub use emitter::Emitter;
-pub use mailbox::{Admission, Command, Refused};
+pub use mailbox::{Admission, Command, Gate, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
 pub use signal::Signal;
 pub use sink::Sink;
 
+pub(crate) use barrier::Barrier;
 pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use emitter::{FleetBus, UsageMeter};
 pub(crate) use lease::Lease;

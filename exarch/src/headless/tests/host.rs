@@ -261,7 +261,7 @@ fn converse_carries_context_from_one_job_into_the_next() {
         .registry
         .get(host.children()[0])
         .expect("a live root");
-    root_handle.steer("first message".into()).unwrap();
+    root_handle.steer("first message".into(), None).unwrap();
     let first = wait_settled(&host);
     assert_eq!(
         root_handle.status().expect("the cell is available").report,
@@ -273,7 +273,7 @@ fn converse_carries_context_from_one_job_into_the_next() {
             matches!(record, Record::Control(Control::Status { .. }))
         })
     }));
-    root_handle.steer("second message".into()).unwrap();
+    root_handle.steer("second message".into(), None).unwrap();
     let second = wait_settled(&host);
     let context = second
         .iter()
@@ -311,10 +311,10 @@ fn ordinary_failed_conversation_remains_usable_for_the_next_job() {
         .registry
         .get(host.children()[0])
         .expect("a live root");
-    root_handle.steer("first".into()).unwrap();
+    root_handle.steer("first".into(), None).unwrap();
     wait_settled(&host);
     assert!(root_handle.is_live());
-    root_handle.steer("next".into()).unwrap();
+    root_handle.steer("next".into(), None).unwrap();
     let next = wait_settled(&host);
     assert!(next.iter().any(|signal| {
         has_fact(signal, root_handle.id(), |record| {
@@ -360,7 +360,7 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
         .get(host.children()[0])
         .expect("a live root");
     let root_id = root_handle.id();
-    root_handle.steer("please help".into()).unwrap();
+    root_handle.steer("please help".into(), None).unwrap();
     let mut job_opened = false;
     receive_until(&host, |signal| {
         job_opened |= has_fact(signal, root_id, |record| {
@@ -370,7 +370,7 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
             && matches!(signal, Signal::Transient(id, Transient::State(AgentState::WaitingOnAgents))
             if *id == root_id)
     });
-    helper.steer("go".into()).unwrap();
+    helper.steer("go".into(), None).unwrap();
     let signals = wait_settled(&host);
     assert!(signals.iter().any(|signal| {
         has_fact(signal, root_id, |record| {
@@ -407,7 +407,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
         .get(host.children()[0])
         .expect("a live root");
     let root = root_handle;
-    root.steer("please help".into()).unwrap();
+    root.steer("please help".into(), None).unwrap();
     let mut job_opened = false;
     let opened = receive_until(&host, |signal| {
         job_opened |= has_fact(signal, root.id(), |record| {
@@ -424,7 +424,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
         .expect("pending helper keeps the job open");
     assert_eq!(root.stop(job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "Stop cancels no helper life");
-    helper.steer("finish your task".into()).unwrap();
+    helper.steer("finish your task".into(), None).unwrap();
     let tail = wait_settled(&host);
     assert!(tail.iter().any(|signal| {
         has_fact(signal, root.id(), |record| {
@@ -485,7 +485,7 @@ fn host_end_joins_other_roots_and_helpers_and_releases_their_names() {
         "end returns only after every name leaves"
     );
     for handle in handles {
-        assert!(handle.steer("too late".into()).is_err());
+        assert!(handle.steer("too late".into(), None).is_err());
     }
 }
 
@@ -513,7 +513,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
         .get(host.children()[0])
         .expect("a live root");
     let handle = root_handle;
-    handle.steer("first".into()).unwrap();
+    handle.steer("first".into(), None).unwrap();
     assert!(handle.release());
     let first = wait_settled(&host);
     assert_eq!(
@@ -533,7 +533,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
             _ => None,
         })
         .expect("the first job settled");
-    handle.steer("next".into()).unwrap();
+    handle.steer("next".into(), None).unwrap();
     assert_eq!(handle.stop(job).unwrap(), None);
     assert_eq!(handle.queued(), ["next"]);
     assert!(handle.release());
@@ -583,7 +583,7 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
         .get(host.children()[0])
         .expect("a live root");
     let root_id = root_handle.id();
-    root_handle.steer("first".into()).unwrap();
+    root_handle.steer("first".into(), None).unwrap();
     let mut job_opened = false;
     receive_until(&host, |signal| {
         job_opened |= has_fact(signal, root_id, |record| {
@@ -594,13 +594,13 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
                 Signal::Transient(id, Transient::State(AgentState::WaitingOnAgents)) if *id == root_id
             )
     });
-    helper.steer("help".into()).unwrap();
+    helper.steer("help".into(), None).unwrap();
     wait_settled(&host);
     assert_eq!(
         helper.status().expect("the cell is available").report,
         Some(ChildStatus::Replied(FOValue::Int { value: 1 }))
     );
-    root_handle.steer("follow up".into()).unwrap();
+    root_handle.steer("follow up".into(), None).unwrap();
     wait_settled(&host);
     assert_eq!(
         helper.status().expect("the cell is available").report,

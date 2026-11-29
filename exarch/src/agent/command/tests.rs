@@ -233,7 +233,8 @@ fn model_at_rest_records_its_built_selection_in_its_own_log_then_runs_on_the_pub
                 && selected.service == expected.choice.account.service.name.as_str()
         )));
         wait_for_pick(&port, id, &expected);
-        port.submit(id, "use the new provider".into()).unwrap();
+        port.submit(id, "use the new provider".into(), None)
+            .unwrap();
         let records = until_record(&host, id, settled);
         assert!(records.iter().any(|record| matches!(record,
             Record::Display(crate::record::Display::Answer { text }) if text == "minted answer"
@@ -294,7 +295,7 @@ fn a_refused_model_build_records_an_error_and_keeps_the_provider_and_published_p
         Record::Forensic(Forensic::Error { text }) if text == "could not switch to switched-model: this scripted session has no script left to mint switched-model"
     )));
     assert_eq!(port.row(id).unwrap().selected, before);
-    port.submit(id, "continue".into()).unwrap();
+    port.submit(id, "continue".into(), None).unwrap();
     let records = until_record(&host, id, settled);
     assert!(records.iter().any(|record| matches!(record,
         Record::Display(crate::record::Display::Answer { text }) if text == "old provider still runs"
@@ -375,7 +376,8 @@ fn model_posted_during_a_tool_applies_to_the_next_request() {
     let release = ReleaseModelTool;
     let id = host.children()[0];
     let port = host.port();
-    port.submit(id, "begin on the old provider".into()).unwrap();
+    port.submit(id, "begin on the old provider".into(), None)
+        .unwrap();
     wait_until(|| MODEL_TOOL_ENTERED.load(std::sync::atomic::Ordering::Acquire));
     let new_pick = routed_pick();
     port.command(id, Command::Model(new_pick.clone())).unwrap();
@@ -456,7 +458,8 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
     let selected = port.row(id).unwrap().selected;
     assert_eq!(selected.max_tokens, Some(731));
     assert!(records.iter().any(|record| matches!(record, Record::Control(crate::record::Control::ModelChanged { selected: recorded }) if recorded == &selected)));
-    port.submit(id, "use the metered client".into()).unwrap();
+    port.submit(id, "use the metered client".into(), None)
+        .unwrap();
     assert!(until_record(&host, id, settled).iter().any(|record| matches!(record, Record::Display(crate::record::Display::Answer { text }) if text == "metered answer")));
     assert_eq!(host.end(), [] as [String; 0]);
 }

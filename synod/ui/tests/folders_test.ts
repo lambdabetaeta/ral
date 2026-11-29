@@ -1,0 +1,69 @@
+/// <reference lib="deno.ns" />
+
+import { accounted, chips, kept, notice, settle } from "../js/folders.js";
+import type { Pending } from "../js/folders.js";
+import type { TenureDto } from "../js/bindings/TenureDto.ts";
+
+function equal(actual: unknown, expected: unknown) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`expected ${JSON.stringify(expected)}; got ${JSON.stringify(actual)}`);
+  }
+}
+
+function tenure(id: number, name: string, extra: Partial<TenureDto> = {}): TenureDto {
+  return { id, name, label: `/home/u/${name}`, path: `/native/${name}`, read_only: false, withdrawn: null, account: null, ...extra };
+}
+
+const vacated = { proof: "vacated", say: "“Old” is no longer shared: no program in the machine holds it." } as const;
+
+Deno.test("chips show shared folders, mark a waiting withdrawal, then additions in request order", () => {
+  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Letters"), tenure(2, "Refs", { read_only: true })];
+  const pending: Pending[] = [
+    { request: 7, change: { change: "add", folder: { path: "/native/b", read_only: true } }, label: "/home/u/b" },
+    { request: 5, change: { change: "withdraw", tenure: 1, survivors: "spare" }, label: "/home/u/Letters" },
+    { request: 9, change: { change: "add", folder: { path: "/native/c", read_only: false } }, label: "/home/u/c" },
+  ];
+  const shown = chips(tenures, pending).map((c) =>
+    c.kind === "shared" ? [c.tenure.name, c.leaving] : [c.request, c.label, c.read_only]);
+  equal(shown, [["Letters", true], ["Refs", false], [7, "/home/u/b", true], [9, "/home/u/c", false]]);
+});
+
+Deno.test("an outcome settles only its own request, and a busy one clears the waiting mark", () => {
+  const tenures = [tenure(0, "Letters")];
+  const pending: Pending[] = [
+    { request: 1, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/home/u/Letters" },
+    { request: 2, change: { change: "add", folder: { path: "/native/b", read_only: false } }, label: "/home/u/b" },
+  ];
+  const left = settle(pending, 1);
+  equal(left.map((p) => p.request), [2]);
+  equal(chips(tenures, left).map((c) => c.kind === "shared" && c.leaving), [false, false]);
+  equal(settle(left, 3), left);
+});
+
+Deno.test("starting again keeps every folder still shared, with its access, and nothing else", () => {
+  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Letters"), tenure(2, "Refs", { read_only: true })];
+  equal(kept(tenures, []), [{ path: "/native/Letters", read_only: false }, { path: "/native/Refs", read_only: true }]);
+  equal(kept([tenure(0, "Old", { withdrawn: vacated })], []), []);
+});
+
+Deno.test("starting again never shares a folder whose withdrawal still waits", () => {
+  const tenures = [tenure(0, "Letters"), tenure(1, "Refs", { read_only: true })];
+  const pending: Pending[] = [
+    { request: 3, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/home/u/Letters" },
+    { request: 4, change: { change: "add", folder: { path: "/native/b", read_only: false } }, label: "/home/u/b" },
+  ];
+  equal(kept(tenures, pending), [{ path: "/native/Refs", read_only: true }]);
+  equal(kept([tenures[0]], pending), []);
+});
+
+Deno.test("reports keep withdrawn writable folders in order and omit read-only ones", () => {
+  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Refs", { read_only: true }), tenure(2, "Letters")];
+  equal(accounted(tenures).map((t) => t.name), ["Old", "Letters"]);
+});
+
+Deno.test("a withdrawal is noted in the shell's words, never stronger", () => {
+  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Refs", { read_only: true })];
+  equal(notice({ outcome: "withdrawn", tenure: 0 }, tenures), vacated.say);
+  equal(notice({ outcome: "added", tenure: 1 }, tenures), "Now sharing “Refs”, read-only.");
+  equal(notice({ outcome: "withdrawn", tenure: 1 }, tenures), null);
+});

@@ -117,7 +117,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                     visits[operation] += 1;
                     match operation {
                         0 => {
-                            step!(address.steer(format!("human {turn}"))).unwrap();
+                            step!(address.steer(format!("human {turn}"), None)).unwrap();
                         }
                         1 | 2 => {
                             let _refusal = step!(address.post(message("message", operation == 1)));
@@ -176,13 +176,13 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             let _drained = step!(mailbox.drain());
                         }
                         14 => {
-                            step!(address.steer("recall target".into())).unwrap();
+                            step!(address.steer("recall target".into(), None)).unwrap();
                             let recalled = step!(address.recall()).unwrap();
                             assert!(recalled.last().unwrap().ends_with("recall target"));
                         }
                         15 => {
                             assert!(step!(mailbox.begin()));
-                            step!(address.steer("stop target".into())).unwrap();
+                            step!(address.steer("stop target".into(), None)).unwrap();
                             let job = step!(address.status()).unwrap().job.unwrap();
                             let recalled = step!(address.stop(job)).unwrap().unwrap();
                             assert!(recalled.last().unwrap().ends_with("stop target"));
@@ -270,9 +270,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                         }
                         27 => {
                             // Append a human run through Gone, then take it in a bounded prefix.
-                            step!(address.steer("coalesce a".into())).unwrap();
+                            step!(address.steer("coalesce a".into(), None)).unwrap();
                             step!(address.gone(AgentId::new(12)));
-                            step!(address.steer("coalesce b".into())).unwrap();
+                            step!(address.steer("coalesce b".into(), None)).unwrap();
                             assert!(step!(mailbox.begin()));
                             let budget =
                                 step!(mailbox.transact(|txn| txn.cell.queue.len())).unwrap() + 1;
@@ -289,7 +289,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                         .unwrap();
                                     }
                                     Next::Take {
-                                        input: Input::Human(text),
+                                        input: Input::Human { text, .. },
                                         ..
                                     } if text.ends_with("coalesce a\ncoalesce b") => {
                                         taken = true;
@@ -326,7 +326,10 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
             step!(address.end(CancelCause::Cancelled));
             let before = std::fs::read(dir.path().join(RECORD)).unwrap();
             for input in [
-                Input::Human("late".into()),
+                Input::Human {
+                    text: "late".into(),
+                    preface: None,
+                },
                 message("parent", true),
                 message("peer", false),
                 child(ChildStatus::Stopped),
@@ -367,17 +370,17 @@ fn gone_does_not_split_human_posts_in_queue_next_or_drain() {
     for drain in [false, true] {
         let mailbox = mailbox(Admission::Free);
         let address = mailbox.address();
-        address.steer("a".into()).unwrap();
+        address.steer("a".into(), None).unwrap();
         address.gone(AgentId::new(8));
-        address.steer("b".into()).unwrap();
+        address.steer("b".into(), None).unwrap();
         assert_eq!(address.queued(), ["a\nb"]);
         assert_eq!(depth(&mailbox, Source::User), 1);
         if drain {
             assert!(matches!(mailbox.drain().as_slice(),
-                [Drained::Input(Input::Human(text)), Drained::Gone(id)]
+                [Drained::Input(Input::Human { text, .. }), Drained::Gone(id)]
                 if text == "a\nb" && *id == AgentId::new(8)));
         } else {
-            assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "a\nb"));
+            assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "a\nb"));
             assert!(matches!(mailbox.next(QUIET), Next::Gone(id) if id == AgentId::new(8)));
         }
         queue_is_mail(&mailbox, 0, 0);
@@ -389,11 +392,11 @@ fn a_wakeup_is_taken_alone_before_a_coalesced_human_run() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
     address.post(wakeup(0, "tick")).unwrap();
-    address.steer("a".into()).unwrap();
-    address.steer("b".into()).unwrap();
+    address.steer("a".into(), None).unwrap();
+    address.steer("b".into(), None).unwrap();
     assert!(matches!(take(&mailbox).0, Input::Wakeup { text, .. } if text == "tick"));
     assert_eq!(address.queued(), ["a\nb"]);
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "a\nb"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "a\nb"));
 }
 
 #[test]
@@ -442,7 +445,7 @@ fn release_while_working_does_not_release_the_next_gated_job() {
     let _exchange = start(&mailbox);
     assert!(address.release());
     settled(&mailbox, false);
-    address.steer("held".into()).unwrap();
+    address.steer("held".into(), None).unwrap();
     // An always-admitted command bounds next and exposes any leaked release.
     address.command(Command::Read(Read::Resources)).unwrap();
     assert!(matches!(
@@ -452,7 +455,7 @@ fn release_while_working_does_not_release_the_next_gated_job() {
     assert_eq!(address.queued(), ["held"]);
     assert!(address.status().unwrap().job.is_none());
     assert!(address.release());
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "held"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "held"));
 }
 
 #[test]
@@ -468,7 +471,7 @@ fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_po
     for label in ["one", "two"] {
         super::wakeups::book(&mailbox, label);
     }
-    address.steer("keep human".into()).unwrap();
+    address.steer("keep human".into(), None).unwrap();
     address.post(message("keep message", false)).unwrap();
     address.command(Command::Read(Read::Context)).unwrap();
     let keep = address.queued_posts();
@@ -489,6 +492,6 @@ fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_po
         if posts.iter().copied().collect::<Vec<_>>() == withdrawn && one == "one" && two == "two")
     );
     assert!(matches!(mailbox.drain().as_slice(),
-        [Drained::Input(Input::Human(text)), Drained::Input(Input::Message(_)), Drained::Read(Read::Context)]
+        [Drained::Input(Input::Human { text, .. }), Drained::Input(Input::Message(_)), Drained::Read(Read::Context)]
         if text == "keep human"));
 }

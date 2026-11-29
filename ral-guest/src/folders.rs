@@ -1,0 +1,457 @@
+//! A share reaches `/work/<name>` only through the root-only stage, so no unprivileged process
+//! ever sees the idle share or learns its mark.
+//! The guest has one mount namespace: a non-lazy unmount certifies that nothing holds a folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use guest_abi::layout::WORK;
+use guest_abi::mounts::{FolderName, Mark, Reply, Survivors, Tag};
+use rustix::fs::{Mode, OFlags, mkdir, open, rmdir, statfs, syncfs};
+use rustix::io::Errno;
+use rustix::mount::{MountFlags, UnmountFlags, mount_move};
+
+use crate::engine::ENGINE_CGROUP;
+use crate::maintenance::{self, FROZEN_BUDGET, PULSE};
+use crate::mount::{ALIAS, STAGE};
+
+/// The folders PID 1 has mounted under `/work`.
+pub(crate) type Shared = BTreeSet<FolderName>;
+
+/// A hot-added device appears some time after the host's call returns.
+const ARRIVAL: Duration = Duration::from_secs(10);
+const VIRTIOFS: &str = "/sys/fs/virtiofs";
+
+/// A reply other than `Done`.
+pub(crate) enum Refusal {
+    /// Survivors may hold the folder; nothing changed.
+    Busy(String),
+    /// Nothing changed.
+    Failed(String),
+    /// The guest's state is unknown; PID 1 powers off after replying.
+    InDoubt(String),
+}
+
+impl From<Refusal> for Reply {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Busy(text) => Self::Busy(text),
+            Refusal::Failed(text) => Self::Failed(text),
+            Refusal::InDoubt(text) => Self::InDoubt(text),
+        }
+    }
+}
+
+/// With `idle` (VZ), a staged share that shows the mark is the idle share: the host's change did
+/// not take.
+pub(crate) fn mount(
+    shared: &mut Shared,
+    tag: &Tag,
+    name: &FolderName,
+    read_only: bool,
+    idle: Option<&Mark>,
+) -> Result<(), Refusal> {
+    let taken = exists(&alias(name)).map_err(|err| {
+        Refusal::Failed(format!(
+            "could not inspect `{}`: {err}",
+            view(name).display()
+        ))
+    })?;
+    if shared.contains(name) || taken {
+        return Err(Refusal::Failed(format!(
+            "a folder named \u{201c}{}\u{201d} is already shared at `{}`",
+            name.as_str(),
+            view(name).display()
+        )));
+    }
+    arrive(tag).map_err(Refusal::Failed)?;
+    stage(tag, read_only).map_err(Refusal::Failed)?;
+    if let Some(mark) = idle
+        && let Err(why) = applied(tag, name, mark)
+    {
+        unstage()?;
+        return Err(Refusal::Failed(why));
+    }
+    place(name)?;
+    shared.insert(name.clone());
+    siblings(shared, Some(name))
+}
+
+/// The staged share must not show the mark.
+fn applied(tag: &Tag, name: &FolderName, mark: &Mark) -> Result<(), String> {
+    match shows(mark) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!(
+            "the hypervisor did not apply the share: tag `{}` still serves the idle share, not \
+             the folder \u{201c}{}\u{201d}",
+            tag.as_str(),
+            name.as_str()
+        )),
+        Err(err) => Err(format!(
+            "could not tell whether tag `{}` serves the folder \u{201c}{}\u{201d} or the idle share: {err}",
+            tag.as_str(),
+            name.as_str()
+        )),
+    }
+}
+
+/// After a withdrawal (VZ): a fresh mount of `tag` must show the mark.
+pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &Mark) -> Result<(), Refusal> {
+    stage(tag, true).map_err(|why| {
+        Refusal::InDoubt(format!(
+            "{why}, so the guest cannot confirm that the host withdrew it"
+        ))
+    })?;
+    let shown = shows(idle);
+    unstage()?;
+    match shown {
+        Ok(true) => siblings(shared, None),
+        Ok(false) => Err(Refusal::InDoubt(format!(
+            "the host withdrew the share `{}`, yet a fresh mount of it still serves a folder \
+             rather than the idle share",
+            tag.as_str()
+        ))),
+        Err(err) => Err(Refusal::InDoubt(format!(
+            "could not tell whether the share `{}` serves the idle share after its withdrawal: \
+             {err}",
+            tag.as_str()
+        ))),
+    }
+}
+
+/// `freeze` runs under the fleet lock and is `None` once the machine is stopping.
+pub(crate) fn unmount(
+    shared: &mut Shared,
+    name: &FolderName,
+    survivors: Survivors,
+    freeze: impl FnOnce() -> Option<io::Result<()>>,
+) -> Result<(), Refusal> {
+    if !shared.contains(name) {
+        return Err(Refusal::Failed(format!(
+            "no folder named \u{201c}{}\u{201d} is shared, so there is nothing to withdraw",
+            name.as_str()
+        )));
+    }
+    let view = view(name);
+    flush(&view)
+        .map_err(|err| Refusal::Failed(format!("could not flush the folder to the host: {err}")))?;
+    frozen(freeze, |since| {
+        match survivors {
+            Survivors::Spare => {}
+            Survivors::Stop => maintenance::stop_survivors().map_err(Refusal::Failed)?,
+        }
+        flush(&view).map_err(|err| {
+            Refusal::Failed(format!(
+                "could not flush the folder to the host with the engines frozen: {err}"
+            ))
+        })?;
+        let frozen_for = since.elapsed();
+        if frozen_for > FROZEN_BUDGET {
+            return Err(Refusal::Failed(format!(
+                "the engines had been frozen for {:.1} s, past the {} s budget, before the \
+                 folder could be released, so they were thawed first",
+                frozen_for.as_secs_f64(),
+                FROZEN_BUDGET.as_secs()
+            )));
+        }
+        match rustix::mount::unmount(&view, UnmountFlags::empty()) {
+            Ok(()) => {
+                shared.remove(name);
+                rmdir(alias(name)).map_err(|err| {
+                    Refusal::InDoubt(format!(
+                        "unmounted the folder \u{201c}{}\u{201d}, then could not remove its mountpoint: {err}",
+                        name.as_str()
+                    ))
+                })
+            }
+            Err(Errno::BUSY) => Err(in_use(&view)),
+            Err(err) => Err(Refusal::InDoubt(format!(
+                "could not unmount the folder \u{201c}{}\u{201d} from `{}`: {err}",
+                name.as_str(),
+                view.display()
+            ))),
+        }
+    })
+}
+
+/// Runs `work` with every engine frozen and thaws on every path; a failed thaw is `InDoubt`.
+fn frozen(
+    freeze: impl FnOnce() -> Option<io::Result<()>>,
+    work: impl FnOnce(Instant) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let outcome = match freeze() {
+        None => {
+            return Err(Refusal::Failed(
+                "the machine is stopping, and folders are not withdrawn while it does".to_owned(),
+            ));
+        }
+        Some(Err(err)) => Err(Refusal::Failed(format!(
+            "could not freeze the engines through `{ENGINE_CGROUP}/cgroup.freeze`: {err}"
+        ))),
+        Some(Ok(())) => {
+            let since = Instant::now();
+            maintenance::await_frozen()
+                .map_err(Refusal::Failed)
+                .and_then(|()| work(since))
+        }
+    };
+    maintenance::thaw().map_err(Refusal::InDoubt)?;
+    outcome
+}
+
+/// `EBUSY` is `Busy` only when every holder found is a survivor, so stopping them may free it.
+/// `Busy` lists the survivors alone, each with what it holds; the host words the rest.
+fn in_use(view: &Path) -> Refusal {
+    let holders = holders(view);
+    let survivors = match maintenance::survivors() {
+        Ok(survivors) => survivors,
+        Err(why) => return Refusal::Failed(format!("the folder is in use, and {why}")),
+    };
+    let strangers = holders
+        .iter()
+        .filter(|&(pid, _)| !survivors.contains(pid))
+        .collect::<Vec<_>>();
+    if !strangers.is_empty() {
+        let engines = maintenance::engines().unwrap_or_default();
+        let listed = strangers
+            .iter()
+            .map(|&(pid, holds)| {
+                let role = if engines.contains(pid) { "engine " } else { "" };
+                format!("{role}{} through {}", process(*pid), holds.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Refusal::Failed(format!(
+            "the folder is in use by {listed}, {}, so stopping the detached commands cannot free \
+             it; engines are never stopped to free a folder, so let {} finish with it and \
+             withdraw it again",
+            if strangers.len() == 1 {
+                "which is not a detached command"
+            } else {
+                "none of which is a detached command"
+            },
+            if strangers.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    if survivors.is_empty() {
+        return Refusal::Failed(
+            "the folder is in use, yet no detached command runs and no process's working \
+             directory, root or open file lies inside it; a memory mapping may hold it"
+                .to_owned(),
+        );
+    }
+    Refusal::Busy(
+        survivors
+            .iter()
+            .map(|&pid| match holders.get(&pid) {
+                Some(holds) => format!("{} (holds it through {})", process(pid), holds.join(", ")),
+                None => process(pid),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// How each process whose working directory, root or open file lies inside `view` holds it.
+fn holders(view: &Path) -> BTreeMap<u32, Vec<String>> {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| {
+            let holds = holds(pid, view);
+            (!holds.is_empty()).then_some((pid, holds))
+        })
+        .collect()
+}
+
+/// A process that exits meanwhile holds nothing.
+fn holds(pid: u32, view: &Path) -> Vec<String> {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let inside = |link: &Path| {
+        fs::read_link(link)
+            .ok()
+            .filter(|target| target.starts_with(view))
+    };
+    let places = [("cwd", "its working directory"), ("root", "its root")]
+        .into_iter()
+        .filter_map(|(link, what)| inside(&proc.join(link)).map(|_| what.to_owned()));
+    let files = fs::read_dir(proc.join("fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|fd| {
+            inside(&fd.path()).map(|target| {
+                format!(
+                    "fd {} on `{}`",
+                    fd.file_name().to_string_lossy(),
+                    target.display()
+                )
+            })
+        });
+    places.chain(files).collect()
+}
+
+/// The pid and command line, cut short.
+fn process(pid: u32) -> String {
+    const SHOWN: usize = 60;
+    let line = fs::read(format!("/proc/{pid}/cmdline")).map_or_default(|bytes| {
+        String::from_utf8_lossy(&bytes)
+            .split('\0')
+            .filter(|arg| !arg.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    match line.len() {
+        0 => format!("pid {pid}"),
+        n if n <= SHOWN => format!("pid {pid} `{line}`"),
+        _ => format!("pid {pid} `{}…`", &line[..line.floor_char_boundary(SHOWN)]),
+    }
+}
+
+/// `statfs` sees a broken session, not handles a hypervisor revoked behind a live one.
+fn siblings(shared: &Shared, changed: Option<&FolderName>) -> Result<(), Refusal> {
+    shared
+        .iter()
+        .filter(|other| Some(*other) != changed)
+        .try_for_each(|other| {
+            statfs(view(other)).map(drop).map_err(|err| {
+                Refusal::InDoubt(format!(
+                    "changing one folder broke another: the folder \u{201c}{}\u{201d} at `{}` no longer \
+                     answers ({err})",
+                    other.as_str(),
+                    view(other).display()
+                ))
+            })
+        })
+}
+
+fn arrive(tag: &Tag) -> Result<(), String> {
+    let deadline = Instant::now() + ARRIVAL;
+    loop {
+        let present = tags();
+        if present.iter().any(|seen| seen == tag.as_str()) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the host's share `{}` did not reach the guest within {} s: no virtio-fs device \
+                 in `{VIRTIOFS}` carries that tag (present: {})",
+                tag.as_str(),
+                ARRIVAL.as_secs(),
+                if present.is_empty() {
+                    "none".to_owned()
+                } else {
+                    present
+                        .iter()
+                        .map(|tag| format!("`{tag}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ));
+        }
+        std::thread::sleep(PULSE);
+    }
+}
+
+/// Unreadable devices are skipped: one may be leaving.
+fn tags() -> Vec<String> {
+    fs::read_dir(VIRTIOFS)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|device| fs::read_to_string(device.path().join("tag")).ok())
+        .map(|tag| tag.trim_end_matches('\n').to_owned())
+        .collect()
+}
+
+fn stage(tag: &Tag, read_only: bool) -> Result<(), String> {
+    let access = if read_only {
+        MountFlags::RDONLY
+    } else {
+        MountFlags::empty()
+    };
+    rustix::mount::mount(
+        tag.as_str(),
+        STAGE,
+        "virtiofs",
+        MountFlags::NOSUID | MountFlags::NODEV | access,
+        None,
+    )
+    .map_err(|err| {
+        format!(
+            "could not mount the host's share `{}` privately: {err}",
+            tag.as_str()
+        )
+    })
+}
+
+fn unstage() -> Result<(), Refusal> {
+    rustix::mount::unmount(STAGE, UnmountFlags::empty()).map_err(|err| {
+        Refusal::InDoubt(format!(
+            "could not unmount the private stage `{STAGE}`: {err}; the guest cannot tell what it \
+             still serves"
+        ))
+    })
+}
+
+/// Whether the staged root holds the mark. Neither the mark nor the listing is ever reported.
+fn shows(mark: &Mark) -> io::Result<bool> {
+    exists(&Path::new(STAGE).join(mark.as_str()))
+}
+
+/// Moves the stage onto `/work/<name>`; its mount flags travel with it.
+fn place(name: &FolderName) -> Result<(), Refusal> {
+    let (alias, view) = (alias(name), view(name));
+    if let Err(err) = mkdir(&alias, Mode::from_raw_mode(0o755)) {
+        unstage()?;
+        return Err(Refusal::Failed(format!(
+            "could not create the mountpoint `{}`: {err}",
+            view.display()
+        )));
+    }
+    if let Err(err) = mount_move(STAGE, &view) {
+        unstage()?;
+        rmdir(&alias).map_err(|cleanup| {
+            Refusal::InDoubt(format!(
+                "could not remove the unused mountpoint `{}`: {cleanup}",
+                view.display()
+            ))
+        })?;
+        return Err(Refusal::Failed(format!(
+            "could not move the folder \u{201c}{}\u{201d} into `{}`: {err}",
+            name.as_str(),
+            view.display()
+        )));
+    }
+    Ok(())
+}
+
+fn flush(view: &Path) -> Result<(), Errno> {
+    let folder = open(
+        view,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    syncfs(&folder)
+}
+
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn alias(name: &FolderName) -> PathBuf {
+    Path::new(ALIAS).join(name.as_str())
+}
+
+fn view(name: &FolderName) -> PathBuf {
+    Path::new(WORK).join(name.as_str())
+}

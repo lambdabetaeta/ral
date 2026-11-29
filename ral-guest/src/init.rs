@@ -3,6 +3,7 @@
 
 mod fleet;
 mod halt;
+mod mounts;
 mod serve;
 
 pub(crate) use serve::serve;

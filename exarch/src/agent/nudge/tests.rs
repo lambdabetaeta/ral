@@ -367,7 +367,7 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
                 )])),
         ),
     );
-    root.handle().steer("one prompt".into()).unwrap();
+    root.handle().steer("one prompt".into(), None).unwrap();
     let host = host(root);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut records = Vec::new();
@@ -446,7 +446,7 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
     );
     assert_eq!(
         count(
-            |r| matches!(r, Record::Transcript(Transcript::Steering { text, voice: Voice::Harness }) if text.contains("no text and no tool calls"))
+            |r| matches!(r, Record::Transcript(Transcript::Steering { text, voice: Voice::Harness, .. }) if text.contains("no text and no tool calls"))
         ),
         1
     );

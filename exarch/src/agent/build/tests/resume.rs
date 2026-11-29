@@ -17,7 +17,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
         },
     )
     .unwrap();
-    log.append_user("before the crash".into(), None, Voice::Human)
+    log.append_user("before the crash".into(), None, Voice::Human, None)
         .unwrap();
     log.append_assistant(ChatMessage::assistant("saved answer"), vec![], None)
         .unwrap();
@@ -121,14 +121,16 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
             log.id(),
             home,
             log.record_emitter(),
+            std::sync::Arc::default(),
             Admission::Free,
             None,
             (mail, schedules, model),
         );
         mailbox
             .try_transact(|txn| {
-                txn.report(status.clone(), |_| {
-                    crate::bus::Input::Human("unused".into())
+                txn.report(status.clone(), |_| crate::bus::Input::Human {
+                    text: "unused".into(),
+                    preface: None,
                 })
             })
             .unwrap();

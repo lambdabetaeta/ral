@@ -4,6 +4,9 @@
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use guest_abi::mounts::FolderName;
+use guest_abi::{boot, ports};
+
 /// Windows reads `TMP` first, and only a folder of the user's own keeps the session private.
 pub(crate) const MOVE_TEMP: &str = "Point both the TMP and TEMP environment variables (Windows \
                                     reads TMP first) at a short folder on an NTFS drive that is \
@@ -79,6 +82,20 @@ pub enum Error {
         path: PathBuf,
         cause: String,
     },
+    TooManyFolders {
+        max: usize,
+    },
+    /// Nothing was shared.
+    MountRefused {
+        folder: PathBuf,
+        name: FolderName,
+        why: String,
+    },
+    /// The folder is still shared.
+    UnmountRefused {
+        name: FolderName,
+        why: String,
+    },
     MissingBootFile {
         path: PathBuf,
         cause: String,
@@ -124,6 +141,15 @@ pub enum Error {
         within_secs: u64,
         console: Option<GuestConsole>,
         /// The hypervisor's own log, where it keeps one.
+        hypervisor_log: Option<PathBuf>,
+    },
+    /// The guest dialled both wires, but the host could not connect to `ports::MOUNTS`, where the
+    /// guest listens before it dials.
+    MountsUndialled {
+        hypervisor: &'static str,
+        why: String,
+        /// Boxed, or Windows' wider paths make every `Error` large.
+        console: Option<Box<GuestConsole>>,
         hypervisor_log: Option<PathBuf>,
     },
     /// The guest ended its machine before it dialled `wire`.
@@ -225,7 +251,6 @@ pub struct MachineFiles {
     pub initramfs: PathBuf,
     pub rootfs: PathBuf,
     pub session: PathBuf,
-    pub folder: PathBuf,
 }
 
 /// How the guest itself ended its machine.
@@ -340,6 +365,22 @@ impl fmt::Display for Worded<'_> {
                 "the folder {} could not be opened: {cause}. Do you have permission to open it?",
                 spell(path)
             ),
+            Error::TooManyFolders { max } => write!(
+                f,
+                "the machine already shares {max} folders, the most it can; stop sharing one \
+                 before adding another"
+            ),
+            Error::MountRefused { folder, name, why } => write!(
+                f,
+                "{} could not be shared as \u{201c}{}\u{201d}: {why}. Nothing was shared",
+                spell(folder),
+                name.as_str()
+            ),
+            Error::UnmountRefused { name, why } => write!(
+                f,
+                "the folder \u{201c}{}\u{201d} is still shared: {why}",
+                name.as_str()
+            ),
             Error::MissingBootFile { path, cause } => write!(
                 f,
                 "synod's virtual-machine image is missing a file it needs to start: {} ({cause}). \
@@ -418,12 +459,11 @@ impl fmt::Display for Worded<'_> {
             } => write!(
                 f,
                 "{hypervisor} would not construct the machine: {why}. The machine's files were: \
-                 kernel {}, initramfs {}, rootfs {}, session disk {}, and the granted folder {}",
+                 kernel {}, initramfs {}, rootfs {} and session disk {}",
                 spell(&files.kernel),
                 spell(&files.initramfs),
                 spell(&files.rootfs),
                 spell(&files.session),
-                spell(&files.folder),
             ),
             Error::Undialled {
                 hypervisor,
@@ -439,7 +479,25 @@ impl fmt::Display for Worded<'_> {
                     wire.noun(),
                     wire.stall()
                 )?;
+                stale_image(f, *wire)?;
                 console_says(f, console.as_ref(), spell)?;
+                log_named(f, hypervisor, hypervisor_log.as_deref(), spell)
+            }
+            Error::MountsUndialled {
+                hypervisor,
+                why,
+                console,
+                hypervisor_log,
+            } => {
+                write!(
+                    f,
+                    "the guest booted under {hypervisor} and dialled the host, but the host could \
+                     not connect to its mounts port {}, through which every folder is shared: \
+                     {why}. The guest listens there before it dials, so this is a fault in the \
+                     machine's socket transport, not an outdated image. ",
+                    ports::MOUNTS,
+                )?;
+                console_says(f, console.as_deref(), spell)?;
                 log_named(f, hypervisor, hypervisor_log.as_deref(), spell)
             }
             Error::EndedBeforeDial {
@@ -455,6 +513,7 @@ impl fmt::Display for Worded<'_> {
                     how.clause(),
                     wire.noun()
                 )?;
+                stale_image(f, *wire)?;
                 console_says(f, console.as_ref(), spell)?;
                 log_named(f, hypervisor, hypervisor_log.as_deref(), spell)
             }
@@ -464,7 +523,7 @@ impl fmt::Display for Worded<'_> {
             } => write!(
                 f,
                 "the guest did not shut down within {grace_secs}s, so {hypervisor} stopped the \
-                 machine for it; anything it had not finished writing to the folder may be \
+                 machine for it; anything it had not finished writing to its folders may be \
                  missing"
             ),
             Error::Backend { hypervisor, why } => write!(f, "{hypervisor}: {why}"),
@@ -523,6 +582,20 @@ fn console_says(
     }
 }
 
+/// A guest that refuses the boot line never dials the control plane.
+fn stale_image(f: &mut fmt::Formatter<'_>, wire: Wire) -> fmt::Result {
+    match wire {
+        Wire::Control => write!(
+            f,
+            "If its console shows ral-guest refusing the boot line, the guest image predates boot \
+             contract {}; a checkout rebuilds it with `just vm::boot`, and an installation is \
+             fixed by reinstalling synod. ",
+            boot::CONTRACT
+        ),
+        Wire::Net => Ok(()),
+    }
+}
+
 fn log_named(
     f: &mut fmt::Formatter<'_>,
     hypervisor: &str,
@@ -565,7 +638,6 @@ mod tests {
                 initramfs: PathBuf::from("initramfs.img"),
                 rootfs: PathBuf::from("rootfs.img"),
                 session: PathBuf::from("session.img"),
-                folder: PathBuf::from("Invoices"),
             }),
         };
         let text = error.worded(marked).to_string();
@@ -574,7 +646,6 @@ mod tests {
             "<initramfs.img>",
             "<rootfs.img>",
             "<session.img>",
-            "<Invoices>",
         ] {
             assert!(text.contains(name), "{name} in: {text}");
         }

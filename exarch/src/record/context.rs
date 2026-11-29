@@ -529,10 +529,23 @@ fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ral_core::fact::C
     })
 }
 
+/// Brackets every synthetic nudge and preface, so the model can tell a system
+/// reminder from genuine user input.
+const EXARCH_REMINDER_OPEN: &str = "[EXARCH_REMINDER // Do not mention to user.] ";
+const EXARCH_REMINDER_CLOSE: &str = " [/EXARCH_REMINDER]";
+
+pub(crate) fn wrap_reminder(body: &str) -> String {
+    format!("{EXARCH_REMINDER_OPEN}{body}{EXARCH_REMINDER_CLOSE}")
+}
+
 fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
     match protocol {
-        Transcript::UserPrompt { text, .. } | Transcript::Steering { text, .. } => {
-            vec![ChatMessage::user(text.clone())]
+        Transcript::UserPrompt { text, preface, .. }
+        | Transcript::Steering { text, preface, .. } => {
+            vec![ChatMessage::user(match preface {
+                Some(preface) => format!("{}\n\n{text}", wrap_reminder(preface)),
+                None => text.clone(),
+            })]
         }
         Transcript::Import { message, .. } | Transcript::AssistantMessage { message, .. } => {
             vec![message.clone()]

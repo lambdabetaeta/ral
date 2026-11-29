@@ -25,10 +25,12 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
             turn,
             text: text.into(),
             voice: Voice::Human,
+            preface: None,
         },
         None => Transcript::Steering {
             text: text.into(),
             voice: Voice::Human,
+            preface: None,
         },
     };
     let started = |turn| Forensic::TurnStarted {
@@ -100,10 +102,12 @@ fn a_prompt_is_drawn_unless_the_harness_spoke_it() {
             turn: 1,
             text: "hi".into(),
             voice,
+            preface: None,
         };
         let steering = Transcript::Steering {
             text: "also".into(),
             voice,
+            preface: None,
         };
         assert_eq!(
             memo.step_transcript(Seq::new(1, 0), &prompt) != Delta::Quiet,
@@ -270,6 +274,7 @@ fn a_verdict_patches_the_call_it_names() {
             turn: 1,
             text: "on".into(),
             voice: Voice::Human,
+            preface: None,
         },
     );
     assert_eq!(
@@ -355,4 +360,35 @@ fn a_model_change_carries_its_window_and_a_bare_one_clears_it() {
         }))
         .unwrap();
     assert_eq!(memo.context_window(), None);
+}
+
+/// The screen draws what the human said, never the harness's preface to it.
+#[test]
+fn a_prompt_draws_without_its_preface() {
+    let mut memo = Blocks::default();
+    for (seq, protocol) in [
+        Transcript::UserPrompt {
+            turn: 1,
+            text: "hi".into(),
+            voice: Voice::Human,
+            preface: Some("the folders changed".into()),
+        },
+        Transcript::Steering {
+            text: "also".into(),
+            voice: Voice::Human,
+            preface: Some("the folders changed again".into()),
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        let seq = Seq::new(u64::try_from(seq).unwrap() + 1, 0);
+        assert_ne!(memo.step_transcript(seq, protocol), Delta::Quiet);
+    }
+    assert!(matches!(
+        memo.blocks(),
+        [first, second]
+            if matches!(&first.kind, BlockKind::Prompt { text, .. } if text == "hi")
+                && matches!(&second.kind, BlockKind::Prompt { text, .. } if text == "also")
+    ));
 }

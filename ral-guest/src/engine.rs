@@ -1,6 +1,7 @@
 //! Engines receive a closed command/environment and an unread protocol stream on fd 3.
 //! The root is never restarted: its lost memory held the host's session state.
 
+use std::fs::File;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -14,6 +15,9 @@ use crate::vsock;
 use guest_abi::boot::Boot;
 use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, EXEC_CGROUP, SCRATCH, WORK};
 use guest_abi::link::PROXY_PORT;
+
+/// Engines live here, beside `ral-exec`, so maintenance can freeze them and nothing else.
+pub(crate) const ENGINE_CGROUP: &str = "/sys/fs/cgroup/ral-engine";
 
 /// The entire unnetworked environment; nothing is inherited from PID 1.
 const BASE: &[(&str, &str)] = &[
@@ -83,13 +87,25 @@ pub(crate) fn control_plane(port: u32) -> Result<OwnedFd, String> {
 }
 
 /// Each engine leads its own session; kill(-pid) reaches its descendants without signaling PID 1.
+/// It joins [`ENGINE_CGROUP`] before exec, so a frozen cgroup stops it there.
 pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd) -> Result<Pid, String> {
     let socket = connection.as_raw_fd();
+    let path = format!("{ENGINE_CGROUP}/cgroup.procs");
+    let cgroup = File::options().write(true).open(&path).map_err(|err| {
+        format!(
+            "could not open {path} to place a new engine where maintenance can freeze it: {err}"
+        )
+    })?;
+    let procs = cgroup.as_raw_fd();
     let mut cmd = command(boot);
     // SAFETY: between fork and exec, only async-signal-safe syscalls; no allocation or locking.
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(move || {
+            // First, as `dup2` below may replace `procs`; `0` names the writing process.
+            if libc::write(procs, b"0".as_ptr().cast(), 1) < 0 {
+                return Err(io::Error::last_os_error());
+            }
             // Children inherit the awaited-signal block and must unmask before exec.
             reap::unblock()?;
             if libc::setsid() < 0 {
@@ -110,11 +126,14 @@ pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd) -> Result<Pid, String> {
     }
     let child = cmd.spawn().map_err(|err| {
         format!(
-            "could not start the engine at {}: {err}. Is `ral.engine` the path the boot artifact \
-             put the ral/exarch binary at?",
+            "could not start the engine at {}: {err}. Either the engine could not join \
+             {ENGINE_CGROUP}, or `ral.engine` is not the path the boot artifact put the \
+             ral/exarch binary at.",
             boot.engine
         )
     })?;
+    // The descriptor must outlive the fork that writes through it.
+    drop(cgroup);
     Ok(Pid::from_child(&child))
 }
 

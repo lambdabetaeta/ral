@@ -493,10 +493,14 @@ pub(crate) enum RawTranscript {
         turn: u64,
         text: String,
         voice: Voice,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preface: Option<String>,
     },
     Steering {
         text: String,
         voice: Voice,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preface: Option<String>,
     },
     Import {
         turn: u64,
@@ -550,12 +554,12 @@ impl Mirror for RawTranscript {
                 "user_prompt" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::UserPrompt, { turn: u64 => required, text: String => required, voice: Voice => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::UserPrompt, { turn: u64 => required, text: String => required, voice: Voice => required, preface: Option<String> => optional }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "steering" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::Steering, { text: String => required, voice: Voice => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::Steering, { text: String => required, voice: Voice => required, preface: Option<String> => optional }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "import" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -598,16 +602,27 @@ impl Mirror for RawTranscript {
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("system")),
-            Self::UserPrompt { turn, text, voice } => (|| {
+            Self::UserPrompt {
+                turn,
+                text,
+                voice,
+                preface,
+            } => (|| {
                 turn.check().map_err(|e| e.field("turn"))?;
                 text.check().map_err(|e| e.field("text"))?;
                 voice.check().map_err(|e| e.field("voice"))?;
+                preface.check().map_err(|e| e.field("preface"))?;
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("user_prompt")),
-            Self::Steering { text, voice } => (|| {
+            Self::Steering {
+                text,
+                voice,
+                preface,
+            } => (|| {
                 text.check().map_err(|e| e.field("text"))?;
                 voice.check().map_err(|e| e.field("voice"))?;
+                preface.check().map_err(|e| e.field("preface"))?;
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("steering")),
@@ -657,14 +672,25 @@ impl Mirror for RawTranscript {
             Self::System { text } => Transcript::System {
                 text: text.hydrate(),
             },
-            Self::UserPrompt { turn, text, voice } => Transcript::UserPrompt {
+            Self::UserPrompt {
+                turn,
+                text,
+                voice,
+                preface,
+            } => Transcript::UserPrompt {
                 turn: turn.hydrate(),
                 text: text.hydrate(),
                 voice: voice.hydrate(),
+                preface: preface.hydrate(),
             },
-            Self::Steering { text, voice } => Transcript::Steering {
+            Self::Steering {
+                text,
+                voice,
+                preface,
+            } => Transcript::Steering {
                 text: text.hydrate(),
                 voice: voice.hydrate(),
+                preface: preface.hydrate(),
             },
             Self::Import { turn, message } => Transcript::Import {
                 turn: turn.hydrate(),
@@ -703,18 +729,31 @@ impl Mirror for RawTranscript {
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("system")),
-            Transcript::UserPrompt { turn, text, voice } => (|| {
+            Transcript::UserPrompt {
+                turn,
+                text,
+                voice,
+                preface,
+            } => (|| {
                 Ok(Self::UserPrompt {
                     turn: <u64 as Mirror>::from_value(turn).map_err(|e| e.field("turn"))?,
                     text: <String as Mirror>::from_value(text).map_err(|e| e.field("text"))?,
                     voice: <Voice as Mirror>::from_value(voice).map_err(|e| e.field("voice"))?,
+                    preface: <Option<String> as Mirror>::from_value(preface)
+                        .map_err(|e| e.field("preface"))?,
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("user_prompt")),
-            Transcript::Steering { text, voice } => (|| {
+            Transcript::Steering {
+                text,
+                voice,
+                preface,
+            } => (|| {
                 Ok(Self::Steering {
                     text: <String as Mirror>::from_value(text).map_err(|e| e.field("text"))?,
                     voice: <Voice as Mirror>::from_value(voice).map_err(|e| e.field("voice"))?,
+                    preface: <Option<String> as Mirror>::from_value(preface)
+                        .map_err(|e| e.field("preface"))?,
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("steering")),

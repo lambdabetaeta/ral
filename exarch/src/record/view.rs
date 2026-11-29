@@ -310,14 +310,16 @@ impl Blocks {
 
     fn step_transcript(&mut self, seq: Seq, p: &Transcript) -> Delta {
         match p {
-            Transcript::UserPrompt { turn, text, voice } if *voice != Voice::Harness => self.push(
+            Transcript::UserPrompt {
+                turn, text, voice, ..
+            } if *voice != Voice::Harness => self.push(
                 seq,
                 BlockKind::Prompt {
                     text: text.clone(),
                     turn: Some(*turn),
                 },
             ),
-            Transcript::Steering { text, voice } if *voice != Voice::Harness => self.push(
+            Transcript::Steering { text, voice, .. } if *voice != Voice::Harness => self.push(
                 seq,
                 BlockKind::Prompt {
                     text: text.clone(),

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: e08de85f
+generated_at_date: 2026-11-25
 ---
 
 # Agents: one thread, one life, one conversation
@@ -78,7 +78,7 @@ human has no model, log or engine.
 - `Free` admits any input at rest. `Gated` consumes one host release per
   job. `Parent` admits the human and parent; a resting helper refuses peers,
   while a working helper accepts anyone. Quiet commands and child reports
-  or departures are never held.
+  or departures are never held by admission.
 - A helper ends after resting with no admissible input for its idle interval:
   five hours by default, configurable through `--helper-idle`. Reading,
   focus and probes do not renew it. The human's children have no idle timeout.
@@ -129,9 +129,25 @@ human's life (fleet root)
   including `/new` and `/branch` births. End or drop ends life and repeatedly
   drains the nursery to join racing births too. The human receives no
   `Gone`; frontends observe `Died`, never drive agents.
-- Synod gates each job across its baseline and closing folder walk. A
+- Synod gates each job across its folders' baselines and closing walks. A
   release allows human text, wakeups, worker batches or messages to open a
-  job. Scheduling and reset-resume remain disabled by Synod policy.
+  job; `Host::revoke` withdraws an unused one, answering `Busy` only while
+  an input that may open a job is in hand or a job is open. Only the
+  root's `JobOpened` shows Synod that a release was taken; until then it
+  revokes again. Scheduling and reset-resume remain disabled by Synod
+  policy.
+- **The fleet can be held between items.** Taking up any item, a command
+  or `Gone` included, takes a lease from one fleet-wide barrier, kept until
+  the agent asks for its next item. `Host::try_hold` succeeds only while no
+  lease is out and never waits; while the `Hold` lives no agent takes up an
+  item, so no exchange or command runs and no engine is dialled, though an
+  open job may still settle. Synod changes folders under it
+  ([[decisions/261125_hot-shared-folders|hot-shared-folders]]).
+- **A human post may carry a harness preface.** The model reads it ahead of
+  the human's text, inside the harness reminder; views, recall and the queue
+  show only the text. A run of human posts carries its head's preface, so
+  only a run's head is prefaced, and the owner marks each exchange's end with `Transient::ExchangeEnded`, so a
+  host can tell when a preface was read.
 - TUI Stop restoration prepends recalled text to the live draft without
   Up's mode/history guards. Synod serializes withdrawals by gesture and
   attempt. Human transcript position is recorded uptake, not submission.

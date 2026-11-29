@@ -10,7 +10,15 @@ fn cell(log: &AgentLog, folds: (Mail, Schedules, Model)) -> AgentMailbox {
     let home = DurableRoot::default().child();
     let journal = log.record_emitter();
     journal.bind(home.clone());
-    AgentMailbox::new(log.id(), home, journal, Admission::Free, None, folds)
+    AgentMailbox::new(
+        log.id(),
+        home,
+        journal,
+        std::sync::Arc::default(),
+        Admission::Free,
+        None,
+        folds,
+    )
 }
 
 fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLog, AgentMailbox) {
@@ -53,7 +61,10 @@ fn a_failed_commit_to_preserves_the_callers_cell_and_queue() {
     for bytes in [0, 17] {
         let (_sessions, log, mailbox) =
             live_root("failed-cell-append", false, &Selected::for_test("m"));
-        mailbox.address().steer("retained human".into()).unwrap();
+        mailbox
+            .address()
+            .steer("retained human".into(), None)
+            .unwrap();
         mailbox
             .address()
             .post(Input::Surface {
@@ -159,7 +170,7 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
     let long = "é".repeat(90);
     mailbox
         .address()
-        .steer(format!("{long}\nnot the first line"))
+        .steer(format!("{long}\nnot the first line"), None)
         .unwrap();
     mailbox
         .address()
@@ -255,10 +266,10 @@ fn reopen_keeps_taken_debt_but_withdraws_unread_debt() {
     for taken in [false, true] {
         let selected = Selected::for_test("m");
         let (sessions, log, mailbox) = live_root("returning-debt", true, &selected);
-        mailbox.address().steer("work".into()).unwrap();
+        mailbox.address().steer("work".into(), None).unwrap();
         if taken {
             let Next::Take {
-                input: Input::Human(text),
+                input: Input::Human { text, .. },
                 exchange,
             } = mailbox.next(Rest { pending: false })
             else {
@@ -349,7 +360,7 @@ fn a_fork_preserves_a_noted_eviction_beside_an_empty_inherited_spawning_turn() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "earlier", "done");
     parent
-        .append_user("spawn".into(), None, Voice::Human)
+        .append_user("spawn".into(), None, Voice::Human, None)
         .unwrap();
     parent
         .append_assistant(assistant_with_tool("spawn"), vec!["spawn".into()], None)
@@ -374,7 +385,7 @@ fn a_fork_preserves_a_noted_eviction_beside_an_empty_inherited_spawning_turn() {
         "read_seeds cut the unanswered spawning call to an empty prefix"
     );
     child
-        .append_user("launch".repeat(1000), None, Voice::Human)
+        .append_user("launch".repeat(1000), None, Voice::Human, None)
         .unwrap();
     let launch_bytes = child.context().context_survey().rows.last().unwrap().bytes;
     for keep in [0, 1, launch_bytes - 1] {
@@ -414,7 +425,7 @@ fn forced_eviction_still_plans_ordinary_material_and_two_evictions() {
     let mut ordinary = fresh_root();
     complete_round(&mut ordinary, "ordinary", "answer");
     ordinary
-        .append_user("launch".repeat(1000), None, Voice::Human)
+        .append_user("launch".repeat(1000), None, Voice::Human, None)
         .unwrap();
     assert_eq!(ordinary.context().plan_forced_eviction(0), Some(span(1, 2)));
 
@@ -426,7 +437,7 @@ fn forced_eviction_still_plans_ordinary_material_and_two_evictions() {
         .unwrap();
     two.evict(span(3, 6), Some("second".into()), EditAuthority::Model)
         .unwrap();
-    two.append_user("launch".repeat(1000), None, Voice::Human)
+    two.append_user("launch".repeat(1000), None, Voice::Human, None)
         .unwrap();
     assert_eq!(two.context().plan_forced_eviction(0), Some(span(1, 6)));
 }

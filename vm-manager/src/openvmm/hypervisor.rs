@@ -1,5 +1,6 @@
-//! Raw SCSI disks, a virtio-fs share and a hybrid vsock relay over `AF_UNIX`; no network adapter.
-//! The machine lives exactly as long as the process, and the guest stops only from the inside.
+//! Raw SCSI disks, hot-plugged virtio-fs devices and a hybrid vsock relay over `AF_UNIX`; no
+//! network adapter. The machine lives exactly as long as the process, and the guest stops only from
+//! the inside, unless a sharing change it cannot confirm ends it.
 
 #![allow(
     clippy::disallowed_macros,
@@ -12,7 +13,8 @@ use std::os::windows::io::OwnedSocket;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use guest_abi::{layout::WORKSPACE_NAME, ports};
+use guest_abi::mounts::{FolderName, Mark, Survivors, Tag};
+use guest_abi::ports;
 
 use super::afunix::{self, Address, Listener};
 use super::console::{self, Console, Log};
@@ -26,10 +28,13 @@ use crate::lifecycle::{
     BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, PULSE, RPC_SOCKET, SESSION_BYTES, SessionDisk,
     VSOCK, aside_spelling, await_dials, stop_within, sweep, unix_seconds,
 };
-use crate::machine::{Booted, Hypervisor, Machine, Socket};
+use crate::machine::{
+    Booted, Hypervisor, Machine, MountError, Socket, StopEvidence, UnmountError, Withdrawn,
+};
 use crate::media;
+use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
 use crate::site::{Silent, site};
-use crate::spec::{BootArtifact, MachineSpec, SIZE, boot_line};
+use crate::spec::{BootArtifact, SIZE, Share, boot_line};
 
 /// # Errors
 /// Returns [`Error::HypervisorPlatformOff`], then [`Error::NoVmm`].
@@ -144,9 +149,8 @@ impl OpenVmm {
 
 impl Hypervisor for OpenVmm {
     /// # Errors
-    /// Returns the folder, media, path, session-disk, `OpenVMM` or guest-dial refusal.
-    fn boot(&self, spec: &MachineSpec) -> Result<Booted, Error> {
-        let folder = win::plain(&spec.resolve()?)?;
+    /// Returns the media, path, session-disk, `OpenVMM`, guest-dial or mounts-dial refusal.
+    fn boot(&self) -> Result<Booted, Error> {
         let artifact = self.artifact.resolve()?;
         // Every session path is a fresh plain name under this one, so only it can be misread.
         let sessions = win::plain(&self.sessions).map_err(|error| match error {
@@ -159,7 +163,6 @@ impl Hypervisor for OpenVmm {
             initramfs: win::plain(&artifact.initramfs)?,
             rootfs: win::plain(&artifact.rootfs)?,
             session: win::plain(session.path())?,
-            folder,
         };
         let text = win::document_text;
         let disks = [
@@ -174,11 +177,6 @@ impl Hypervisor for OpenVmm {
                 read_only: false,
             },
         ];
-        let shares = [proto::Share {
-            tag: WORKSPACE_NAME,
-            root: text(&files.folder)?,
-            read_only: spec.read_only,
-        }];
         let socket = |name: &str| Address::new(&session.dir().join(name));
         let rpc = socket(RPC_SOCKET)?;
         let vsock = socket(VSOCK)?;
@@ -196,7 +194,6 @@ impl Hypervisor for OpenVmm {
             memory_mb: u64::from(SIZE.memory_mib),
             processors: clamp_cpus(SIZE.vcpus),
             disks: &disks,
-            shares: &shares,
             console_pipe: pipe.as_deref(),
             kernel: text(&files.kernel)?,
             initrd: text(&files.initramfs)?,
@@ -249,9 +246,20 @@ impl Hypervisor for OpenVmm {
             || console.as_ref().map(kept),
             vmm.log(),
         )?;
+        let mounts = connect(&vsock, ports::MOUNTS).map_err(|why| Error::MountsUndialled {
+            hypervisor: HYPERVISOR,
+            why: why.to_string(),
+            console: console.as_ref().map(kept).map(Box::new),
+            hypervisor_log: vmm.log().map(Path::to_path_buf),
+        })?;
+        let devices = Devices {
+            rpcs,
+            live: Some((vmm, session)),
+            next: 0,
+        };
         Ok(Booted {
             machine: Box::new(Guest {
-                live: Some((vmm, session)),
+                shares: Shares::new(mounts, devices),
                 vsock,
                 console,
             }),
@@ -311,10 +319,115 @@ fn kept(console: &Console) -> GuestConsole {
     }
 }
 
-/// Exists only once both wires are dialled, so a clean stop may discard its logs.
-struct Guest {
-    /// Taken by the first stop; the process is gone before its session disk.
+/// `OpenVMM`'s half of sharing: each exposure a fresh VPCI virtio-fs device, removed on withdrawal.
+struct Devices {
+    rpcs: ttrpc::Client<TcpStream>,
+    /// The process and its session disk, taken by the first stop: `Guest::stop` or `Devices::end`.
+    /// The process is gone before its disk.
     live: Option<(Vmm, SessionDisk)>,
+    /// The next device's index; never reused within a machine (L4).
+    next: u32,
+}
+
+impl Devices {
+    /// `OpenVMM` adds and removes atomically, so a `Status` changed nothing; any other failure
+    /// leaves the device's state unknown.
+    fn plug(&mut self, method: ttrpc::Method, payload: &[u8], act: &str) -> Result<(), Outcome> {
+        let deadline = Instant::now() + PLUG_PATIENCE;
+        self.rpcs
+            .call(method, payload, deadline)
+            .map(drop)
+            .map_err(|failure| match failure {
+                ttrpc::Failure::Status { code, message } => Outcome::Refused(Error::backend(
+                    HYPERVISOR,
+                    format!(
+                        "it refused to {act}, answering {} with {} (status {code}): {message}",
+                        method.name(),
+                        ttrpc::code_name(code)
+                    ),
+                )),
+                failure @ (ttrpc::Failure::Io(_)
+                | ttrpc::Failure::TimedOut
+                | ttrpc::Failure::Malformed(_)) => Outcome::Unknown(format!(
+                    "whether OpenVMM managed to {act} is unknown: its {} call, allowed {}s, \
+                     failed because {failure}",
+                    method.name(),
+                    PLUG_PATIENCE.as_secs()
+                )),
+            })
+    }
+}
+
+impl Exposure for Devices {
+    /// The device's index, below `proto::DEVICES`.
+    type Device = u32;
+
+    fn tag(n: &u32) -> Tag {
+        numbered(n)
+    }
+
+    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<u32, Outcome> {
+        let root = win::plain(folder).map_err(Outcome::Refused)?;
+        let root = win::document_text(&root).map_err(Outcome::Refused)?;
+        let n = self.next;
+        let id = proto::instance_id(n).ok_or_else(|| {
+            Outcome::Refused(Error::backend(
+                HYPERVISOR,
+                format!(
+                    "this machine has added all the {} devices it can name; start again to share \
+                     another folder",
+                    proto::DEVICES
+                ),
+            ))
+        })?;
+        self.next = n + 1;
+        self.plug(
+            ttrpc::Method::AddVpciDevice,
+            &proto::add_vpci_virtio_fs(&id, Self::tag(&n).as_str(), root, read_only),
+            "add the folder's virtio-fs device",
+        )?;
+        Ok(n)
+    }
+
+    fn withdraw(&mut self, &n: &u32) -> Result<(), Outcome> {
+        let id = proto::instance_id(n).expect("an exposed device's index is below `DEVICES`");
+        self.plug(
+            ttrpc::Method::RemoveVpciDevice,
+            &proto::remove_vpci(&id),
+            "remove the folder's virtio-fs device",
+        )
+    }
+
+    fn idle(&self) -> Option<&Mark> {
+        None
+    }
+
+    /// A checked kill: the job ended and the process seen to exit.
+    fn end(&mut self) -> StopEvidence {
+        let Some((vmm, session)) = self.live.take() else {
+            return StopEvidence::Unconfirmed {
+                why: "the machine had already been stopped, so its stop was not seen here"
+                    .to_owned(),
+            };
+        };
+        let evidence = match vmm.kill() {
+            Ok(()) => StopEvidence::Confirmed,
+            // A process that had already exited is stopped all the same.
+            Err(_) if matches!(vmm.exited(), Ok(Some(_))) => StopEvidence::Confirmed,
+            Err(cause) => StopEvidence::Unconfirmed {
+                why: format!("OpenVMM could not be stopped: {cause}"),
+            },
+        };
+        drop(vmm);
+        drop(session);
+        evidence
+    }
+}
+
+/// Exists only once both wires and the mounts wire are connected, so a clean stop may discard its
+/// logs.
+struct Guest {
+    shares: Shares<TcpStream, Devices>,
     vsock: Address,
     console: Option<Console>,
 }
@@ -323,7 +436,7 @@ impl Guest {
     /// # Errors
     /// Returns the guest's own power event, `OpenVMM`'s failure, or `ForcedStop` past the grace.
     fn stop(&mut self) -> Result<(), Error> {
-        let Some((vmm, session)) = self.live.take() else {
+        let Some((vmm, session)) = self.shares.exposure().live.take() else {
             return Ok(());
         };
         // Every caller has closed the wires, so the guest is already powering off.
@@ -366,51 +479,7 @@ impl Machine for Guest {
     /// # Errors
     /// Returns the relay's refusal, [`DialError::Unanswered`] or [`DialError::TimedOut`].
     fn connect_guest(&self, port: u32) -> Result<Socket, DialError> {
-        let deadline = Instant::now() + GUEST_DIAL_PATIENCE;
-        let stream = TcpStream::from(afunix::connect_to(&self.vsock).map_err(DialError::Io)?);
-        let timed_out = DialError::TimedOut {
-            port,
-            within: GUEST_DIAL_PATIENCE,
-        };
-        stream
-            .set_write_timeout(Some(GUEST_DIAL_PATIENCE))
-            .map_err(DialError::Io)?;
-        (&stream)
-            .write_all(relay::request(port).as_bytes())
-            .map_err(DialError::Io)?;
-        let mut reply = Vec::new();
-        while reply.last() != Some(&b'\n') {
-            if reply.len() == relay::REPLY_LIMIT {
-                return Err(unexpected(port, &reply));
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(timed_out);
-            }
-            stream.set_read_timeout(Some(left)).map_err(DialError::Io)?;
-            // One byte at a time: what follows the newline is the guest's.
-            let mut byte = 0;
-            match (&stream).read(std::slice::from_mut(&mut byte)) {
-                Ok(0) if reply.is_empty() => return Err(DialError::Unanswered { port }),
-                Ok(0) => return Err(unexpected(port, &reply)),
-                Ok(_) => reply.push(byte),
-                Err(cause)
-                    if matches!(
-                        cause.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    return Err(timed_out);
-                }
-                Err(cause) => return Err(DialError::Io(cause)),
-            }
-        }
-        if relay::accepted(&reply).is_none() {
-            return Err(unexpected(port, &reply));
-        }
-        stream.set_read_timeout(None).map_err(DialError::Io)?;
-        stream.set_write_timeout(None).map_err(DialError::Io)?;
-        Ok(OwnedSocket::from(stream))
+        connect(&self.vsock, port).map(OwnedSocket::from)
     }
 
     fn console(&self) -> GuestConsole {
@@ -421,6 +490,18 @@ impl Machine for Guest {
             },
             kept,
         )
+    }
+
+    fn mount(&mut self, name: &FolderName, share: &Share) -> Result<(), MountError> {
+        self.shares.mount(name, share)
+    }
+
+    fn unmount(
+        &mut self,
+        name: &FolderName,
+        survivors: Survivors,
+    ) -> Result<Withdrawn, UnmountError> {
+        self.shares.unmount(name, survivors)
     }
 
     /// # Errors
@@ -435,6 +516,55 @@ impl Drop for Guest {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+/// A stream to the guest's `port`, through the relay's `CONNECT`/`OK` handshake.
+fn connect(vsock: &Address, port: u32) -> Result<TcpStream, DialError> {
+    let deadline = Instant::now() + GUEST_DIAL_PATIENCE;
+    let stream = TcpStream::from(afunix::connect_to(vsock).map_err(DialError::Io)?);
+    let timed_out = DialError::TimedOut {
+        port,
+        within: GUEST_DIAL_PATIENCE,
+    };
+    stream
+        .set_write_timeout(Some(GUEST_DIAL_PATIENCE))
+        .map_err(DialError::Io)?;
+    (&stream)
+        .write_all(relay::request(port).as_bytes())
+        .map_err(DialError::Io)?;
+    let mut reply = Vec::new();
+    while reply.last() != Some(&b'\n') {
+        if reply.len() == relay::REPLY_LIMIT {
+            return Err(unexpected(port, &reply));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(timed_out);
+        }
+        stream.set_read_timeout(Some(left)).map_err(DialError::Io)?;
+        // One byte at a time: what follows the newline is the guest's.
+        let mut byte = 0;
+        match (&stream).read(std::slice::from_mut(&mut byte)) {
+            Ok(0) if reply.is_empty() => return Err(DialError::Unanswered { port }),
+            Ok(0) => return Err(unexpected(port, &reply)),
+            Ok(_) => reply.push(byte),
+            Err(cause)
+                if matches!(
+                    cause.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(timed_out);
+            }
+            Err(cause) => return Err(DialError::Io(cause)),
+        }
+    }
+    if relay::accepted(&reply).is_none() {
+        return Err(unexpected(port, &reply));
+    }
+    stream.set_read_timeout(None).map_err(DialError::Io)?;
+    stream.set_write_timeout(None).map_err(DialError::Io)?;
+    Ok(stream)
 }
 
 fn unexpected(port: u32, reply: &[u8]) -> DialError {

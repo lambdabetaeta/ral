@@ -14,7 +14,11 @@ mod assemble;
 #[cfg(target_os = "linux")]
 mod engine;
 #[cfg(target_os = "linux")]
+mod folders;
+#[cfg(target_os = "linux")]
 mod init;
+#[cfg(target_os = "linux")]
+mod maintenance;
 #[cfg(target_os = "linux")]
 mod mount;
 #[cfg(target_os = "linux")]

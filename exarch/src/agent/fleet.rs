@@ -5,6 +5,7 @@ use crate::agent::engine::{Engine, Rebirth};
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::agent::{Admission, AgentHandle, EngineLost, Factory};
+use crate::bus::Barrier;
 use crate::enquiry::check_name;
 use crate::provider::{Bureau, Toolset, roles::Roles};
 use crate::record::AgentId;
@@ -137,6 +138,8 @@ pub(crate) struct Fleet {
     pub(crate) registry: Arc<Registry>,
     pub(crate) launch: Launch,
     pub(crate) human: Mutex<Nursery>,
+    /// Every agent takes up its items through it.
+    pub(crate) barrier: Arc<Barrier>,
 }
 
 /// A reserved directory name, removed when its owner drops.
@@ -169,6 +172,7 @@ impl Fleet {
             }),
             launch,
             human: Mutex::default(),
+            barrier: Arc::default(),
         })
     }
     #[cfg(test)]

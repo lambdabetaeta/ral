@@ -1,8 +1,9 @@
-use crate::wire::WindowReport;
+use crate::wire::{FolderChange, JobId, RequestId, TenureId, WindowReport};
 use exarch::port::{Port, Refused, WithdrawalFailed};
 use exarch::provider::Holdings;
 use exarch::record::AgentId;
 use ral_core::sync::LockExt;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
@@ -88,46 +89,191 @@ impl Running {
     }
 }
 
-/// Where a message goes: held while the machine boots, then steered.
-pub(crate) enum Inlet {
-    Booting(Vec<String>),
-    Live { port: Port, agent: AgentId },
+/// A human's message or folder change, in the order given.
+pub(crate) enum Ingress {
+    Message(String),
+    Change(RequestId, FolderChange),
+}
+
+/// The harness's note of what is shared, owed to the agent's next human message.
+#[derive(Default)]
+enum Preface {
+    #[default]
+    Quiet,
+    Due(String),
+    /// Attached to a queued message: owed again if that message is recalled.
+    Sent(String),
+}
+
+impl Preface {
+    fn attach(&mut self) -> Option<String> {
+        match std::mem::take(self) {
+            Self::Due(note) => {
+                *self = Self::Sent(note.clone());
+                Some(note)
+            }
+            unowed => {
+                *self = unowed;
+                None
+            }
+        }
+    }
+
+    fn recalled(&mut self) {
+        if let Self::Sent(note) = self {
+            *self = Self::Due(std::mem::take(note));
+        }
+    }
+
+    /// A note already owed or sent with the same text stands.
+    fn renew(&mut self, note: Option<String>) {
+        match (&*self, note) {
+            (Self::Due(owed) | Self::Sent(owed), Some(note)) if *owed == note => {}
+            (_, Some(note)) => *self = Self::Due(note),
+            (_, None) => *self = Self::Quiet,
+        }
+    }
+}
+
+/// One ordered ingress (L7): messages go to the root's mailbox until a folder change is
+/// queued, then wait behind it until it is made.
+#[derive(Default)]
+pub(crate) struct Inlet {
+    /// `None` while the machine boots.
+    root: Option<(Port, AgentId)>,
+    /// From the oldest pending change on; while booting, everything.
+    held: VecDeque<Ingress>,
+    preface: Preface,
 }
 
 impl Inlet {
     pub(crate) fn steer(&mut self, text: String) -> Result<(), String> {
-        match self {
-            Self::Booting(messages) => {
-                messages.push(text);
+        match &self.root {
+            Some((port, agent)) if self.held.is_empty() => port
+                .submit(*agent, text, self.preface.attach())
+                .map_err(refused_message),
+            _ => {
+                self.held.push_back(Ingress::Message(text));
                 Ok(())
             }
-            Self::Live { port, agent } => port.submit(*agent, text).map_err(refused_message),
         }
     }
 
+    pub(crate) fn change(
+        &mut self,
+        request: RequestId,
+        change: FolderChange,
+    ) -> Result<(), String> {
+        let pending =
+            (self.held.iter()).any(|item| matches!(item, Ingress::Change(id, _) if *id == request));
+        if pending {
+            return Err(format!(
+                "Folder request {request} is already waiting, so this one was not queued. \
+                 Give each request a number of its own."
+            ));
+        }
+        self.held.push_back(Ingress::Change(request, change));
+        Ok(())
+    }
+
+    /// The messages not yet taken up, oldest first.
     pub(crate) fn queued(&self) -> Vec<String> {
-        match self {
-            Self::Booting(messages) => messages.clone(),
-            Self::Live { port, agent } => port.queued(*agent).unwrap_or_default(),
-        }
+        let mailbox = (self.root.as_ref())
+            .and_then(|(port, agent)| port.queued(*agent).ok())
+            .unwrap_or_default();
+        let held = self.held.iter().filter_map(|item| match item {
+            Ingress::Message(text) => Some(text.clone()),
+            Ingress::Change(..) => None,
+        });
+        mailbox.into_iter().chain(held).collect()
     }
 
+    /// Withdraws the mailbox's messages, then the held ones; folder changes stay queued.
     pub(crate) fn recall(&mut self) -> Result<Vec<String>, String> {
-        match self {
-            Self::Booting(messages) => Ok(std::mem::take(messages)),
-            Self::Live { port, agent } => port.recall(*agent).map_err(withdrawal_message),
+        let mailbox = match &self.root {
+            Some((port, agent)) => port.recall(*agent).map_err(withdrawal_message)?,
+            None => Vec::new(),
+        };
+        Ok(self.withdraw(mailbox))
+    }
+
+    /// Stops `job` and, if it was the root's, withdraws as `recall` does.
+    pub(crate) fn stop(&mut self, job: JobId) -> Result<Vec<String>, String> {
+        let Some((port, agent)) = &self.root else {
+            return Ok(Vec::new());
+        };
+        let stopped = port.stop(*agent, job.into()).map_err(withdrawal_message)?;
+        Ok(stopped.map_or_default(|mailbox| self.withdraw(mailbox)))
+    }
+
+    fn withdraw(&mut self, mut mailbox: Vec<String>) -> Vec<String> {
+        if !mailbox.is_empty() {
+            self.preface.recalled();
+        }
+        for item in std::mem::take(&mut self.held) {
+            match item {
+                Ingress::Message(text) => mailbox.push(text),
+                change @ Ingress::Change(..) => self.held.push_back(change),
+            }
+        }
+        mailbox
+    }
+
+    /// The change heading the queue, once the machine runs.
+    pub(crate) fn pending(&self) -> Option<(RequestId, FolderChange)> {
+        self.root.as_ref()?;
+        match self.held.front()? {
+            Ingress::Change(request, change) => Some((*request, change.clone())),
+            Ingress::Message(_) => None,
         }
     }
 
-    pub(crate) fn install(&mut self, port: Port, agent: AgentId) -> Vec<String> {
-        match std::mem::replace(self, Self::Live { port, agent }) {
-            Self::Booting(messages) => messages,
-            Self::Live { .. } => Vec::new(),
+    /// Hands over from booting with what is shared to tell.
+    pub(crate) fn install(
+        &mut self,
+        port: Port,
+        agent: AgentId,
+        preface: Option<String>,
+    ) -> Result<(), String> {
+        self.root = Some((port, agent));
+        self.preface.renew(preface);
+        self.forward()
+    }
+
+    /// Retires the change `request` once made, with what is shared now to tell.
+    pub(crate) fn advance(
+        &mut self,
+        request: RequestId,
+        preface: Option<String>,
+    ) -> Result<(), String> {
+        if matches!(self.held.front(), Some(Ingress::Change(id, _)) if *id == request) {
+            self.held.pop_front();
         }
+        self.preface.renew(preface);
+        self.forward()
+    }
+
+    /// The agent has taken up the note.
+    pub(crate) fn heard(&mut self) {
+        self.preface = Preface::Quiet;
+    }
+
+    /// Submits the held messages up to the next change.
+    fn forward(&mut self) -> Result<(), String> {
+        let Some((port, agent)) = &self.root else {
+            return Ok(());
+        };
+        while let Some(Ingress::Message(_)) = self.held.front() {
+            if let Some(Ingress::Message(text)) = self.held.pop_front() {
+                port.submit(*agent, text, self.preface.attach())
+                    .map_err(refused_message)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn end(self) {
-        if let Self::Live { port, agent } = self {
+        if let Some((port, agent)) = self.root {
             let _ended = port.end(agent);
         }
     }
@@ -174,8 +320,9 @@ pub(crate) struct Held {
     pub(crate) report: WindowReport,
 }
 
+/// The accounts the window shows, by tenure.
 #[derive(Default)]
-pub(crate) struct Review(pub(crate) Mutex<Option<Held>>);
+pub(crate) struct Review(pub(crate) Mutex<BTreeMap<TenureId, Held>>);
 
 /// Single-flight sign-in avoids competing for the loopback port.
 #[derive(Default)]
@@ -203,7 +350,7 @@ mod tests {
 
     #[test]
     fn begin_close_hands_shutdown_to_exactly_one_caller() {
-        let (registered, stop) = handle(1, Inlet::Booting(Vec::new()));
+        let (registered, stop) = handle(1, Inlet::default());
         let running = Running(Arc::new(Mutex::new(Owner::Open(Some(registered)))));
 
         let close = running
@@ -228,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_generation_owns_the_window_until_it_is_closing() {
-        let (registered, _) = handle(7, Inlet::Booting(Vec::new()));
+        let (registered, _) = handle(7, Inlet::default());
         let mut owner = Owner::Open(Some(registered));
         assert!(owner.owned_by(7).is_some());
         assert!(owner.owned_by_mut(7).is_some());
@@ -247,7 +394,7 @@ mod tests {
         let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("done")));
         let (port, root) = (host.port(), host.children()[0]);
 
-        let mut inlet = Inlet::Booting(Vec::new());
+        let mut inlet = Inlet::default();
         inlet.steer("first".into()).expect("held");
         inlet.steer("second".into()).expect("held");
         assert_eq!(inlet.queued(), ["first", "second"]);
@@ -255,18 +402,78 @@ mod tests {
         assert_eq!(inlet.queued(), Vec::<String>::new());
 
         inlet.steer("held".into()).expect("held");
-        assert_eq!(inlet.install(port.clone(), root), ["held"]);
-        assert!(matches!(inlet, Inlet::Live { .. }));
-        assert!(
-            port.queued(root).unwrap().is_empty(),
-            "held messages are returned, not forwarded"
-        );
-        assert!(
-            inlet.install(port, root).is_empty(),
-            "a live inlet holds nothing"
-        );
+        assert_eq!(port.queued(root).unwrap(), Vec::<String>::new());
+        inlet
+            .install(port.clone(), root, Some("note".into()))
+            .expect("installed");
+        assert_eq!(port.queued(root).unwrap(), ["held"]);
+        assert_eq!(inlet.queued(), ["held"]);
 
         assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    fn change(request: &str) -> (RequestId, FolderChange) {
+        let request = serde_json::from_str(request).expect("a safe request number");
+        let change = serde_json::from_str(r#"{"change":"withdraw","tenure":0,"survivors":"stop"}"#)
+            .expect("a withdrawal");
+        (request, change)
+    }
+
+    #[test]
+    fn messages_behind_a_folder_change_wait_for_it_and_recall_leaves_it_queued() {
+        let run_dir = ral_core::own::OwnDir::for_test("inlet-fifo").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (port, root) = (host.port(), host.children()[0]);
+        let mut inlet = Inlet::default();
+        inlet.install(port.clone(), root, None).expect("installed");
+
+        inlet.steer("before".into()).expect("sent");
+        let (request, withdrawal) = change("1");
+        inlet.change(request, withdrawal.clone()).expect("queued");
+        assert!(
+            inlet.change(request, withdrawal).is_err(),
+            "a number is not reused"
+        );
+        inlet.steer("after".into()).expect("held");
+        assert_eq!(port.queued(root).unwrap(), ["before"]);
+        assert_eq!(inlet.queued(), ["before", "after"]);
+        assert!(inlet.pending().is_some_and(|(id, _)| id == request));
+
+        assert_eq!(inlet.recall().unwrap(), ["before", "after"]);
+        assert!(
+            inlet.pending().is_some(),
+            "a recall leaves folder changes queued"
+        );
+
+        inlet.steer("again".into()).expect("held");
+        inlet.advance(change("2").0, None).expect("not the head");
+        assert!(inlet.pending().is_some(), "only the change made is retired");
+        inlet.advance(request, None).expect("advanced");
+        assert!(inlet.pending().is_none());
+        assert_eq!(port.queued(root).unwrap(), ["again"]);
+
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_note_goes_with_one_message_and_is_owed_again_if_that_message_is_recalled() {
+        let mut preface = Preface::default();
+        preface.renew(Some("A".into()));
+        assert_eq!(preface.attach().as_deref(), Some("A"));
+        assert_eq!(preface.attach(), None);
+        preface.renew(Some("A".into()));
+        assert_eq!(
+            preface.attach(),
+            None,
+            "a sent note is not owed again for itself"
+        );
+        preface.recalled();
+        assert_eq!(preface.attach().as_deref(), Some("A"));
+        preface.renew(Some("B".into()));
+        assert_eq!(preface.attach().as_deref(), Some("B"));
+        preface.renew(None);
+        preface.recalled();
+        assert_eq!(preface.attach(), None);
     }
 
     #[test]
@@ -275,10 +482,8 @@ mod tests {
         let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("done")));
         let (port, root) = (host.port(), host.children()[0]);
 
-        let mut inlet = Inlet::Live {
-            port: port.clone(),
-            agent: root,
-        };
+        let mut inlet = Inlet::default();
+        inlet.install(port.clone(), root, None).expect("installed");
         inlet.steer("go".into()).expect("a live root accepts input");
         assert_eq!(port.queued(root).unwrap(), ["go"]);
         assert_eq!(inlet.queued(), ["go"]);

@@ -30,10 +30,13 @@ only the fleet's `Registry` and usage meter, not its launch. The owner is
 - `Agent::admit` checks stale generations and claimed workers before
   `begin` records the mail's `JobOpened`; a declined input opens no job.
   Human fragments coalesce over maximal post runs, ignoring `Gone`, but
-  not other posts. Drain stops at the first rewrite.
+  not other posts; a run carries its head's harness preface, so only a run's
+  head is prefaced.
+  Drain stops at the first rewrite.
 - `Free` admits any input at rest; `Gated` consumes one release per job,
-  set only at rest; `Parent` admits the human and parent, refusing resting
-  peers. Commands, child reports and departures are quiet and never held.
+  set only at rest, and `Host::revoke` withdraws an unused one; `Parent`
+  admits the human and parent, refusing resting peers. Commands, child
+  reports and departures are quiet and never held by admission.
 - Pending helpers are those whose mail `owes`. A report holds the helper
   cell across status commit and parent notice; paid debt cannot overtake
   delivery. A report after life ends withdraws every pending post, so a dead
@@ -69,7 +72,9 @@ only the fleet's `Registry` and usage meter, not its launch. The owner is
   selection from live `ModelChanged` records alone, including `via`, after
   `App::synced` covers that exact record. The owner syncs before swapping its
   client. Asking and catch-up save nothing; login/provider notes are view chrome.
-- Other text, including unknown slash-shaped lines, enters through `Port::submit`.
+- Other text, including unknown slash-shaped lines, enters through
+  `Port::submit(agent, text, None)`; the third argument is a harness preface
+  only the model reads, which Synod supplies and the TUI never does.
   Queue observation and recall use `Port::{queued, recall}`.
   `PromptState::edit_queued_prompt` checks draft/history state before invoking
   recall, so Up withdraws only text it can display. `AgentAddress::recall`
@@ -128,7 +133,13 @@ elapsed time, actual ending and how to use `await` / `workers`.
 - `Host::{found, resume}` constructs and launches the human's children.
   `children` exposes every adopted child's id in birth order, joined or not;
   `port`, `feed` and `run_dir` expose reach, signals and
-  logs. `Port::usage` reads run accounting. `end` and `Drop` end the fleet
+  logs. `try_hold` returns a `Hold` (`bus/barrier.rs`) only while no agent
+  is taking up an item, never waiting; while it lives no agent takes up an
+  item, so no exchange or command runs and no engine is dialled, though an
+  open job may still settle. `revoke(root)` answers `Gate::Revoked` or
+  `Shut`; `Busy` only while an input that may open a job is in hand or a
+  job is open; or `Ended`. After each exchange the
+  owner emits `Transient::ExchangeEnded`. `Port::usage` reads run accounting. `end` and `Drop` end the fleet
   and join the human's children, whose teardown joins helpers. The feed stays with the
   host; `Port` has no subscription operation.
 - Every agent records a busy period: `JobOpened`'s commit number is `JobId`;
@@ -145,8 +156,10 @@ elapsed time, actual ending and how to use `await` / `workers`.
   life ended before settlement is joined first. A helper ending after it can
   fail Synod's walk and report. A returning agent also waits for armed
   schedules.
-- Synod uses `Admission::Gated`: release after the baseline and after each
-  closing walk admits the next job. Worker batches, wakeups and messages can
+- Synod uses `Admission::Gated`: release after the baselines and after each
+  round of closing walks admits the next job; a folder change revokes an
+  unused release, retrying until it is `Revoked` or a job opens, and runs
+  under a hold. Worker batches, wakeups and messages can
   open it as human text does. The host observes records and takes the walk;
   it never lends a child to a job driver ([[map/synod|synod]]).
 - `EngineSevered` records engine loss; `TeardownFailed` records uncertified

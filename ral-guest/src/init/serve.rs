@@ -10,6 +10,7 @@ use rustix::time::{ClockId, Timespec, clock_settime};
 
 use super::fleet::{Engines, Fleet, make_engines};
 use super::halt::{attend, halt};
+use super::mounts;
 use crate::{engine, mount, net, pump, reap, sysctl, vsock};
 
 pub(crate) fn serve() -> Result<Infallible, String> {
@@ -40,16 +41,16 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         )
     })?;
 
-    for filesystem in mount::plan(&boot) {
+    for filesystem in mount::plan() {
         filesystem.apply()?;
     }
     mount::scratch_temp()?;
-    mount::exec_cgroup()?;
+    mount::cgroups()?;
+    mount::work()?;
     eprintln!(
-        "ral-guest: guest filesystems up; the granted folder is mounted at {} from virtiofs tag \
-         `{}`",
-        layout::WORK,
-        boot.workspace
+        "ral-guest: guest filesystems up; {} is read-only, and each folder the host shares \
+         appears in it",
+        layout::WORK
     );
 
     // Disable unprivileged user namespaces before engines to preserve cross-uid ptrace isolation.
@@ -61,6 +62,8 @@ pub(crate) fn serve() -> Result<Infallible, String> {
     if let Err(err) = reboot(RebootCommand::CadOff) {
         eprintln!("ral-guest: could not take Ctrl-Alt-Del's power to reboot the guest: {err}");
     }
+
+    let requests = mounts::listen()?;
 
     // Control dials first; the engine starts only once its network is ready.
     let control = engine::control_plane(boot.port)?;
@@ -101,6 +104,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
             }
         })
         .map_err(|err| format!("could not start the engine factory thread: {err}"))?;
+    mounts::start(requests, engines.clone())?;
 
     halt(&engines, &attend(root, &engines)?)
 }
@@ -137,7 +141,8 @@ fn announce_root() {
             }
             Some(root) => eprintln!(
                 "ral-guest: / is {} and {}, not the session overlay the boot stage should have \
-                 assembled; writes outside {} will fail or vanish with the machine",
+                 assembled; writes outside the folders shared in {} will fail or vanish with \
+                 the machine",
                 root.fstype,
                 if root.writable {
                     "writable"

@@ -44,10 +44,35 @@
     .report-gap.show { display: block; }
     .report-gap code { font-family: var(--mono); font-size: 12px; }
 
-    .bulk { display: flex; gap: 10px; align-items: center; margin: 16px 0 4px; }
-    .bulk .count { flex: 1; font-size: 13px; color: var(--ink-soft); }
-
-    .cards { margin-top: 10px; }
+    /* One section per writable folder ever shared, in the order shared. */
+    .folder-report { margin-top: 22px; }
+    .folder-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .folder-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .folder-state { flex: none; font-size: 13px; color: var(--ink-soft); }
+    .folder-report.gone .folder-name { color: var(--ink-soft); }
+    .folder-report.gone .folder-state { font-style: italic; }
+    .report-note {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--ink-soft);
+    }
+    .folder-report .report-empty,
+    .folder-report .report-gap { margin: 0 0 10px; }
 
     /* The folder a run of rows sits in, named once above them: position says
        where a file is, so the row itself is free to be just the file. */

@@ -1,9 +1,10 @@
-//! The factory owns the machine until the host has joined every agent.
+//! The factory owns the machine until the host has joined every agent; folder changes
+//! share its lock with engine dials.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use exarch::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
+use exarch::host::{EngineLost, Factory, Gate, Hold, Host, LaunchConfig, RootEngine};
 use exarch::port::{BusReceiver, Port};
 use exarch::provider::Provider;
 use exarch::record::AgentId;
@@ -15,7 +16,10 @@ use ral_core::fact::{
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{GuestPath, shown};
-use vm_manager::{Booted, DialBackend, DialError, GuestConsole, Machine};
+use vm_manager::{
+    Booted, DialBackend, DialError, FolderName, GuestConsole, Machine, MountError, Share,
+    Survivors, UnmountError, Withdrawn,
+};
 
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::LockExt;
@@ -125,6 +129,27 @@ impl Guest {
         self.host.release(self.root())
     }
 
+    /// `None` once the root has ended.
+    pub(crate) fn revoke(&self) -> Option<Gate> {
+        self.host.revoke(self.root()).ok()
+    }
+
+    pub(crate) fn hold(&self) -> Option<Hold> {
+        self.host.try_hold()
+    }
+
+    pub(crate) fn mount(&self, name: &FolderName, share: &Share) -> Result<(), MountError> {
+        self.factory.0.lock_ignore_poison().mount(name, share)
+    }
+
+    pub(crate) fn unmount(
+        &self,
+        name: &FolderName,
+        survivors: Survivors,
+    ) -> Result<Withdrawn, UnmountError> {
+        self.factory.0.lock_ignore_poison().unmount(name, survivors)
+    }
+
     pub(crate) fn feed(&self) -> &BusReceiver {
         self.host.feed()
     }
@@ -232,6 +257,12 @@ mod tests {
         }
         fn console(&self) -> vm_manager::GuestConsole {
             vm_manager::GuestConsole::Unkept
+        }
+        fn mount(&mut self, _: &FolderName, _: &Share) -> Result<(), MountError> {
+            Ok(())
+        }
+        fn unmount(&mut self, _: &FolderName, _: Survivors) -> Result<Withdrawn, UnmountError> {
+            Ok(Withdrawn::Removed)
         }
         fn shutdown(self: Box<Self>) -> Result<(), vm_manager::Error> {
             assert!(!self.shutdown.swap(true, Ordering::SeqCst));

@@ -1,15 +1,13 @@
-//! The baseline walk starts alongside boot and settles before the first guest act.
+//! An opening walk starts alongside boot and settles before its folder is shared.
 
 use crate::folder::manifest::{Manifest, Progress, Stop};
+use std::thread::JoinHandle;
 
 pub(crate) struct Baseline {
-    walk: Walk,
+    /// `None` once settled.
+    walk: Option<JoinHandle<Result<Manifest, String>>>,
+    /// Shared by every walk of a conversation: only an ending conversation abandons a walk.
     stop: Stop,
-}
-
-enum Walk {
-    Running(std::thread::JoinHandle<Result<Manifest, String>>),
-    Settled(Result<Manifest, String>),
 }
 
 impl Baseline {
@@ -23,49 +21,24 @@ impl Baseline {
             Manifest::of_folder_via(&root, &walk_stop, &mut progress as Progress<'_>)
         });
         Self {
-            walk: Walk::Running(handle),
+            walk: Some(handle),
             stop: stop.clone(),
         }
     }
 
-    pub(crate) fn manifest(&mut self) -> Result<&Manifest, String> {
-        if matches!(self.walk, Walk::Running(_)) {
-            self.settle();
-        }
-        self.settled_manifest()
-    }
-
-    pub(crate) fn settled_manifest(&self) -> Result<&Manifest, String> {
-        match &self.walk {
-            Walk::Settled(result) => result.as_ref().map_err(Clone::clone),
-            Walk::Running(_) => Err(
-                "Synod cannot admit work before the opening folder scan has been settled."
-                    .to_string(),
-            ),
-        }
-    }
-
-    fn settle(&mut self) {
-        let walk = std::mem::replace(&mut self.walk, Walk::Settled(Err(String::new())));
-        self.walk = Walk::Settled(match walk {
-            Walk::Settled(result) => result,
-            Walk::Running(walk) => match walk.join() {
-                Ok(result) => result,
-                Err(_) => Err(
-                    "Synod crashed while reading the folder, so it cannot say what changed."
-                        .to_string(),
-                ),
-            },
-        });
+    pub(crate) fn settle(mut self) -> Result<Manifest, String> {
+        let walk = (self.walk.take()).expect("only settling or dropping takes the walk");
+        walk.join().unwrap_or_else(|_| {
+            Err("Synod crashed while reading the folder, so it cannot say what changed.".into())
+        })
     }
 }
 
 impl Drop for Baseline {
     fn drop(&mut self) {
-        // Settling takes the walk, so only an abandoned walk is stopped.
-        if matches!(self.walk, Walk::Running(_)) {
+        if let Some(walk) = self.walk.take() {
             self.stop.stop();
-            self.settle();
+            let _ = walk.join();
         }
     }
 }
@@ -83,18 +56,10 @@ mod tests {
         std::fs::write(dir.path().join("letter.txt"), b"dear all").expect("fixture");
 
         let stop = Stop::default();
-        let mut baseline = Baseline::spawn(dir.path().to_path_buf(), &stop, Box::new(|_so_far| {}));
-        let manifest = baseline.manifest().expect("the baseline walk succeeds");
+        let baseline = Baseline::spawn(dir.path().to_path_buf(), &stop, Box::new(|_so_far| {}));
+        let manifest = baseline.settle().expect("the baseline walk succeeds");
         assert!(manifest.entries.contains_key("letter.txt"));
         assert!(!stop.is_stopped());
-
-        assert!(
-            baseline
-                .manifest()
-                .expect("a settled baseline stays settled")
-                .entries
-                .contains_key("letter.txt")
-        );
     }
 
     #[test]

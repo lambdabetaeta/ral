@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::bus::{AgentAddress, AgentMessage, Command, Input, Refused, Status};
+use crate::bus::{AgentAddress, AgentMessage, Command, Gate, Input, Refused, Status};
 use crate::record::{AgentId, ChildStatus, JobId, Unavailable};
 use ral_core::own::OwnDir;
 use ral_core::process::CancelCause;
@@ -42,8 +42,8 @@ impl AgentHandle {
     }
     /// # Errors
     /// Refuses steering once the agent has ended.
-    pub(crate) fn steer(&self, text: String) -> Result<(), Refused> {
-        self.0.address.steer(text)
+    pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<(), Refused> {
+        self.0.address.steer(text, preface)
     }
     pub(crate) fn queued(&self) -> Vec<String> {
         self.0.address.queued()
@@ -62,6 +62,10 @@ impl AgentHandle {
     /// Admit one job on a gated root.
     pub(crate) fn release(&self) -> bool {
         self.0.address.release()
+    }
+    /// Withdraw a gated root's unused release; `None` once it has ended.
+    pub(crate) fn revoke(&self) -> Option<Gate> {
+        self.0.address.revoke()
     }
     /// Stop the open job, leaving queued prompts in place.
     pub(crate) fn stop_current(&self) -> bool {

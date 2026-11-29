@@ -1,11 +1,11 @@
-//! File buttons act only on checked descendants of the held report's folder.
+//! File buttons act only on checked descendants of a held report's folder.
 
 use crate::site::{Silent, site};
 use ral_core::path::{shown, spelled};
 use std::path::{Path, PathBuf};
 
 use super::state::Review;
-use crate::wire::OpenAs;
+use crate::wire::{OpenAs, TenureId};
 use ral_core::authority::policy::Ungoverned;
 use ral_core::path::{EntryName, Kind, LeafMode, Stat, descendant, walk_dir};
 use ral_core::sync::LockExt;
@@ -23,10 +23,15 @@ pub(crate) struct Target {
     pub(crate) how: OpenAs,
 }
 
-/// Verify index and shown name, then walk without following links; only plain files survive.
-pub(crate) fn file_to_open(review: &Review, index: usize, shown: &str) -> Result<Target, String> {
+/// Verify tenure, index and shown name, then walk without following links; only plain files survive.
+pub(crate) fn file_to_open(
+    review: &Review,
+    tenure: TenureId,
+    index: usize,
+    shown: &str,
+) -> Result<Target, String> {
     let guard = review.0.lock_ignore_poison();
-    let found = guard.as_ref().and_then(|held| {
+    let found = guard.get(&tenure).and_then(|held| {
         let file = held.report.files.get(index)?;
         (file.path == shown).then(|| (held.folder.clone(), file.path.clone(), file.open))
     });
@@ -92,11 +97,12 @@ fn is_reparse_point(_: &Stat) -> bool {
 pub(crate) fn open_file(
     app: AppHandle,
     review: State<'_, Review>,
+    tenure: TenureId,
     index: usize,
     path: String,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let target = file_to_open(&review, index, &path)?;
+    let target = file_to_open(&review, tenure, index, &path)?;
     mark_from_elsewhere(&target.path);
     match target.how {
         OpenAs::Open => open_with_default(&target.path),
@@ -177,13 +183,14 @@ mod tests {
                 open: Some(open_as(name)),
             })
             .collect();
-        Review(Mutex::new(Some(Held {
+        let held = Held {
             folder: folder.to_path_buf(),
             report: WindowReport {
                 files,
                 unreadable: Vec::new(),
             },
-        })))
+        };
+        Review(Mutex::new([(0.into(), held)].into()))
     }
 
     #[test]
@@ -219,17 +226,22 @@ mod tests {
         std::fs::write(dir.path().join("run.bat"), b"echo").expect("scratch file");
         let review = holding(dir.path(), &["report.pdf", "run.bat"]);
 
-        let target = file_to_open(&review, 0, "report.pdf").expect("the held file");
+        let target = file_to_open(&review, 0.into(), 0, "report.pdf").expect("the held file");
         assert_eq!(target.how, OpenAs::Open);
         assert!(target.path.ends_with("report.pdf"));
 
-        let target = file_to_open(&review, 1, "run.bat").expect("the held file");
+        let target = file_to_open(&review, 0.into(), 1, "run.bat").expect("the held file");
         assert_eq!(target.how, OpenAs::Reveal);
 
         for index in [1, 7] {
-            let why = file_to_open(&review, index, "report.pdf").err();
+            let why = file_to_open(&review, 0.into(), index, "report.pdf").err();
             assert!(why.is_some_and(|why| why.contains("report.pdf")), "{index}");
         }
+        let why = file_to_open(&review, 1.into(), 0, "report.pdf").err();
+        assert!(
+            why.is_some_and(|why| why.contains("report.pdf")),
+            "another folder's card"
+        );
     }
 
     #[test]
@@ -238,7 +250,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub.pdf")).expect("scratch folder");
         let review = holding(dir.path(), &["gone.pdf", "sub.pdf"]);
         for (index, name) in [(0, "gone.pdf"), (1, "sub.pdf")] {
-            let why = file_to_open(&review, index, name).err();
+            let why = file_to_open(&review, 0.into(), index, name).err();
             assert!(why.is_some_and(|why| why.contains(name)), "{name}");
         }
     }
@@ -256,8 +268,8 @@ mod tests {
         .expect("link");
         std::os::unix::fs::symlink(outside.path(), dir.path().join("away")).expect("link");
         let review = holding(dir.path(), &["link.pdf", "away/secret.pdf"]);
-        assert!(file_to_open(&review, 0, "link.pdf").is_err());
-        assert!(file_to_open(&review, 1, "away/secret.pdf").is_err());
+        assert!(file_to_open(&review, 0.into(), 0, "link.pdf").is_err());
+        assert!(file_to_open(&review, 0.into(), 1, "away/secret.pdf").is_err());
     }
 
     #[cfg(windows)]
@@ -299,8 +311,8 @@ mod tests {
             return;
         }
         let review = holding(dir.path(), &["away", "away/secret.pdf"]);
-        assert!(file_to_open(&review, 0, "away").is_err());
-        assert!(file_to_open(&review, 1, "away/secret.pdf").is_err());
+        assert!(file_to_open(&review, 0.into(), 0, "away").is_err());
+        assert!(file_to_open(&review, 0.into(), 1, "away/secret.pdf").is_err());
     }
 
     #[test]

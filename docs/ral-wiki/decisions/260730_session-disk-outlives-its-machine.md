@@ -127,3 +127,10 @@ Cite: `vm-manager/src/lifecycle.rs` (`REMOVE_GRACE`, `REMOVE_PULSE`,
 >   names, each an `IO_REPARSE_TAG_AF_UNIX` reparse point. `Drop` and `sweep`
 >   share it, so the sweep, which still skips every other reparse point, can
 >   reclaim a crashed session's sockets.
+
+> **Amended 2026-11-25.** See
+> [[decisions/261125_hot-shared-folders|hot-shared-folders]]. On macOS the
+> session directory also holds `idle/`, VZ's idle share: a private directory
+> with one empty file named by the boot's idle mark. `Drop` and `sweep`
+> recognise it by that shape and remove it with the directory; an `idle/`
+> holding anything else is unknown content, and the directory is kept.

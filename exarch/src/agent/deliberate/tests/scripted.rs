@@ -11,15 +11,15 @@
 //! round-tripping the committed messages through the same genai
 //! `ChatMessage` serialisation the live request uses.
 
-use crate::agent::Agent;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::testkit::set_provider;
+use crate::agent::{Agent, Prompt};
 use crate::bus::{Emitter, channel};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{CutShort, Provider, ProviderError};
 use crate::record::Recorded;
 use crate::record::{AgentId, AgentState};
-use crate::record::{Display, Forensic, Record, Transcript, Transient, Voice};
+use crate::record::{Display, Forensic, Record, Transcript, Transient};
 use crate::record::{EditAuthority, Eviction};
 use genai::chat::{ChatRole, ContentPart, ToolCall};
 use ral_core::process::DurableRoot;
@@ -40,14 +40,13 @@ struct Drive {
 
 /// Run one `deliberate` against a fresh `Emitter`/collector pair, draining
 /// the bus into its facts and transients.
-fn drive_deliberate(session: &mut Agent, prompt: Option<&str>) -> Drive {
+fn drive_deliberate(session: &mut Agent, prompt: &str) -> Drive {
     let id: AgentId = session.id();
     let (tx, rx) = channel();
     let emit = Emitter::new(tx, id);
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        prompt.map(|p| (p.to_string(), Voice::Human)),
-        None,
+        Prompt::human(prompt.to_string()),
         &emit,
     );
     drop(emit);
@@ -113,7 +112,7 @@ fn reasoning_commits_ahead_of_every_paragraph_of_the_answer() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { facts, .. } = drive_deliberate(&mut session, Some("hi"));
+    let Drive { facts, .. } = drive_deliberate(&mut session, "hi");
     let kinds: Vec<&Display> = facts
         .iter()
         .filter_map(|record| match record {
@@ -155,7 +154,7 @@ fn bindings_persist_across_tool_calls() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, Some("compute"));
+    let Drive { outcome, .. } = drive_deliberate(&mut session, "compute");
     assert!(matches!(outcome, Ok(Outcome::Complete)));
 
     // The second tool result must show 42 — the binding survived.
@@ -199,8 +198,7 @@ fn truncated_with_tool_calls_runs_and_continues() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, facts, .. } =
-        drive_deliberate(&mut session, Some("do work then get cut off"));
+    let Drive { outcome, facts, .. } = drive_deliberate(&mut session, "do work then get cut off");
     match outcome {
         Ok(Outcome::Complete) => {}
         other => panic!("truncated-with-tools must run and complete, got {other:?}"),
@@ -231,7 +229,7 @@ fn stalled_stream_commits_partial_and_truncates() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, facts, .. } = drive_deliberate(&mut session, Some("answer at length"));
+    let Drive { outcome, facts, .. } = drive_deliberate(&mut session, "answer at length");
     match &outcome {
         Err(Fault::Provider(ProviderError::Truncated { cause })) => match cause.as_ref() {
             CutShort::Stalled(cause) => assert_eq!(
@@ -298,7 +296,7 @@ fn empty_reply_commits_a_stub_not_empty_content() {
     let provider = scripted("test-model", Script::new().then(Reply::empty()));
     set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, Some("say nothing"));
+    let Drive { outcome, .. } = drive_deliberate(&mut session, "say nothing");
     assert!(
         matches!(outcome, Ok(Outcome::Empty)),
         "an empty reply still surfaces as Empty for the nudge"
@@ -338,7 +336,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
 
     let first = format!("EXCHANGE1 {}", "x".repeat(450_000));
     let second = format!("EXCHANGE2 {}", "y".repeat(150_000));
-    let Drive { outcome: acked, .. } = drive_deliberate(&mut session, Some(&first));
+    let Drive { outcome: acked, .. } = drive_deliberate(&mut session, &first);
     assert!(matches!(acked, Ok(Outcome::Complete)));
     // The second prompt tips the history over the threshold, so its own
     // first turn boundary sheds the first exchange — the prompt in hand
@@ -347,7 +345,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
         outcome: acked,
         transients,
         ..
-    } = drive_deliberate(&mut session, Some(&second));
+    } = drive_deliberate(&mut session, &second);
     assert!(matches!(acked, Ok(Outcome::Complete)));
     assert!(
         transients
@@ -355,7 +353,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
             .any(|t| matches!(t, Transient::State(AgentState::Evicting))),
         "the eviction must announce its own state"
     );
-    let Drive { outcome, .. } = drive_deliberate(&mut session, Some("after"));
+    let Drive { outcome, .. } = drive_deliberate(&mut session, "after");
     match outcome {
         Ok(Outcome::Complete) => {}
         other => panic!("expected Complete, got {other:?}"),
@@ -442,7 +440,7 @@ fn malformed_tool_arguments_are_normalised_to_object() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, Some("emit a bad call"));
+    let Drive { outcome, .. } = drive_deliberate(&mut session, "emit a bad call");
     assert!(matches!(outcome, Ok(Outcome::Complete)));
 
     // Every committed tool call's arguments must be a JSON object.

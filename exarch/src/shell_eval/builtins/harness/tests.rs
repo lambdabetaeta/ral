@@ -1,8 +1,8 @@
-use crate::agent::Agent;
 use crate::agent::testkit::{close_exchange, ral_call, scripted, set_provider};
+use crate::agent::{Agent, Prompt};
 use crate::bus::{Drained, Emitter, Input, channel};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{ChildStatus, Voice};
+use crate::record::ChildStatus;
 use ral_core::process::DurableRoot;
 
 fn run(session: &mut Agent, source: &str, budget: u64) -> String {
@@ -291,8 +291,7 @@ fn double_reply_in_one_exchange_is_last_wins() {
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
         &DurableRoot::default().child(),
-        Some(("go".into(), Voice::Human)),
-        None,
+        Prompt::human("go".into()),
         &emit,
     );
     match outcome {

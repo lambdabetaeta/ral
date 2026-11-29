@@ -7,8 +7,10 @@ use std::sync::{Barrier, mpsc};
 
 mod acceptance;
 mod admission;
+mod hold;
 mod integration;
 mod jobs;
+mod preface;
 mod queue;
 mod reports;
 mod sync;
@@ -52,7 +54,15 @@ fn configured_mailbox(
             at_unix_ms: 0,
         })
         .unwrap();
-    AgentMailbox::new(id, home, record, admission, parent, folds)
+    AgentMailbox::new(
+        id,
+        home,
+        record,
+        std::sync::Arc::default(),
+        admission,
+        parent,
+        folds,
+    )
 }
 
 fn helper() -> AgentMailbox {
@@ -88,9 +98,9 @@ fn take(mailbox: &AgentMailbox) -> (Input, Lease) {
 }
 
 fn start(mailbox: &AgentMailbox) -> Lease {
-    mailbox.address().steer("start".into()).unwrap();
+    mailbox.address().steer("start".into(), None).unwrap();
     let (input, exchange) = take(mailbox);
-    assert!(matches!(input, Input::Human(text) if text == "start"));
+    assert!(matches!(input, Input::Human { text, .. } if text == "start"));
     assert!(mailbox.begin());
     exchange
 }

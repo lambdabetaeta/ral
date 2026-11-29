@@ -16,7 +16,7 @@ fn emitter(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
 }
 
 fn human_exchange(session: &mut Agent, text: &str, emit: &Emitter) -> AgentOutcome {
-    session.handle().steer(text.into()).unwrap();
+    session.handle().steer(text.into(), None).unwrap();
     let Next::Take { input, exchange } = session.mailbox.next(session.rest()) else {
         panic!("a queued human input is taken up")
     };
@@ -56,7 +56,7 @@ fn settle(session: &mut Agent, last: AgentOutcome) {
 
 fn leave_tool_owed(session: &mut Agent) {
     let log = &mut session.body.log;
-    log.append_user("unfinished".into(), None, Voice::Human)
+    log.append_user("unfinished".into(), None, Voice::Human, None)
         .unwrap();
     log.append_assistant(
         genai::chat::ChatMessage::assistant(vec![genai::chat::ContentPart::ToolCall(ral_call(
@@ -226,14 +226,14 @@ fn stop_after_a_mid_job_pop_records_the_prompt_without_running_a_turn() {
     let (emit, rx) = emitter(&session);
     session.couple(&emit);
     assert!(session.mailbox.begin());
-    session.handle().steer("old".into()).unwrap();
+    session.handle().steer("old".into(), None).unwrap();
     let Next::Take { input, exchange } = session.mailbox.next(session.rest()) else {
         panic!("human input")
     };
     let prompt = session.admit(input).unwrap();
     let job = session.handle().status().unwrap().job.unwrap();
     assert_eq!(session.handle().stop(job).unwrap(), Some(vec![]));
-    session.handle().steer("fresh".into()).unwrap();
+    session.handle().steer("fresh".into(), None).unwrap();
     assert!(matches!(
         session.exchange(&exchange, prompt, &emit),
         AgentOutcome::Cancelled
@@ -720,7 +720,7 @@ fn a_failed_status_append_delivers_one_terminal_failure_only_when_owed() {
             handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
             assert_eq!(parent.mailbox.drain().len(), 1);
         }
-        handle.steer("unread local input".into()).unwrap();
+        handle.steer("unread local input".into(), None).unwrap();
         crate::agent::testkit::schedule(
             &mut child,
             crate::schedule::Trigger::After(Duration::from_hours(1)),
@@ -835,4 +835,38 @@ fn cell_poison_does_not_replace_an_earlier_recording_failure() {
     })] if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(first_failure.failure())))
     );
     assert_eq!(recorder.check_available().unwrap_err().to_string(), first);
+}
+
+#[test]
+fn an_exchange_ends_with_its_owner_s_mark_whatever_its_outcome() {
+    let mut session = Agent::for_test("system").unwrap();
+    set_provider(
+        &mut session,
+        scripted("test-model", Script::new().then(Reply::panicking())),
+    );
+    let (emit, rx) = emitter(&session);
+    let handle = session.handle();
+    handle.steer("crash".into(), None).unwrap();
+    let owner = std::thread::spawn(move || session.run(&emit));
+    let mut prompted = false;
+    loop {
+        match rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the exchange ends")
+        {
+            Signal::Commit(_, commit) => {
+                prompted |= commit.records().iter().any(|record| {
+                    matches!(
+                        record.value(),
+                        Record::Transcript(Transcript::UserPrompt { .. })
+                    )
+                });
+            }
+            Signal::Transient(_, Transient::ExchangeEnded) => break,
+            _ => {}
+        }
+    }
+    assert!(prompted, "the mark follows the exchange's prompt");
+    handle.end();
+    drop(owner.join().unwrap());
 }

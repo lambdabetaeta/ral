@@ -1,7 +1,7 @@
 ---
-generated_at_commit: 3fcae877
-generated_at_date: 2026-11-13
-covers_paths: [exarch/src/port.rs, exarch/src/agent.rs, exarch/src/agent/, exarch/src/host.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/transaction.rs, exarch/src/bus/lease.rs, exarch/src/latch.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/signals.rs, exarch/src/schedule.rs, exarch/src/enquiry.rs, exarch/src/prompt.rs, exarch/src/config.rs, exarch/src/net_policy.rs, exarch/src/net_policy/]
+generated_at_commit: e08de85f
+generated_at_date: 2026-11-25
+covers_paths: [exarch/src/port.rs, exarch/src/agent.rs, exarch/src/agent/, exarch/src/host.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/barrier.rs, exarch/src/bus/transaction.rs, exarch/src/bus/lease.rs, exarch/src/latch.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/signals.rs, exarch/src/schedule.rs, exarch/src/enquiry.rs, exarch/src/prompt.rs, exarch/src/config.rs, exarch/src/net_policy.rs, exarch/src/net_policy/]
 ---
 
 # Map: exarch / agent
@@ -47,14 +47,17 @@ authority.
 
 - `AgentMailbox` is the life-ending owner end; `AgentAddress` is cloneable.
   `WeakAgentAddress` weakens their shared allocation directly.
-- `Input` carries human text, a parent's opening `Task`, messages, child
+- `Input` carries human text (`Input::Human { text, preface }`, the
+  preface the harness's), a parent's opening `Task`, messages, child
   reports, wakeups or deferred surface batches. Commands are posts too; `Gone` is separate join plumbing.
   `Txn::post` commits `Posted` before queuing its payload. Every other
   commit prunes payloads to `Mail::pending`, the equality at every live unlock.
   Addressed posts and commands sync after unlocking before acknowledgement;
   `Refused::Unsynced` preserves queued/possibly-read delivery on failed sync.
   `next` and `drain` commit `Taken` before handing payloads over. Human runs
-  are maximal over posts; `Gone` does not split one.
+  are maximal over posts; `Gone` does not split one. `Part` and `Group`
+  carry a run's preface in its head, so only a run's head is prefaced, by
+  type, and prefaces never coalesce across runs.
 - `AgentAddress::transact` and `AgentMailbox::transact` expose closure-scoped
   `Txn`, never a guard. `Txn` reads folds and offers post, report, schedule,
   unschedule, fire, model change, narrowing and clear operations, not lines;
@@ -63,8 +66,15 @@ authority.
   The mail's job determines working/resting; release, Stop and loop clocks
   are cell plumbing. `Status` reads report, debt, job and selected model from
   folds beside live loop observations.
-- `AgentMailbox::next` selects admissible input and mints an exchange
-  `Lease` under home. Commands run without an exchange. `Agent::admit`
+- `AgentMailbox::next` selects an admissible item and takes an `Activity`
+  lease from the fleet's `Barrier` (`bus/barrier.rs`, one atomic count of
+  leases, or held) for every item it takes up: inputs, commands and `Gone`
+  alike. Only an input mints an exchange `Lease` under home; commands run
+  without one. The activity stays in the cell until the owner next calls
+  `next`, and mailbox drop returns it. While the barrier is held, an
+  admissible item waits: the agent neither takes it up, settles nor idles
+  out. A parked owner sees the hold's release at its next `PARK_POLL`
+  (100 ms); waking it on drop would need the registry above `bus`. `Agent::admit`
   rejects stale generations and already-claimed completions before
   `begin` commits `JobOpened`; that commit number names the job.
 - With a job open, queued input is taken in order; human fragments
@@ -77,7 +87,10 @@ authority.
   a post accepted afterwards is never taken for the ended job's. A post
   either joins that job or sees rest.
 - `Admission::Free` admits any input at rest. `Gated` requires a release,
-  consumed by opening one job. `Parent { idle }` admits only human and parent
+  consumed by opening one job. `AgentAddress::revoke` withdraws an unused
+  release: `Gate::Revoked`, `Shut` when none was pending, or `Busy`, changing
+  nothing, while an input that may open a job is in hand (an exchange) or a
+  job is open; a command or `Gone` taken up does not make it `Busy`. `Parent { idle }` admits only human and parent
   input; peer messages to a resting helper are refused. Commands, `Child`
   and `Gone` are quiet and never held by admission.
 - `AgentAddress::stop(job)` marks that open job stopped, cancels its latest
@@ -183,7 +196,13 @@ authority.
   `finish`, shared by `end` and `Drop`, ends the registry root and repeatedly
   calls `join_children` to include racing births. The human receives no
   `Gone`; the frontend observes `Died`. A retained `Port` holds registry and
-  usage meter, never the fleet or its engine factory.
+  usage meter, never the fleet or its engine factory. `Host::try_hold`
+  returns a `Hold` only while no agent of the fleet is taking up an item;
+  it never blocks, and dropping it releases. While it lives no agent takes
+  up an item: no exchange or command runs and no engine is dialled, though
+  an open job may still settle. `Host::revoke(root) -> Result<Gate, Ended>` revokes
+  a gated root's release. Synod uses both
+  ([[decisions/261125_hot-shared-folders|hot-shared-folders]]).
 - `spawn::human_child` makes `/new` and `/branch` births through
   `Agent::born(Parent::Human, …)` with fresh engines; branch imports context, not
   shell state. `AgentLog::reopen` folds context and control, quiesces an
@@ -199,8 +218,11 @@ authority.
 - `agent/attend.rs::Agent::run` handles `Take`, `Command`, `Settled`, `Gone`, `Rung` and
   `Ended` for every agent. Pending helpers publish `WaitingOnAgents`, otherwise
   `Ready`. Nudges are exchange-local continuations; no nudge enters the queue.
+  After each exchange the owner emits `Transient::ExchangeEnded`, however it
+  ended.
 - `agent/deliberate.rs` streams provider output, records the assistant turn
-  and executes complete ordered tool batches. Provider/tool effects follow
+  and executes complete ordered tool batches. `Agent::deliberate` takes an
+  `arrival::Prompt`, which carries the preface beside the text and voice. Provider/tool effects follow
   their synced records; failed append or sync prevents the effect. The outer
   request sync precedes allowance polling, and every attempt/retry callback
   precedes transport preparation. `Agent::ral` syncs before dispatch;
@@ -261,6 +283,7 @@ authority.
 - `gauge.rs` measures pressure and forced eviction against the cell's model
   window, plus disk/scratch readings;
   `nudge.rs` owns wording and repair budgets; `latch.rs` owns rung changes.
+  Nudges and prefaces share `record/context.rs::wrap_reminder`, crate-private.
 - `/resources` is an owner-thread read over transport and local mailbox/log
   probes; the frontend contributes only its own accumulators.
 - `digest.rs` bounds model-visible results; `Agent::ral` appends `TURN: <id>`

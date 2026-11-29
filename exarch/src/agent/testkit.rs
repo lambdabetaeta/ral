@@ -204,6 +204,7 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         id,
         home,
         recorder,
+        Arc::clone(&fleet.barrier),
         admission,
         parent.as_ref().map(|parent| parent.0.address.clone()),
         folds,
@@ -267,7 +268,7 @@ pub(crate) fn scope_has(session: &mut Agent, name: &str) -> bool {
 /// Seed one closed exchange for context and transcript tests.
 pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
     let log = &mut session.body.log;
-    log.append_user(prompt.to_string(), None, Voice::Human)
+    log.append_user(prompt.to_string(), None, Voice::Human, None)
         .expect("a test prompt");
     log.append_assistant(
         genai::chat::ChatMessage::assistant(answer),

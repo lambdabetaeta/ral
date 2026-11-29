@@ -1,6 +1,6 @@
 //! Only real machines are constructed; unavailable backends or media yield refusals.
-//! The granted folder is shared into the guest; all product policy stays above this crate.
-//! Boot returns the machine and both accepted wires together.
+//! Machines boot with no folder; every folder arrives through `Machine::mount`, and all product
+//! policy stays above this crate. Boot returns the machine and both accepted wires together.
 
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::site::{Silent, site};
@@ -13,6 +13,8 @@ mod machine;
 pub mod media;
 #[cfg(any(windows, test))]
 mod openvmm;
+#[cfg(any(test, target_os = "macos", windows))]
+mod shares;
 mod site;
 mod spec;
 #[cfg(target_os = "macos")]
@@ -22,8 +24,12 @@ pub use dial::{DialBackend, DialError};
 pub use error::{
     Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Spelling, Wire, Worded,
 };
-pub use machine::{Booted, Hypervisor, Machine, Socket, Wires};
-pub use spec::{BootArtifact, MachineSpec, Resources, SIZE};
+pub use guest_abi::mounts::{FolderName, Survivors};
+pub use machine::{
+    Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, UnmountError,
+    Wires, Withdrawn,
+};
+pub use spec::{BootArtifact, Resources, SIZE, Share};
 
 /// Lazy so a refused backend never inflates media.
 pub type BootMedia = Box<dyn FnOnce() -> Result<BootArtifact, Error>>;

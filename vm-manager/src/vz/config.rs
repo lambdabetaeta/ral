@@ -1,27 +1,28 @@
 use std::path::{Path, PathBuf};
 
-use guest_abi::layout::WORKSPACE_NAME;
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSFileHandle, NSString, NSURL};
 use objc2_virtualization::{
-    VZDiskImageStorageDeviceAttachment, VZFileHandleSerialPortAttachment, VZLinuxBootLoader,
-    VZSharedDirectory, VZSingleDirectoryShare, VZStorageDeviceConfiguration,
-    VZVirtioBlockDeviceConfiguration, VZVirtioConsoleDeviceSerialPortConfiguration,
-    VZVirtioFileSystemDeviceConfiguration, VZVirtioSocketDeviceConfiguration,
-    VZVirtualMachineConfiguration,
+    VZDirectorySharingDeviceConfiguration, VZDiskImageStorageDeviceAttachment,
+    VZFileHandleSerialPortAttachment, VZLinuxBootLoader, VZSharedDirectory, VZSingleDirectoryShare,
+    VZStorageDeviceConfiguration, VZVirtioBlockDeviceConfiguration,
+    VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioFileSystemDeviceConfiguration,
+    VZVirtioSocketDeviceConfiguration, VZVirtualMachineConfiguration,
 };
 
 use crate::error::{Act, Error, HostFile};
 use crate::lifecycle::SessionDisk;
+use crate::machine::MAX_FOLDERS;
+use crate::shares::numbered;
 
 pub(super) struct Plan {
     pub(super) kernel: PathBuf,
     pub(super) initramfs: PathBuf,
     pub(super) rootfs: PathBuf,
     pub(super) session: SessionDisk,
-    pub(super) folder: PathBuf,
-    pub(super) read_only: bool,
+    /// The idle share's directory, inside the session's.
+    pub(super) idle: PathBuf,
     pub(super) vcpus: u8,
     pub(super) memory_mib: u32,
     pub(super) epoch: u64,
@@ -34,7 +35,6 @@ pub(super) fn build_configuration(
 ) -> Result<Retained<VZVirtualMachineConfiguration>, Error> {
     let kernel = file_url(&plan.kernel)?;
     let initramfs = file_url(&plan.initramfs)?;
-    let folder = file_url(&plan.folder)?;
     // SAFETY: constructors and setters use SDK argument types; Retained owns every referenced object.
     unsafe {
         let config = VZVirtualMachineConfiguration::new();
@@ -52,26 +52,30 @@ pub(super) fn build_configuration(
         let storage: [&VZStorageDeviceConfiguration; 2] = [&**rootfs, &**session];
         config.setStorageDevices(&NSArray::from_slice(&storage));
 
-        let tag = NSString::from_str(WORKSPACE_NAME);
-        VZVirtioFileSystemDeviceConfiguration::validateTag_error(&tag).map_err(|error| {
-            Error::backend(
-                super::HYPERVISOR,
-                format!("the workspace tag was refused: {}", ns_error(&error)),
-            )
-        })?;
-        let sharing = VZVirtioFileSystemDeviceConfiguration::initWithTag(
-            VZVirtioFileSystemDeviceConfiguration::alloc(),
-            &tag,
-        );
-        let shared = VZSharedDirectory::initWithURL_readOnly(
-            VZSharedDirectory::alloc(),
-            &folder,
-            plan.read_only,
-        );
-        let share =
-            VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &shared);
-        sharing.setShare(Some(&share));
-        config.setDirectorySharingDevices(&NSArray::from_slice(&[&**sharing]));
+        // Every slot boots on the idle share; `Machine::mount` points one at a folder.
+        let slots = (0..MAX_FOLDERS)
+            .map(|slot| {
+                let tag = NSString::from_str(numbered(slot).as_str());
+                VZVirtioFileSystemDeviceConfiguration::validateTag_error(&tag).map_err(
+                    |error| {
+                        Error::backend(
+                            super::HYPERVISOR,
+                            format!("the slot tag {tag} was refused: {}", ns_error(&error)),
+                        )
+                    },
+                )?;
+                let device = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+                    VZVirtioFileSystemDeviceConfiguration::alloc(),
+                    &tag,
+                );
+                let idle = directory_share(&plan.idle, true)?;
+                device.setShare(Some(&idle));
+                Ok(device)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let sharing: Vec<&VZDirectorySharingDeviceConfiguration> =
+            slots.iter().map(|device| &***device).collect();
+        config.setDirectorySharingDevices(&NSArray::from_slice(&sharing));
 
         let socket = VZVirtioSocketDeviceConfiguration::new();
         config.setSocketDevices(&NSArray::from_slice(&[&**socket]));
@@ -91,6 +95,25 @@ pub(super) fn build_configuration(
         config.setMemorySize(clamp_memory(plan.memory_mib));
 
         Ok(config)
+    }
+}
+
+/// A share of `folder` alone.
+/// # Errors
+/// Returns [`Error::NotAFileUrl`] if `folder` has no file URL.
+pub(super) fn directory_share(
+    folder: &Path,
+    read_only: bool,
+) -> Result<Retained<VZSingleDirectoryShare>, Error> {
+    let url = file_url(folder)?;
+    // SAFETY: the URL is valid, and each initializer takes a freshly allocated instance.
+    unsafe {
+        let shared =
+            VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &url, read_only);
+        Ok(VZSingleDirectoryShare::initWithDirectory(
+            VZSingleDirectoryShare::alloc(),
+            &shared,
+        ))
     }
 }
 
@@ -166,7 +189,8 @@ pub(super) fn ns_error(error: &objc2_foundation::NSError) -> String {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::spec::{MachineSpec, SIZE};
+    use crate::spec::SIZE;
+    use guest_abi::mounts::Mark;
 
     struct Fixture {
         plan: Plan,
@@ -181,22 +205,19 @@ mod tests {
             file.set_len(bytes).unwrap();
             path
         };
-        let folder = dir.path().join("work");
-        std::fs::create_dir(&folder).unwrap();
-        let spec = MachineSpec {
-            folder,
-            read_only: false,
-        };
+        let session = SessionDisk::create(dir.path(), |disk| {
+            disk.set_len(crate::lifecycle::SESSION_BYTES)
+        })
+        .unwrap();
+        let idle = session
+            .idle(&Mark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap())
+            .unwrap();
         let plan = Plan {
             kernel: make("kernel", 4096),
             initramfs: make("initramfs", 4096),
             rootfs: make("rootfs.img", 64 * 1024 * 1024),
-            session: SessionDisk::create(dir.path(), |disk| {
-                disk.set_len(crate::lifecycle::SESSION_BYTES)
-            })
-            .unwrap(),
-            folder: spec.folder,
-            read_only: spec.read_only,
+            session,
+            idle,
             vcpus: SIZE.vcpus,
             memory_mib: SIZE.memory_mib,
             epoch: 1_771_200_000,
@@ -226,7 +247,11 @@ mod tests {
         // configuration is not a running machine and has no queue affinity.
         unsafe {
             assert_eq!(config.storageDevices().count(), 2, "rootfs and session");
-            assert_eq!(config.directorySharingDevices().count(), 1, "the share");
+            assert_eq!(
+                config.directorySharingDevices().count(),
+                MAX_FOLDERS,
+                "one slot per folder"
+            );
             assert_eq!(
                 config.socketDevices().count(),
                 1,

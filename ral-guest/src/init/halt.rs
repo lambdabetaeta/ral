@@ -8,7 +8,8 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::system::{RebootCommand, reboot};
 
 use super::fleet::{Engines, live};
-use crate::engine;
+use crate::engine::{self, ENGINE_CGROUP};
+use crate::maintenance;
 use crate::reap::{self, Waking};
 
 const GRACE: Duration = Duration::from_secs(5);
@@ -96,6 +97,10 @@ fn remove_cgroup(path: &Path, deadline: Instant) {
 pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     eprintln!("ral-guest: {why}");
     let all = live(engines).close();
+    // After the close, no freeze can follow this thaw.
+    if let Err(why) = maintenance::thaw() {
+        eprintln!("ral-guest: {why}");
+    }
     for &engine in &all {
         let _ = kill_process_group(engine, Signal::TERM);
     }
@@ -118,7 +123,8 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
         let _ = kill_process_group(engine, Signal::KILL);
     }
     kill_cgroup(Path::new(layout::EXEC_CGROUP));
-    // Flush the workspace before its share disappears with the machine.
+    kill_cgroup(Path::new(ENGINE_CGROUP));
+    // Flush the shared folders before their shares disappear with the machine.
     rustix::fs::sync();
     reboot(RebootCommand::PowerOff)
         .map_err(|err| format!("could not power the machine off: {err}"))?;

@@ -4,7 +4,7 @@ use super::*;
 fn a_gated_root_holds_text_but_runs_commands_before_release() {
     let mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
-    address.steer("held".into()).unwrap();
+    address.steer("held".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
     assert!(matches!(
         mailbox.next(QUIET),
@@ -13,10 +13,10 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
     assert_eq!(address.queued(), ["held"]);
     assert!(address.status().unwrap().job.is_none());
     assert!(address.release());
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "held"));
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "held"));
     assert!(mailbox.begin());
     settled(&mailbox, false);
-    address.steer("second job".into()).unwrap();
+    address.steer("second job".into(), None).unwrap();
     let (send, recv) = mpsc::channel();
     let worker = std::thread::spawn(move || send.send(mailbox.next(QUIET)).unwrap());
     let parked = wait_until(|| address.status().unwrap().waiting_for_input);
@@ -29,7 +29,7 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
     assert!(matches!(held, Err(mpsc::TryRecvError::Empty)));
     assert!(released);
     assert!(
-        matches!(next.unwrap(), Next::Take { input: Input::Human(text), .. } if text == "second job")
+        matches!(next.unwrap(), Next::Take { input: Input::Human { text, .. }, .. } if text == "second job")
     );
 }
 
@@ -37,7 +37,7 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
 fn release_cannot_revive_an_ended_gated_root() {
     let mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
-    address.steer("held".into()).unwrap();
+    address.steer("held".into(), None).unwrap();
     address.end(CancelCause::Cancelled);
 
     assert!(!address.release());
@@ -82,8 +82,8 @@ fn quiet_inputs_leave_an_existing_gate_release_for_the_next_accepted_prompt() {
     assert!(address.release());
     address.post(child(ChildStatus::Stopped)).unwrap();
     assert!(matches!(take(&mailbox).0, Input::Child { .. }));
-    address.steer("accepted".into()).unwrap();
-    assert!(matches!(take(&mailbox).0, Input::Human(text) if text == "accepted"));
+    address.steer("accepted".into(), None).unwrap();
+    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "accepted"));
     assert!(mailbox.begin());
     settled(&mailbox, false);
     assert!(!mailbox.transact(|txn| txn.cell.released).unwrap());
@@ -105,13 +105,13 @@ fn resting_helpers_refuse_peers_and_resume_on_their_parent_or_the_human() {
             address.post(message("parent", true)).unwrap();
             assert!(address.status().unwrap().owes);
         } else {
-            address.steer("human".into()).unwrap();
+            address.steer("human".into(), None).unwrap();
             assert!(!address.status().unwrap().owes);
         }
         let (input, _exchange) = take(&mailbox);
         assert!(matches!(
             (parent, input),
-            (true, Input::Message(_)) | (false, Input::Human(_))
+            (true, Input::Message(_)) | (false, Input::Human { .. })
         ));
         assert!(address.status().unwrap().job.is_none());
         assert!(mailbox.begin());
@@ -239,13 +239,15 @@ fn waiting_for_input_and_busy_distinguish_human_wait_from_pending_helpers() {
             let status = address.status().unwrap();
             status.busy == pending && status.waiting_for_input == (!pending && !schedules)
         });
-        address.steer("resume".into()).unwrap();
+        address.steer("resume".into(), None).unwrap();
         let finished = wait_until(|| worker.is_finished());
         address.end(CancelCause::Cancelled);
         let next = worker.join().unwrap();
         assert!(waiting);
         assert!(finished);
-        assert!(matches!(next, Next::Take { input: Input::Human(text), .. } if text == "resume"));
+        assert!(
+            matches!(next, Next::Take { input: Input::Human { text, .. }, .. } if text == "resume")
+        );
         if pending || schedules {
             assert_eq!(address.status().unwrap().job, job);
         }

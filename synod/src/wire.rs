@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use ts_rs::TS;
 
 use crate::folder::changes::{Change, JobReport};
+use vm_manager::{StopEvidence, Withdrawn};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -252,13 +253,15 @@ impl From<AgentState> for AgentStateDto {
 }
 
 /// What the window does before any agent exists to have a state.
-#[derive(Clone, Copy, Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Preparation {
     FinishingPrevious,
     Starting,
+    /// One chosen folder's opening walk; walks of several folders interleave.
     ReadingFolder {
+        name: String,
         #[ts(type = "number")]
         files: u64,
     },
@@ -373,11 +376,20 @@ pub(crate) enum ConversationUpdate {
     Queue {
         messages: Vec<String>,
     },
+    /// Follows the `Folders` that carry the job's accounts.
     JobDone {
         job: JobId,
         stopped: bool,
-        /// None means the walk failed, never an empty report.
-        report: Option<WindowReport>,
+    },
+    /// Every folder this conversation has shared, in the order shared; replaces the last list.
+    Folders {
+        tenures: Vec<TenureDto>,
+    },
+    /// The outcome of the change the window numbered `request`, after the `Folders` it made;
+    /// `None` for a folder the conversation began with, whose refusal ends the start.
+    FolderChanged {
+        request: Option<RequestId>,
+        outcome: FolderOutcome,
     },
     Ended {
         /// Whether a failure event already explained the end.
@@ -388,9 +400,247 @@ pub(crate) enum ConversationUpdate {
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct PickedFolder {
-    /// Native path returned to `start_conversation` unchanged, never shown.
+    /// Native path returned in a `ChosenFolder` unchanged, never shown.
     pub(crate) path: PathBuf,
     pub(crate) label: String,
+}
+
+/// A folder to share, and whether the assistant may change it.
+#[derive(Clone, Debug, serde::Deserialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct ChosenFolder {
+    /// As `PickedFolder` or `TenureDto` gave it.
+    pub(crate) path: PathBuf,
+    pub(crate) read_only: bool,
+}
+
+/// One sharing of a folder, from its addition to its withdrawal; never reused in a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct TenureId(#[ts(type = "number")] usize);
+
+impl From<usize> for TenureId {
+    fn from(index: usize) -> Self {
+        Self(index)
+    }
+}
+
+impl From<TenureId> for usize {
+    fn from(id: TenureId) -> Self {
+        id.0
+    }
+}
+
+/// The largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// The window's number for one folder change, echoed with its outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct RequestId(#[ts(type = "number")] u64);
+
+impl std::fmt::Display for RequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A number the window could not have held exactly would correlate with the wrong request.
+impl<'de> serde::Deserialize<'de> for RequestId {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let id = u64::deserialize(input)?;
+        if id <= MAX_SAFE_INTEGER {
+            Ok(Self(id))
+        } else {
+            Err(serde::de::Error::custom(format!(
+                "folder request number {id} is beyond 2^53 - 1, so the window cannot have held it \
+                 exactly; number requests with safe integers"
+            )))
+        }
+    }
+}
+
+/// What a human asked of the shared folders; the agent has no way to ask.
+#[derive(Clone, Debug, serde::Deserialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub(crate) enum FolderChange {
+    Add {
+        folder: ChosenFolder,
+    },
+    Withdraw {
+        tenure: TenureId,
+        survivors: Survivors,
+    },
+}
+
+/// What withdrawing a folder does to the commands the assistant left running.
+#[derive(Clone, Copy, Debug, serde::Deserialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Survivors {
+    /// Leave them running; if any may hold the folder, the outcome is `busy`.
+    Spare,
+    /// Stop every one of them, whether it holds the folder or not.
+    Stop,
+}
+
+impl From<Survivors> for guest_abi::mounts::Survivors {
+    fn from(survivors: Survivors) -> Self {
+        match survivors {
+            Survivors::Spare => Self::Spare,
+            Survivors::Stop => Self::Stop,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct TenureDto {
+    pub(crate) id: TenureId,
+    /// The folder's name to the assistant, which finds it at `/work/<name>`.
+    pub(crate) name: String,
+    /// The host folder as the user knows it.
+    pub(crate) label: String,
+    /// Returned in a `ChosenFolder` to start again with this folder, never shown.
+    pub(crate) path: PathBuf,
+    pub(crate) read_only: bool,
+    /// `None` while shared.
+    pub(crate) withdrawn: Option<Withdrawal>,
+    /// The changes since sharing began; `None` for a read-only folder, or before its first walk.
+    pub(crate) account: Option<FolderAccount>,
+}
+
+/// What a withdrawal proves; `say` never claims more.
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(tag = "proof", rename_all = "snake_case")]
+pub(crate) enum Withdrawal {
+    /// Nothing in the machine, its own system included, can reach the folder.
+    Revoked { say: String },
+    /// No program in the machine holds the folder and the machine cannot reach it afresh; macOS
+    /// gives no confirmation that the machine's own system has let go of it.
+    Vacated { say: String },
+}
+
+impl Withdrawal {
+    /// `stopped` once the machine is confirmed stopped, which completes a vacated withdrawal.
+    pub(crate) fn of(withdrawn: Withdrawn, name: &str, stopped: bool) -> Self {
+        match (withdrawn, stopped) {
+            (Withdrawn::Removed, _) => Self::Revoked {
+                say: format!(
+                    "\u{201c}{name}\u{201d} is no longer shared: the machine can no longer reach it."
+                ),
+            },
+            (Withdrawn::Vacated, true) => Self::Revoked {
+                say: format!(
+                    "\u{201c}{name}\u{201d} is no longer shared, and the machine has since been \
+                     confirmed stopped, so nothing in it can reach the folder."
+                ),
+            },
+            (Withdrawn::Vacated, false) => Self::Vacated {
+                say: format!(
+                    "\u{201c}{name}\u{201d} is no longer shared: no program in the machine holds \
+                     it, and the machine cannot reach it afresh. While the machine runs, macOS \
+                     gives no confirmation that it has let go of the folder completely."
+                ),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(tag = "account", rename_all = "snake_case")]
+pub(crate) enum FolderAccount {
+    Kept {
+        report: WindowReport,
+    },
+    /// The folder could not be walked: never an empty account.
+    Unavailable {
+        why: String,
+    },
+}
+
+impl FolderAccount {
+    pub(crate) fn of(walked: &Result<JobReport, String>) -> Self {
+        match walked {
+            Ok(report) => Self::Kept {
+                report: WindowReport::of(report),
+            },
+            Err(why) => Self::Unavailable { why: why.clone() },
+        }
+    }
+}
+
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum FolderOutcome {
+    Added {
+        tenure: TenureId,
+    },
+    /// Its `TenureDto` says what the withdrawal proves.
+    Withdrawn {
+        tenure: TenureId,
+    },
+    /// Nothing changed.
+    Refused {
+        message: String,
+    },
+    /// Commands the assistant left running may hold the folder; nothing changed. Withdrawing
+    /// again with `stop` stops every one of them, not only those named.
+    Busy {
+        tenure: TenureId,
+        message: String,
+    },
+    /// The change could not be confirmed, so the machine was ended, and the conversation with it.
+    Ended {
+        /// Whether the machine was seen to stop.
+        confirmed: bool,
+        message: String,
+    },
+}
+
+impl FolderOutcome {
+    /// `survivors`, from the guest, lists the commands left running and what each holds.
+    pub(crate) fn busy(tenure: TenureId, name: &str, survivors: &str) -> Self {
+        let message = format!(
+            "\u{201c}{name}\u{201d} is in use, and any of the commands the assistant left \
+             running may hold it: {survivors}. To stop sharing it, synod must stop every command \
+             the assistant left running, not only these. Nothing has changed, and nothing will \
+             until you confirm."
+        );
+        Self::Busy { tenure, message }
+    }
+
+    /// `adding` is the folder, as the user knows it, whose sharing ended the machine.
+    pub(crate) fn ended(why: &str, stop: &StopEvidence, adding: Option<&str>) -> Self {
+        let adding =
+            adding.map_or_default(|label| format!(", including `{label}`, which it was adding"));
+        let message = match stop {
+            StopEvidence::Confirmed => format!(
+                "Synod could not confirm a change to the shared folders ({why}), so it stopped \
+                 the machine. The machine is confirmed stopped: nothing in it can reach your \
+                 folders{adding}. Start again to continue."
+            ),
+            StopEvidence::Unconfirmed { why: unseen } => format!(
+                "Synod could not confirm a change to the shared folders ({why}), so it tried to \
+                 stop the machine, but could not confirm that it stopped ({unseen}). Until it \
+                 has, treat every folder it shared as still within its reach{adding}. Quitting \
+                 synod ends the machine."
+            ),
+        };
+        Self::Ended {
+            confirmed: matches!(stop, StopEvidence::Confirmed),
+            message,
+        }
+    }
+
+    /// Whether the conversation ends with this outcome.
+    pub(crate) fn ends(&self) -> bool {
+        matches!(self, Self::Ended { .. })
+    }
 }
 
 /// Offsets are UTF-16 code units for JavaScript slicing, never lexer byte offsets.
@@ -618,6 +868,56 @@ mod tests {
             let decoded: JobId = serde_json::from_str(&json).expect("deserializable job id");
             assert_eq!(exarch::record::JobId::from(decoded), id);
         }
+    }
+
+    #[test]
+    fn a_request_number_the_window_cannot_hold_exactly_is_refused() {
+        let largest: RequestId = serde_json::from_str("9007199254740991").expect("2^53 - 1");
+        assert_eq!(serde_json::to_string(&largest).unwrap(), "9007199254740991");
+        let why = serde_json::from_str::<RequestId>("9007199254740992")
+            .expect_err("2^53 is refused")
+            .to_string();
+        assert!(why.contains("9007199254740992"), "{why}");
+    }
+
+    #[test]
+    fn a_withdrawal_never_says_more_than_it_proves() {
+        let say = |withdrawn, stopped| match Withdrawal::of(withdrawn, "Letters", stopped) {
+            Withdrawal::Revoked { say } => (true, say),
+            Withdrawal::Vacated { say } => (false, say),
+        };
+        let (revoked, vacated) = say(Withdrawn::Vacated, false);
+        assert!(
+            !revoked && vacated.contains("gives no confirmation") && !vacated.contains("ends"),
+            "{vacated}"
+        );
+        assert!(say(Withdrawn::Vacated, true).0);
+        assert!(say(Withdrawn::Removed, false).0);
+    }
+
+    #[test]
+    fn an_ending_says_whether_the_machine_was_seen_to_stop() {
+        let ended = |stop| {
+            let FolderOutcome::Ended { confirmed, message } =
+                FolderOutcome::ended("no answer", &stop, Some("/u/Letters"))
+            else {
+                panic!("an ending")
+            };
+            (confirmed, message)
+        };
+        let (confirmed, message) = ended(StopEvidence::Confirmed);
+        assert!(
+            confirmed && message.contains("confirmed stopped"),
+            "{message}"
+        );
+        let (confirmed, message) = ended(StopEvidence::Unconfirmed {
+            why: "no reply".into(),
+        });
+        assert!(!confirmed && message.contains("no reply") && message.contains("Quitting synod"));
+        assert!(
+            message.contains("including `/u/Letters`, which it was adding"),
+            "{message}"
+        );
     }
 
     #[test]

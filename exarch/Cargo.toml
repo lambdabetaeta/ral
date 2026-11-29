@@ -60,7 +60,6 @@ unicode-width = "0.2"
 unicode-segmentation = "1"
 edtui = { path = "../vendor/edtui", default-features = false, features = ["mouse-support"] }
 edtui-jagged = "0.1"
-textwrap = "0.16"
 grep       = "0.4"
 # `transcript `grep`'s pattern dialect, the same one ral's own `re-*` family
 # speaks; ral-core already compiles it, so this adds no build.

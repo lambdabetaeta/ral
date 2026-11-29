@@ -130,7 +130,7 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
     use crate::agent::outcome::Outcome;
     use crate::record::{Forensic, Record, Transcript, Voice};
     let mut owner = trunk(false);
-    owner.handle().steer("taken up".into()).unwrap();
+    owner.handle().steer("taken up".into(), None).unwrap();
     let Next::Take { input, exchange } = owner.mailbox.next(REST) else {
         panic!("human exchange")
     };
@@ -144,14 +144,7 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
         Some(Vec::new())
     );
     let (emit, rx) = crate::bus::dummy_emitter();
-    let outcome = owner
-        .deliberate(
-            &exchange,
-            Some((prompt.text, prompt.voice)),
-            prompt.continues,
-            &emit,
-        )
-        .unwrap();
+    let outcome = owner.deliberate(&exchange, prompt, &emit).unwrap();
     assert!(matches!(outcome, Outcome::Cancelled));
     let records = crate::bus::drain_records(&rx);
     assert_eq!(records.iter().filter(|record| matches!(record,
@@ -172,7 +165,7 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
 #[test]
 fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
     let mut owner = trunk(false);
-    owner.handle().steer("opening".into()).unwrap();
+    owner.handle().steer("opening".into(), None).unwrap();
     let Next::Take { exchange, .. } = owner.mailbox.next(REST) else {
         panic!("an exchange")
     };
@@ -305,7 +298,7 @@ fn recalling_a_returning_roots_unread_text_leaves_no_teardown_report() {
     let owner = trunk(true);
     let handle = owner.handle();
     let fleet = owner.fleet.clone();
-    handle.steer("unread".into()).unwrap();
+    handle.steer("unread".into(), None).unwrap();
     assert!(handle.status().unwrap().owes);
     assert_eq!(handle.recall().unwrap(), ["unread"]);
     assert!(!handle.status().unwrap().owes);

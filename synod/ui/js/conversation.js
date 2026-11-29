@@ -1,58 +1,71 @@
-import { $, show, screens } from "./dom.js";
-import { acceptEvent, acceptsUpdate, advance } from "./attempt.js";
+import { $, show, screens, actionButton } from "./dom.js";
+import { acceptsUpdate, advance } from "./attempt.js";
 import { withdrawals } from "./withdrawals.js";
-import { state, confirmDialog } from "./core.js";
-import { startConversation, sendMessage, stopJob, recallQueued, openUrl, onConversationEvent } from "./ipc.js";
+import { confirmDialog } from "./core.js";
+import {
+  startConversation,
+  sendMessage,
+  stopJob,
+  recallQueued,
+  changeFolder,
+  chooseFolders,
+  openUrl,
+  onConversationEvent,
+} from "./ipc.js";
 import { setFacts, setStatus } from "./status.js";
 import {
   addSystemMessage,
+  addNotice,
   resetDocument,
   clearOpenDial,
   closeStreamingProse,
   setThinking,
 } from "./chat-document.js";
-import { showReport, resetReport } from "./change-report.js";
+import { showFolders, resetReport } from "./change-report.js";
 import { onOpening, onSynodEvent } from "./projector.js";
+import { chips, kept, notice, settle } from "./folders.js";
 
-/** Parent path in faint ink, basename in full; the bdi keeps the rtl lead's slashes in order. */
-function renderFolder(label) {
-  const path = label.replace(/\/+$/, "");
-  const cut = path.lastIndexOf("/") + 1;
-  const parts = [];
-  if (cut > 0) {
-    const lead = document.createElement("span");
-    lead.className = "lead";
-    const text = document.createElement("bdi");
-    text.dir = "ltr";
-    text.textContent = path.slice(0, cut);
-    lead.append(text);
-    parts.push(lead);
-  }
-  const base = document.createElement("span");
-  base.className = "base";
-  base.textContent = path.slice(cut) || label;
-  parts.push(base);
-  const el = $("convo-folder");
-  el.replaceChildren(...parts);
-  el.title = label;
-}
+/** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
+/** @typedef {import("./bindings/Choice.ts").Choice} Choice */
+/** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
+/** @typedef {import("./bindings/FolderChange.ts").FolderChange} FolderChange */
+/** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
+/** @typedef {import("./folders.js").Pending} Pending */
+/** @typedef {import("./folders.js").Chip} Chip */
 
-function resetTranscript(folder) {
-  state.folder = folder;
-  renderFolder(folder.label);
+/** The folders this conversation began with; Start again shares them until the shell lists tenures. */
+/** @type {ChosenFolder[]} */
+let chosen = [];
+/** @type {Choice | null} */
+let choice = null;
+/** @type {TenureDto[]} */
+let tenures = [];
+/** Changes sent and not answered; kept once the attempt ends, for Start again. */
+/** @type {Pending[]} */
+let pending = [];
+// Never reused, so an outcome can only answer the request that carried its number.
+let requests = 0;
+
+/** @param {ChosenFolder[]} folders */
+function resetTranscript(folders) {
+  chosen = folders;
+  tenures = [];
+  pending = [];
   setFacts(null);
   // A restart must not inherit the superseded conversation's outstanding state.
   setStatus("");
+  showEnding(null);
   resetDocument();
   resetReport();
   renderQueue([]);
   show("conversation");
 }
 
-export function enterConversation(folder, choice) {
-  state.choice = choice;
-  resetTranscript(folder);
-  startAssistant(folder, choice);
+/** @param {ChosenFolder[]} folders @param {Choice} picked */
+export function enterConversation(folders, picked) {
+  choice = picked;
+  resetTranscript(folders);
+  return startAssistant(folders, picked);
 }
 
 /** @typedef {import("./attempt.js").Attempt} Attempt */
@@ -78,6 +91,7 @@ function transition(action) {
   if (!next) return false;
   assistant = next;
   refreshComposer();
+  renderFolders();
   return true;
 }
 
@@ -89,13 +103,15 @@ function busy() {
   return (assistant.phase === "accepted" || assistant.phase === "ready") && assistant.job !== null;
 }
 
-async function startAssistant(folder, choice) {
+/** @param {ChosenFolder[]} folders @param {Choice} choice */
+async function startAssistant(folders, choice) {
   const attempt = crypto.randomUUID();
   assistant = { attempt, phase: "starting" };
   withdraw = withdrawalQueue(attempt);
   refreshComposer();
+  renderFolders();
   try {
-    await startConversation(folder.path, choice, attempt);
+    await startConversation(folders, choice, attempt);
     // Accepted messages queue until boot; acceptance is not readiness.
     transition({ attempt, type: "accepted" });
   } catch (err) {
@@ -139,7 +155,7 @@ onConversationEvent(({ attempt, update }) => {
       if (transition({ attempt, type: "opening" })) onOpening(update.opening);
       break;
     case "event":
-      acceptEvent(assistant, attempt, update.event, () => showReport(null), onSynodEvent);
+      onSynodEvent(update.event);
       break;
     case "job_began":
       if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");
@@ -151,8 +167,17 @@ onConversationEvent(({ attempt, update }) => {
       if (transition({ attempt, type: "job_done", job: update.job })) {
         settleJob();
         if (update.stopped) addSystemMessage("Stopped.");
-        showReport(update.report);
       }
+      break;
+    case "folders":
+      tenures = update.tenures;
+      showFolders(tenures);
+      renderFolders();
+      break;
+    case "folder_changed":
+      if (update.request !== null) pending = settle(pending, update.request);
+      renderFolders();
+      answered(update.outcome);
       break;
     case "ended":
       if (!transition({ attempt, type: "ended" })) return;
@@ -167,6 +192,161 @@ onConversationEvent(({ attempt, update }) => {
       return unhandled;
     }
   }
+});
+
+/** @param {FolderOutcome} outcome */
+function answered(outcome) {
+  switch (outcome.outcome) {
+    case "added":
+    case "withdrawn": {
+      const said = notice(outcome, tenures);
+      if (said) addNotice(said);
+      break;
+    }
+    case "refused":
+      addSystemMessage(outcome.message);
+      break;
+    case "busy":
+      // The tenures published just before name it.
+      confirmStopping(/** @type {TenureDto} */ (tenures.find((t) => t.id === outcome.tenure)), outcome.message);
+      break;
+    case "ended":
+      showEnding(outcome);
+      break;
+    default: {
+      /** @type {never} */
+      const unhandled = outcome;
+      return unhandled;
+    }
+  }
+}
+
+/** The shell's message names the survivors and says that every one of them will be stopped.
+ * @param {TenureDto} tenure @param {string} message */
+async function confirmStopping(tenure, message) {
+  const attempt = assistant.attempt;
+  const stop = await confirmDialog(message, {
+    title: `Stop sharing “${tenure.name}”?`,
+    kind: "warning",
+    okLabel: "Stop every command",
+    cancelLabel: "Keep sharing",
+  });
+  if (stop && assistant.attempt === attempt && canCompose()) withdrawFolder(tenure, "stop");
+}
+
+/** @param {TenureDto} tenure @param {import("./bindings/Survivors.ts").Survivors} survivors */
+const withdrawFolder = (tenure, survivors) =>
+  request({ change: "withdraw", tenure: tenure.id, survivors }, tenure.label);
+
+/** @param {FolderChange} change @param {string} label */
+async function request(change, label) {
+  const attempt = assistant.attempt;
+  const number = ++requests;
+  pending = [...pending, { request: number, change, label }];
+  renderFolders();
+  try {
+    await changeFolder(attempt, number, change);
+  } catch (err) {
+    if (assistant.attempt !== attempt) return;
+    pending = settle(pending, number);
+    renderFolders();
+    addSystemMessage(String(err));
+  }
+}
+
+/** The folders picked, all writable; none when cancelled or the picker fails.
+ * @returns {Promise<ChosenFolder[]>} */
+async function pickFolders() {
+  try {
+    return (await chooseFolders()).map(({ path }) => ({ path, read_only: false }));
+  } catch (err) {
+    addSystemMessage(String(err));
+    return [];
+  }
+}
+
+/** @param {boolean} read_only */
+async function addFolders(read_only) {
+  const attempt = assistant.attempt;
+  let picked;
+  try {
+    picked = await chooseFolders();
+  } catch (err) {
+    if (assistant.attempt === attempt) addSystemMessage(String(err));
+    return;
+  }
+  if (assistant.attempt !== attempt || !canCompose()) return;
+  for (const { path, label } of picked) request({ change: "add", folder: { path, read_only } }, label);
+}
+
+/** @param {Extract<FolderOutcome, { outcome: "ended" }> | null} ending */
+function showEnding(ending) {
+  const banner = $("convo-ending");
+  banner.hidden = ending === null;
+  banner.textContent = ending?.message ?? "";
+  banner.classList.toggle("unconfirmed", ending !== null && !ending.confirmed);
+}
+
+function renderFolders() {
+  // Once the attempt ends, no change is in flight: those still pending will never be answered.
+  const inFlight = assistant.phase === "ended" ? [] : pending;
+  $("convo-chips").replaceChildren(...chips(tenures, inFlight).map(renderChip));
+  $("add-folder").hidden = !canCompose();
+}
+
+const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
+
+/** @param {Chip} chip */
+function renderChip(chip) {
+  const el = document.createElement("span");
+  const readOnly = chip.kind === "shared" ? chip.tenure.read_only : chip.read_only;
+  const name = document.createElement("span");
+  name.className = "chip-name";
+  if (readOnly) el.append(lockGlyph());
+  el.append(name);
+  if (chip.kind === "adding") {
+    el.className = "chip pending";
+    name.textContent = leaf(chip.label);
+    el.title = chip.label + "\nBeing shared…";
+    return el;
+  }
+  const { tenure, leaving } = chip;
+  el.className = "chip" + (leaving ? " pending" : "");
+  name.textContent = tenure.name;
+  el.title = tenure.label + (readOnly ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
+  const stop = actionButton("×", "chip-stop", () => withdrawFolder(tenure, "spare"));
+  stop.title = "Stop sharing";
+  stop.setAttribute("aria-label", `Stop sharing “${tenure.name}”`);
+  stop.disabled = leaving || !canCompose();
+  el.append(stop);
+  return el;
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+
+function lockGlyph() {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "lock");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "read-only");
+  const shackle = document.createElementNS(SVG, "path");
+  shackle.setAttribute("d", "M3.8 5.5V4a2.2 2.2 0 0 1 4.4 0v1.5");
+  const body = document.createElementNS(SVG, "rect");
+  for (const [k, v] of Object.entries({ x: "2", y: "5.5", width: "8", height: "5.5", rx: "1.2" })) body.setAttribute(k, v);
+  svg.append(shackle, body);
+  return svg;
+}
+
+const addMenu = /** @type {HTMLDetailsElement} */ ($("add-folder"));
+for (const [id, readOnly] of /** @type {const} */ ([["add-writable", false], ["add-read-only", true]])) {
+  $(id).addEventListener("click", () => {
+    addMenu.open = false;
+    addFolders(readOnly);
+  });
+}
+document.addEventListener("click", (e) => {
+  if (addMenu.open && e.target instanceof Node && !addMenu.contains(e.target)) addMenu.open = false;
 });
 
 async function submit() {
@@ -227,7 +407,11 @@ function renderQueue(messages) {
 $("stop").addEventListener("click", stop);
 $("send").addEventListener("click", submit);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && screens.conversation.classList.contains("active") && busy()) {
+  if (e.key !== "Escape" || !screens.conversation.classList.contains("active")) return;
+  if (addMenu.open) {
+    e.preventDefault();
+    addMenu.open = false;
+  } else if (busy()) {
     e.preventDefault();
     stop();
   }
@@ -248,9 +432,16 @@ $("start-again").addEventListener("click", async () => {
   button.disabled = true;
   try {
     if (!await confirmDialog("This begins a fresh conversation. Everything already " +
-      "changed in your folder stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
-    resetTranscript(state.folder);
-    await startAssistant(state.folder, state.choice);
+      "changed in your folders stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
+    if (choice === null) {
+      show("start");
+      return;
+    }
+    // Before resetting: a withdrawal still pending must not be shared again.
+    const folders = tenures.length === 0 ? chosen : kept(tenures, pending);
+    // With no folder left, choose afresh; the new conversation supersedes this one, and a cancel keeps it.
+    const next = folders.length > 0 ? folders : await pickFolders();
+    if (next.length > 0) await enterConversation(next, choice);
   } finally {
     button.disabled = false;
   }

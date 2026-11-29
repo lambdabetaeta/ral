@@ -26,7 +26,7 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
         );
         Ok(())
     });
-    address.steer("first".into()).unwrap();
+    address.steer("first".into(), None).unwrap();
     journal.assert_synced_through(last(&journal));
     let observing = address.clone();
     journal.before_sync(move || {
@@ -53,7 +53,7 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
         Next::Command(Command::Read(Read::Resources))
     ));
     let _exchange = start(&mailbox);
-    address.steer("withdraw".into()).unwrap();
+    address.steer("withdraw".into(), None).unwrap();
     let observing = address.clone();
     journal.before_sync(move || {
         assert!(
@@ -78,7 +78,7 @@ fn a_post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend() {
     let mailbox = recorded_mailbox(Admission::Free, journal.clone());
     let address = mailbox.address();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
-    let error = address.steer("accepted".into()).unwrap_err();
+    let error = address.steer("accepted".into(), None).unwrap_err();
     assert!(matches!(error, Refused::Unsynced(_)));
     let message = error.to_string();
     assert!(message.contains("queued and possibly already read"));
@@ -104,7 +104,7 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_or_sync() {
         let mailbox = recorded_mailbox(Admission::Free, journal.clone());
         let exchange = start(&mailbox);
         let address = mailbox.address();
-        address.steer("queued".into()).unwrap();
+        address.steer("queued".into(), None).unwrap();
         journal.before_sync(|| Err(std::io::Error::other("withdraw sync failed")));
         if stop {
             assert!(

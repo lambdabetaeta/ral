@@ -181,7 +181,9 @@ fn a_job_settles_on_the_feed_while_a_sender_is_retained() {
     );
     let host = Host::adopt(vec![(root, None)]).expect("launch root");
     let _sender = host.bus.emitter(host.children()[0]);
-    host.port().submit(host.children()[0], "go".into()).unwrap();
+    host.port()
+        .submit(host.children()[0], "go".into(), None)
+        .unwrap();
     let records = until_settled(&host);
     assert!(records.iter().any(|record| matches!(
         record,
@@ -202,7 +204,9 @@ fn a_recovered_provider_panic_reaches_the_feed_as_a_forensic_error() {
         scripted("test-model", Script::new().then(Reply::panicking())),
     );
     let host = Host::adopt(vec![(root, None)]).expect("launch root");
-    host.port().submit(host.children()[0], "go".into()).unwrap();
+    host.port()
+        .submit(host.children()[0], "go".into(), None)
+        .unwrap();
     let records = until_settled(&host);
     assert!(
         records.iter().any(|record| matches!(
@@ -341,7 +345,7 @@ fn a_scheduled_wakeup_opens_a_job_at_rest_through_the_host() {
     );
     let host = testkit::host(root);
     host.port()
-        .submit(host.children()[0], "arm a wakeup".into())
+        .submit(host.children()[0], "arm a wakeup".into(), None)
         .unwrap();
     let first = until_settled(&host);
     assert_eq!(job_opened(&first), 1);
@@ -375,7 +379,9 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
     let child = testkit::marshalled_child(&root, "helper", "`inherit");
     let (emit, _unused_feed) = crate::bus::dummy_emitter();
     let helper = testkit::launch_child(&mut root, child, None, &emit);
-    root.handle().steer("human before clear".into()).unwrap();
+    root.handle()
+        .steer("human before clear".into(), None)
+        .unwrap();
     // Queued behind the Clear, ahead of the report: the gate holds the human text back.
     let _posted = root.handle().command(Command::Rewrite(Rewrite::Clear));
     root.mailbox

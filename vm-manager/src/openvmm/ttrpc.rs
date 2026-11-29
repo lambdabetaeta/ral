@@ -1,10 +1,11 @@
 //! A blocking ttrpc client (`support/mesh/mesh_rpc/src/message.rs`), one call at a time.
 
 use std::fmt;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
 use super::proto::{Value, bytes, fields, uint};
+use crate::shares::Timed;
 
 const SERVICE: &str = "vmservice.VM";
 const REQUEST: u8 = 1;
@@ -17,34 +18,19 @@ const MAX_BODY: usize = 0x00ff_ffff;
 pub(crate) enum Method {
     CreateVm,
     ResumeVm,
+    AddVpciDevice,
+    RemoveVpciDevice,
 }
 
 impl Method {
-    const fn name(self) -> &'static str {
+    /// As `vmservice.proto` spells it.
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::CreateVm => "CreateVM",
             Self::ResumeVm => "ResumeVM",
+            Self::AddVpciDevice => "AddVpciDevice",
+            Self::RemoveVpciDevice => "RemoveVpciDevice",
         }
-    }
-}
-
-/// A stream whose blocking reads and writes give up after a timeout.
-pub(crate) trait Timed: Read + Write {
-    fn set_timeouts(&self, left: Option<Duration>) -> io::Result<()>;
-}
-
-impl Timed for std::net::TcpStream {
-    fn set_timeouts(&self, left: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(left)?;
-        self.set_write_timeout(left)
-    }
-}
-
-#[cfg(all(test, unix))]
-impl Timed for std::os::unix::net::UnixStream {
-    fn set_timeouts(&self, left: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(left)?;
-        self.set_write_timeout(left)
     }
 }
 
@@ -82,7 +68,7 @@ impl fmt::Display for Failure {
 }
 
 /// The `google.rpc.Code` name.
-const fn code_name(code: i32) -> &'static str {
+pub(super) const fn code_name(code: i32) -> &'static str {
     match code {
         0 => "OK",
         1 => "CANCELLED",
@@ -295,6 +281,30 @@ mod tests {
     }
 
     #[test]
+    fn hot_plug_methods_are_spelt_as_the_service_declares() {
+        let add: &[&[u8]] = &[
+            &[0x0a, 0x0c], // 1: service, 12 bytes
+            b"vmservice.VM",
+            &[0x12, 0x0d], // 2: method, 13 bytes
+            b"AddVpciDevice",
+            &[0x1a, 0x01, 0xaa], // 3: payload, 1 byte
+            &[0x20, 0x01],       // 4: timeout_nano = 1
+        ];
+        let request_bytes = request(Method::AddVpciDevice, &[0xaa], Duration::from_nanos(1));
+        assert_eq!(request_bytes, add.concat());
+        let remove: &[&[u8]] = &[
+            &[0x0a, 0x0c], // 1: service, 12 bytes
+            b"vmservice.VM",
+            &[0x12, 0x10], // 2: method, 16 bytes
+            b"RemoveVpciDevice",
+            &[0x1a, 0x01, 0xaa], // 3: payload, 1 byte
+            &[0x20, 0x01],       // 4: timeout_nano = 1
+        ];
+        let request_bytes = request(Method::RemoveVpciDevice, &[0xaa], Duration::from_nanos(1));
+        assert_eq!(request_bytes, remove.concat());
+    }
+
+    #[test]
     fn responses_decode_as_a_oneof() {
         assert_eq!(response(&[]).unwrap(), b"");
         assert_eq!(response(&[0x12, 0x00]).unwrap(), b""); // 2: payload, 0 bytes
@@ -379,6 +389,7 @@ mod tests {
     #[cfg(unix)]
     mod wire {
         use super::*;
+        use std::io::{Read as _, Write as _};
         use std::os::unix::net::UnixStream;
 
         const PATIENCE: Duration = Duration::from_secs(5);

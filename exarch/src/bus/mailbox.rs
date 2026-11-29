@@ -1,5 +1,6 @@
 //! The agent's cell: recorded facts and their pending payloads under one lock.
 
+use super::barrier::{Activity, Barrier};
 use super::post::Source;
 use super::{AgentMessage, Lease, Read, Rewrite, ScheduleId, notice, surface_notice};
 use crate::provider::{Pick, Selected};
@@ -24,7 +25,11 @@ const PARK_POLL: Duration = Duration::from_millis(100);
 mod tests;
 
 pub(crate) enum Input {
-    Human(String),
+    /// `preface` is the harness's, never the human's: only the model reads it.
+    Human {
+        text: String,
+        preface: Option<String>,
+    },
     Task(AgentMessage),
     Message(AgentMessage),
     Child {
@@ -97,6 +102,7 @@ struct Shared {
     home: ScopeNode,
     admission: Admission,
     journal: Recorder,
+    barrier: Arc<Barrier>,
     // A panic can leave these folds disagreeing with the journal: keep poison.
     cell: Mutex<Cell>,
     signal: Condvar,
@@ -117,7 +123,10 @@ struct Cell {
     queue: VecDeque<Item>,
     stopped: bool,
     released: bool,
+    /// Held from taking up an item until the owner asks for the next.
+    activity: Option<Activity>,
     since: Instant,
+    /// The exchange of an input in hand, held as `activity` is.
     exchange: Option<ScopeNode>,
     waiting_for_input: bool,
     busy: bool,
@@ -175,6 +184,17 @@ pub enum Admission {
     Parent { idle: Duration },
 }
 
+/// A gated root's release, as revoking it found it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// An unused release was withdrawn: no job opened on it.
+    Revoked,
+    /// No release was pending; nothing changed.
+    Shut,
+    /// An input that may open a job is in hand, or a job is open; nothing changed.
+    Busy,
+}
+
 #[derive(Debug)]
 pub enum Refused {
     Ended,
@@ -201,7 +221,14 @@ impl std::error::Error for Refused {}
 impl Queued {
     pub(crate) fn posted(&self) -> Post {
         let (voice, text, from) = match self {
-            Self::Input(Input::Human(text)) => (Some(Voice::Human), text.clone(), None),
+            Self::Input(Input::Human { text, preface }) => {
+                return Post {
+                    voice: Some(Voice::Human),
+                    text: text.clone(),
+                    from: None,
+                    preface: preface.clone(),
+                };
+            }
             Self::Input(Input::Task(message)) => {
                 (Some(Voice::Peer), message.text.clone(), Some(message.from))
             }
@@ -224,12 +251,17 @@ impl Queued {
             }
             Self::Command(command) => (None, command.to_string(), None),
         };
-        Post { voice, text, from }
+        Post {
+            voice,
+            text,
+            from,
+            preface: None,
+        }
     }
 
     fn source(&self) -> Source {
         match self {
-            Self::Input(Input::Human(_)) => Source::User,
+            Self::Input(Input::Human { .. }) => Source::User,
             Self::Input(Input::Task(_) | Input::Message(_)) => Source::Message,
             Self::Input(Input::Child { .. }) => Source::Agent,
             Self::Input(Input::Wakeup { .. }) => Source::Schedule,
@@ -238,10 +270,6 @@ impl Queued {
             Self::Command(Command::Rewrite(_)) => Source::Rewrite,
             Self::Command(Command::Model(_)) => Source::Model,
         }
-    }
-
-    fn is_human(&self) -> bool {
-        matches!(self, Self::Input(Input::Human(_)))
     }
 }
 
@@ -259,7 +287,7 @@ impl Cell {
                 Admission::Free => true,
                 Admission::Gated => self.released,
                 Admission::Parent { .. } => {
-                    matches!(input, Input::Human(_))
+                    matches!(input, Input::Human { .. })
                         || self
                             .mail
                             .by_parent(self.mail.post(*id).expect("queued post is pending"))
@@ -280,36 +308,55 @@ impl Cell {
 }
 
 /// How an item stands to a run of human posts: a run is maximal over posts,
-/// so an `Aside` (not a post: a `Gone`) neither joins nor breaks one.
-enum Part<T, H> {
+/// so an `Aside` (not a post: a `Gone`) neither joins nor breaks one. A
+/// prefaced post opens a run.
+enum Part<T, P, H> {
     Human(H),
+    Prefaced(P, H),
     Post(T),
     Aside(T),
 }
 
-/// A run of human posts, or one other item. An aside met inside a run follows it.
-enum Group<T, H> {
-    Run(NonEmpty<H>),
+impl<T, P, H> Part<T, P, H> {
+    fn human(preface: Option<P>, human: H) -> Self {
+        match preface {
+            Some(preface) => Self::Prefaced(preface, human),
+            None => Self::Human(human),
+        }
+    }
+}
+
+/// A run of human posts under its head's preface, or one other item. An aside
+/// met inside a run follows it.
+enum Group<T, P, H> {
+    Run(Option<P>, NonEmpty<H>),
     One(T),
 }
 
-fn runs<I, T, H>(
+/// An open run and the asides met inside it.
+type Open<T, P, H> = Option<(Option<P>, NonEmpty<H>, Vec<T>)>;
+
+fn runs<I, T, P, H>(
     items: impl IntoIterator<Item = I>,
-    part: impl Fn(I) -> Part<T, H>,
-) -> Vec<Group<T, H>> {
-    fn close<T, H>(groups: &mut Vec<Group<T, H>>, open: Option<(NonEmpty<H>, Vec<T>)>) {
-        if let Some((run, asides)) = open {
-            groups.push(Group::Run(run));
+    part: impl Fn(I) -> Part<T, P, H>,
+) -> Vec<Group<T, P, H>> {
+    fn close<T, P, H>(groups: &mut Vec<Group<T, P, H>>, open: Open<T, P, H>) {
+        if let Some((preface, run, asides)) = open {
+            groups.push(Group::Run(preface, run));
             groups.extend(asides.into_iter().map(Group::One));
         }
     }
     let mut groups = Vec::new();
-    let mut open: Option<(NonEmpty<H>, Vec<T>)> = None;
+    let mut open: Open<T, P, H> = None;
     for item in items {
         match (part(item), open.as_mut()) {
-            (Part::Human(human), Some((run, _))) => run.rest.push(human),
-            (Part::Human(human), None) => open = Some((NonEmpty::one(human), Vec::new())),
-            (Part::Aside(aside), Some((_, asides))) => asides.push(aside),
+            (Part::Human(human), Some((_, run, _))) => run.rest.push(human),
+            (Part::Human(human), None) => open = Some((None, NonEmpty::one(human), Vec::new())),
+            (Part::Prefaced(preface, human), _) => {
+                close(&mut groups, open.take());
+                open = Some((Some(preface), NonEmpty::one(human), Vec::new()));
+            }
+            (Part::Aside(aside), Some((_, _, asides))) => asides.push(aside),
             (Part::Aside(item), None) => groups.push(Group::One(item)),
             (Part::Post(item), _) => {
                 close(&mut groups, open.take());
@@ -325,10 +372,18 @@ fn joined<S: Borrow<str>>(texts: impl IntoIterator<Item = S>) -> String {
     texts.into_iter().collect::<Vec<_>>().join("\n")
 }
 
-fn pending(mail: &Mail) -> Vec<Group<&Post, (PostId, &Post)>> {
+/// A run's one input: its head's preface before all of its text.
+fn spoken(preface: Option<String>, run: NonEmpty<String>) -> Input {
+    Input::Human {
+        text: joined(run),
+        preface,
+    }
+}
+
+fn pending(mail: &Mail) -> Vec<Group<&Post, &str, (PostId, &Post)>> {
     runs(mail.pending(), |(id, post)| {
         if post.voice == Some(Voice::Human) {
-            Part::Human((id, post))
+            Part::human(post.preface.as_deref(), (id, post))
         } else {
             Part::Post(post)
         }
@@ -336,9 +391,11 @@ fn pending(mail: &Mail) -> Vec<Group<&Post, (PostId, &Post)>> {
 }
 
 impl Item {
-    fn part(&self) -> Part<&Self, PostId> {
+    fn part(&self) -> Part<&Self, &str, PostId> {
         match self {
-            Self::Posted(id, queued) if queued.is_human() => Part::Human(*id),
+            Self::Posted(id, Queued::Input(Input::Human { preface, .. })) => {
+                Part::human(preface.as_deref(), *id)
+            }
             Self::Posted(..) => Part::Post(self),
             Self::Gone(_) => Part::Aside(self),
         }
@@ -612,7 +669,7 @@ impl Txn<'_> {
         let runs: Vec<_> = pending(self.mail())
             .into_iter()
             .filter_map(|group| match group {
-                Group::Run(run) => Some(run),
+                Group::Run(_, run) => Some(run),
                 Group::One(_) => None,
             })
             .collect();
@@ -631,22 +688,41 @@ impl Txn<'_> {
             .into_iter()
             .next()
         {
-            Some(Group::Run(posts)) => posts,
+            Some(Group::Run(_, posts)) => posts,
             Some(Group::One(Item::Posted(id, _))) => NonEmpty::one(*id),
             Some(Group::One(Item::Gone(_))) | None => unreachable!("Gone is popped separately"),
         };
         let taken = self.commit(NonEmpty::one(Control::Taken { posts }))?;
         let first = runs(taken, |queued| match queued {
-            Queued::Input(Input::Human(text)) => Part::Human(text),
+            Queued::Input(Input::Human { text, preface }) => Part::human(preface, text),
             queued => Part::Post(queued),
         })
         .into_iter()
         .next()
         .expect("a taken post has its payload");
         Ok(match first {
-            Group::Run(texts) => Queued::Input(Input::Human(joined(texts))),
+            Group::Run(preface, run) => Queued::Input(spoken(preface, run)),
             Group::One(queued) => queued,
         })
+    }
+
+    /// Takes up the item at `index`, holding `activity` until the owner asks for the next.
+    fn take_up(&mut self, index: usize, activity: Activity) -> Next {
+        self.cell.waiting_for_input = false;
+        self.cell.activity = Some(activity);
+        if let Item::Gone(id) = self.cell.queue[index] {
+            self.cell.queue.remove(index);
+            return Next::Gone(id);
+        }
+        match self.take(index) {
+            Err(_) => Next::Ended,
+            Ok(Queued::Command(command)) => Next::Command(command),
+            Ok(Queued::Input(input)) => {
+                let exchange = Lease::under(&self.shared.home);
+                self.cell.exchange = Some(exchange.node());
+                Next::Take { input, exchange }
+            }
+        }
     }
 
     /// Stops the open job: `job`, or whichever is open when `None`.
@@ -704,7 +780,7 @@ impl Txn<'_> {
             .into_iter()
             .map(|slot| slot.map(|_| taken.next().expect("a taken post has its payload")));
         Ok(runs(slots, |slot| match slot {
-            Ok(Queued::Input(Input::Human(text))) => Part::Human(text),
+            Ok(Queued::Input(Input::Human { text, preface })) => Part::human(preface, text),
             Ok(Queued::Input(input)) => Part::Post(Drained::Input(input)),
             Ok(Queued::Command(Command::Read(read))) => Part::Post(Drained::Read(read)),
             Ok(Queued::Command(Command::Model(pick))) => Part::Post(Drained::Model(pick)),
@@ -713,7 +789,7 @@ impl Txn<'_> {
         })
         .into_iter()
         .map(|group| match group {
-            Group::Run(texts) => Drained::Input(Input::Human(joined(texts))),
+            Group::Run(preface, run) => Drained::Input(spoken(preface, run)),
             Group::One(drained) => drained,
         })
         .collect())
@@ -751,6 +827,7 @@ impl AgentMailbox {
         id: AgentId,
         home: ScopeNode,
         journal: Recorder,
+        barrier: Arc<Barrier>,
         admission: Admission,
         parent: Option<AgentAddress>,
         (mail, schedules, model): (Mail, Schedules, Model),
@@ -766,6 +843,7 @@ impl AgentMailbox {
                 home,
                 admission,
                 journal,
+                barrier,
                 cell: Mutex::new(Cell {
                     mail,
                     schedules,
@@ -773,6 +851,7 @@ impl AgentMailbox {
                     queue: VecDeque::new(),
                     stopped: false,
                     released: false,
+                    activity: None,
                     since: Instant::now(),
                     exchange: None,
                     waiting_for_input: true,
@@ -818,6 +897,8 @@ impl AgentMailbox {
             shared: &self.shared,
             cell,
         };
+        txn.cell.activity = None;
+        txn.cell.exchange = None;
         loop {
             if !txn.is_live() {
                 return Next::Ended;
@@ -826,24 +907,16 @@ impl AgentMailbox {
                 return Next::Rung;
             }
             txn.cell.busy = rest.pending;
-            if let Some(index) = txn.cell.next_index(self.shared.admission) {
-                txn.cell.waiting_for_input = false;
-                if let Item::Gone(id) = txn.cell.queue[index] {
-                    txn.cell.queue.remove(index);
-                    return Next::Gone(id);
-                }
-                return match txn.take(index) {
-                    Err(_) => Next::Ended,
-                    Ok(Queued::Command(command)) => Next::Command(command),
-                    Ok(Queued::Input(input)) => {
-                        let exchange = Lease::under(&self.shared.home);
-                        txn.cell.exchange = Some(exchange.node());
-                        Next::Take { input, exchange }
-                    }
-                };
+            let index = txn.cell.next_index(self.shared.admission);
+            if let Some(index) = index
+                && let Some(activity) = self.shared.barrier.lease()
+            {
+                return txn.take_up(index, activity);
             }
+            // An item ready to be taken up waits only on a hold.
+            let held = index.is_some();
             let wait = match (txn.mail().job(), self.shared.admission) {
-                (Some(job), _) if !rest.pending && !txn.cell.schedules_pending() => {
+                (Some(job), _) if !held && !rest.pending && !txn.cell.schedules_pending() => {
                     let stopped = txn.cell.stopped;
                     if txn
                         .commit(NonEmpty::one(Control::JobSettled { job, stopped }))
@@ -858,7 +931,7 @@ impl AgentMailbox {
                         owes: txn.mail().owes(),
                     };
                 }
-                (None, Admission::Parent { idle }) => {
+                (None, Admission::Parent { idle }) if !held => {
                     let remaining = idle.saturating_sub(txn.cell.since.elapsed());
                     if remaining.is_zero() {
                         self.shared.home.cancel(CancelCause::TimedOut);
@@ -869,11 +942,12 @@ impl AgentMailbox {
                 }
                 _ => PARK_POLL,
             };
-            txn.cell.waiting_for_input = !rest.pending && !txn.cell.schedules_pending();
+            txn.cell.waiting_for_input = !held && !rest.pending && !txn.cell.schedules_pending();
             let waited = crate::site::site!(super::transaction::Silent::CellWait,
             &self.shared.signal => wait_timeout_while(txn.cell, wait, |cell: &mut Cell| {
                 !self.shared.home.is_cancelled() && cell.rung.is_empty()
-                    && cell.next_index(self.shared.admission).is_none()
+                    && (cell.next_index(self.shared.admission).is_none()
+                        || self.shared.barrier.is_held())
             }));
             if let Ok((cell, _)) = waited {
                 txn.cell = cell;
@@ -918,7 +992,7 @@ impl AgentMailbox {
                     Item::Posted(
                         _,
                         Queued::Input(
-                            Input::Human(_)
+                            Input::Human { .. }
                                 | Input::Task(_)
                                 | Input::Message(_)
                                 | Input::Child { .. }
@@ -935,7 +1009,7 @@ impl AgentMailbox {
             let sources: Vec<_> = runs(&txn.cell.queue, Item::part)
                 .into_iter()
                 .map(|group| match group {
-                    Group::Run(_) => Source::User,
+                    Group::Run(..) => Source::User,
                     Group::One(item) => item.source(),
                 })
                 .collect();
@@ -957,6 +1031,8 @@ impl Drop for AgentMailbox {
             txn.shared.home.cancel(CancelCause::Cancelled);
             txn.cell.queue.clear();
         });
+        // Even a poisoned cell gives back its lease, or no hold is ever granted again.
+        drop(self.shared.cell.lock_ignore_poison().activity.take());
     }
 }
 
@@ -1043,8 +1119,8 @@ impl AgentAddress {
         self.0.journal.sync().map_err(Refused::Unsynced)
     }
 
-    pub(crate) fn steer(&self, text: String) -> Result<(), Refused> {
-        self.post(Input::Human(text))
+    pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<(), Refused> {
+        self.post(Input::Human { text, preface })
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {
@@ -1055,7 +1131,9 @@ impl AgentAddress {
             pending(txn.mail())
                 .into_iter()
                 .filter_map(|group| match group {
-                    Group::Run(run) => Some(joined(run.iter().map(|(_, post)| post.text.as_str()))),
+                    Group::Run(_, run) => {
+                        Some(joined(run.iter().map(|(_, post)| post.text.as_str())))
+                    }
                     Group::One(post) => post.voice.is_none().then(|| post.text.clone()),
                 })
                 .collect()
@@ -1101,6 +1179,23 @@ impl AgentAddress {
             true
         })
         .unwrap_or(false)
+    }
+
+    /// Withdraws a gated root's unused release; `None` once it has ended.
+    pub(crate) fn revoke(&self) -> Option<Gate> {
+        self.transact(|txn| {
+            txn.is_live().then(|| {
+                if txn.cell.exchange.is_some() || txn.mail().job().is_some() {
+                    Gate::Busy
+                } else if std::mem::take(&mut txn.cell.released) {
+                    Gate::Revoked
+                } else {
+                    Gate::Shut
+                }
+            })
+        })
+        .ok()
+        .flatten()
     }
 
     pub(crate) fn end(&self, cause: CancelCause) {

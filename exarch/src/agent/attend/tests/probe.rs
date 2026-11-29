@@ -13,7 +13,7 @@ fn an_engine_lost_before_the_post_exchange_probe_fails_the_exchange_with_the_los
         &mut session,
         scripted("test-model", Script::new().then(Reply::text("done"))),
     );
-    session.handle().steer("go".into()).unwrap();
+    session.handle().steer("go".into(), None).unwrap();
     let Next::Take { input, .. } = session.mailbox.next(session.rest()) else {
         panic!("a queued human input is taken up")
     };

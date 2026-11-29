@@ -68,7 +68,7 @@ apt-get install -y -qq --no-install-recommends \
 # MODNAME entry drifted from the kernel fails step 3.
 case "$ARCH" in
   arm64)
-    # Virtualization.framework: virtio disks, hvc0 console, virtiofs workspace,
+    # Virtualization.framework: virtio disks, hvc0 console, virtiofs folder slots,
     # virtio vsock. CONFIG_HYPERV_VSOCKETS is recorded and declined (no device).
     CHECK_SYMS=(CONFIG_VIRTIO CONFIG_VIRTIO_MMIO CONFIG_VIRTIO_PCI
                 CONFIG_VIRTIO_BLK CONFIG_VIRTIO_CONSOLE CONFIG_VIRTIO_FS CONFIG_VSOCKETS
@@ -92,9 +92,9 @@ case "$ARCH" in
     # OpenVMM: `hv_vmbus` is the bus (storvsc, utils, balloon, pci-hyperv ride
     # on it). No `hv_netvsc`: the guest has no VMBus NIC (§6), so
     # CONFIG_HYPERV_NET is only recorded. vsock is `hv_sock`;
-    # CONFIG_VIRTIO_VSOCKETS is recorded and declined. The workspace is
-    # virtio-fs on VPCI: `pci-hyperv` exposes the VMBus PCI bus, `virtio_pci`
-    # binds the device, `virtiofs` mounts it.
+    # CONFIG_VIRTIO_VSOCKETS is recorded and declined. Each shared folder
+    # is virtio-fs hot-added on VPCI: `pci-hyperv` exposes the VMBus PCI bus,
+    # `virtio_pci` binds the device, `virtiofs` mounts it.
     # scsi_mod and sd_mod are `=y` today; they stay in the map so a kernel that
     # modularises them still ships them. Serial 8250 is `=y`: nothing to ship.
     # CONFIG_HYPERV (umbrella bool) is not CONFIG_HYPERV_VMBUS (the tristate):

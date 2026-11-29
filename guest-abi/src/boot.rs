@@ -10,13 +10,10 @@ use crate::ports;
 pub const PREFIX: &str = "ral.";
 
 /// Compiled by `media-manifest`, compared by `check-media`, both in build-tools.
-pub const CONTRACT: u32 = 4;
+pub const CONTRACT: u32 = 5;
 
 /// The engine path defaults because it belongs to the image, not the session.
 pub const DEFAULT_ENGINE: &str = "/usr/libexec/ral/engine";
-
-/// virtiofs's tag field is 36 bytes.
-const MAX_TAG: usize = 36;
 
 const ZERO_PORT: &str =
     "names no port; 0 is the kernel's wildcard, not something a guest can connect to.";
@@ -116,8 +113,6 @@ const fn netmask(prefix: u8) -> Ipv4Addr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Boot {
-    /// The virtiofs tag the host published the granted folder under.
-    pub workspace: String,
     /// The host's control port; its connection becomes the engine's protocol socket.
     pub port: u32,
     /// Host Unix seconds; the guest's clock is untrusted until these are applied.
@@ -130,8 +125,7 @@ impl Boot {
     /// # Errors
     /// Refuses missing, unknown, valueless or invalid `ral.` settings with a remedy.
     pub fn read(cmdline: &str) -> Result<Self, String> {
-        let (mut workspace, mut port, mut epoch, mut engine, mut net) =
-            (None, None, None, None, None);
+        let (mut port, mut epoch, mut engine, mut net) = (None, None, None, None);
         let mut addressed_to_us = false;
 
         for word in cmdline.split_ascii_whitespace() {
@@ -146,7 +140,6 @@ impl Boot {
                 )
             })?;
             match key {
-                "workspace" => workspace = Some(validate_tag(value)?),
                 "port" => port = Some(parse_port(value)?),
                 "epoch" => epoch = Some(parse_epoch(value)?),
                 "engine" => engine = Some(validate_engine(value)?),
@@ -154,8 +147,8 @@ impl Boot {
                 _ => {
                     return Err(format!(
                         "the kernel command line carries `{PREFIX}{key}=…`, which ral-guest \
-                         does not understand. The settings it knows are {PREFIX}workspace, \
-                         {PREFIX}port, {PREFIX}epoch, {PREFIX}engine, and {PREFIX}net."
+                         does not understand. The settings it knows are {PREFIX}port, \
+                         {PREFIX}epoch, {PREFIX}engine, and {PREFIX}net."
                     ));
                 }
             }
@@ -170,13 +163,6 @@ impl Boot {
         }
 
         Ok(Self {
-            workspace: workspace.ok_or_else(|| {
-                format!(
-                    "the boot is missing `{PREFIX}workspace=<tag>`, the virtiofs tag the host \
-                     published the granted folder under. Without it the guest cannot find the \
-                     one directory it is allowed to work in."
-                )
-            })?,
             port: port.ok_or_else(|| {
                 format!(
                     "the boot is missing `{PREFIX}port=<port>`, the host's vsock port for the \
@@ -202,8 +188,8 @@ pub fn command_line(boot: &Boot, console: &str) -> String {
     use std::fmt::Write as _;
 
     let mut line = format!(
-        "console={console} {PREFIX}workspace={} {PREFIX}port={} {PREFIX}epoch={}",
-        boot.workspace, boot.port, boot.epoch
+        "console={console} {PREFIX}port={} {PREFIX}epoch={}",
+        boot.port, boot.epoch
     );
     if boot.engine != DEFAULT_ENGINE {
         let _ = write!(line, " {PREFIX}engine={}", boot.engine);
@@ -220,28 +206,6 @@ pub fn command_line(boot: &Boot, console: &str) -> String {
         );
     }
     line
-}
-
-fn validate_tag(value: &str) -> Result<String, String> {
-    if value.is_empty() {
-        return Err(format!(
-            "`{PREFIX}workspace=` is empty; it must be the virtiofs tag the host published the \
-             granted folder under."
-        ));
-    }
-    if value.len() > MAX_TAG {
-        return Err(format!(
-            "`{PREFIX}workspace={value}` is {} bytes; a virtiofs tag may be at most {MAX_TAG}.",
-            value.len()
-        ));
-    }
-    if value.contains('/') {
-        return Err(format!(
-            "`{PREFIX}workspace={value}` looks like a path. It is the virtiofs *tag*, a word the \
-             host and guest agree on, not a directory."
-        ));
-    }
-    Ok(value.to_string())
 }
 
 fn parse_port(value: &str) -> Result<u32, String> {
@@ -368,14 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn a_minimal_command_line_names_the_tag_and_takes_the_default_engine() {
-        let boot =
-            Boot::read("console=ttyS0 ral.workspace=work ral.port=1729 ral.epoch=1771200000")
-                .expect("a minimal command line must parse");
+    fn a_minimal_command_line_takes_the_default_engine() {
+        let boot = Boot::read("console=ttyS0 ral.port=1729 ral.epoch=1771200000")
+            .expect("a minimal command line must parse");
         assert_eq!(
             boot,
             Boot {
-                workspace: "work".into(),
                 port: 1729,
                 epoch: 1_771_200_000,
                 engine: DEFAULT_ENGINE.into(),
@@ -395,16 +357,10 @@ mod tests {
 
     #[test]
     fn an_unknown_ral_setting_is_refused() {
-        let err = Boot::read("ral.workspace=w ral.port=1 ral.epoch=0 ral.netowrk=on")
+        let err = Boot::read("ral.port=1 ral.epoch=0 ral.netowrk=on")
             .expect_err("a misspelled setting must be refused");
         assert!(err.contains("does not understand"), "{err}");
-        for known in [
-            "ral.workspace",
-            "ral.port",
-            "ral.epoch",
-            "ral.engine",
-            "ral.net",
-        ] {
+        for known in ["ral.port", "ral.epoch", "ral.engine", "ral.net"] {
             assert!(
                 err.contains(known),
                 "the refusal lists every known key, and not {known}: {err}"
@@ -420,37 +376,19 @@ mod tests {
 
     #[test]
     fn a_repeated_setting_takes_its_last_value() {
-        let boot = Boot::read("ral.workspace=first ral.port=1 ral.epoch=0 ral.workspace=second")
-            .expect("a repeated setting must parse");
-        assert_eq!(boot.workspace, "second");
-    }
-
-    #[test]
-    fn a_workspace_tag_is_a_short_pathless_word() {
-        let slash = Boot::read("ral.workspace=/work ral.port=1 ral.epoch=0")
-            .expect_err("a path is not a tag");
-        assert!(slash.contains("virtiofs *tag*"), "{slash}");
-
-        let empty = Boot::read("ral.workspace= ral.port=1 ral.epoch=0").expect_err("an empty tag");
-        assert!(empty.contains("is empty"), "{empty}");
-
-        let long = format!(
-            "ral.workspace={} ral.port=1 ral.epoch=0",
-            "t".repeat(MAX_TAG + 1)
-        );
-        let err = Boot::read(&long).expect_err("an over-long tag must be refused");
-        assert!(err.contains("at most"), "{err}");
+        let boot =
+            Boot::read("ral.port=1 ral.epoch=0 ral.port=2").expect("a repeated setting must parse");
+        assert_eq!(boot.port, 2);
     }
 
     #[test]
     fn a_vsock_port_of_zero_is_refused_whichever_setting_carries_it() {
-        let control = Boot::read("ral.workspace=w ral.port=0 ral.epoch=0").expect_err("port 0");
+        let control = Boot::read("ral.port=0 ral.epoch=0").expect_err("port 0");
         assert!(control.contains("wildcard"), "{control}");
         assert!(control.contains("ral.port=0"), "{control}");
 
-        let net =
-            Boot::read("ral.workspace=w ral.port=1 ral.epoch=0 ral.net=0,10.0.2.15/24,10.0.2.2")
-                .expect_err("net port 0");
+        let net = Boot::read("ral.port=1 ral.epoch=0 ral.net=0,10.0.2.15/24,10.0.2.2")
+            .expect_err("net port 0");
         assert!(net.contains("wildcard"), "{net}");
         assert!(
             net.contains("ral.net=0,"),
@@ -460,13 +398,13 @@ mod tests {
 
     #[test]
     fn a_negative_epoch_is_refused() {
-        let err = Boot::read("ral.workspace=w ral.port=1 ral.epoch=-1").expect_err("before 1970");
+        let err = Boot::read("ral.port=1 ral.epoch=-1").expect_err("before 1970");
         assert!(err.contains("before 1970"), "{err}");
     }
 
     #[test]
     fn a_relative_engine_path_is_refused() {
-        let err = Boot::read("ral.workspace=w ral.port=1 ral.epoch=0 ral.engine=engine")
+        let err = Boot::read("ral.port=1 ral.epoch=0 ral.engine=engine")
             .expect_err("a relative engine path must be refused");
         assert!(err.contains("absolute path"), "{err}");
     }
@@ -488,7 +426,7 @@ mod tests {
                 prefix: 24,
             })
         );
-        Boot::read("ral.workspace=w ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24,10.0.3.2")
+        Boot::read("ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24,10.0.3.2")
             .expect_err("a gateway outside the subnet must be refused");
     }
 
@@ -501,8 +439,7 @@ mod tests {
             "ral.net=1730,10.0.2.15/24,not-a-gateway",
             "ral.net=0,10.0.2.15/24,10.0.2.2",
         ] {
-            let err = Boot::read(&format!("ral.workspace=w ral.port=1 ral.epoch=0 {value}"))
-                .expect_err(value);
+            let err = Boot::read(&format!("ral.port=1 ral.epoch=0 {value}")).expect_err(value);
             assert!(!err.is_empty(), "{value}");
         }
     }
@@ -511,14 +448,12 @@ mod tests {
     fn command_line_round_trips_through_read() {
         for boot in [
             Boot {
-                workspace: "work".into(),
                 port: 1729,
                 epoch: 1_771_200_000,
                 engine: DEFAULT_ENGINE.into(),
                 net: None,
             },
             Boot {
-                workspace: "workspace".into(),
                 port: 1729,
                 epoch: 1_771_200_000,
                 engine: "/opt/ral/engine".into(),

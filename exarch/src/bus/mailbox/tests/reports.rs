@@ -22,10 +22,10 @@ fn human_prompts_repeatedly_create_debt_only_for_returning_agents() {
         let address = mailbox.address();
         assert!(!address.status().unwrap().owes);
         for prompt in ["launch prompt", "human follow up", "another prompt"] {
-            address.steer(prompt.into()).unwrap();
+            address.steer(prompt.into(), None).unwrap();
             assert_eq!(address.status().unwrap().owes, returns);
             let (input, _exchange) = take(&mailbox);
-            assert!(matches!(input, Input::Human(text) if text == prompt));
+            assert!(matches!(input, Input::Human { text, .. } if text == prompt));
             assert_eq!(address.status().unwrap().owes, returns);
             publish(&address, ChildStatus::Replied(FOValue::Unit));
             assert!(!address.status().unwrap().owes);
@@ -262,7 +262,7 @@ fn a_human_resuming_a_helper_publishes_status_without_notifying_its_parent() {
         publish(&address, ChildStatus::Replied(FOValue::Unit));
         let (_task_report, _exchange) = take(&parent);
         assert!(!address.status().unwrap().working());
-        address.steer("human follow up".into()).unwrap();
+        address.steer("human follow up".into(), None).unwrap();
         assert!(!address.status().unwrap().owes);
         let (_input, _exchange) = take(&helper);
         assert!(helper.begin());

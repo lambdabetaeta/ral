@@ -39,7 +39,7 @@ fn a_returned_helper_accepts_a_second_human_message_without_focus() {
         next_child(&parent),
         (_, ChildStatus::Replied(FOValue::Int { value: 1 }))
     ));
-    helper.steer("second task".into()).unwrap();
+    helper.steer("second task".into(), None).unwrap();
     wait_until("human follow-up report", || {
         matches!(
             helper.status().unwrap().report,
@@ -328,7 +328,7 @@ fn a_parent_waking_after_a_report_cannot_settle_without_reading_it() {
         let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
             parent_handle.end();
         });
-        parent.handle().steer("work".into()).unwrap();
+        parent.handle().steer("work".into(), None).unwrap();
         let Next::Take { input, exchange } = parent.mailbox.next(parent.rest()) else {
             panic!("human input")
         };
@@ -409,7 +409,7 @@ fn human_work_on_a_resting_helper_is_quiet_under_every_parent_admission() {
         let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
             child_handle.end();
         });
-        child.handle().steer("human task".into()).unwrap();
+        child.handle().steer("human task".into(), None).unwrap();
         let Next::Take { input, exchange } = child.mailbox.next(child.rest()) else {
             panic!("human input")
         };
@@ -443,7 +443,7 @@ fn human_work_on_a_resting_helper_is_quiet_under_every_parent_admission() {
         let _records = crate::bus::drain_records(&child_rx);
         assert!(!child.handle().status().unwrap().owes);
         assert!(!parent.rest().pending);
-        child.handle().steer("human note".into()).unwrap();
+        child.handle().steer("human note".into(), None).unwrap();
         assert!(!child.handle().status().unwrap().owes);
         assert!(!parent.rest().pending);
         let Next::Take { input, exchange } = child.mailbox.next(child.rest()) else {
@@ -507,15 +507,15 @@ fn stop_recalls_human_text_but_helpers_wake_the_same_parent_job() {
             Teardown { failures: vec![] }
         })),
     );
-    parent.handle().steer("work".into()).unwrap();
+    parent.handle().steer("work".into(), None).unwrap();
     let Next::Take { input, exchange } = parent.mailbox.next(parent.rest()) else {
         panic!("work")
     };
     assert!(parent.admit(input).is_some());
     assert!(parent.mailbox.begin());
     let job = parent.handle().status().unwrap().job.unwrap();
-    parent.handle().steer("queued one".into()).unwrap();
-    parent.handle().steer("queued two".into()).unwrap();
+    parent.handle().steer("queued one".into(), None).unwrap();
+    parent.handle().steer("queued two".into(), None).unwrap();
     assert_eq!(
         parent.handle().stop(job).unwrap(),
         Some(vec!["queued one\nqueued two".into()])
@@ -1021,7 +1021,7 @@ fn dropping_an_unrun_parent_joins_its_working_helper_before_ending_its_engine() 
 fn an_unread_human_post_makes_a_returning_roots_teardown_report_failed_once() {
     let mut root = trunk(true);
     let handle = root.handle();
-    handle.steer("never admitted".into()).unwrap();
+    handle.steer("never admitted".into(), None).unwrap();
     assert!(handle.status().unwrap().job.is_none());
     assert!(handle.status().unwrap().owes);
     let pending = handle.0.address.queued_posts();
@@ -1068,7 +1068,10 @@ fn human_gone_human_is_one_real_prompt_and_the_gone_still_joins_its_helper() {
     take_task(&child.handle(), &child.mailbox);
     child.report(ChildStatus::Replied(FOValue::Unit));
     let _initial_report = next_child(&parent);
-    parent.handle().steer("first fragment".into()).unwrap();
+    parent
+        .handle()
+        .steer("first fragment".into(), None)
+        .unwrap();
     child.handle().end();
     let (emit, _rx) = emitter(&parent);
     let helper = launch_child(&mut parent, child, None, &emit);
@@ -1082,7 +1085,10 @@ fn human_gone_human_is_one_real_prompt_and_the_gone_still_joins_its_helper() {
             .iter()
             .any(|(source, depth)| *source == Source::Agent && *depth == 1)
     });
-    parent.handle().steer("second fragment".into()).unwrap();
+    parent
+        .handle()
+        .steer("second fragment".into(), None)
+        .unwrap();
     assert_eq!(
         parent.handle().queued(),
         ["first fragment\nsecond fragment"]
@@ -1112,6 +1118,7 @@ fn human_gone_human_is_one_real_prompt_and_the_gone_still_joins_its_helper() {
                 | Transcript::Steering {
                     text,
                     voice: Voice::Human,
+                    ..
                 },
             ) => Some(text.as_str()),
             _ => None,
@@ -1133,7 +1140,7 @@ fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_w
     child.report(ChildStatus::Replied(FOValue::Unit));
     let _initial_report = next_child(&parent);
     // Establish the returning parent's human debt without invoking the provider yet.
-    parent.handle().steer("work".into()).unwrap();
+    parent.handle().steer("work".into(), None).unwrap();
     let Next::Take { input, .. } = parent.mailbox.next(parent.rest()) else {
         panic!("human")
     };

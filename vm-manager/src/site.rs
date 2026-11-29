@@ -3,10 +3,10 @@ include!("../../lint/site.rs");
 /// Host plumbing has no shell or model run in which to raise a card.
 #[derive(Clone, Copy)]
 pub(crate) enum Silent {
-    /// Resolve the granted folder before any engine exists; no shell handles host setup.
-    GrantedFolderResolve,
-    /// Host setup checks the resolved folder; no engine or model run exists.
-    GrantedFolderStat,
+    /// Resolve a folder the user chose to share; the hypervisor opens it, never a shell.
+    SharedFolderResolve,
+    /// Check that the resolved shared folder is a directory; the user chose it, not a model.
+    SharedFolderStat,
     /// Resolve boot files before any engine exists; no shell handles host setup.
     BootMediaResolve,
     /// Inflation and locked publication in the image cache, before any engine exists.
@@ -35,6 +35,9 @@ pub(crate) enum Silent {
     /// Measure our session disk for host diagnostics; no shell or model run exists.
     #[cfg(any(test, target_os = "macos", windows))]
     SessionDiskMeasure,
+    /// Make, list and remove the idle share inside our own session directory; host housekeeping.
+    #[cfg(any(test, target_os = "macos", windows))]
+    IdleShare,
     /// Reclaim only abandoned session disks; housekeeping precedes any guest.
     #[cfg(any(test, target_os = "macos", windows))]
     SessionDiskSweep,

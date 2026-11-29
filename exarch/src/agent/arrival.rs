@@ -6,10 +6,24 @@ use crate::record::{Display, Voice};
 use crate::shell_eval::surface;
 use ral_core::shell::runtime::DoneEvent;
 
-pub(super) struct Prompt {
-    pub(super) text: String,
-    pub(super) voice: Voice,
-    pub(super) continues: Option<u64>,
+/// A user message to commit; `continues` names the prompt a nudge extends.
+pub(crate) struct Prompt {
+    pub(crate) text: String,
+    pub(crate) voice: Voice,
+    pub(crate) preface: Option<String>,
+    pub(crate) continues: Option<u64>,
+}
+
+#[cfg(test)]
+impl Prompt {
+    pub(crate) fn human(text: String) -> Self {
+        Self {
+            text,
+            voice: Voice::Human,
+            preface: None,
+            continues: None,
+        }
+    }
 }
 
 impl Agent {
@@ -19,10 +33,10 @@ impl Agent {
     }
 
     pub(super) fn admit(&self, input: Input) -> Option<Prompt> {
-        let (text, voice) = match input {
-            Input::Human(text) => (text, Voice::Human),
-            Input::Task(message) => (message.text, Voice::Peer),
-            Input::Message(message) => (message.render(), Voice::Peer),
+        let (text, voice, preface) = match input {
+            Input::Human { text, preface } => (text, Voice::Human, preface),
+            Input::Task(message) => (message.text, Voice::Peer, None),
+            Input::Message(message) => (message.render(), Voice::Peer, None),
             Input::Child {
                 id,
                 name,
@@ -38,9 +52,9 @@ impl Agent {
                     outcome: settled.clone(),
                     elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                 });
-                (notice(&name, &settled, elapsed), Voice::Harness)
+                (notice(&name, &settled, elapsed), Voice::Harness, None)
             }
-            Input::Wakeup { text, .. } => (text, Voice::Wakeup),
+            Input::Wakeup { text, .. } => (text, Voice::Wakeup, None),
             Input::Surface { generation, values } => {
                 if generation != self.generation {
                     return None;
@@ -65,12 +79,13 @@ impl Agent {
                 if !announced {
                     return None;
                 }
-                (surface_notice(&values), Voice::Harness)
+                (surface_notice(&values), Voice::Harness, None)
             }
         };
         Some(Prompt {
             text,
             voice,
+            preface,
             continues: None,
         })
     }

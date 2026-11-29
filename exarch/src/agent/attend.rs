@@ -64,6 +64,7 @@ impl Agent {
                     }
                     self.body.readings.nudges.reset();
                     last = Some(self.exchange(&exchange, prompt, emit));
+                    self.recorder().transient(Transient::ExchangeEnded);
                 }
             }
         }
@@ -148,6 +149,7 @@ impl Agent {
             prompt = Prompt {
                 text,
                 voice: crate::record::Voice::Harness,
+                preface: None,
                 continues: Some(continues),
             };
         }
@@ -160,12 +162,7 @@ impl Agent {
         emit: &Emitter,
     ) -> Result<Outcome, Fault> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.deliberate(
-                exchange,
-                Some((prompt.text, prompt.voice)),
-                prompt.continues,
-                emit,
-            )
+            self.deliberate(exchange, prompt, emit)
         }))
         .unwrap_or_else(|payload| {
             self.abort_unready()?;
