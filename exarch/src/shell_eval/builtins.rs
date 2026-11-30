@@ -17,8 +17,8 @@ use ral_core::fact::{
     Reason, RegexCause, RegexFailure, SkillFailure, SkillFailureInvalidName, SkillFailureMissing,
     Utf8Failure, Utf8Subject, ValueShape,
 };
+use ral_core::path::Reading;
 use ral_core::path::tree::Walk;
-use ral_core::path::{LeafMode, LexicalPath, Reading, file_name};
 use ral_core::shell::runtime::{Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, closed_record};
@@ -485,12 +485,7 @@ fn search_tree(
                 })),
             ))
         })?;
-    let root = walk_root(shell, name, path)?;
-    let tree = if hidden {
-        Walk::all(&root).filter_entry(|p| file_name(p.as_path()) != Some(".git".as_ref()))
-    } else {
-        Walk::respecting_ignores(&root)
-    };
+    let mut walk = shell.walk_beneath(path, name, |root| Walk::search(root, hidden))?;
     let mut searcher = SearcherBuilder::new()
         .line_terminator(LineTerminator::crlf())
         .line_number(true)
@@ -498,7 +493,6 @@ fn search_tree(
         .build();
 
     let mut results = Vec::new();
-    let mut walk = shell.admitted_walk(tree.same_file_system(), name, path);
     while let Some(entry) = walk.next()? {
         if !entry.is_file() {
             continue;
@@ -910,12 +904,12 @@ fn builtin_explore_dir(
         }
     };
     let path = args[1].as_str("explore-dir")?;
-    let root = walk_root(shell, "explore-dir", path)?;
-    let tree = Walk::respecting_ignores(&root).max_depth(Some(depth));
-    let mut walk = shell.admitted_walk(tree, "explore-dir", path);
+    let mut walk = shell.walk_beneath(path, "explore-dir", |root| {
+        Walk::search(root, false).max_depth(Some(depth))
+    })?;
     let mut entries = Vec::new();
     while let Some(entry) = walk.next()? {
-        if entry.depth > 0 {
+        if entry.depth() > 0 {
             entries.push(ValClos::string(walk.name(&entry)?));
         }
     }
@@ -936,8 +930,7 @@ const FIND_LIMIT: usize = find_limit!();
 fn builtin_find_files(args: &[ValClos], _mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
     let query = args[0].as_str("find-files")?;
     let path = args[1].as_str("find-files")?;
-    let root = walk_root(shell, "find-files", path)?;
-    let mut walk = shell.admitted_walk(Walk::respecting_ignores(&root), "find-files", path);
+    let mut walk = shell.walk_beneath(path, "find-files", |root| Walk::search(root, false))?;
     let mut files = Vec::new();
     while let Some(entry) = walk.next()? {
         if entry.is_file() {
@@ -946,24 +939,6 @@ fn builtin_find_files(args: &[ValClos], _mooring: &Mooring, shell: &mut Shell) -
     }
     let best = rank(query, files).into_iter().take(FIND_LIMIT);
     Ok(ValClos::list(best.map(ValClos::string).collect()))
-}
-
-/// The grant-checked root of a walk; a missing one is an error, not an empty walk.
-fn walk_root(shell: &mut Shell, who: &str, path: &str) -> Settled<LexicalPath> {
-    let root = shell.resolve(path);
-    if shell
-        .locate_existing::<Reading>(&root, LeafMode::Follow)?
-        .is_none()
-    {
-        return Err(Error::io(
-            IoOperation::Walk,
-            IoSubject::Path(quote_native(OsStr::new(path))),
-            &std::io::ErrorKind::NotFound.into(),
-        )
-        .with_context(who)
-        .into());
-    }
-    Ok(root)
 }
 
 fn scheme_grep_files(_: &mut Binders) -> Ty {

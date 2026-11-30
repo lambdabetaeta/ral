@@ -357,10 +357,9 @@ variant!(PathFailure { NotUnicode(PathFailureNotUnicode): "not-unicode", NotWork
 pub enum GlobFailure {
     ParentAfterWildcard,
     HiddenOnly(GlobFailureHiddenOnly),
-    NotAbsolute,
     Syntax(GlobFailureSyntax),
 }
-variant!(GlobFailure { ParentAfterWildcard: "parent-after-wildcard", HiddenOnly(GlobFailureHiddenOnly): "hidden-only", NotAbsolute: "not-absolute", Syntax(GlobFailureSyntax): "syntax" });
+variant!(GlobFailure { ParentAfterWildcard: "parent-after-wildcard", HiddenOnly(GlobFailureHiddenOnly): "hidden-only", Syntax(GlobFailureSyntax): "syntax" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantFailure {
@@ -1226,7 +1225,6 @@ impl GlobFailure {
         match self {
             Self::ParentAfterWildcard => "'..' climbs only before the first wildcard".to_owned(),
             Self::HiddenOnly(value) => value.describe(),
-            Self::NotAbsolute => "not absolute".to_owned(),
             Self::Syntax(value) => value.describe(),
         }
     }
@@ -1463,15 +1461,19 @@ impl PathFailureNoProcessCwd {
 
 impl PathFailureGlob {
     pub fn describe(&self) -> String {
-        format!("'{}': {}", self.pattern, self.cause.describe())
+        format!(
+            "{}: {}",
+            code(&quote_word(&self.pattern)),
+            self.cause.describe()
+        )
     }
 }
 
 impl GlobFailureHiddenOnly {
     pub fn describe(&self) -> String {
         format!(
-            "a wildcard never matches a name starting with '.', and '{}' matches nothing else",
-            self.component
+            "a wildcard never matches a name starting with '.', and {} matches nothing else",
+            code(&quote_word(&self.component))
         )
     }
 }
@@ -1479,8 +1481,9 @@ impl GlobFailureHiddenOnly {
 impl GlobFailureSyntax {
     pub fn describe(&self) -> String {
         format!(
-            "'{}' is not a valid pattern: {}",
-            self.component, self.detail
+            "{} is not a valid pattern: {}",
+            code(&quote_word(&self.component)),
+            self.detail
         )
     }
 }
@@ -1850,6 +1853,13 @@ fn nonnegative_index_range(range: &NumberRange) -> bool {
             ..
         }
     )
+}
+
+/// Whether `name`, one name of a glob, leaves a `{…}` or `[…]` group open:
+/// a group the pattern wrote across a separator.
+fn opens_a_group(name: &str) -> bool {
+    let count = |c| name.matches(c).count();
+    count('{') > count('}') || count('[') > count(']')
 }
 
 fn number_description(number: Number) -> String {
@@ -2310,6 +2320,7 @@ impl InvalidFailure {
             ("skill", [], InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 { subject: Utf8Subject::Path(_), .. }))) => Some("skills are loaded as UTF-8 text only".into()),
             ("load-plugin", [DataStep::Field(name)], InvalidCause::Shape(ShapeFailure { expected: Expected::Shape(ValueShape::Map), .. })) => Some(format!("Write `{name}: [:]` if it takes no options.")),
             ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::HiddenOnly(_), .. }))) => Some("name each file literally, or filter `list-dir`".into()),
+            ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::Syntax(syntax), .. }))) if opens_a_group(&syntax.component) => Some("a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`".into()),
             ("spawn", [], InvalidCause::TitleRequired) => Some("spawn \"what it does\" { … }".into()),
             ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => Some("say what the work is in a few words, on one line: \"build the docs\"".into()),
             ("run", [], InvalidCause::NonData(cause)) => Some(match (cause.leaf, cause.nested) {

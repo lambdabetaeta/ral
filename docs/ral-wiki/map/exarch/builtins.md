@@ -76,9 +76,11 @@ Bodies take `&[ValClos]` and return `Settled<ValClos>`.
 - `exarch-surface` — core's `builtin_surface` under exarch's name: puts a card
   or event on the rail.
 
-Every walk starts at `walk_root`, grant-checked; a missing root is an error.
-It then runs core's `Shell::admitted_walk`, which admits each entry by its own
-path and skips denied or unreadable ones. `grep-files` opens each file through
+Every walk is core's: `Shell::walk_beneath` over `Walk::search` (ignore-aware,
+or all but `.git` for `grep-hidden`, on one file system), which refuses a
+denied root, makes a missing one an error, admits each entry by its own path
+and skips denied or unreadable ones. exarch owns only the matching and the
+ranking. `grep-files` opens each file through
 `locate_if_admitted` ([[map/core/capabilities|capabilities]]).
 
 ### Skills: `skill.rs`

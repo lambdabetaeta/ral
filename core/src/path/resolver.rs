@@ -1,8 +1,8 @@
 //! Stages 1 and 2 of `crate::path` composed against one `HOME`/cwd pair.
 //!
-//! [`Resolver::resolve`] and [`Resolver::anchor`] are the sole constructors
-//! of a [`LexicalPath`], which is what a walk takes — so the stage order is
-//! enforced by the types, not by convention.
+//! [`Resolver::resolve_named`] and [`Resolver::anchor`] are the sole
+//! constructors of a [`LexicalPath`], which is what a walk takes — so the
+//! stage order is enforced by the types, not by convention.
 
 use std::path::{Path, PathBuf};
 
@@ -47,29 +47,22 @@ impl<'a> Resolver<'a> {
         self.env.home()
     }
 
-    /// `raw` with `~`/`xdg:` expanded, where that reads against the whole
-    /// `cwd` ([`lex::is_cwd_relative`]).
-    pub fn cwd_relative(&self, raw: &str) -> Option<String> {
-        Some(sigil::expand_path_prefix(raw, self.env))
-            .filter(|expanded| lex::is_cwd_relative(expanded))
-    }
-
     /// Stages 1 and 2: expand `~`/`xdg:`, then anchor against `cwd`.  No
     /// filesystem access, and no fold ([`LexicalPath::folded`]).
     pub fn resolve(&self, raw: &str) -> LexicalPath {
-        let expanded = sigil::expand_path_prefix(raw, self.env);
-        LexicalPath::from_lexed(lex::anchor(self.cwd, &PathBuf::from(expanded)))
+        self.resolve_named(raw).0
     }
 
-    /// A glob compiled as written, then anchored by its literal prefix.
-    /// Unlike an ordinary resolved path, a pattern must not acquire syntax
-    /// from the cwd or from expansion of `~` / `xdg:`.
-    ///
-    /// # Errors
-    /// An invalid wildcard, one that matches only hidden names, or `..`
-    /// after a wildcard, which no walked entry carries.
-    pub(crate) fn glob(&self, raw: &str) -> Result<super::tree::Glob, crate::fact::GlobFailure> {
-        super::tree::Glob::resolve(raw, self)
+    /// [`Self::resolve`], and the expanded spelling where it reads against the
+    /// whole `cwd` ([`lex::is_cwd_relative`]): the name a reader takes back
+    /// for the path, beneath which a walk names its entries.
+    pub fn resolve_named(&self, raw: &str) -> (LexicalPath, Option<String>) {
+        let expanded = sigil::expand_path_prefix(raw, self.env);
+        let resolved = LexicalPath::from_lexed(lex::anchor(self.cwd, &PathBuf::from(&expanded)));
+        (
+            resolved,
+            lex::is_cwd_relative(&expanded).then_some(expanded),
+        )
     }
 
     /// Stage 2 alone, for a path the host already holds, such as a walked

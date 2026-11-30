@@ -74,6 +74,10 @@ within [dir: $gdir] {
     echo x > c.txt
     echo !{glob '{a,b}.txt'}
 
+    # A trailing separator matches directories alone; the directory itself is `.`
+    echo !{glob '*/'}
+    echo !{glob '.'}
+
     # A trailing `**` matches the directory itself and its non-dot descendants
     mkdir -p src/x/.y
     echo x > src/x/f

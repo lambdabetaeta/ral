@@ -1,12 +1,13 @@
 //! How ral shows a path: `/`-separated on every host.
 //!
-//! For diagnostics and display only, never identity or serialisation: lossy on
-//! non-Unicode names, not byte-injective (`\` and `/` both render as `/` on
-//! Windows), and host-dependent (`dunce` simplifies verbatim prefixes on
-//! Windows alone, and `\` is folded only under Windows rules).
+//! [`shown`] is for diagnostics and display, never identity or serialisation:
+//! lossy on non-Unicode names, not byte-injective (`\` and `/` both render as
+//! `/` on Windows), and host-dependent (`dunce` simplifies verbatim prefixes on
+//! Windows alone, and `\` is folded only under Windows rules).  A path handed
+//! back as a ral string is [`to_text`], which refuses what `shown` would lose.
 
 use super::PathRules;
-use super::lex::parse_bytes;
+use super::lex::{NotUtf8, parse_bytes, utf8};
 use super::site::Silent;
 use crate::site::site;
 use std::borrow::Cow;
@@ -19,6 +20,16 @@ pub fn shown(p: impl AsRef<Path>) -> String {
         PathRules::HOST,
     )
     .into_owned()
+}
+
+/// `p` as a ral string value: [`shown`], refused where `p` is not UTF-8, as
+/// `shown` would name another path.  Every path a builtin returns is made here.
+///
+/// # Errors
+/// [`NotUtf8`], naming `p`.
+pub fn to_text(p: impl AsRef<Path>) -> Result<String, NotUtf8> {
+    utf8(p.as_ref())?;
+    Ok(shown(p))
 }
 
 /// The separator fold: a Windows path reads `/`-separated unless

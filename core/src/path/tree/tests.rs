@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::authority::policy::{Baseline, Capabilities, FsPolicy, GrantStack};
-use crate::path::{FrozenPath, relative_key, utf8};
+use crate::path::{FrozenPath, shown, utf8};
 use crate::process::{CancelCause, DurableRoot};
 use crate::test_helper::{layer, stack};
 use std::path::PathBuf;
@@ -65,38 +65,36 @@ pub(super) fn scope() -> Scope {
     Scope::clone(&DurableRoot::default())
 }
 
-fn run(walk: Walk, region: ReadRegion) -> Vec<WalkEntry> {
+fn run<F: Filter>(walk: Walk<F>, region: ReadRegion) -> Vec<WalkEntry> {
     let entries = walk.readable_by(region).entries(scope());
     entries
         .map(|entry| entry.expect("no scope is cancelled"))
         .collect()
 }
 
-/// The names of `entries` beneath `root`, root excluded, in walk order.
-fn named(entries: &[WalkEntry], root: &Path) -> Vec<String> {
-    let root = lexical(root);
-    (entries.iter().filter(|entry| entry.depth > 0))
-        .map(|entry| relative_key(&entry.shown, &root).expect("an entry lies beneath its root"))
+/// The keys of `entries`, root excluded, in walk order.
+fn named(entries: &[WalkEntry]) -> Vec<String> {
+    (entries.iter().filter(|entry| entry.depth() > 0))
+        .map(|entry| entry.key().expect("a fixture name is UTF-8"))
         .collect()
 }
 
-/// What `walk` yields beneath `root` under no grant, sorted.
-fn seen(root: &Path, walk: Walk) -> Vec<String> {
-    let mut names = named(&run(walk, open()), root);
+/// What `walk` yields beneath its root under no grant, sorted.
+fn seen(walk: Walk) -> Vec<String> {
+    let mut names = named(&run(walk, open()));
     names.sort();
     names
 }
 
 /// What the ignore rules leave of `root`, under no grant, sorted.
 fn kept(root: &Path) -> Vec<String> {
-    seen(root, Walk::respecting_ignores(&lexical(root)))
+    seen(Walk::respecting_ignores(&lexical(root)))
 }
 
-fn found<'a>(entries: &'a [WalkEntry], root: &Path, name: &str) -> &'a Found {
-    let root = lexical(root);
+fn found<'a>(entries: &'a [WalkEntry], name: &str) -> &'a Found {
     let entry = entries
         .iter()
-        .find(|entry| relative_key(&entry.shown, &root).as_deref() == Some(name));
+        .find(|entry| entry.key().as_deref() == Some(name));
     &entry
         .unwrap_or_else(|| panic!("{name} was not yielded"))
         .found
@@ -108,11 +106,11 @@ fn entries_come_root_first_then_depth_first_in_name_order() {
     lay(&root, &[("b/z", ""), ("b/y", ""), ("a", "")]);
     let entries = run(Walk::all(&lexical(&root)), open());
     assert_eq!(
-        entries.iter().map(|e| e.depth).collect::<Vec<_>>(),
+        entries.iter().map(WalkEntry::depth).collect::<Vec<_>>(),
         [0, 1, 1, 2, 2]
     );
     let mut names = vec![String::new()];
-    names.extend(named(&entries, &root));
+    names.extend(named(&entries));
     assert_eq!(names, ["", "a", "b", "b/y", "b/z"]);
     assert!(entries[1].is_file() && !entries[2].is_file());
 }
@@ -127,7 +125,7 @@ fn a_dangling_link_is_an_entry_of_kind_symlink() {
     ] {
         let entries = run(walk, open());
         assert!(matches!(
-            found(&entries, &root, "dangling"),
+            found(&entries, "dangling"),
             Found::Seen(stat) if stat.kind == Kind::Symlink
         ));
     }
@@ -166,11 +164,11 @@ fn a_directory_the_region_refuses_is_not_entered() {
     let secret = root.join("secret");
     let walk = Walk::all(&lexical(&root)).follow_links();
     let entries = run(walk, reading(&root, &[&secret]));
-    let mut names = named(&entries, &root);
+    let mut names = named(&entries);
     names.sort();
     assert_eq!(names, ["open", "open/a", "open/via"]);
     assert!(matches!(
-        found(&entries, &root, "open/via"),
+        found(&entries, "open/via"),
         Found::Unentered { why: Unentered::Refused(e), .. }
             if e.kind() == io::ErrorKind::PermissionDenied
     ));
@@ -192,7 +190,7 @@ fn a_denied_gitignore_is_not_applied_and_its_directory_is_entered() {
     assert_eq!(kept(&repo), ["keep.txt"]);
     let walk = Walk::respecting_ignores(&lexical(&repo));
     let region = reading(&root, &[&repo.join(".gitignore")]);
-    let mut names = named(&run(walk, region), &repo);
+    let mut names = named(&run(walk, region));
     names.sort();
     assert_eq!(names, ["keep.txt", "skip.txt"]);
 }
@@ -213,7 +211,7 @@ fn a_denied_dot_git_makes_its_directory_no_repository() {
     assert_eq!(kept(&repo), ["keep.txt"]);
     let walk = Walk::respecting_ignores(&lexical(&repo));
     let region = reading(&root, &[&repo.join(".git")]);
-    let mut names = named(&run(walk, region), &repo);
+    let mut names = named(&run(walk, region));
     names.sort();
     assert_eq!(names, ["keep.txt", "skip.txt"]);
 }
@@ -232,7 +230,7 @@ fn an_ancestors_denied_ignore_is_not_applied_and_the_walk_proceeds() {
     );
     assert_eq!(kept(&work), ["keep.txt"]);
     let walk = Walk::respecting_ignores(&lexical(&work));
-    let mut names = named(&run(walk, reading(&work, &[])), &work);
+    let mut names = named(&run(walk, reading(&work, &[])));
     names.sort();
     assert_eq!(names, ["keep.txt", "skip.txt"]);
 }
@@ -241,9 +239,8 @@ fn an_ancestors_denied_ignore_is_not_applied_and_the_walk_proceeds() {
 fn the_filter_and_the_region_compose() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a/x", ""), ("a/y", ""), ("b/z", "")]);
-    let walk = Walk::all(&lexical(&root))
-        .filter_entry(|shown| shown.as_path().file_name() != Some("b".as_ref()));
-    let mut names = named(&run(walk, reading(&root, &[&root.join("a/y")])), &root);
+    let walk = Walk::all(&lexical(&root)).filter(|name: &EntryName| name.as_os_str() != "b");
+    let mut names = named(&run(walk, reading(&root, &[&root.join("a/y")])));
     names.sort();
     assert_eq!(names, ["a", "a/x"]);
 }
@@ -257,7 +254,7 @@ fn a_link_followed_elsewhere_splices_dotdot_from_where_it_landed() {
     );
     link(&root.join("a/b"), &root.join("link"));
     link(Path::new("../c"), &root.join("a/b/next"));
-    let names = seen(&root, Walk::all(&lexical(&root)).follow_links());
+    let names = seen(Walk::all(&lexical(&root)).follow_links());
     assert!(names.contains(&"link/next/t.txt".to_string()), "{names:?}");
     assert!(names.contains(&"a/b/next/t.txt".to_string()), "{names:?}");
     assert!(
@@ -289,13 +286,13 @@ fn following_links_stops_at_a_directory_already_on_the_way_down() {
     link(&root.join("other"), &root.join("d/onward"));
     let entries = run(Walk::all(&lexical(&root)).follow_links(), open());
     assert!(matches!(
-        found(&entries, &root, "d/up"),
+        found(&entries, "d/up"),
         Found::Unentered {
             why: Unentered::Pruned,
             ..
         }
     ));
-    let names = named(&entries, &root);
+    let names = named(&entries);
     assert!(names.contains(&"d/onward/o.txt".to_string()), "{names:?}");
     assert!(
         !names.iter().any(|name| name.starts_with("d/up/")),
@@ -310,10 +307,10 @@ fn staying_on_one_file_system_stops_at_a_mount() {
     let slash = lexical(Path::new("/"));
     let walk = Walk::all(&slash)
         .same_file_system()
-        .filter_entry(|shown| shown.as_path() == Path::new("/dev"));
+        .filter(|name: &EntryName| name.as_os_str() == "dev");
     let entries = run(walk, open());
     assert!(matches!(
-        found(&entries, Path::new("/"), "dev"),
+        found(&entries, "dev"),
         Found::Unentered {
             why: Unentered::Pruned,
             ..
@@ -327,10 +324,10 @@ fn the_depth_limit_prunes_what_it_does_not_enter() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a/b/c.txt", "")]);
     let entries = run(Walk::all(&lexical(&root)).max_depth(Some(2)), open());
-    assert_eq!(named(&entries, &root), ["a", "a/b"]);
-    assert!(matches!(found(&entries, &root, "a"), Found::Seen(_)));
+    assert_eq!(named(&entries), ["a", "a/b"]);
+    assert!(matches!(found(&entries, "a"), Found::Seen(_)));
     assert!(matches!(
-        found(&entries, &root, "a/b"),
+        found(&entries, "a/b"),
         Found::Unentered {
             why: Unentered::Pruned,
             ..
@@ -362,7 +359,7 @@ fn a_root_that_is_a_link_is_entered_through_it() {
     let at = root.join("link");
     link(&root.join("real"), &at);
     let entries = run(Walk::respecting_ignores(&lexical(&at)), open());
-    assert_eq!(named(&entries, &at), ["a"]);
+    assert_eq!(named(&entries), ["a"]);
     assert_eq!(entries[0].shown, lexical(&at));
     assert_eq!(entries[1].shown, lexical(&at.join("a")));
 }
@@ -591,11 +588,11 @@ fn a_directory_the_open_refuses_is_unentered_with_its_error() {
     let entries = run(Walk::all(&lexical(&root)), open());
     std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
     assert!(matches!(
-        found(&entries, &root, "closed"),
+        found(&entries, "closed"),
         Found::Unentered { why: Unentered::Refused(e), .. }
             if e.kind() == io::ErrorKind::PermissionDenied
     ));
-    assert_eq!(named(&entries, &root), ["closed", "open"]);
+    assert_eq!(named(&entries), ["closed", "open"]);
 }
 
 #[cfg(target_os = "macos")]
@@ -614,7 +611,7 @@ fn a_root_the_walk_cannot_enter_is_unentered_with_the_walks_error() {
         let entries = run(Walk::all(&lexical(&closed)), open());
         std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].depth, 0);
+        assert_eq!(entries[0].depth(), 0);
         assert!(matches!(
             &entries[0].found,
             Found::Unentered { stat: Stat { kind: Kind::Dir, .. }, why: Unentered::Refused(e) }
@@ -732,7 +729,7 @@ fn a_link_the_walk_could_not_follow_is_reported() {
     link(Path::new(&"n".repeat(300)), &root.join("long"));
     let entries = run(Walk::all(&lexical(&root)).follow_links(), open());
     assert!(matches!(
-        found(&entries, &root, "long"),
+        found(&entries, "long"),
         Found::Unentered { stat, why: Unentered::Refused(_) } if stat.kind == Kind::Symlink
     ));
 }

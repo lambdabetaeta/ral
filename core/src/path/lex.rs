@@ -41,7 +41,7 @@ pub use name::{
     NotUtf8, basename, descendant, extension, file_name, key_within, relative_key, spelled_parent,
     utf8,
 };
-pub(in crate::path) use name::{names_a_dir, parent_or_cwd};
+pub(in crate::path) use name::{names_a_dir, parent_or_cwd, spelled_names};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]

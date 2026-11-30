@@ -1,13 +1,37 @@
 //! A path's names, read by spelling alone: its last, its parent, its
 //! extension, its names beneath a root, and its text.
 
-use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use super::head::is_sep_byte;
 use crate::path::site::Silent;
 use crate::path::{EntryName, LexicalPath, NotAnEntryName, PathRules};
 use crate::site::site;
+
+/// `spelled`, less a leading `.` name, then each of `names` after a
+/// separator: `.` where nothing is left.  An entry name holds no separator,
+/// root or drive, so none re-roots the spelling.
+pub(in crate::path) fn spelled_names(spelled: &str, names: &[EntryName]) -> PathBuf {
+    let sep = |b: u8| is_sep_byte(PathRules::HOST, b);
+    let spelled = match spelled.strip_prefix('.') {
+        Some(rest) if rest.bytes().next().is_none_or(sep) => {
+            rest.trim_start_matches(|c| PathRules::HOST.is_separator(c))
+        }
+        _ => spelled,
+    };
+    let mut named = OsString::from(spelled);
+    for name in names {
+        if named.as_encoded_bytes().last().is_some_and(|&b| !sep(b)) {
+            named.push(MAIN_SEPARATOR_STR);
+        }
+        named.push(name.as_os_str());
+    }
+    if named.is_empty() {
+        named.push(".");
+    }
+    PathBuf::from(named)
+}
 
 /// Whether `path` is spelled as a directory: it ends in a separator, or in
 /// one and `.`, which `Path::components` does not show.
@@ -48,9 +72,11 @@ pub fn file_name(path: &Path) -> Option<&OsStr> {
     site!(Silent::SpelledName, path => file_name())
 }
 
-/// `shown` relative to `root`, its names slash-joined: a manifest's key,
-/// lexical history that needs no live root to be compared.  `None` where
-/// `shown` is not beneath `root` or a name is not UTF-8.
+/// The names of the spelling `shown` beneath the spelling `root`, slash-joined.
+///
+/// Lexical history that needs no live root to be compared; `None` where
+/// `shown` is not beneath `root` or a name is not UTF-8.  A walked entry has
+/// its own ([`WalkEntry::key`](crate::path::tree::WalkEntry::key)).
 pub fn relative_key(shown: &LexicalPath, root: &LexicalPath) -> Option<String> {
     let rest = site!(Silent::RelativeKey, shown.as_path() => strip_prefix(root.as_path())).ok()?;
     let names: Option<Vec<&str>> = site!(Silent::RelativeKey, rest => components())
@@ -62,8 +88,10 @@ pub fn relative_key(shown: &LexicalPath, root: &LexicalPath) -> Option<String> {
     Some(names?.join("/"))
 }
 
-/// Whether the [`relative_key`] `key` is `root` or lies beneath it, name by
-/// name: `a/b` is within `a`, and `ab` is not.
+/// Whether the key `key` ([`relative_key`], [`WalkEntry::key`]) is `root` or
+/// lies beneath it, name by name: `a/b` is within `a`, and `ab` is not.
+///
+/// [`WalkEntry::key`]: crate::path::tree::WalkEntry::key
 pub fn key_within(key: &str, root: &str) -> bool {
     key == root
         || key

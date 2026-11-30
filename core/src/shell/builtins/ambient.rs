@@ -6,8 +6,11 @@ use crate::shell::runtime::{Error, Mooring, Settled, Shell};
 use crate::ty::Site;
 use std::sync::Arc;
 
-pub(super) fn cwd(shell: &Shell) -> ValClos {
-    ValClos::string(crate::path::shown(shell.cwd()))
+pub(super) fn cwd(shell: &Shell) -> Settled<ValClos> {
+    let cwd = crate::path::to_text(shell.cwd()).map_err(|e| {
+        crate::shell::runtime::invalid("cwd", crate::fact::InvalidCause::Path((&e).into()))
+    })?;
+    Ok(ValClos::string(cwd))
 }
 
 /// Home as ral shows it: the spelling `~` expands to

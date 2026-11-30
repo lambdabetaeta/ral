@@ -84,8 +84,10 @@ Beside it:
   `as_map`, `expect_handle`); `expect_thunk` on `ValClos`; shape refusals go
   through `expected`. `expect_thunk` accepts a builtin through its η.
   `expect_handle` refuses a withheld handle as `withheld-handle`.
-- `walk.rs` — `Shell::admitted_walk` hands `path::tree::Walk` the live grant
-  and cancel scope, skipping unadmitted entries.
+- `walk.rs` — `Shell::admitted_walk` resolves a walk's root, asks the grant
+  of it, and hands `path::tree::Walk` the live grant and cancel scope, raising
+  a root it cannot see or enter and skipping unadmitted entries beneath;
+  `Shell::walk_beneath` makes an absent root `NotFound`.
 
 `core/src/builtin.rs`:
 

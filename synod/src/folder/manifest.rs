@@ -4,8 +4,7 @@ use crate::site::{Silent, site};
 use ral_core::authority::policy::Ungoverned;
 use ral_core::path::tree::{Found, Unentered, Walk, WalkEntry};
 use ral_core::path::{
-    Kind, LeafMode, LexicalPath, Stat, key_within, relative_key, shown, spelled, spelled_parent,
-    utf8, walk,
+    Kind, LeafMode, LexicalPath, Stat, key_within, shown, spelled, spelled_parent, utf8, walk,
 };
 use ral_core::process::{DurableRoot, RootCause, Scope};
 use std::collections::BTreeMap;
@@ -77,11 +76,11 @@ impl Manifest {
                  changed."
                     .to_string()
             })?;
-            if entry.depth == 0 {
+            if entry.depth() == 0 {
                 entered(&entry, root)?;
                 continue;
             }
-            let key = relative_key(&entry.shown, &named).ok_or_else(|| {
+            let key = entry.key().ok_or_else(|| {
                 format!(
                     "A file in {} has a name this computer cannot read; please rename it first.",
                     shown(spelled_parent(entry.shown.as_path()).unwrap_or(root))

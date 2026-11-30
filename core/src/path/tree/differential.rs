@@ -7,7 +7,7 @@
 
 use super::tests::{lay, lexical, open, scope, tmp};
 use super::*;
-use crate::path::relative_key;
+use crate::path::shown;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -175,13 +175,12 @@ fn theirs(root: &Path) -> BTreeSet<String> {
 
 /// What the walk yields beneath `root`, by the names it reached them by.
 fn ours(root: &Path) -> BTreeSet<String> {
-    let at = lexical(root);
-    Walk::respecting_ignores(&at)
+    Walk::respecting_ignores(&lexical(root))
         .readable_by(open())
         .entries(scope())
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.depth > 0)
-        .map(|entry| relative_key(&entry.shown, &at).unwrap())
+        .filter(|entry| entry.depth() > 0)
+        .map(|entry| entry.key().unwrap())
         .collect()
 }
 

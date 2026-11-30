@@ -7,8 +7,13 @@
 //!
 //! A walk lists with [`Dir::read_dir`] and descends with [`Dir::open_dir`],
 //! depth first in name order, and polls the cancel scope at each entry.  The
-//! root comes first and is filtered by nothing: a hidden or ignored root asked
-//! for by name is searched, and a root that is a link is entered through it.
+//! root comes first and no rule drops it: a hidden or ignored root asked for
+//! by name is searched, and a root that is a link is entered through it.
+//!
+//! A [`Filter`] decides what is yielded and entered by a state it carries
+//! from each directory down to its entries, as an automaton runs; and each
+//! entry carries the names from the root to it, by which a reader names or
+//! keys it, never by taking its spelling apart again.
 //!
 //! A walk is told which region it may read ([`Walk::readable_by`]) and judges
 //! every directory it enters, every file it reads for its own guidance and
@@ -23,17 +28,18 @@ pub(crate) use glob::Glob;
 
 use self::ignore::{Files, Layer, Rules};
 use crate::authority::policy::{ReadRegion, Ungoverned};
+use crate::path::lex::spelled_names;
 use crate::path::sigil::literal_relative;
 use crate::path::site::Silent;
 use crate::path::{
-    Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, ObjectId, Reading, Stat,
-    Unjudged, git, shown, walk, walk_dir,
+    Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, Reading,
+    Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
 };
 use crate::process::{Cancellation, DurableRoot, Scope};
 use crate::site::site;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 /// Total bytes of every regular file under `root`, links not followed (a
 /// target may leave the tree), judged by no grant: a host-side sizing of its
@@ -47,14 +53,57 @@ pub fn bytes(root: &Path) -> u64 {
     })
 }
 
-type Keep = Box<dyn Fn(&LexicalPath) -> bool + Send + Sync>;
+/// What a walk asks of each entry beneath its root, by a state it carries
+/// down from each directory to its entries.  The root is yielded whatever
+/// its state, which says only whether it is entered.
+pub trait Filter {
+    type State;
+
+    fn root(&self) -> Self::State;
+
+    /// The state of `name`, an entry of a directory in state `at`, as its
+    /// listing stated it; `None` drops it and all beneath it.
+    fn step(&self, at: &Self::State, name: &EntryName, stat: Option<&Stat>) -> Option<Self::State>;
+
+    /// Whether the entry is yielded, `is_dir` where it is a directory or a
+    /// link the walk followed to one.
+    fn yields(&self, _: &Self::State, _is_dir: bool) -> bool {
+        true
+    }
+
+    fn enters(&self, _: &Self::State) -> bool {
+        true
+    }
+}
+
+/// No filter: every entry, every directory entered.
+impl Filter for () {
+    type State = ();
+
+    fn root(&self) {}
+
+    fn step(&self, (): &(), _: &EntryName, _: Option<&Stat>) -> Option<()> {
+        Some(())
+    }
+}
+
+/// A predicate on each name: an entry it refuses is dropped with all beneath it.
+impl<F: Fn(&EntryName) -> bool> Filter for F {
+    type State = ();
+
+    fn root(&self) {}
+
+    fn step(&self, (): &(), name: &EntryName, _: Option<&Stat>) -> Option<()> {
+        self(name).then_some(())
+    }
+}
 
 /// A tree walk, as far as it is told what to skip.
-pub struct Walk {
+pub struct Walk<F = ()> {
     root: LexicalPath,
     ignores: bool,
     max_depth: Option<usize>,
-    keep: Option<Keep>,
+    filter: F,
     same_file_system: bool,
     follow_links: bool,
 }
@@ -65,7 +114,7 @@ impl Walk {
             root: root.clone(),
             ignores,
             max_depth: None,
-            keep: None,
+            filter: (),
             same_file_system: false,
             follow_links: false,
         }
@@ -83,11 +132,16 @@ impl Walk {
         Self::new(root, false)
     }
 
-    /// Where the walk starts: its first entry, and a prefix of every other.
-    pub fn root(&self) -> &LexicalPath {
-        &self.root
+    /// What a search reads beneath `root`, on its file system alone: the
+    /// entries the ignore rules keep, or with `hidden` every entry but `.git`.
+    pub fn search(root: &LexicalPath, hidden: bool) -> Walk<impl Filter + use<>> {
+        Self::new(root, !hidden)
+            .same_file_system()
+            .filter(move |name: &EntryName| !hidden || name.as_os_str() != OsStr::new(".git"))
     }
+}
 
+impl<F: Filter> Walk<F> {
     /// Enter no directory deeper than `max`.
     #[must_use]
     pub fn max_depth(mut self, max: Option<usize>) -> Self {
@@ -95,15 +149,24 @@ impl Walk {
         self
     }
 
-    /// Yield only the entries `keep` admits by their `shown` name, and enter
-    /// nothing beneath the rest.
-    #[must_use]
-    pub fn filter_entry(
-        mut self,
-        keep: impl Fn(&LexicalPath) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.keep = Some(Box::new(keep));
-        self
+    /// The walk, asking `filter` of each entry.
+    pub fn filter<G: Filter>(self, filter: G) -> Walk<G> {
+        let Self {
+            root,
+            ignores,
+            max_depth,
+            same_file_system,
+            follow_links,
+            filter: _,
+        } = self;
+        Walk {
+            root,
+            ignores,
+            max_depth,
+            filter,
+            same_file_system,
+            follow_links,
+        }
     }
 
     /// Enter no mount beneath the root: no `/proc`, `/sys`, or `/dev`.
@@ -113,8 +176,9 @@ impl Walk {
         self
     }
 
-    /// Enter a link that names a directory, as the directory.  A directory
-    /// already on the way down is not entered again.
+    /// Enter a link that names a directory, as the directory, and see every
+    /// link yielded through to what it names.  A directory already on the way
+    /// down is not entered again.
     #[must_use]
     pub fn follow_links(mut self) -> Self {
         self.follow_links = true;
@@ -122,21 +186,21 @@ impl Walk {
     }
 
     /// The walk, judged by `region`.
-    pub fn readable_by(self, region: ReadRegion) -> Granted {
+    pub fn readable_by(self, region: ReadRegion) -> Granted<F> {
         Granted { walk: self, region }
     }
 }
 
 /// A [`Walk`] and the region it may read.
-pub struct Granted {
-    walk: Walk,
+pub struct Granted<F = ()> {
+    walk: Walk<F>,
     region: ReadRegion,
 }
 
-impl Granted {
+impl<F: Filter> Granted<F> {
     /// The walk's entries, root first.  Each is settled against `scope`
     /// before it is yielded, inside a listing too.
-    pub fn entries(self, scope: Scope) -> Entries {
+    pub fn entries(self, scope: Scope) -> Entries<F> {
         Entries {
             walk: self.walk,
             region: self.region,
@@ -154,7 +218,7 @@ impl Granted {
     pub(crate) fn bytes(self) -> u64 {
         self.entries(Scope::clone(&DurableRoot::default()))
             .filter_map(Result::ok)
-            .filter(|entry| entry.depth > 0)
+            .filter(|entry| entry.depth() > 0)
             .map(|entry| match entry.found {
                 Found::Seen(stat) if stat.kind == Kind::File => stat.len,
                 _ => 0,
@@ -166,11 +230,13 @@ impl Granted {
 /// An entry as the walk reached it.
 #[derive(Debug)]
 pub struct WalkEntry {
-    /// The entry's name as the walk reached it: the root as given, then each
-    /// entry's name.  No link in it is resolved: an entry beneath a followed
-    /// link is named through the link.
+    /// The entry's spelling as the walk reached it: the root as given, then
+    /// each of `names`.  No link in it is resolved: an entry beneath a
+    /// followed link is spelled through the link.
     pub shown: LexicalPath,
-    pub depth: usize,
+    /// The names from the root down to the entry, its own last; none for
+    /// the root.
+    pub names: Vec<EntryName>,
     pub found: Found,
 }
 
@@ -192,50 +258,63 @@ pub enum Found {
 pub enum Unentered {
     /// The region refused it, or the open did.
     Refused(io::Error),
-    /// `max_depth`, `same_file_system`, or a cycle under `follow_links`.
+    /// `max_depth`, the filter, `same_file_system`, or a cycle under
+    /// `follow_links`.
     Pruned,
 }
 
 impl WalkEntry {
+    /// How many names lie between the root and the entry.
+    pub fn depth(&self) -> usize {
+        self.names.len()
+    }
+
     /// Whether the entry was seen, and a file.
     pub fn is_file(&self) -> bool {
         matches!(&self.found, Found::Seen(stat) if stat.kind == Kind::File)
     }
 
-    /// The name a reader takes back unchanged: where the walk's `root` was
-    /// spelled cwd-relative, as `spelled`, that spelling then the entry's
-    /// names beneath `root`; else absolute.  Never read off the cwd, which
-    /// a verbatim one folds `..` past ([`anchor`](super::lex::anchor)).
+    /// Whether the entry is a directory, or a link the walk followed to one.
+    pub fn is_dir(&self) -> bool {
+        match &self.found {
+            Found::Seen(stat) => stat.kind == Kind::Dir,
+            Found::Unentered { .. } => true,
+            Found::Unseen(_) => false,
+        }
+    }
+
+    /// The name a reader takes back unchanged: `spelled`, the root's
+    /// cwd-relative spelling, then the names beneath it; with none,
+    /// absolute.
     ///
     /// # Errors
     /// A name no ral string can hold.
-    pub fn name(
-        &self,
-        relative: Option<(&LexicalPath, &str)>,
-    ) -> Result<String, crate::path::NotUtf8> {
-        let path = self.shown.as_path();
-        let named = relative.and_then(|(root, spelled)| {
-            let beneath =
-                site!(Silent::WalkedRelative, path => strip_prefix(root.as_path())).ok()?;
-            let mut named = PathBuf::from(spelled);
-            if !beneath.as_os_str().is_empty() {
-                named.push(beneath);
-            }
-            Some(named)
-        });
-        let named = named.as_deref().unwrap_or(path);
-        let rel = site!(Silent::WalkedRelative, named => strip_prefix(".")).unwrap_or(named);
-        crate::path::utf8(rel)?;
-        Ok(literal_relative(&shown(rel)))
+    pub fn name(&self, spelled: Option<&str>) -> Result<String, NotUtf8> {
+        let named = spelled.map_or_else(
+            || self.shown.as_path().to_path_buf(),
+            |spelled| spelled_names(spelled, &self.names),
+        );
+        to_text(&named).map(|text| literal_relative(&text))
+    }
+
+    /// The names beneath the root, `/`-joined: a key that needs no root to be
+    /// compared.  `None` where a name is not UTF-8.
+    pub fn key(&self) -> Option<String> {
+        let names: Option<Vec<&str>> = (self.names.iter())
+            .map(|name| utf8(name.as_os_str().as_ref()).ok())
+            .collect();
+        Some(names?.join("/"))
     }
 }
 
-/// A directory entered, and what is left of it to yield.
-struct Frame {
+/// A directory entered, the filter's state there, and what is left of it to
+/// yield.
+struct Frame<S> {
     dir: Dir<Reading>,
     id: ObjectId,
     shown: LexicalPath,
-    depth: usize,
+    names: Vec<EntryName>,
+    state: S,
     items: std::vec::IntoIter<Item>,
 }
 
@@ -254,17 +333,17 @@ struct Marks {
 }
 
 /// The entries of a walk: a depth-first, name-ordered iteration.
-pub struct Entries {
-    walk: Walk,
+pub struct Entries<F: Filter = ()> {
+    walk: Walk<F>,
     region: ReadRegion,
     scope: Scope,
     started: bool,
     root_id: Option<ObjectId>,
     rules: Option<Rules>,
-    stack: Vec<Frame>,
+    stack: Vec<Frame<F::State>>,
 }
 
-impl Iterator for Entries {
+impl<F: Filter> Iterator for Entries<F> {
     type Item = Result<WalkEntry, Cancellation>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -281,7 +360,7 @@ impl Iterator for Entries {
     }
 }
 
-impl Entries {
+impl<F: Filter> Entries<F> {
     /// The next entry beneath the root.
     fn advance(&mut self) -> Result<Option<WalkEntry>, Cancellation> {
         while let Some(frame) = self.stack.last_mut() {
@@ -300,7 +379,7 @@ impl Entries {
         Ok(None)
     }
 
-    /// The root: filtered by nothing, entered through a link.
+    /// The root: yielded whatever the filter says, entered through a link.
     fn root(&mut self) -> Result<WalkEntry, Cancellation> {
         self.scope.poll()?;
         let root = self.walk.root.clone();
@@ -310,7 +389,7 @@ impl Entries {
         };
         Ok(WalkEntry {
             shown: root,
-            depth: 0,
+            names: Vec::new(),
             found,
         })
     }
@@ -320,7 +399,8 @@ impl Entries {
             return Ok(Found::Unseen(denied()));
         };
         let stat = dir.stat().clone();
-        if self.walk.max_depth == Some(0) {
+        let state = self.walk.filter.root();
+        if !self.enters(&state, 0) {
             return Ok(pruned(stat));
         }
         self.root_id = Some(dir.trace().last_id());
@@ -328,10 +408,15 @@ impl Entries {
             self.rules = Some(self.ancestry(&dir));
         }
         let shown = self.walk.root.clone();
-        Ok(match self.enter(dir, shown, 0, None)? {
+        Ok(match self.enter(dir, shown, Vec::new(), state)? {
             Ok(()) => Found::Seen(stat),
             Err(e) => refused(stat, e),
         })
+    }
+
+    /// Whether a directory `depth` names below the root, in `state`, is entered.
+    fn enters(&self, state: &F::State, depth: usize) -> bool {
+        self.walk.max_depth.is_none_or(|max| depth < max) && self.walk.filter.enters(state)
     }
 
     /// A root that could not be entered: a file, a link to nothing, or a
@@ -360,38 +445,45 @@ impl Entries {
         }
     }
 
-    /// One entry of the directory on top, yielded unless something skips it.
+    /// One entry of the directory on top, unless the filter drops it, does
+    /// not yield it, or an ignore rule skips it.
     fn step(&mut self, item: Item) -> Result<Option<WalkEntry>, Cancellation> {
         let Item { name, seen } = item;
         let top = self.stack.last().expect("an entry belongs to a directory");
-        let (shown, depth) = (top.shown.join(&name), top.depth + 1);
+        let stat = seen.as_ref().ok().map(|(stat, _)| stat);
+        let Some(state) = self.walk.filter.step(&top.state, &name, stat) else {
+            return Ok(None);
+        };
+        let (shown, hidden) = (top.shown.join(&name), hidden(&name, stat));
+        let names = [&top.names[..], std::slice::from_ref(&name)].concat();
         let (stat, id) = match seen {
             Ok(seen) => seen,
             Err(e) => {
-                let dropped = self.skips(&name, false, hidden(&name, None), &shown);
-                return Ok((!dropped).then_some(WalkEntry {
+                let kept =
+                    self.walk.filter.yields(&state, false) && !self.ignored(&name, false, hidden);
+                return Ok(kept.then_some(WalkEntry {
                     shown,
-                    depth,
+                    names,
                     found: Found::Unseen(e),
                 }));
             }
         };
-        let enterable = self.walk.max_depth.is_none_or(|max| depth < max);
-        let linked = (self.walk.follow_links && enterable && stat.kind == Kind::Symlink)
-            .then(|| self.follow(&name));
+        let linked =
+            (self.walk.follow_links && stat.kind == Kind::Symlink).then(|| self.follow(&name));
         let is_dir = stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
-        if self.skips(&name, is_dir, hidden(&name, Some(&stat)), &shown) {
+        if self.ignored(&name, is_dir, hidden) {
             return Ok(None);
         }
+        let yields = self.walk.filter.yields(&state, is_dir);
         let found = match (is_dir, linked) {
             (false, Some(Err(e))) if !names_no_directory(&e) => refused(stat, e),
             (false, _) => Found::Seen(stat),
-            (true, _) if !enterable => pruned(stat),
-            (true, linked) => self.descend(&name, stat, id, linked, &shown, depth)?,
+            (true, _) if !self.enters(&state, names.len()) => pruned(stat),
+            (true, linked) => self.descend(&name, (stat, id), linked, (&shown, &names), state)?,
         };
-        Ok(Some(WalkEntry {
+        Ok(yields.then_some(WalkEntry {
             shown,
-            depth,
+            names,
             found,
         }))
     }
@@ -407,15 +499,15 @@ impl Entries {
             .open_dir_via_link(name)
     }
 
-    /// A directory not pruned by depth: entered, or why not.
+    /// A directory the depth and the filter would enter, in `state`:
+    /// entered, or why not.
     fn descend(
         &mut self,
         name: &EntryName,
-        mut stat: Stat,
-        id: ObjectId,
+        (mut stat, id): (Stat, ObjectId),
         linked: Option<io::Result<Dir>>,
-        shown: &LexicalPath,
-        depth: usize,
+        (shown, names): (&LexicalPath, &[EntryName]),
+        state: F::State,
     ) -> Result<Found, Cancellation> {
         let beyond = |id: ObjectId| {
             let elsewhere = self.walk.same_file_system
@@ -443,17 +535,16 @@ impl Entries {
             stat = dir.stat().clone();
         }
         Ok(
-            match self.enter(dir, shown.clone(), depth, Some(name.as_os_str()))? {
+            match self.enter(dir, shown.clone(), names.to_vec(), state)? {
                 Ok(()) => Found::Seen(stat),
                 Err(e) => refused(stat, e),
             },
         )
     }
 
-    /// Whether an ignore rule or the filter drops the entry.
-    fn skips(&self, name: &EntryName, is_dir: bool, hidden: bool, shown: &LexicalPath) -> bool {
+    /// Whether an ignore rule drops the entry.
+    fn ignored(&self, name: &EntryName, is_dir: bool, hidden: bool) -> bool {
         (self.rules.as_ref()).is_some_and(|rules| rules.skips(name.as_os_str(), is_dir, hidden))
-            || self.walk.keep.as_ref().is_some_and(|keep| !keep(shown))
     }
 
     /// List `dir`, take its ignore files, and make it the directory on top.
@@ -467,13 +558,14 @@ impl Entries {
         &mut self,
         dir: Dir<Reading>,
         shown: LexicalPath,
-        depth: usize,
-        name: Option<&OsStr>,
+        names: Vec<EntryName>,
+        state: F::State,
     ) -> Result<io::Result<()>, Cancellation> {
         let (items, marks) = match self.list(&dir)? {
             Ok(listed) => listed,
             Err(e) => return Ok(Err(e)),
         };
+        let name = names.last().map(EntryName::as_os_str);
         let layer =
             (self.rules.as_ref()).map(|rules| self.layer(rules, &dir, &marks, name.is_some()));
         if let (Some(rules), Some(layer)) = (&mut self.rules, layer) {
@@ -486,7 +578,8 @@ impl Entries {
             id: dir.trace().last_id(),
             dir,
             shown,
-            depth,
+            names,
+            state,
             items: items.into_iter(),
         });
         Ok(Ok(()))

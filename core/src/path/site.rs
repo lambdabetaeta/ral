@@ -61,7 +61,7 @@ pub(in crate::path) enum Silent {
     /// doubled-separator head under Windows rules): a lexical read of names.
     UnparsedHead,
     /// A spelling's names taken relative to a root, the one slash-joined key
-    /// over traversal names: lexical, so it opens no object.
+    /// over two spellings: lexical, so it opens no object.
     RelativeKey,
     /// The UTF-8 check itself.  The text is the path's native spelling, lifted
     /// back unchanged, so a name no string can hold is refused where it
@@ -151,17 +151,6 @@ pub(in crate::path) enum Silent {
     /// Whether a position has a parent is whether it is a root: a lexical read
     /// of a position the walk already reached.
     RealRoot,
-    /// A glob's literal components, where its walk starts: a lexical read of
-    /// the pattern.
-    GlobComponents,
-    /// The steps a walked name reached, counted from the glob's literal root.
-    /// Lexical.
-    GlobReach,
-    /// A glob component that is not UTF-8 holds no wildcard, so the text check
-    /// decides whether it can.  A conversion, not an access.
-    GlobWildcard,
-    /// A walked name taken beneath the root the caller spelled: lexical.
-    WalkedRelative,
     /// The spellings above a root already walked, whose ignore files discovery
     /// reads.  The files are read through the walk, so this lists names and
     /// opens nothing.

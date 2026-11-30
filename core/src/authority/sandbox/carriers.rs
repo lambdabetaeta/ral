@@ -70,15 +70,15 @@ pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
     let scope = crate::process::Scope::clone(&crate::process::DurableRoot::default());
     let found: BTreeSet<RealPath> = PATTERNS
         .iter()
-        .filter_map(|p| crate::path::tree::Glob::absolute(p).ok())
-        .map(std::sync::Arc::new)
+        .map(|p| crate::path::tree::Glob::parse(p).expect("a linker pattern compiles"))
         .flat_map(|g| {
-            g.walk()
+            let root = LexicalPath::absolute_str(g.prefix()).expect("a linker pattern is absolute");
+            g.walk(&root)
                 .readable_by(site!(Silent::LinkerRegion, Ungoverned::region()))
                 .entries(scope.clone())
                 .filter_map(Result::ok)
+                .filter(|entry| g.matches(entry))
                 .map(|entry| entry.shown)
-                .filter(|shown| g.matches(shown))
                 .collect::<Vec<_>>()
         })
         // Merged-/usr makes /lib/x and /usr/lib/x one inode: one real path.

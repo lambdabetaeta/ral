@@ -1,148 +1,130 @@
-//! Glob patterns: a regular language over path components, and the walk
-//! that enumerates a pattern's candidates.
+//! Glob patterns: a regular language over the names beneath a literal head,
+//! run along the walk as an automaton ([`Filter`]).
 //!
-//! Compile the pattern as written, then resolve its leading literal path.
-//! A cwd or expanded sigil is a directory name, never pattern syntax.
+//! A pattern is lexed as a path is ([`parse_bytes`]).  Its head and the names
+//! before the first wildcard are a path, kept as written and resolved as any
+//! path is: a cwd or a sigil's expansion is never pattern syntax.  Past it,
+//! names are matched as listed, a literal one byte for byte.  A head the
+//! lexer reads whole (exact verbatim, device, malformed) is the pattern
+//! entire.  A name the pattern follows with a separator is a directory: a
+//! trailing one, or one before a `**` that matches nothing, asks for one.
 //!
-//! A wildcard never matches a name beginning with `.`; only a literal
-//! component names a dotfile.
+//! A wildcard never matches a hidden name, and `**` never passes beneath a
+//! link; a literal name, or a link another step takes, does.
 
-use super::Walk;
+use super::{Filter, Walk, WalkEntry, hidden};
 use crate::fact::{GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax};
-use crate::path::site::Silent;
-use crate::path::{LexicalPath, Resolver, utf8};
-use crate::site::site;
+use crate::path::lex::{names_a_dir, parse_bytes};
+use crate::path::{EntryName, Kind, LexicalPath, PathRules, Stat};
 use globset::{GlobBuilder, GlobMatcher};
 use regex_syntax::ParserBuilder;
 use regex_syntax::hir::literal::Extractor;
-use std::ffi::{OsStr, OsString};
-use std::iter::successors;
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 
 enum Step {
-    Name(OsString),
+    Literal(String),
     Wild(GlobMatcher),
     /// `**`: zero or more names.
     Any,
 }
 
+/// How an entry matches: not at all, by its name, or as a directory, which
+/// a separator after its name asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Match {
+    No,
+    Name,
+    Dir,
+}
+
 pub(crate) struct Glob {
-    /// The leading literal components as written, which name the matches.
-    prefix: String,
-    /// `prefix` resolved, where the walk starts.
-    root: LexicalPath,
-    steps: Vec<Step>,
-}
-
-/// A compiled source pattern, not yet anchored.  Only the text supplied as
-/// the pattern reaches `step`; resolution of `prefix` happens afterwards.
-struct Pattern {
+    /// The head and the names before the first wildcard, as written.
     prefix: String,
     steps: Vec<Step>,
-}
-
-impl Pattern {
-    fn parse(raw: &str) -> Result<Self, GlobFailure> {
-        let (mut prefix, mut steps) = (PathBuf::new(), Vec::new());
-        let pattern = site!(Silent::GlobComponents, Path::new(raw));
-        for c in site!(Silent::GlobComponents, pattern => components()) {
-            if c == Component::ParentDir && !steps.is_empty() {
-                return Err(GlobFailure::ParentAfterWildcard);
-            }
-            match step(c)? {
-                Step::Name(name) if steps.is_empty() => prefix.push(name),
-                s => steps.push(s),
-            }
-        }
-        let prefix = utf8(&prefix)
-            .expect("components of a UTF-8 pattern are UTF-8")
-            .to_owned();
-        Ok(Self { prefix, steps })
-    }
+    /// Spelled with a trailing separator: every match is a directory.
+    dirs_only: bool,
 }
 
 impl Glob {
-    /// Compile before resolving: names introduced by cwd anchoring or sigil
-    /// expansion never reach the pattern compiler.
-    pub(in crate::path) fn resolve(
-        raw: &str,
-        resolver: &Resolver<'_>,
-    ) -> Result<Self, GlobFailure> {
-        let Pattern { prefix, steps } = Pattern::parse(raw)?;
-        let root = resolver.resolve(&prefix);
+    /// `raw` compiled as written, before anything resolves its prefix.
+    ///
+    /// # Errors
+    /// An invalid wildcard, one that matches only hidden names, or `..` after
+    /// a wildcard, which no walked name is.
+    pub(crate) fn parse(raw: &str) -> Result<Self, GlobFailure> {
+        let head = parse_bytes(raw.as_bytes(), PathRules::HOST).head_len;
+        let (mut prefix, mut steps) = (head, Vec::new());
+        for (end, name) in names(raw, head) {
+            match name {
+                "" => {}
+                _ if steps.is_empty() && !is_wild(name) => prefix = end,
+                "." => {}
+                ".." => return Err(GlobFailure::ParentAfterWildcard),
+                _ => steps.push(compile(name)?),
+            }
+        }
         Ok(Self {
-            prefix,
-            root,
+            prefix: raw[..prefix].to_owned(),
             steps,
+            dirs_only: names_a_dir(raw.as_ref()),
         })
     }
 
-    /// An absolute pattern spelled by the program, with no sigils or cwd.
-    #[cfg(any(target_os = "linux", test))]
-    pub(crate) fn absolute(raw: &str) -> Result<Self, GlobFailure> {
-        let Pattern { prefix, steps } = Pattern::parse(raw)?;
-        let root =
-            LexicalPath::absolute(&PathBuf::from(&prefix)).ok_or(GlobFailure::NotAbsolute)?;
-        Ok(Self {
-            prefix,
-            root,
-            steps,
-        })
-    }
-
-    /// The leading literal components as written: the spelling of the walk's root.
+    /// The literal head: a path, the spelling of the walk's root.
     pub(crate) fn prefix(&self) -> &str {
         &self.prefix
     }
 
-    /// The walk over the pattern's candidates, entering only directories
-    /// a match can lie beneath; [`Self::matches`] picks the matches out.
-    pub(crate) fn walk(self: &Arc<Self>) -> Walk {
-        let bounded = !self.steps.iter().any(|s| matches!(s, Step::Any));
-        let alive = Arc::clone(self);
-        Walk::all(&self.root)
-            .follow_links()
-            .max_depth(bounded.then_some(self.steps.len()))
-            .filter_entry(move |shown| !alive.reach(shown).is_empty())
+    /// The walk over the candidates beneath `root`, the prefix resolved,
+    /// entering only directories a match can lie beneath.
+    pub(crate) fn walk(&self, root: &LexicalPath) -> Walk<&Self> {
+        Walk::all(root).follow_links().filter(self)
     }
 
-    pub(crate) fn matches(&self, shown: &LexicalPath) -> bool {
-        self.reach(shown).contains(&self.steps.len())
+    /// Whether `entry`, which a walk this glob filtered yielded, matches:
+    /// beneath the root, by yielding; the root only where the prefix spells it.
+    pub(crate) fn matches(&self, entry: &WalkEntry) -> bool {
+        entry.depth() > 0 || (!self.prefix.is_empty() && self.yields(&self.root(), entry.is_dir()))
     }
 
-    /// The steps the entry `shown` can have reached, closed under `**`
-    /// matching nothing: it is named as the walk reached it, through any link.
-    /// A name outside the root reaches none.
-    fn reach(&self, shown: &LexicalPath) -> Vec<usize> {
-        site!(Silent::GlobReach, shown.as_path() => strip_prefix(self.root.as_path())).map_or_else(
-            |_| Vec::new(),
-            |rel| {
-                site!(Silent::GlobReach, rel => components()).fold(self.close([0]), |states, c| {
-                    self.close(
-                        states
-                            .into_iter()
-                            .filter_map(|i| self.advance(i, c.as_os_str())),
-                    )
-                })
-            },
-        )
-    }
-
-    fn advance(&self, i: usize, name: &OsStr) -> Option<usize> {
-        let visible = !hidden(name.as_encoded_bytes());
-        match self.steps.get(i)? {
-            Step::Name(n) => (n == name).then_some(i + 1),
-            Step::Wild(m) => (visible && m.is_match(name)).then_some(i + 1),
-            Step::Any => visible.then_some(i),
+    /// How a name matches that last took step `last`, if any, and left the
+    /// steps `at`.
+    fn verdict(&self, last: Option<usize>, at: &[usize]) -> Match {
+        let len = self.steps.len();
+        let matched = if last.map_or(len == 0, |i| i + 1 == len) {
+            Match::Name
+        } else if at.contains(&len) {
+            Match::Dir
+        } else {
+            Match::No
+        };
+        if self.dirs_only && matched == Match::Name {
+            Match::Dir
+        } else {
+            matched
         }
+    }
+
+    /// How `name` matches past the steps `at`, and the steps it leaves,
+    /// closed under `**` matching nothing; `**` takes `name` only where `any`.
+    fn past(&self, at: &[usize], name: &EntryName, hidden: bool, any: bool) -> (Match, Vec<usize>) {
+        let name = name.as_os_str();
+        let taken: Vec<(usize, usize)> = (at.iter())
+            .filter_map(|&i| match self.steps.get(i)? {
+                Step::Literal(literal) => (name == literal.as_str()).then_some((i, i + 1)),
+                Step::Wild(m) => (!hidden && m.is_match(name)).then_some((i, i + 1)),
+                Step::Any => (any && !hidden).then_some((i, i)),
+            })
+            .collect();
+        let left = self.close(taken.iter().map(|&(_, next)| next));
+        let last = taken.iter().map(|&(i, _)| i).max();
+        (self.verdict(last, &left), left)
     }
 
     fn close(&self, states: impl IntoIterator<Item = usize>) -> Vec<usize> {
         let mut closed: Vec<usize> = states
             .into_iter()
             .flat_map(|i| {
-                successors(Some(i), |&j| {
+                std::iter::successors(Some(i), |&j| {
                     matches!(self.steps.get(j), Some(Step::Any)).then_some(j + 1)
                 })
             })
@@ -151,40 +133,85 @@ impl Glob {
         closed.dedup();
         closed
     }
+
+    /// Whether a name beneath can take a step from `at`.
+    fn continues(&self, at: &[usize]) -> bool {
+        at.iter().any(|&i| i < self.steps.len())
+    }
 }
 
-fn step(c: Component<'_>) -> Result<Step, GlobFailure> {
-    // A Windows namespace prefix may contain `?`; it is a root, not a name.
-    let Component::Normal(os) = c else {
-        return Ok(Step::Name(c.as_os_str().to_owned()));
-    };
-    let Some(s) =
-        site!(Silent::GlobWildcard, os => to_str()).filter(|s| s.contains(['*', '?', '[', '{']))
-    else {
-        return Ok(Step::Name(os.to_owned()));
-    };
-    if s == "**" {
+/// The state is how the entry matches, and the steps a name beneath it may
+/// take: past a link, none that `**` took it by.
+impl Filter for &Glob {
+    type State = (Match, Vec<usize>);
+
+    fn root(&self) -> Self::State {
+        let at = self.close([0]);
+        (self.verdict(None, &at), at)
+    }
+
+    fn step(
+        &self,
+        (_, at): &Self::State,
+        name: &EntryName,
+        stat: Option<&Stat>,
+    ) -> Option<Self::State> {
+        let hidden = hidden(name, stat);
+        let link = stat.is_some_and(|stat| stat.kind == Kind::Symlink);
+        let (matched, onward) = self.past(at, name, hidden, true);
+        let onward = if link {
+            self.past(at, name, hidden, false).1
+        } else {
+            onward
+        };
+        (matched != Match::No || self.continues(&onward)).then_some((matched, onward))
+    }
+
+    fn yields(&self, (matched, _): &Self::State, is_dir: bool) -> bool {
+        *matched == Match::Name || (*matched == Match::Dir && is_dir)
+    }
+
+    fn enters(&self, (_, at): &Self::State) -> bool {
+        self.continues(at)
+    }
+}
+
+/// The names of `raw` past byte `from`, each with the offset it ends at.
+fn names(raw: &str, from: usize) -> impl Iterator<Item = (usize, &str)> {
+    (raw[from..].split(|c| PathRules::HOST.is_separator(c))).scan(from, |at, name| {
+        let end = *at + name.len();
+        *at = end + 1;
+        Some((end, name))
+    })
+}
+
+fn is_wild(name: &str) -> bool {
+    name.contains(['*', '?', '[', '{'])
+}
+
+fn compile(name: &str) -> Result<Step, GlobFailure> {
+    if !is_wild(name) {
+        return Ok(Step::Literal(name.to_owned()));
+    }
+    if name == "**" {
         return Ok(Step::Any);
     }
-    let glob = GlobBuilder::new(s)
-        .backslash_escape(false)
-        .literal_separator(true)
-        .build()
-        .map_err(|error| {
-            GlobFailure::Syntax(GlobFailureSyntax {
-                component: s.into(),
-                detail: error.to_string(),
-            })
-        })?;
+    let glob = (GlobBuilder::new(name).backslash_escape(false).build()).map_err(|error| {
+        GlobFailure::Syntax(GlobFailureSyntax {
+            component: name.into(),
+            detail: error.kind().to_string(),
+        })
+    })?;
     if hidden_only(&glob) {
         return Err(GlobFailure::HiddenOnly(GlobFailureHiddenOnly {
-            component: s.into(),
+            component: name.into(),
         }));
     }
     Ok(Step::Wild(glob.compile_matcher()))
 }
 
-/// Whether every match is hidden, judged by prefix literals; unbounded prefixes pass.
+/// Whether every match opens with `.`, judged by prefix literals; unbounded
+/// prefixes pass.
 fn hidden_only(glob: &globset::Glob) -> bool {
     let hir = ParserBuilder::new()
         .utf8(false)
@@ -194,20 +221,13 @@ fn hidden_only(glob: &globset::Glob) -> bool {
     Extractor::new()
         .extract(&hir)
         .literals()
-        .is_some_and(|prefixes| prefixes.iter().all(|p| hidden(p.as_bytes())))
-}
-
-fn hidden(name: &[u8]) -> bool {
-    name.starts_with(b".")
+        .is_some_and(|prefixes| prefixes.iter().all(|p| p.as_bytes().starts_with(b".")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Glob, GlobFailure};
-    use crate::environ::EnvVars;
-    use crate::path::{CwdPath, Resolver};
 
-    /// `rest` beneath the host's root: `/rest` or `C:\rest`.
     fn rooted(rest: &str) -> String {
         if cfg!(windows) {
             format!(r"C:\{}", rest.replace('/', r"\"))
@@ -216,93 +236,61 @@ mod tests {
         }
     }
 
-    fn parse(rest: &str) -> Result<Glob, GlobFailure> {
-        let pattern = rooted(rest);
-        Glob::absolute(&pattern)
-    }
-
+    /// The prefix is the pattern's text up to its last literal name, as
+    /// written: no cwd or expansion is in it, and nothing is re-spelled.
     #[test]
-    fn the_cwd_is_literal_even_when_its_names_are_pattern_syntax() {
-        let env = EnvVars::new();
-        for directory in [
-            "audio[1]",
-            "star*",
-            "single?",
-            "{a,b}",
-            "unclosed[",
-            "unclosed{",
-            ".hidden[1]",
+    fn the_prefix_is_the_literal_head_as_written() {
+        for (raw, prefix, steps, dirs_only) in [
+            ("*.txt", "", 1, false),
+            ("./src//sub/*.rs", "./src//sub", 1, false),
+            ("~/x/[ab]/*", "~/x", 2, false),
+            ("xdg:config/*.toml", "xdg:config", 1, false),
+            ("a/../b/**/c", "a/../b", 2, false),
+            ("cwd[1]/x", "", 2, false),
+            ("src", "src", 0, false),
+            ("src/", "src", 0, true),
+            ("*/", "", 1, true),
+            ("*/./x", "", 2, false),
         ] {
-            let cwd = CwdPath::new(rooted(directory).into()).unwrap();
-            let resolver = Resolver::at(&env, &cwd);
-            let glob = resolver.glob("*.txt").unwrap();
-            assert_eq!(glob.root, resolver.resolve(""), "{directory}");
-            assert!(glob.matches(&resolver.resolve("a.txt")), "{directory}");
-            assert!(
-                !glob.matches(&resolver.resolve(".hidden.txt")),
-                "{directory}"
+            let glob = Glob::parse(raw).unwrap();
+            assert_eq!(
+                (glob.prefix(), glob.steps.len(), glob.dirs_only),
+                (prefix, steps, dirs_only),
+                "{raw}"
             );
         }
+        let absolute = rooted("a/b/*");
+        let glob = Glob::parse(&absolute).unwrap();
+        assert_eq!(glob.prefix(), &absolute[..absolute.len() - 2]);
     }
 
-    #[test]
-    fn sigil_expansions_are_literal_but_their_suffixes_are_patterns() {
-        let cwd = CwdPath::new(rooted("cwd[1]").into()).unwrap();
-        let home = rooted("home[");
-        let config = rooted("config{");
-        let env = EnvVars::from_pairs([("HOME", home), ("XDG_CONFIG_HOME", config)]).unwrap();
-        let resolver = Resolver::at(&env, &cwd);
-        for sigil in ["~", "xdg:config"] {
-            let glob = resolver.glob(&format!("{sigil}/[ab]/*.txt")).unwrap();
-            assert_eq!(glob.root, resolver.resolve(sigil));
-            assert!(glob.matches(&resolver.resolve(&format!("{sigil}/a/f.txt"))));
-            assert!(glob.matches(&resolver.resolve(&format!("{sigil}/b/f.txt"))));
-            assert!(!glob.matches(&resolver.resolve(&format!("{sigil}/c/f.txt"))));
-        }
-    }
-
-    #[test]
-    fn brackets_written_in_the_pattern_remain_syntax() {
-        let cwd = CwdPath::new(rooted("cwd[1]").into()).unwrap();
-        let env = EnvVars::new();
-        let resolver = Resolver::at(&env, &cwd);
-        for (pattern, prefix) in [
-            ("[ab]/*.txt".to_owned(), "cwd[1]"),
-            (rooted("cwd[1]/[ab]/*.txt"), "cwd1"),
-        ] {
-            let glob = resolver.glob(&pattern).unwrap();
-            for name in ["a", "b"] {
-                let entry = resolver.resolve(&rooted(&format!("{prefix}/{name}/f.txt")));
-                assert!(glob.matches(&entry), "{pattern}");
-            }
-            let entry = resolver.resolve(&rooted(&format!("{prefix}/c/f.txt")));
-            assert!(!glob.matches(&entry), "{pattern}");
-        }
-    }
-
+    /// A head the lexer reads whole is no pattern; a drive past the head is
+    /// a name, never a root to re-root onto.
     #[cfg(windows)]
     #[test]
-    fn a_namespace_prefix_is_not_a_wildcard() {
-        let glob = Glob::absolute(r"\\?\C:\work\*.txt").unwrap();
-        let expected = crate::path::LexicalPath::absolute_str(r"\\?\C:\work").unwrap();
-        assert_eq!(glob.root, expected);
-        assert_eq!(glob.steps.len(), 1);
+    fn a_verbatim_head_is_literal_and_a_drive_name_does_not_reroot() {
+        let glob = Glob::parse(r"\\?\C:\work\*.txt").unwrap();
+        assert_eq!((glob.prefix(), glob.steps.len()), (r"\\?\C:\work\*.txt", 0));
+        assert_eq!(Glob::parse("a/C:/b/*").unwrap().prefix(), "a/C:/b");
     }
 
     #[test]
     fn a_parent_after_a_wildcard_is_refused() {
-        assert!(parse("*/../x").is_err());
-        assert!(parse("../x").is_ok());
-        assert!(parse("a/../*").is_ok());
+        assert!(matches!(
+            Glob::parse("*/../x"),
+            Err(GlobFailure::ParentAfterWildcard)
+        ));
+        assert!(Glob::parse("../x").is_ok());
+        assert!(Glob::parse("a/../*").is_ok());
     }
 
     #[test]
     fn a_wildcard_that_can_match_only_dotfiles_is_refused() {
         for dotted in ["x/.h*", "x/[.]env", "x/{.env,.git}"] {
-            assert!(parse(dotted).is_err(), "{dotted}");
+            assert!(Glob::parse(dotted).is_err(), "{dotted}");
         }
         for open in ["x/*", "x/?env", "x/[.a]env", "x/{.env,a}", "x/*{.rs,.toml}"] {
-            assert!(parse(open).is_ok(), "{open}");
+            assert!(Glob::parse(open).is_ok(), "{open}");
         }
     }
 }

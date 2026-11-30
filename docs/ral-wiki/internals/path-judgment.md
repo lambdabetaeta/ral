@@ -234,8 +234,10 @@ function of its layers.**
   `ReadRegion`, and uses `ignore` for its matcher alone. Its `Entries` yield
   domain `Cancellation`s (cause and owner), and `WalkEntry::name` returns a
   string refusal; neither depends on runtime. `Shell::admitted_walk`
-  (`shell/runtime/walk.rs`) supplies the live region, scope and naming base.
-  Its `AdmittedWalk` skips unseen entries, converts cancellation to a
+  (`shell/runtime/walk.rs`) judges the root as `Shell::locate_existing` does,
+  so a denied root refuses even where absent, and supplies the live region,
+  scope and naming spelling. Its `AdmittedWalk` raises a root it could not see
+  or enter, skips unseen entries beneath it, converts cancellation to a
   non-catchable stop, and gives naming errors their caller's context.
 
 ## Exec

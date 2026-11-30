@@ -116,7 +116,7 @@ pub(crate) use render::rendered_ancestors;
 pub(crate) use render::{Object, Rendered, pinned_dirs, render_excluded, render_objects};
 pub use resolver::{Resolver, spelled};
 pub use rules::PathRules;
-pub use show::shown;
+pub use show::{shown, to_text};
 pub(crate) use sigil::SigilHead;
 #[cfg(test)]
 pub(crate) use sigil::expand_path_prefix;

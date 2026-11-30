@@ -11,8 +11,10 @@ use crate::error::Error;
 use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{InvalidCause, IoOperation, IoSubject, PathFailure, PathFailureGlob};
 use crate::ir::ValClos;
+use crate::path::tree::Glob;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, Located, Reading, Visibility, Writing, file_name, shown,
+    to_text,
 };
 use crate::shell::exec::command::would_run;
 use crate::shell::runtime::invalid;
@@ -21,7 +23,6 @@ use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 pub(super) fn builtin_list_dir(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
     let rp = shell.resolve(args[0].as_str("list-dir")?);
@@ -152,28 +153,32 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<ValClos> {
 
 /// Glob, preserving the pattern's shape: a cwd-relative pattern yields
 /// cwd-relative matches, a sigil-rooted or absolute one absolute matches.
-pub(super) fn builtin_glob(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_glob(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
     let raw = args[0].as_str("glob")?;
-    let glob = Arc::new(shell.context.resolver().glob(raw).map_err(|e| {
-        invalid(
-            "glob",
-            InvalidCause::Path(PathFailure::Glob(PathFailureGlob {
-                pattern: raw.into(),
-                cause: e,
-            })),
-        )
-    })?);
-    let mut walk = shell.admitted_walk(glob.walk(), "glob", glob.prefix());
+    let glob = Glob::parse(raw).map_err(|cause| {
+        let failure = PathFailureGlob {
+            pattern: raw.into(),
+            cause,
+        };
+        invalid("glob", InvalidCause::Path(PathFailure::Glob(failure)))
+    })?;
     let mut hits = Vec::new();
-    while let Some(entry) = walk.next()? {
-        if glob.matches(&entry.shown) {
-            hits.push(walk.name(&entry)?);
+    if let Some(mut walk) = shell.admitted_walk(glob.prefix(), "glob", |root| glob.walk(root))? {
+        while let Some(entry) = walk.next()? {
+            if glob.matches(&entry) {
+                hits.push(walk.name(&entry)?);
+            }
         }
     }
     hits.sort();
     Ok(ValClos::list(
         hits.into_iter().map(ValClos::string).collect(),
     ))
+}
+
+/// `path` as the string a builtin returns.
+fn text(ctx: &str, path: &Path) -> Settled<String> {
+    Ok(to_text(path).map_err(|e| invalid(ctx, InvalidCause::Path((&e).into())))?)
 }
 
 /// Label an `io::Error` with the operation and the path that provoked it.
@@ -209,7 +214,8 @@ pub(super) fn builtin_file_info(args: &[ValClos], shell: &mut Shell) -> Settled<
     let target = (stat.kind == Kind::Symlink)
         .then(|| located.read_link().ok())
         .flatten()
-        .map(|p| shown(&p));
+        .map(|p| text("file-info", &p))
+        .transpose()?;
     let name = file_name(&path).unwrap_or(path.as_os_str());
     Ok(ValClos::from_datum(FileInfo::of(name, stat, target)))
 }
@@ -227,7 +233,10 @@ pub(super) fn builtin_resolve_path(args: &[ValClos], shell: &mut Shell) -> Settl
             )
             .with_context("resolve-path")
         })?;
-    Ok(ValClos::string(shown(located.real().as_path())))
+    Ok(ValClos::string(text(
+        "resolve-path",
+        located.real().as_path(),
+    )?))
 }
 
 /// Lexical sibling of `resolve-path`: same anchoring, then the lexical fold
@@ -236,7 +245,7 @@ pub(super) fn builtin_resolve_path(args: &[ValClos], shell: &mut Shell) -> Settl
 /// never does.
 pub(super) fn builtin_absolute_path(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
     let resolved = shell.resolve(args[0].as_str("absolute-path")?).folded();
-    Ok(ValClos::string(shown(resolved.as_path())))
+    Ok(ValClos::string(text("absolute-path", resolved.as_path())?))
 }
 
 pub(super) fn builtin_abbreviate_home(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
@@ -347,32 +356,116 @@ mod tests {
         assert_eq!(names("elsewhere"), Vec::<String>::new());
     }
 
+    /// `pattern` globbed by `shell`, as text.
+    fn glob(shell: &mut Shell, pattern: &str) -> Vec<String> {
+        let found = builtin_glob(&[ValClos::string(pattern)], shell).unwrap();
+        let items = found.as_list("glob").expect("a glob is a list");
+        items
+            .iter()
+            .map(|v| v.as_str("test").unwrap().to_owned())
+            .collect()
+    }
+
+    /// A shell at a fresh directory laid with `dirs`, then `files`.
+    fn laid(dirs: &[&str], files: &[&str]) -> (tempfile::TempDir, std::path::PathBuf, Shell) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for dir in dirs {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in files {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let mut shell = crate::test_helper::core_shell();
+        shell.seed_cwd(crate::path::CwdPath::new(root.clone()).unwrap());
+        (tmp, root, shell)
+    }
+
     /// A pattern is matched by the names the walk reached entries by, so a
     /// link in the root leads elsewhere and the matches are still named
     /// through it; a directory link beneath a wildcard is matched by its name.
     #[test]
     fn a_glob_matches_by_traversal_name_through_links() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
-        std::fs::create_dir_all(root.join("repo")).unwrap();
-        std::fs::write(root.join("elsewhere/a.txt"), "").unwrap();
+        let (_tmp, root, mut shell) = laid(&["elsewhere", "repo"], &["elsewhere/a.txt"]);
         symlink(root.join("elsewhere"), root.join("repo/link")).unwrap();
-        let shell = crate::test_helper::core_shell();
-        let glob = |pattern: String| -> Vec<String> {
-            let found = builtin_glob(&[ValClos::string(pattern)], &shell).unwrap();
-            let items = found.as_list("glob").expect("a glob is a list");
-            items
-                .iter()
-                .map(|v| v.as_str("test").unwrap().to_string())
-                .collect()
-        };
         let repo = shown(root.join("repo"));
         assert_eq!(
-            glob(format!("{repo}/link/*.txt")),
+            glob(&mut shell, &format!("{repo}/link/*.txt")),
             [format!("{repo}/link/a.txt")]
         );
-        assert_eq!(glob(format!("{repo}/*")), [format!("{repo}/link")]);
+        assert_eq!(
+            glob(&mut shell, &format!("{repo}/*")),
+            [format!("{repo}/link")]
+        );
+    }
+
+    /// No match is named by nothing: the cwd is `.`, and only a pattern that
+    /// spells it matches it.
+    #[test]
+    fn a_glob_names_the_cwd_dot_and_only_when_spelled() {
+        let (_tmp, _root, mut shell) = laid(&[], &["f"]);
+        assert_eq!(glob(&mut shell, ""), Vec::<String>::new());
+        assert_eq!(glob(&mut shell, "."), ["."]);
+        assert_eq!(glob(&mut shell, "**"), ["f"]);
+        assert_eq!(glob(&mut shell, "./**"), [".", "f"]);
+    }
+
+    /// A name the pattern follows with a separator is a directory, a link to
+    /// one included, as the kernel reads the same spelling: a trailing
+    /// separator asks for one, and so does a `**` after it that matches
+    /// nothing.
+    #[test]
+    fn a_trailing_separator_matches_directories_alone() {
+        let (_tmp, root, mut shell) = laid(&["d"], &["f"]);
+        symlink(root.join("d"), root.join("to-d")).unwrap();
+        symlink(root.join("nowhere"), root.join("dangling")).unwrap();
+        assert_eq!(glob(&mut shell, "*/"), ["d", "to-d"]);
+        for not_a_dir in ["f/", "dangling/"] {
+            assert_eq!(
+                glob(&mut shell, not_a_dir),
+                Vec::<String>::new(),
+                "{not_a_dir}"
+            );
+        }
+        assert_eq!(glob(&mut shell, "dangling"), ["dangling"]);
+        assert_eq!(glob(&mut shell, "f/**"), Vec::<String>::new());
+        assert_eq!(glob(&mut shell, "*/**"), ["d", "to-d"]);
+    }
+
+    /// `**` names a link but never passes beneath it; a wildcard that takes
+    /// a link by its name does.
+    #[test]
+    fn double_star_never_passes_beneath_a_link() {
+        let (_tmp, root, mut shell) = laid(&["real"], &["real/x.txt"]);
+        symlink(root.join("real"), root.join("link")).unwrap();
+        assert_eq!(glob(&mut shell, "**/*.txt"), ["real/x.txt"]);
+        assert_eq!(glob(&mut shell, "**"), ["link", "real", "real/x.txt"]);
+        assert_eq!(glob(&mut shell, "*/x.txt"), ["link/x.txt", "real/x.txt"]);
+    }
+
+    /// A head the grant denies is refused, as `list-dir` refuses it, never
+    /// read as empty.
+    #[test]
+    fn a_denied_head_is_refused_not_empty() {
+        use crate::authority::policy::{Capabilities, FsPolicy};
+        use crate::path::FrozenPath;
+        let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"]);
+        let place = |p: &std::path::Path| FrozenPath::from_surface(&shown(p));
+        let grant = crate::test_helper::layer(Capabilities {
+            fs: Some(FsPolicy {
+                read_prefixes: vec![place(&root)],
+                write_prefixes: Vec::new(),
+                deny_paths: vec![place(&root.join("secret"))],
+            }),
+            ..Capabilities::default()
+        });
+        let denied = shell.with_layer(grant, |shell| {
+            builtin_glob(&[ValClos::string("secret/*")], shell)
+        });
+        assert!(matches!(
+            denied,
+            Err(crate::shell::runtime::Break::Error(error)) if matches!(error.reason, crate::fact::Reason::Denied(_))
+        ));
     }
 
     /// A name ral invents is made private, whatever the umask: as `mktemp(1)`
@@ -459,7 +552,7 @@ mod typed_failure_tests {
             );
         }
         let Err(crate::shell::runtime::Break::Error(error)) =
-            builtin_glob(&[ValClos::string("*/..")], &shell)
+            builtin_glob(&[ValClos::string("*/..")], &mut shell)
         else {
             panic!("invalid glob")
         };

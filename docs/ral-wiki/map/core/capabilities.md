@@ -452,33 +452,58 @@ plugins likewise name one file ([[map/repl/plugins|plugins]]).
 `tree.rs` is the one directory-tree walk, `tree::Walk`: ral enumerates, with
 `Dir::read_dir` and `Dir::open_dir`, depth first in name order, and `ignore` only
 matches (`tree/ignore.rs` is the rule engine over `ignore::gitignore`, opening
-nothing); `tree/glob.rs` is glob's pattern language, enumerated by it. A `Walk`
-is told what it may enter (`respecting_ignores`, `all`; a depth; a `keeping`
-predicate; link following) and which region it may read (`readable_by`), judges
-every directory it enters, every file it reads for its own guidance and every
-entry it yields against it, polls the cancel scope at each entry, and yields
-`WalkEntry { shown, depth, found }`, which tells a pruning from a refusal from an
-entry unseen. The root comes first and is filtered by nothing. Entries append
-through `LexicalPath::join`, preserving the parent's spelling, including dots
-in Windows verbatim paths; `PathBuf::join` would normalize those away.
-`Entries` yields `Result<WalkEntry, process::Cancellation>`; `WalkEntry::name`
-borrows an optional pair of the walk's root and its cwd-relative spelling
-(`Option<(&LexicalPath, &str)>`) and returns `Result<String, path::NotUtf8>`,
-with no runtime types. A relative name is that spelling followed by the entry's
-names beneath the root, never the entry with the cwd stripped off: a verbatim
-cwd (`\\?\C:\d`) folds `..` as Win32 reads it, so `..\x` anchors to a path
-the cwd no longer prefixes. Relative names omit a leading `.` component but
-retain `..`.
-A name reads back as itself: one a sigil would claim is spelled `./~/x`
-(`sigil::literal_relative`), and one no ral string can hold is refused when asked
-for. `Shell::admitted_walk` (`shell/runtime/walk.rs`) wraps this as `AdmittedWalk`:
-selects the live region, scope and naming (`Resolver::cwd_relative`: a root
-spelled against the whole cwd, after `~`/`xdg:` expansion, names its entries
-under that spelling; other roots, Windows `\x` and `D:x` included, give
-absolute names; `glob` passes its literal prefix, the spelling of its walk's
-root), skips unseen entries, and converts cancellation to a non-catchable stop
-and naming failures to contextual errors. `glob` and exarch's
-`grep-files`, `grep-hidden`, `find-files` and `explore-dir` use that adapter.
+nothing). A `Walk` is told what it may enter (`respecting_ignores`, `all`, or
+`search`, the walk every search reads: ignore rules kept, or with `hidden` all
+but `.git`, on one file system; a depth; link following; a `Filter`) and which
+region it may read (`readable_by`), judges every directory it enters, every file
+it reads for its own guidance and every entry it yields against it, polls the
+cancel scope at each entry, and yields `WalkEntry { shown, names, found }`,
+which tells a pruning from a refusal from an entry unseen. **A `Filter` is an
+automaton the walk runs**: its `State` is carried from each directory's frame
+down to its entries (`step` drops an entry with all beneath it), and `yields`
+and `enters` decide the rest. `()` is no filter, and a predicate on an
+`EntryName` is one by a blanket impl. The root comes first whatever the
+filter says, which decides only whether it is entered. Entries append through
+`LexicalPath::join`, preserving the parent's spelling, including dots in
+Windows verbatim paths; `PathBuf::join` would normalize those away. **An entry
+carries its names beneath the root (`names`), and no reader takes `shown`
+apart to recover them**: `WalkEntry::key` slash-joins them (synod's manifest
+keys), and `WalkEntry::name` follows the root's cwd-relative spelling with
+them, or with none is absolute, returning `Result<String, path::NotUtf8>` with
+no runtime types. A relative name is never the entry with the cwd stripped off:
+a verbatim cwd (`\\?\C:\d`) folds `..` as Win32 reads it, so `..\x` anchors to a
+path the cwd no longer prefixes. Relative names omit a leading `.` name but
+retain `..`, and the root spelled `.` or nothing is `.`. A name reads back as
+itself: one a sigil would claim is spelled `./~/x` (`sigil::literal_relative`),
+and one no ral string can hold is refused (`path::to_text`).
+
+`tree/glob.rs` is glob's pattern language, a `Filter`. `Glob::parse` lexes the
+pattern as a path is (`parse_bytes`): its head and the names before the first
+wildcard are the prefix, kept as written (never reassembled by `PathBuf::push`,
+which re-roots on a drive name and folds verbatim `..`), and a head the lexer
+reads whole (exact verbatim, device, malformed) is the whole pattern. Past it,
+`.` names drop, `..` is refused, and each name is a literal (matched byte for
+byte), a wildcard (`globset`, never a hidden name) or `**`. **A name the
+pattern follows with a separator is a directory**: a trailing separator, or a
+`**` after the name that matches nothing, asks for one (`Filter::yields` is
+told `is_dir`, a followed link included), so `a.txt/` and `a.txt/**` match
+nothing. The glob's state is how the entry matches (`Match`: by its name, or
+as a directory) and the steps a name beneath it may take; `**` never passes
+beneath a link, though it names one, and a link another step takes is passed
+through. The root matches only where the prefix
+spells it, so no match is named by nothing.
+
+`Shell::admitted_walk` (`shell/runtime/walk.rs`) wraps a walk beneath a path as
+`AdmittedWalk`: `Resolver::resolve_named` gives the root and, after one
+`~`/`xdg:` expansion, its spelling where that reads against the whole cwd
+(Windows `\x` and `D:x` give absolute names); `Shell::locate_existing` asks
+the grant of the root, so a denied root, there or not, is refused and an
+absent one is `None`; it selects the live region and scope, raises a root the
+walk could not see or enter, skips unseen entries beneath it, and converts
+cancellation to a non-catchable stop and naming failures to contextual errors.
+`glob` takes `None` as no match; `Shell::walk_beneath`, which exarch's
+`grep-files`, `grep-hidden`, `find-files` and `explore-dir` use over
+`Walk::search`, takes it as `NotFound`.
 
 `which.rs` is the one `PATH` walk. **Its anchor is an `Option<&CwdPath>`: the
 shell's cwd cell, or `None` for a shell-less caller — and `CwdPath` has one
