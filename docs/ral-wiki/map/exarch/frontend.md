@@ -1,7 +1,7 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
-verified_at_commit: 24f73cd8
+verified_at_commit: 3b3d46e2
 verified_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/lib.rs, exarch/src/bus.rs, exarch/src/bus/, exarch/src/record.rs, exarch/src/record/, exarch/src/tui.rs, exarch/src/tui/, exarch/src/headless.rs, exarch/src/host.rs, exarch/src/boot.rs, exarch/src/agent/engine.rs, exarch/src/agent/handle.rs, exarch/src/agent/build.rs, exarch/src/agent/nursery.rs, exarch/src/signals.rs, exarch/src/prompt/host.rs, vendor/edtui/, core/src/external_editor.rs, core/src/io/bounded.rs]
 ---
@@ -136,12 +136,12 @@ elapsed time, actual ending and how to use `await` / `workers`.
   logs. `try_hold` returns a `Hold` (`bus/barrier.rs`) only while no agent
   is taking up an item, never waiting; while it lives no agent takes up an
   item, so no exchange or command runs and no engine is dialled, though an
-  open job may still settle. Under a held barrier, `Host::rebind_engine`
-  replaces a root agent's identity engine and updated `grants`/`cwd`
-  (`RebindOutcome::{Rebound { teardown_failures }, Busy { workers }, Failed}`),
-  waiting on the barrier condvar until any pending rebind settles, checking
-  live workers and `Nursery::unjoined_names()` when `spare_busy` is set, and
-  clearing gone notifications (`clear_gone`) before swapping engines.
+  open job may still settle. `rebind_engine(root, hold, grants, cwd, system,
+  mode)` takes the `Hold` as proof the fleet is held, refuses a helper, and
+  waits for the root's one `RebindOutcome::{Rebound { teardown_failures },
+  Busy { workers }, Failed, LogRefused}`: a pending rebind wakes the held
+  root, which serves it before taking up any item
+  ([[map/exarch/agent|agent]]).
   `revoke(root)` answers `Gate::Revoked` or
   `Shut`; `Busy` only while an input that may open a job is in hand or a
   job is open; or `Ended`. After each exchange the
@@ -409,9 +409,9 @@ See [[internals/cancellation|cancellation]] for scope propagation.
 
 ## One-shot headless
 
-**`headless.rs::run` observes its one returning agent through `Host::feed`.** It
-checks the first `Born` against `host.children()[0]`, retaining that agent's log
-directory for “Agent log:”. It submits the seed and reads usage through a
+**`Headless::run(port, feed, …)` observes its one returning root on the
+host's feed**, an identity root's or a guest's (`exarch --vm`) alike. It checks that the first signal is the root's `Born`,
+retaining its log directory for “Agent log:”. It submits the seed and reads usage through a
 port, folds only that agent's records into one `Blocks` memo, and
 finishes on a watermark-covered `Control::Status` or terminal `Died`.
 Death/disconnection never promotes an unsynced buffered success. Helper facts do not print;

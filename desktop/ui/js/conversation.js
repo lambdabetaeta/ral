@@ -25,7 +25,7 @@ import {
 import { showFolders, resetReport } from "./change-report.js";
 import { onDesktopEvent } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
-import { getBootstrap, isProfileReadOnly, resolveStartOptions } from "./product.js";
+import { readOnly } from "./product.js";
 
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
@@ -40,10 +40,11 @@ import { getBootstrap, isProfileReadOnly, resolveStartOptions } from "./product.
 /** The folders this conversation began with; Start again shares them until the shell lists tenures. */
 /** @type {ChosenFolder[]} */
 let chosen = [];
-/** @type {Choice | null} */
-let choice = null;
-/** @type {StartOptions | null} */
-let startOptions = null;
+// `enterConversation` sets both before the conversation screen shows.
+/** @type {Choice} */
+let choice;
+/** @type {StartOptions} */
+let startOptions;
 /** @type {Opening | null} */
 let currentOpening = null;
 /** @type {TenureDto[]} */
@@ -70,14 +71,13 @@ function resetTranscript(folders) {
   show("conversation");
 }
 
-/** @param {ChosenFolder[]} folders @param {Choice} picked @param {StartOptions | null} [options] */
-export function enterConversation(folders, picked, options = null) {
-  const boot = getBootstrap();
-  const resolved = options ?? resolveStartOptions(boot, boot.default_runtime, boot.default_profile);
+/** @param {ChosenFolder[]} folders @param {Choice} picked @param {StartOptions} options */
+export function enterConversation(folders, picked, options) {
   choice = picked;
-  startOptions = resolved;
+  startOptions = options;
+  $("add-writable").hidden = readOnly(options);
   resetTranscript(folders);
-  return startAssistant(folders, picked, resolved);
+  return startAssistant(folders, picked, options);
 }
 
 /** @typedef {import("./attempt.js").Attempt} Attempt */
@@ -153,7 +153,7 @@ function refreshComposer() {
 
 setModelSwitchHandler(async (nextChoice) => {
   if (!canCompose()) {
-    setFacts(currentOpening, choice);
+    setFacts(currentOpening);
     return;
   }
   const attempt = assistant.attempt;
@@ -161,7 +161,7 @@ setModelSwitchHandler(async (nextChoice) => {
     await switchModel(attempt, nextChoice);
   } catch (err) {
     if (assistant.attempt === attempt) {
-      setFacts(currentOpening, choice);
+      setFacts(currentOpening);
       addSystemMessage(String(err));
     }
   }
@@ -181,7 +181,7 @@ $("transcript").addEventListener("click", (e) => {
 function syncConfirmedChoice(opening) {
   currentOpening = opening;
   choice = { account: opening.account, model: opening.model, effort: opening.effort };
-  setFacts(opening, choice);
+  setFacts(opening);
 }
 
 onConversationEvent(({ attempt, update }) => {
@@ -195,7 +195,6 @@ onConversationEvent(({ attempt, update }) => {
       break;
     case "event":
       onDesktopEvent(update.event);
-      if (update.event.type === "error") setFacts(currentOpening, choice);
       break;
     case "job_began":
       if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");
@@ -294,12 +293,12 @@ async function request(change, label) {
   }
 }
 
-/** The folders picked, honoring the active profile lock; none when cancelled or the picker fails.
+/** The folders picked, read-only when the profile says so; none when cancelled or the picker fails.
  * @returns {Promise<ChosenFolder[]>} */
 async function pickFolders() {
-  const readOnly = isProfileReadOnly(startOptions);
+  const read_only = readOnly(startOptions);
   try {
-    return (await chooseFolders()).map(({ path }) => ({ path, read_only: readOnly }));
+    return (await chooseFolders()).map(({ path }) => ({ path, read_only }));
   } catch (err) {
     addSystemMessage(String(err));
     return [];
@@ -308,7 +307,6 @@ async function pickFolders() {
 
 /** @param {boolean} read_only */
 async function addFolders(read_only) {
-  const effectiveReadOnly = read_only || isProfileReadOnly(startOptions);
   const attempt = assistant.attempt;
   let picked;
   try {
@@ -319,7 +317,7 @@ async function addFolders(read_only) {
   }
   if (assistant.attempt !== attempt || !canCompose()) return;
   for (const { path, label } of picked) {
-    request({ change: "add", folder: { path, read_only: effectiveReadOnly } }, label);
+    request({ change: "add", folder: { path, read_only } }, label);
   }
 }
 
@@ -336,7 +334,6 @@ function renderFolders() {
   const inFlight = assistant.phase === "ended" ? [] : pending;
   $("convo-chips").replaceChildren(...chips(tenures, inFlight).map(renderChip));
   $("add-folder").hidden = !canCompose();
-  $("add-writable").hidden = isProfileReadOnly(startOptions);
 }
 
 const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
@@ -478,10 +475,6 @@ $("start-again").addEventListener("click", async () => {
   try {
     if (!await confirmDialog("This begins a fresh conversation. Everything already " +
       "changed in your folders stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
-    if (choice === null) {
-      show("start");
-      return;
-    }
     // Before resetting: a withdrawal still pending must not be shared again.
     const folders = tenures.length === 0 ? chosen : kept(tenures, pending);
     // With no folder left, choose afresh; the new conversation supersedes this one, and a cancel keeps it.

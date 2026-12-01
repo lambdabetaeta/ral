@@ -1,5 +1,5 @@
     /* --- start screen: a folder picker, and nothing else ------------ */
-    #screen-start {
+    #screen-start, #screen-failed {
       min-height: 100%;
       flex-direction: column;
       align-items: center;
@@ -7,7 +7,7 @@
       padding: 20px;
       text-align: center;
     }
-    #screen-start .wrap {
+    #screen-start .wrap, #screen-failed .wrap {
       max-width: 480px;
       animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
     }
@@ -117,7 +117,10 @@
       border: 1px solid var(--line-strong);
       border-radius: 999px;
     }
+    /* Each segment is a native radio's label; the radio itself stays focusable but unseen. */
     .seg-btn {
+      position: relative;
+      text-align: center;
       font-family: var(--sans);
       font-size: 13.5px;
       font-weight: 550;
@@ -128,13 +131,24 @@
       padding: 8px 14px;
       cursor: pointer;
     }
-    .seg-btn.active {
+    .seg-btn input {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .seg-btn:has(input:checked) {
       background: var(--accent);
       color: var(--accent-ink);
     }
-    .seg-btn:disabled {
+    .seg-btn:has(input:disabled) {
       cursor: default;
       opacity: 0.45;
+    }
+    .seg-btn:has(input:focus-visible) {
+      outline: 2.5px solid var(--accent);
+      outline-offset: 3px;
     }
     .field-note {
       display: none;

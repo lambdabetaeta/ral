@@ -1,28 +1,22 @@
-import { $, showError, clearError } from "./dom.js";
+import { $, show, showError, clearError } from "./dom.js";
 import { listModels, onModelsRefreshed, chooseFolders } from "./ipc.js";
 import { enterConversation } from "./conversation.js";
-import {
-  flattenModelOptions,
-  getBootstrap,
-  isProfileReadOnly,
-  productWordmark,
-  resolveStartOptions,
-  setModelMenu,
-} from "./product.js";
+import { product, readOnly } from "./product.js";
+import { flattenModelOptions, setModelMenu } from "./model-menu.js";
 import { renderSignInControls } from "./sign-in.js";
 
-/** @typedef {import("./bindings/RuntimeMode.ts").RuntimeMode} RuntimeMode */
-/** @typedef {import("./bindings/ProfileId.ts").ProfileId} ProfileId */
-/** @typedef {import("./product.js").ModelOption} ModelOption */
+/** @typedef {import("./bindings/Profile.ts").Profile} Profile */
+/** @typedef {import("./bindings/StartOptions.ts").StartOptions} StartOptions */
+/** @typedef {import("./model-menu.js").ModelOption} ModelOption */
 
 // One option per account/model; keys are ids because display labels may coincide.
 /** @type {ModelOption[]} */
 let assistantOptions = [];
 let defaultEffortLabel = "";
-/** @type {RuntimeMode} */
-let selectedRuntime = "host";
-/** @type {ProfileId | null} */
-let selectedProfile = null;
+
+const vmRadio = /** @type {HTMLInputElement} */ ($("runtime-vm"));
+const hostRadio = /** @type {HTMLInputElement} */ ($("runtime-host"));
+const profileSelect = /** @type {HTMLSelectElement} */ ($("profile-select"));
 
 function currentAssistantSelection() {
   if (assistantOptions.length === 0) return null;
@@ -44,61 +38,40 @@ function emptyMenuNote(providers, loading) {
     : "Your accounts list no models to work with. Sign in with another account, or add an API key under Accounts.";
 }
 
-function syncStartOptionsUi() {
-  const boot = getBootstrap();
-  const options = resolveStartOptions(boot, selectedRuntime, selectedProfile);
-  selectedRuntime = options.runtime;
-  selectedProfile = options.profile;
+/** @returns {Profile | null} */
+const chosenProfile = () => product.profiles.find((p) => p.id === profileSelect.value) ?? null;
 
-  const vmBtn = /** @type {HTMLButtonElement} */ ($("runtime-vm"));
-  const hostBtn = /** @type {HTMLButtonElement} */ ($("runtime-host"));
-  vmBtn.disabled = !boot.vm_available;
-  vmBtn.classList.toggle("active", options.runtime === "vm");
-  hostBtn.classList.toggle("active", options.runtime === "host");
-  vmBtn.setAttribute("aria-pressed", String(options.runtime === "vm"));
-  hostBtn.setAttribute("aria-pressed", String(options.runtime === "host"));
+/** The controls hold the choice; the shell normalizes it. @returns {StartOptions} */
+const startOptions = () => ({ runtime: vmRadio.checked ? "vm" : "host", profile: chosenProfile()?.id ?? null });
 
-  const runtimeNote = $("runtime-note");
-  runtimeNote.textContent = !boot.vm_available
-    ? (boot.vm_unavailable_reason || "VM execution is unavailable on this computer.")
-    : "";
-  runtimeNote.classList.toggle("show", Boolean(runtimeNote.textContent));
-
-  const profileSelect = /** @type {HTMLSelectElement} */ ($("profile-select"));
-  if (options.profile) profileSelect.value = options.profile;
-  const activeProfile = boot.profiles.find((p) => p.id === options.profile);
+function renderProfile() {
   const summary = $("profile-summary");
-  summary.textContent = activeProfile ? activeProfile.summary : "";
+  summary.textContent = chosenProfile()?.summary ?? "";
   summary.classList.toggle("show", Boolean(summary.textContent));
-
-  $("pick-folder").textContent = isProfileReadOnly(options)
-    ? "Choose read-only folders…"
-    : "Choose folders…";
+  $("pick-folder").textContent = readOnly(startOptions()) ? "Choose read-only folders…" : "Choose folders…";
 }
 
 function renderProductChrome() {
-  const boot = getBootstrap();
-  document.title = boot.name;
-  document.documentElement.dataset.product = boot.product;
-  const banner = $("product-banner");
-  banner.textContent = productWordmark(boot.product, boot.name);
-  banner.setAttribute("aria-label", boot.name);
-  $("product-lede").textContent = boot.tagline;
+  document.title = product.name;
+  document.documentElement.dataset.product = product.product;
+  $("product-banner").setAttribute("aria-label", product.name);
+  $("product-lede").textContent = product.tagline;
 
-  selectedRuntime = boot.default_runtime;
-  selectedProfile = boot.default_profile;
+  vmRadio.disabled = !product.vm_available;
+  (product.default_runtime === "vm" ? vmRadio : hostRadio).checked = true;
+  const runtimeNote = $("runtime-note");
+  runtimeNote.textContent = product.vm_unavailable_reason ?? "";
+  runtimeNote.classList.toggle("show", product.vm_unavailable_reason !== null);
 
-  const profileField = $("profile-field");
-  const profileSelect = /** @type {HTMLSelectElement} */ ($("profile-select"));
-  profileSelect.replaceChildren();
-  for (const profile of boot.profiles) {
+  profileSelect.replaceChildren(...product.profiles.map((profile) => {
     const opt = document.createElement("option");
     opt.value = profile.id;
     opt.textContent = profile.label;
-    profileSelect.appendChild(opt);
-  }
-  profileField.style.display = boot.profiles.length > 0 ? "" : "none";
-  syncStartOptionsUi();
+    return opt;
+  }));
+  profileSelect.value = product.default_profile ?? "";
+  $("profile-field").style.display = product.profiles.length > 0 ? "" : "none";
+  renderProfile();
 }
 
 /** @param {import("./bindings/ModelMenu.ts").ModelMenu | null} menu */
@@ -169,21 +142,11 @@ function updateEffortDisabled() {
 
 $("assistant-select").addEventListener("change", updateEffortDisabled);
 
-for (const mode of /** @type {const} */ (["vm", "host"])) {
-  $(`runtime-${mode}`).addEventListener("click", () => {
-    if (mode === "vm" && !getBootstrap().vm_available) return;
-    selectedRuntime = mode;
-    syncStartOptionsUi();
-  });
-}
-
-$("profile-select").addEventListener("change", (event) => {
-  selectedProfile = /** @type {ProfileId} */ (/** @type {HTMLSelectElement} */ (event.target).value);
-  syncStartOptionsUi();
-});
+profileSelect.addEventListener("change", renderProfile);
 
 export async function initStartScreen() {
   renderProductChrome();
+  show("start");
   let menu = null;
   try {
     menu = await listModels();
@@ -224,7 +187,7 @@ $("pick-folder").addEventListener("click", async () => {
     showError("start-error", "Which assistant should answer? None is on offer yet — sign in, or wait for its models to load.");
     return;
   }
-  const options = resolveStartOptions(getBootstrap(), selectedRuntime, selectedProfile);
-  const readOnly = isProfileReadOnly(options);
-  enterConversation(picked.map(({ path }) => ({ path, read_only: readOnly })), choice, options);
+  const options = startOptions();
+  const read_only = readOnly(options);
+  enterConversation(picked.map(({ path }) => ({ path, read_only })), choice, options);
 });

@@ -199,7 +199,8 @@ total as the matrix's write footprint, distinct from prose volume.
 
 A file change is not a card but a fact, `card/change.rs`'s `Change { path,
 outcome, diff }` ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]),
-its `Diff` cut at the source by `Diff::between` (`card/diff.rs`) to 2000
+its `Diff` cut at the source by `Diff::between` (`card/diff.rs`, public for
+desktop's diff review) to 2000
 rows with exact `added`/`removed` counts. The mirror holds a run of them as
 `BlockKind::Changes`: a change joins the run standing at the tail
 (`Block::admit_change`, `Scrollback::absorb`) or opens one, and

@@ -185,12 +185,13 @@ include these rules.
 - `exarch/src/{host,port}.rs`, `agent/fleet.rs`, `headless.rs`,
   `tui/{app,prompt,tabs,tui_loop}.rs`: the human's nursery, registry-backed
   ports and observed child deaths, including lossless Stop restoration.
-- `synod/src/assistant/{guest,conversation}.rs`, `window/conversation.rs`:
-  gated jobs, folder walks and machine recovery after joins.
+- `exarch/src/vm.rs` (`Guest::end`), `desktop/src/assistant/{gate,conversation}.rs`,
+  `desktop/src/window/conversation.rs`: gated jobs, folder walks and machine
+  recovery after joins.
 
 [[design/agents|agents]], [[internals/cancellation|cancellation]],
 [[internals/session-record|session-record]], [[map/exarch/agent|agent]],
-[[map/exarch/frontend|frontend]], [[map/synod|synod]].
+[[map/exarch/frontend|frontend]], [[map/synod|synod]], [[map/desktop|desktop]].
 
 The terminal verdict includes recording failure through the final `SessionEnded` append. A missing terminal completion is a failure, not a successful teardown.
 

@@ -11,8 +11,9 @@ export function renderMarkCard(marks, rung = 2, onCycle = null) {
   let room = rung === 0 ? 0 : rung === 1 ? DIFF_PEEK_ROWS : Infinity;
   for (const m of marks || []) {
     if (m.mark === "diff") {
-      const el = renderDiffHeader(m, rung, onCycle);
-      if (rung > 0) room -= appendDiffRows(el, m, room);
+      const rows = diffRows(m.hunks);
+      const el = diffFrame(m.path, rows, tally(rows, "add"), tally(rows, "del"), rung > 0, onCycle);
+      if (rung > 0) room -= appendDiffRows(el, m.hunks, room);
       card.appendChild(el);
     } else {
       card.appendChild(renderMark(m));
@@ -105,25 +106,41 @@ function renderFieldsMark(m) {
   return grid;
 }
 
-const diffRows = (m) => (m.hunks || []).flatMap((h) => h.rows || []);
+/** One changed file in full, as the change report shows it.
+ * @param {string} path @param {Record<string, any>[]} hunks
+ * @param {number} added @param {number} removed every changed line, including those past the rows carried */
+export function renderFileDiff(path, hunks, added, removed) {
+  const card = document.createElement("div");
+  card.className = "mark-card";
+  const rows = diffRows(hunks);
+  const el = diffFrame(path, rows, added, removed, true, null);
+  appendDiffRows(el, hunks, Infinity);
+  if (tally(rows, "add") + tally(rows, "del") < added + removed) el.appendChild(elisionRow());
+  card.appendChild(el);
+  return card;
+}
 
-function renderDiffHeader(m, rung, onCycle) {
+/** @param {Record<string, any>[]} hunks */
+const diffRows = (hunks) => hunks.flatMap((h) => h.rows || []);
+
+/** @param {Record<string, any>[]} rows @param {"add" | "del"} tag */
+const tally = (rows, tag) => rows.filter((r) => r.tag === tag).length;
+
+/** @param {string} path @param {Record<string, any>[]} rows @param {number} added @param {number} removed
+ * @param {boolean} expanded @param {(() => void) | null} onCycle */
+function diffFrame(path, rows, added, removed, expanded, onCycle) {
   const container = document.createElement("div");
   container.className = "diff";
-
-  const rows = diffRows(m);
-  const count = (tag) => rows.filter((r) => r.tag === tag).length;
   if (rows.every((r) => r.tag === rows[0].tag)) container.classList.add("uniform");
 
   const head = document.createElement(onCycle ? "button" : "div");
   head.className = "diff-head";
   if (onCycle) {
     head.setAttribute("type", "button");
-    head.setAttribute("aria-expanded", String(rung > 0));
+    head.setAttribute("aria-expanded", String(expanded));
     head.addEventListener("click", onCycle);
   }
-  head.appendChild(renderDiffPath(m.path));
-  head.appendChild(renderDiffCounts(count("add"), count("del")));
+  head.append(renderDiffPath(path), renderDiffCounts(added, removed));
   container.appendChild(head);
   return container;
 }
@@ -186,10 +203,11 @@ function renderDiffCounts(add, del) {
   return counts;
 }
 
-function appendDiffRows(container, m, room) {
+/** @param {HTMLElement} container @param {Record<string, any>[]} hunks @param {number} room */
+function appendDiffRows(container, hunks, room) {
   let shown = 0;
   let maxNo = 0;
-  for (const [i, hunk] of (m.hunks || []).entries()) {
+  for (const [i, hunk] of hunks.entries()) {
     if (shown === room) break;
     if (i > 0) container.appendChild(elisionRow());
     let oldNo = hunk.old;
@@ -232,7 +250,7 @@ function appendDiffRows(container, m, room) {
       shown++;
     }
   }
-  if (shown < diffRows(m).length) container.appendChild(elisionRow());
+  if (shown < diffRows(hunks).length) container.appendChild(elisionRow());
   container.style.setProperty("--gutter-digits", String(String(maxNo).length));
   return shown;
 }

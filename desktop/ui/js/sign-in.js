@@ -1,7 +1,7 @@
 import { $, screens, showError, clearError } from "./dom.js";
 import { openUrl, signIn, cancelSignIn, onSignInStep, onSignInDone } from "./ipc.js";
 import { loadAccounts } from "./accounts.js";
-import { getBootstrap, pickLoginMethod } from "./product.js";
+import { product } from "./product.js";
 
 /** @typedef {import("./bindings/SignInService.ts").SignInService} SignInService */
 /** @typedef {import("./bindings/SignInMethod.ts").SignInMethod} SignInMethod */
@@ -14,7 +14,8 @@ let startEmphasizesSignIn = false;
 
 const SIGN_IN_LINES = ["sign-in-say", "accounts-say"];
 
-const loginKey = (service, method) => `${service}:${method ?? "default"}`;
+/** @param {SignInService} service @param {SignInMethod} method */
+const loginKey = (service, method) => `${service}:${method}`;
 
 function showSignInError(text) {
   if (screens.accounts.classList.contains("active")) showError("accounts-error", text);
@@ -68,21 +69,14 @@ function loginButton(service, method, cls, compact) {
 /** @param {boolean} [needsSignIn] */
 export function renderSignInControls(needsSignIn) {
   if (typeof needsSignIn === "boolean") startEmphasizesSignIn = needsSignIn;
-  const logins = getBootstrap().logins;
-  const singlePrimary = logins.length === 1 && logins[0].methods.length === 1;
-
-  const startHolder = $("start-logins");
-  startHolder.replaceChildren();
-  for (const service of logins) {
-    for (const method of service.methods) {
-      const cls = singlePrimary && startEmphasizesSignIn ? "btn-primary" : "btn-quiet";
-      startHolder.appendChild(loginButton(service, method, cls, true));
-    }
-  }
+  // Without an account, the first way to sign in is the primary action.
+  const ways = product.logins.flatMap((service) => service.methods.map((method) => ({ service, method })));
+  $("start-logins").replaceChildren(...ways.map(({ service, method }, i) =>
+    loginButton(service, method, startEmphasizesSignIn && i === 0 ? "btn-primary" : "btn-quiet", true)));
 
   const accountsHolder = $("accounts-logins");
   accountsHolder.replaceChildren();
-  for (const service of logins) {
+  for (const service of product.logins) {
     const card = document.createElement("div");
     card.className = "account";
 
@@ -110,9 +104,8 @@ export function renderSignInControls(needsSignIn) {
   }
 }
 
-/** @param {SignInServiceInfo} service @param {SignInMethod | null} preferred */
-async function startSignIn(service, preferred) {
-  const method = pickLoginMethod(service, preferred);
+/** @param {SignInServiceInfo} service @param {SignInMethod} method */
+async function startSignIn(service, method) {
   const key = loginKey(service.id, method);
   if (activeKey === key) {
     cancelSignIn().catch((err) => showSignInError(String(err)));

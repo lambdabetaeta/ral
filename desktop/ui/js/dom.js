@@ -4,6 +4,7 @@ export const screens = {
   start: $("screen-start"),
   accounts: $("screen-accounts"),
   conversation: $("screen-conversation"),
+  failed: $("screen-failed"),
 };
 
 /** @param {keyof typeof screens} name */

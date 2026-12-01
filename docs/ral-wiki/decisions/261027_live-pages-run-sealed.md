@@ -1,8 +1,8 @@
 ---
 status: active
 generated_at_commit: 3b76d0db9bb6a50452bb643af0beb67f8b11c26c
-verified_at_commit: 14cd830e3885ef4fb3f22778a359e825fede95e0
-verified_at_date: 2026-10-27
+verified_at_commit: 3b3d46e2
+verified_at_date: 2026-12-01
 anchors: [live::serve, live::SCHEME, is_live_frame, PRELUDE_FILES, POLICY]
 ---
 
@@ -17,6 +17,17 @@ the main page is never where a page runs.
 
 The audit that gates this decision, and the seal it led to, are on
 [[design/live-page-egress|live-page-egress]].
+
+> **Amended 2026-12-01.** The window is the shared `desktop` shell
+> ([[map/desktop|desktop]]), and live pages are a product switch,
+> `Product::live_pages`: synod has them, exarch-gui does not, and a product
+> without them registers no scheme, admits no live frame and sets `frame-src`
+> to `'none'`. The scheme is `ral-live`, so the frame origins are
+> `ral-live://localhost` (macOS and Linux) and `http://ral-live.localhost`
+> (Windows); every `synod-live` below reads so, as `synod/src/window/` and
+> `synod/ui/` read `desktop/src/window/` and `desktop/ui/`. Each product keeps
+> its own CSP in its `tauri.conf.json`. Linux (`--features linux-gui`) is
+> unsealed, as Windows is.
 
 ## What stays shut
 
@@ -225,20 +236,21 @@ run unsealed.
 
 ## Where
 
-- `synod/src/window/live.rs`: `SCHEME`, `route`, `serve`, `sealed`, `POLICY`,
-  `PRELUDE_FILES`. `synod/src/main.rs` registers it (`live::serve`) and
-  `is_live_frame` extends the navigation guard.
+- `desktop/src/window/live.rs`: `SCHEME`, `route`, `serve`, `sealed`, `POLICY`,
+  `PRELUDE_FILES`. `desktop/src/window/app.rs` registers it (`live::serve`)
+  when `Product::live_pages`, and `is_live_frame` extends the navigation
+  guard; `seal.rs` holds the macOS seal.
 - `synod/tauri.conf.json` and `synod/tauri.windows.conf.json`: the CSP as a
   directive map, and the per-platform `frame-src`.
-- `synod/ui/js/live.js` (`mountLiveFrames`, `holdLiveFrames`), `live-frame.js`
+- `desktop/ui/js/live.js` (`mountLiveFrames`, `holdLiveFrames`), `live-frame.js`
   (the shell's script), `live-sizer.js`, `css/live-frame.css`, `css/tokens.css`
   (shared with the prelude), `css/base.css` (the app-only sheet), `ipc.js`
   (`LIVE_FRAME_URL`) and `prose.js`, which mounts frames from settled chunks and
   holds a placeholder for the open tail.
 - `synod/data/live.md`, pushed after "Talking to the user" by
-  `synod/src/assistant/prompt.rs`; `synod/ui/vendor/` and its README.
+  `synod/src/prompt.rs`; `desktop/ui/vendor/` and its README.
 
 ## See also
 
-[[map/synod|synod]], [[design/egress|egress]],
+[[map/synod|synod]], [[map/desktop|desktop]], [[design/egress|egress]],
 [[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]].

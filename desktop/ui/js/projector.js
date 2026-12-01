@@ -26,7 +26,6 @@ import { renderMarkCard } from "./card-renderer.js";
 import { armillaryEl, startArmillary, stopArmillary } from "./armillary.js";
 import { transcriptEl, pinTranscript } from "./core.js";
 import { setStatus } from "./status.js";
-import { recordDiffMarks } from "./change-report.js";
 
 // Unchanged revisions retain their nodes and animations; replacements are marked settled.
 const memo = new WeakMap();
@@ -231,13 +230,11 @@ export function onDesktopEvent(p) {
       break;
     case "card":
       setThinking(false);
-      recordDiffMarks(p.marks || []);
-      addCardBlock(p.marks || []);
+      addCardBlock(p.marks);
       break;
     case "process_card":
       setThinking(false);
-      recordDiffMarks(p.marks || []);
-      dialAddProcessCard(p.marks || []);
+      dialAddProcessCard(p.marks);
       break;
     case "helpers":
       dialAddHelpers(p.busy);

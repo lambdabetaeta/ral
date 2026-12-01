@@ -352,8 +352,9 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
   ([[decisions/260617_sandbox-external-children|sandbox-external-children]]).
   Inside a *guest*, preparation takes neither projection branch:
   `jail::guest()` marks every spawn as already confined by the spawn
-  jail: a bounded fresh uid, a per-exec cgroup, the envelope's seccomp
-  deny-set, and close-on-exec marking of every descriptor above stderr.
+  jail: the one unprivileged `GUEST_ID`, a per-exec cgroup, the envelope's
+  seccomp deny-set, and close-on-exec marking of every descriptor above
+  stderr.
   An offline command also gets a fresh network namespace with loopback up;
   IP and outside abstract Unix sockets are out of reach, while pathname
   Unix sockets remain reachable through the filesystem.

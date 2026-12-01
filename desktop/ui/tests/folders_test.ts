@@ -66,4 +66,6 @@ Deno.test("a withdrawal is noted in the shell's words, never stronger", () => {
   equal(notice({ outcome: "withdrawn", tenure: 0 }, tenures), vacated.say);
   equal(notice({ outcome: "added", tenure: 1 }, tenures), "Now sharing “Refs”, read-only.");
   equal(notice({ outcome: "withdrawn", tenure: 1 }, tenures), null);
+  const reachable = { proof: "reachable", say: "“Old” is no longer shared, but this session can still read it." } as const;
+  equal(notice({ outcome: "withdrawn", tenure: 0 }, [tenure(0, "Old", { withdrawn: reachable })]), reachable.say);
 });

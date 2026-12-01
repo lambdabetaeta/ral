@@ -1,12 +1,18 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, synod/, vm-image/]
 ---
 
 # Map: synod
 
-**Synod is a thin desktop product over [[map/desktop|desktop]] and [[map/exarch|exarch]]: an office assistant over chosen folders that runs in a hardware VM or offline on the host, adds and withdraws folders live, and reports only metadata changes.** It binds `&'static Product` (`synod::product()`) with strict office territory rules, the office rootfs flavor (`RootfsFlavor::Office`), `Replace` editing, interactive `live-html` pages (`live_pages: true`), stat-only change reporting (`diff_review: false`), and VM default runtime falling back to host mode (`Net::Offline`). Sharing and withdrawal semantics live in [[decisions/261125_hot-shared-folders|hot-shared-folders]].
+**Synod shares the folders a person chooses with an office assistant, in a
+hardware VM or offline on the host, adds and withdraws them while it runs, and
+accounts for each folder's changes after each job.** It is a
+[[map/desktop|desktop]] product: `synod::PRODUCT` supplies its persona,
+grants and prompts. An account reads metadata, never file contents, and offers
+no restoration operation. Sharing and withdrawal are decided in
+[[decisions/261125_hot-shared-folders|hot-shared-folders]].
 
 ## The crates
 
@@ -17,10 +23,21 @@ One runtime agreement connects the host, guest, engine and image tools
   packet framing and the mounts wire.
 - `ral-core` — the engine, wire transport, path judgments and pure egress
   policy data; it depends on `guest-abi`.
-- `exarch` — provider machinery, agents, the threaded fleet host, policy loading, host identity runtime, and `exarch::vm` guest supervision (behind the `vm` feature); depends on core (and `vm-manager`/`netgate`/`guest-abi` when `vm` is enabled).
-- `desktop` — shared GUI shell (`&'static Product`, folder accounts, TS wire bindings, dual `Runtime::{Vm, Host}`, narration, and Tauri `window` layer + `desktop/ui/`); depends on core, `exarch[vm]`, `vm-manager`, and `guest-abi`.
-- `synod` — thin binary and library over `desktop`, `exarch`, core, `vm-manager`, and `guest-abi`, supplying `synod/src/{main,lib,grant,prompt}.rs`, `synod/data/*.md` (including `host.md`), and Tauri packaging.
-- `exarch-gui` — sibling thin binary over `desktop`, `exarch`, core, and `vm-manager` exposing Exarch's six `Base` capability profiles, `Workspace` territory rules, `RootfsFlavor::Dev`, inline diff review, and mid-session `/model` switching.
+- `exarch` — provider machinery, agents, the threaded fleet host, policy
+  loading and guest-engine construction over core and `guest-abi`; its
+  default `vm` feature adds `exarch::vm` over `vm-manager` and `netgate`.
+- `netgate` — host CONNECT gate, TCP/IP stack and audit ledger; it depends
+  on core and `guest-abi`.
+- `vm-manager` — machine construction, lifecycle and media; its runtime
+  workspace dependency is `guest-abi`, and it has no privileged half.
+- `ral-guest` — binary-only Linux PID 1 over `guest-abi`.
+- `ral-vm-image-build-tools` (`vm-image/build-tools/`) — manifest production
+  and checking over core and `guest-abi`.
+- `desktop` — the shared GUI shell over core, `exarch`, `vm-manager`,
+  `netgate` and `guest-abi`.
+- `synod` — thin binary and library over `desktop`, `exarch`, core,
+  `vm-manager` and `guest-abi`; `exarch-gui` is its sibling over `desktop`,
+  `exarch`, core and `vm-manager` ([[map/exarch|exarch]]).
 
 ## guest-abi/ and ral-guest/ — the guest
 
@@ -80,14 +97,18 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   before `umount2`; that flush, the unmount and the holder scan may overrun
   it. Only the host's `REQUEST_PATIENCE` (60 s) ends the window, by ending
   the machine.
-- Each guest engine installs core's per-command jail: fresh credentials,
-  cgroup budgets, `NO_NEW_PRIVS`, descriptor marking and seccomp, plus a private
-  network namespace for ``net: `offline``. The admitted utility and descendants
+- Each guest engine installs core's per-command jail: the one unprivileged
+  `GUEST_ID`, cgroup budgets, `NO_NEW_PRIVS`, descriptor marking and seccomp,
+  plus a private network namespace for ``net: `offline``. `sysctl.rs` sets
+  `kernel.yama.ptrace_scope` to 3 and `user.max_user_namespaces` to 0 before
+  any engine runs, a failure ending the boot; one command may still signal
+  another and read its read-mode `/proc` entries. Every command's `HOME` is
+  `layout::HOME` (`/tmp/home`), which `mount.rs` gives to `GUEST_ID`. The admitted utility and descendants
   have no per-grant fs/exec projection; VM mounts/topology and Unix modes remain
   the file perimeter, and host `NetPolicy` remains the destination gate
   ([[internals/capability-enforcement#Guest jail|guest jail boundary]]).
 - `init/fleet.rs` owns admission and the host-CID-only engine factory;
-  binding precedes the root spawn. `MachineFactory` dials this listener to
+  binding precedes the root spawn. `exarch::vm`'s machine factory dials this listener to
   create one engine per helper. `init/halt.rs` owns reaping, deepest-first
   engine cgroup cleanup and TERM/grace/KILL shutdown with `cgroup.kill`.
   Engine cleanup spares the shared `ral-exec/detached` survivor leaf. Halt
@@ -140,7 +161,9 @@ session fail its case instead of hanging the suite.
 The crate root is the public facade; backend children import their owning
 modules directly. **Only real machines are constructed.**
 
-- `spec.rs` owns `Share { folder, read_only }` and its `resolve`, `RootfsFlavor::{Office, Dev}` media resolution (`rootfs-{office,dev}/`), `SIZE` (4 vCPUs, 6144 MiB) and `boot_line`, the caller of the sole ABI command-line writer. `machine.rs` owns `Booted`, `Wires`, `Socket`, `MAX_FOLDERS` (8), `StopEvidence`, `Withdrawn`, `MountError { Refused, Ended }`, `UnmountError { Refused, Busy, Ended }` and the `Hypervisor`/`Machine` traits; `Hypervisor::boot(&self)` boots with no folder, and every machine method is required.
+- `spec.rs` owns `Share { folder, read_only }` and its `resolve`, `SIZE`
+  (4 vCPUs, 6144 MiB) and `boot_line`, the caller of the sole ABI
+  command-line writer. `machine.rs` owns `Booted`, `Wires`, `Socket`, `MAX_FOLDERS` (8), `StopEvidence`, `Withdrawn`, `MountError { Refused, Ended }`, `UnmountError { Refused, Busy, Ended }` and the `Hypervisor`/`Machine` traits; `Hypervisor::boot(&self)` boots with no folder, and every machine method is required.
 - `shares.rs::Shares` is the backend-independent order of every sharing
   change over the mounts wire: expose then mount; certify the unmount, then
   withdraw; roll back a refused mount; and end the machine, with
@@ -153,12 +176,20 @@ modules directly. **Only real machines are constructed.**
   client-side. The guest's text gives the cause; the host adds the
   consequence.
 - `direct(artifact)` and `detect(media)` check availability before
-  construction and resolve artifacts before another process opens them.
+  construction and resolve artifacts before another process opens them;
+  `available(exe, flavor)` checks the backend, its entitlement and the
+  media's presence, never inflating or hashing them.
   `detect` checks availability before invoking its lazy `BootMedia`, so a
   refused host inflates nothing. Missing hardware support, entitlement, WHP,
   `openvmm.exe` or media gives a refusal. MSI cabinets cannot hold a
   two-gigabyte rootfs file, so installed media is compressed.
-- `media::locate` checks `RootfsFlavor::dir_name` (`rootfs-office` or `rootfs-dev`), trying bundle `../Resources/boot`, installed `boot` beside the executable (precedence: flavor-packed, flavor-plain, generic-packed, generic-plain), then a `target` ancestor's checkout output (`vm-image/out/rootfs-{office,dev}/`). Packed rootfs plus checksum wins in an installation.
+- `media::locate(exe, flavor)` reads nothing: it tries bundle
+  `../Resources/boot`, then installed `boot` beside the executable, where an
+  installation ships one rootfs (`rootfs.img.zst` with its checksum, else
+  `rootfs.img`), then a `target` ancestor's checkout, whose rootfs is per
+  flavor (`vm-image/out/rootfs-<RootfsFlavor::name>/`). Failing all, it is
+  `Error::NoGuestImage { flavor, looked_in }`, naming the `just vm::rootfs`
+  recipe.
 - `Layout::ready` verifies and publishes `rootfs-<sha256>.img`, the raw disk
   both backends attach. `publish` locks `<leaf>.lock`, prepares a unique temporary file, syncs it
   and publishes without replacement. `inflate` bounds the zstd window.
@@ -221,7 +252,7 @@ modules directly. **Only real machines are constructed.**
   the boot's RPC client and `live: Option<(Vmm, SessionDisk)>`, taken by
   the first stop (`Devices::end`, or `Guest::stop` through
   `Shares::exposure()`); the hybrid vsock relay at
-  `v.sock`, a COM1 console that OpenVMM opens on Synod's pipe, and no
+  `v.sock`, a COM1 console that OpenVMM opens on the host's pipe, and no
   network adapter. Guest power events exit the process (0 shutdown, 64/65/66
   reset/crash/watchdog), and the exit code is the stop. The console tees
   stdout, a bounded log and a line ring; OpenVMM's stderr is a sibling log.
@@ -236,14 +267,40 @@ modules directly. **Only real machines are constructed.**
   wait, backend and native platform domain/code/detail, or the original
   `io::Error`. Presentation does not replace this evidence.
 
-## synod/src/ — product composition over desktop
+## synod/src/ — the product
 
-**`synod` supplies product identity, grants, and prompts to `desktop::run`, leaving window plumbing, folder accounting, narration, and UI modules in [[map/desktop|desktop]] and VM lifecycle in `exarch::vm`.**
+**`synod` supplies product identity, grants and prompts to `desktop::run`;
+window plumbing, folder accounting and narration are
+[[map/desktop|desktop]]'s, and the machine is `exarch::vm`'s.**
 
-- `src/lib.rs` defines `&'static Product` (`synod::product()`): `SYNOD` identity (`providers.ral`), `TerritoryPolicy::StrictOffice`, `RootfsFlavor::Office`, `live_pages: true`, `diff_review: false`, `mid_session_model_switch: false`, `EditScheme::Replace`, browser ChatGPT sign-in, and `RuntimeMode::Vm` default (offline `Net::Offline` in Host mode).
-- `src/grant.rs` owns `TOOLBOX`, `vm_ceiling` (pinned at `src/golden/ceiling-grant.md`), and `host_stack` (shared folders, scratch, `TOOLBOX` + `ral_core::uutils::bundled_tools()`, `ShellVerb::Chdir` without `Detach`, withheld GPU, `Net::Offline`, wrapped with `exarch::policy::secure_host_stack`).
-- `src/prompt.rs` owns `assemble_vm` and `assemble_host` over `data/*.md` (including `data/host.md`).
-- `src/main.rs` calls `exarch::exit_if_re_exec_child()`, builds the Tauri context on GUI builds (`macos`, `windows`, or Linux-gnu with `--features linux-gui`), and delegates to `desktop::run(synod::product(), context)` or `desktop::run_unavailable`. `tauri-build` remains an unconditional build dependency for cross-target checks while `build.rs` guards `tauri_build::build()`.
+- `src/lib.rs` defines `PRODUCT` (`synod::product()`): `exarch::app::SYNOD`
+  (`providers.ral`), `StrictOffice`, `RootfsFlavor::Office`, live pages on,
+  diff review and mid-session model switching off, `RuntimeMode::Vm` by
+  default, no profiles, and ChatGPT sign-in. Its network policy is
+  `net_policy::load()` in a machine and `NetPolicy::offline()` on the host.
+- `src/grant.rs` owns the office `TOOLBOX` (bare names, so image additions
+  never widen the grant), `vm_ceiling` (guest `/work` and scratch, the
+  toolbox, no editor, no GPU; `shell` left open, since the machine bounds every
+  survivor; pinned at `src/golden/ceiling-grant.md`)
+  and `host_stack` (the shared folders and scratch, the toolbox and bundled
+  tools, `ShellVerb::Chdir` without `Detach`, GPU withheld, offline, sealed by
+  `exarch::policy::secure_host_stack`). Python and `find -exec` make the
+  toolbox a job policy, not containment.
+- `src/prompt.rs` assembles both prompts over `data/*.md` and
+  `exarch::prompt::{RAL_REFERENCE, EDIT_REPLACE}`. `assemble_vm` speaks of
+  `/work` folders, the installed toolbox and the guest network
+  (`data/network.md`); `assemble_host` says only what holds on the host: the
+  grant's programs run only where installed, nothing installs, and the
+  network is off (`data/host-network.md`). Optional house rules come from
+  trusted config; surface then live-page guidance (`data/live.md`) come last.
+- `data/network.md` describes destination admission on port 443 to vetted
+  public addresses, not an information-flow boundary
+  ([[design/egress|egress]]).
+- `src/main.rs` calls `exarch::exit_if_re_exec_child()` first, then
+  `desktop::run(synod::product(), context)` on GUI builds, or
+  `desktop::run_unavailable`. `build.rs` guards `tauri_build::build()`;
+  `tauri-build` stays an unconditional build dependency for cross-target
+  checks.
 
 ## vm-image/ — build and packaging
 
@@ -252,27 +309,31 @@ Boot compatibility is checked by the image tools before bundling.
 - `common.sh` is the skeleton both builders source: host-derived architecture
   (no override, no cross-building), mirror, podman and emulation check,
   staging, and lock-then-swap publication.
-- `build-rootfs.sh <office|dev>` constructs rootfs images in native arm64 or
-  amd64 containers into `vm-image/out/rootfs-office/` and
-  `vm-image/out/rootfs-dev/` with checksums and package manifests (`office`
-  carries document tools; `dev` adds git, build toolchains, Node.js, Python,
-  and Go). `vm-image/README.md` records the pipeline and remaining image
+- `build-rootfs.sh [office|dev]` builds a flavor's image from
+  `packages-<flavor>.txt` in a native arm64 or amd64 container into
+  `vm-image/out/rootfs-<flavor>/`, with checksum and package manifest, the
+  ext4 label `ral-<flavor>` and a per-flavor `FS_UUID`. It adds the `work`
+  user (`GUEST_ID`, home `HOME`); `office` pre-builds the font cache and
+  spot-checks its document tools, and `dev` fails unless `gcc`, `git` and
+  `cargo` run. `vm-image/README.md` records the pipeline and remaining image
   questions.
 - `build-boot.sh` builds static musl `ral-guest` and `exarch` separately
   (`exarch` with `--no-default-features --features coreutils`), packages PID 1
   as `/init`, and writes kernel, initramfs and `boot-manifest.txt`. It refuses
-  kernels without `CONFIG_SECCOMP_FILTER` or `CONFIG_NET_NS`, keeps a
+  kernels without `CONFIG_SECCOMP_FILTER`, `CONFIG_NET_NS` or
+  `CONFIG_SECURITY_YAMA`, or whose `CONFIG_LSM` omits `yama`, keeps a
   persistent cargo cache, and under WSL builds from an ext4 copy of a drvfs
   checkout.
 - `build-tools/src/manifest.rs` owns `read`, `check` and `lines`.
   `media-manifest` compiles `boot_contract` and `proto_version` from their
   defining constants; `check-media` compares them. Present media without a
   readable manifest is refused; absent media is left to bundling.
-- `synod/tauri.bundle.conf.json` and `exarch-gui/tauri.bundle.conf.json` run
-  `check-media` before building bundles; platform configurations carry media and
-  entitlements, and `tauri.bundle.windows.conf.json` stages `openvmm.exe`, its
-  licence and `THIRDPARTY-OPENVMM`. Generated `gen/` permissions and
-  third-party notices stay ignored/build-scoped.
+- Each product's `tauri.bundle.conf.json` alone carries its flavor's guest
+  media, and runs `check-media` first; `tauri.bundle.notices.conf.json` alone
+  carries its third-party notices, and `tauri.bundle.windows.conf.json` alone
+  stages `openvmm.exe`, its licence and `THIRDPARTY-OPENVMM`, so a checkout
+  without them still compiles. Linux has no VM backend, so its bundle takes
+  the notices but no guest media. Generated `gen/` permissions stay ignored.
 
 ## Verification boundary and related reading
 

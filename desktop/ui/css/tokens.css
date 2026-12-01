@@ -47,9 +47,29 @@
       --shadow-soft: 0 1px 2px rgba(60, 48, 32, 0.05);
     }
 
+    /* Each product's identity: its wordmark, and any accent it sets apart. */
+    :root[data-product="synod"] {
+      --wordmark:
+        " ██████   ██    ██  ██    ██   ██████   ██████  \A"
+        "██    ██  ██    ██  ███   ██  ██    ██  ██   ██ \A"
+        "██         ██  ██   ████  ██  ██    ██  ██    ██\A"
+        " ██████     ████    ██ ██ ██  ██    ██  ██    ██\A"
+        "      ██     ██     ██  ████  ██    ██  ██    ██\A"
+        "██    ██     ██     ██   ███  ██    ██  ██   ██ \A"
+        " ██████      ██     ██    ██   ██████   ██████  ";
+    }
+
     :root[data-product="exarch"] {
       --accent: #2c5d7c;
       --accent-hover: #234b65;
+      --wordmark:
+        "██████  ██    ██    ████    ██████    ██████  ██    ██\A"
+        "██       ██  ██    ██  ██   ██   ██  ██       ██    ██\A"
+        "██        ████    ██    ██  ██   ██  ██       ██    ██\A"
+        "█████      ██     ████████  ██████   ██       ████████\A"
+        "██        ████    ██    ██  ██  ██   ██       ██    ██\A"
+        "██       ██  ██   ██    ██  ██   ██  ██       ██    ██\A"
+        "██████  ██    ██  ██    ██  ██   ██   ██████  ██    ██";
     }
 
     /* Literals per scheme, not light-dark(): live pages read tokens from script. */

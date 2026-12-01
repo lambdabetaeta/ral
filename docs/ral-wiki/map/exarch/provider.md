@@ -270,7 +270,9 @@ product-specific vaults, configuration, logs and model caches remain separate.
 ### The sign-in
 
 `Login::{Chatgpt, Codex, Grok}` determines service and supported `Method`:
-Chatgpt browser, Codex browser/device, Grok device. `SignIn::New(login, method)`
+Chatgpt browser, Codex browser/device, Grok device. `Login::title` is the one
+name a person reads ("ChatGPT", "OpenAI Codex", "xAI Grok"); `Service::name` is
+the one configuration and logs use. `SignIn::New(login, method)`
 adds an account; `SignIn::Renew(token, method)` refuses a different identity.
 `OAuthToken` has common credentials and `Grant`-specific data. Chatgpt/Grok
 use nonempty subject as issued identity; Codex uses the injective

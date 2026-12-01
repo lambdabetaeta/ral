@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b76d0db9bb6a50452bb643af0beb67f8b11c26c
 ---
 
 # Live pages and the network: the seal
@@ -48,8 +48,8 @@ Two of the three are private API: settings Apple does not document, set by name 
 | `peerConnectionEnabled` = false | private property of the webview's preferences (`WKPreferences`), set by key-value coding | WebRTC: `RTCPeerConnection` is undefined, so there is no ICE gathering, no STUN or TURN lookup and no packet |
 | a `WKContentRuleList` blocking `^https?:` and `^wss?:` | public API, added to the user content controller | name resolution from `dns-prefetch`; repeats the CSP for every load |
 
-- One hook, at creation. `synod/src/window/seal.rs` (macOS only) builds the configuration holding all three and hands it to Tauri's `WebviewWindowBuilder::with_webview_configuration`. A configuration can be given only when the webview is built, so the main window is created in code, in `setup` (`"create": false` in `tauri.conf.json`).
-- The seal is per webview. The main page is sealed along with its frame; it loads nothing from the network (`synod/ui/vendor/README.md`), so it loses nothing.
+- One hook, at creation. `desktop/src/window/seal.rs` (macOS only) builds the configuration holding all three and hands it to Tauri's `WebviewWindowBuilder::with_webview_configuration`. A configuration can be given only when the webview is built, so the main window is created in code, in `setup` (`"create": false` in `tauri.conf.json`).
+- The seal is per webview. The main page is sealed along with its frame; it loads nothing from the network (`desktop/ui/vendor/README.md`), so it loses nothing.
 - The development origin. The rule list blocks every `http(s)` load in the main webview, so a `devUrl` in `tauri.conf.json` (the address of a development server, used in debug builds) would lose its resource loads on macOS. Synod configures none, so this is moot today. `is_dev_server` in `main.rs` is the navigation guard's separate, debug-only allowance for such an origin.
 - Left out. WebKit's Lockdown Mode (a system hardening mode) and a dead proxy (a proxy setting that points at nothing) were measured and are not part of the seal: alone, each leaves channels open. Neither was measured in combination.
 
@@ -76,7 +76,7 @@ The `target=_blank` channel needs its own closure. A script-made `target=_blank`
 
 ## Fail closed
 
-**A live page runs only once the seal is proven, and the proof is a value that exists only when the seal does.** `Sealed` is a zero-sized token: a value with no contents, so its existence is the whole message. `seal.rs` builds it only after all three settings are applied and the two private ones are read back from the configuration, and only then registers it as Tauri state. The `synod-live` handler in `live.rs` serves the frame shell only if that state exists. Otherwise it answers 503 (service unavailable), the frame never posts `ready`, and no page source is sent.
+**A live page runs only once the seal is proven, and the proof is a value that exists only when the seal does.** `Sealed` is a zero-sized token: a value with no contents, so its existence is the whole message. `seal.rs` builds it only after all three settings are applied and the two private ones are read back from the configuration, and only then registers it as Tauri state. The `ral-live` handler in `live.rs` serves the frame shell only if that state exists. Otherwise it answers 503 (service unavailable), the frame never posts `ready`, and no page source is sent.
 
 - A token, not a flag. A flag is a claim by whoever sets it: it can be set before the evidence exists, kept after the evidence changes, and its unset default is a choice someone must get right. The token is the evidence. It is built in one place, after the read-backs, and its absence is the failure state, which needs no code to be correct. The read-back makes "applied" mean that the configuration now holds the value, not that a call returned.
 - Why it matters here. Two of the three settings are private API. A later macOS may rename or remove one; the setter then fails or does nothing, and an unsealed webview would run pages exactly as before. The read-back catches that, and the token makes the failure loud and total: a message on stderr and live pages off, never pages running unsealed.
@@ -284,11 +284,11 @@ click("spin", () => { const t = Date.now() + 10000; while (Date.now() < t) {} })
 | Sealed app | macOS 27.0.1, WebKit 22625.1.29.11.28 | pass: every row `sealed` (14 at load; `top` and `pop-up` after the clicks); the frame unchanged after all eight buttons; `spin 10 s` freezes for its 10 s | DNS: control seen, nothing from the page; connections: host capture on `example.com`'s IPv4 and IPv6 addresses, nothing; forged `open_url`: no browser opened |
 | Windows | WebView2 | not run | not run |
 
-- **Linux WebKitGTK & `Product::live_pages`.** Linux GUI builds (`--features linux-gui`) follow Windows (`may_serve_shell` returns true, unsealed). Products with `Product::live_pages == false` (`exarch-gui`) keep `live-html` blocks as plain fenced code in `desktop/ui/js/prose.js` and refuse `ral-live` scheme requests (`403` / refused in `desktop/src/window/live.rs`).
+- **Linux and products without live pages.** A Linux build (`--features linux-gui`) is unsealed, as Windows is: `may_serve_shell` returns true off macOS, and no Linux run exists. A product with `live_pages: false` (exarch-gui) registers no `ral-live` scheme, its navigation guard admits no live frame, its CSP's `frame-src` is `'none'`, and `prose.js` leaves a `live-html` fence as code. Where the scheme is registered, `live.rs` answers an unrouted path with 404, a non-GET with 405, and the shell with 503 until `Sealed` exists.
 
 ## Where
 
-- `desktop/src/window/seal.rs` (macOS only): the three settings and `Sealed`. `desktop/src/window/live.rs` serves the `ral-live` shell only once `Sealed` exists (and refuses when `!product.live_pages`). The main window is built in `setup` inside `desktop/src/window/app.rs`. [[map/desktop|desktop]] locates the code.
+- `desktop/src/window/seal.rs` (macOS only): the three settings and `Sealed`. `desktop/src/window/live.rs` serves the `ral-live` shell only once `Sealed` exists; `app.rs` registers the scheme only when `Product::live_pages`, and builds the main window in `setup`. [[map/desktop|desktop]] locates the code.
 - `synod/data/live.md`: the page-network promise this page audits. `synod/data/network.md` describes the separate guest destination gate and its disclosure limits.
 
 ## See also

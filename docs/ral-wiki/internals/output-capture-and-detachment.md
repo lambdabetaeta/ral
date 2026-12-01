@@ -1,7 +1,7 @@
 ---
 generated_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-verified_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-verified_at_date: 2026-11-11
+verified_at_commit: 3b3d46e2
+verified_at_date: 2026-12-01
 anchors: [StartFailure, StartFailure::settle, Connection, PendingDrains::start, SINK_BUFFER_CAP, Drains::join_under, Prepared::start, Launch::born, Launch::spawn_detached, EnvelopedLaunch::spawn_detached, ProgramLaunch, TerminalHold, drained, Started::collect, spawn_child, Placement::NewSession, process::deadline, WorkerRegistry, Stamp, Owner, builtin_workers, WorkerRow, spawn_detached, Command, Survivor, Capture, decode_utf8_strict, CapturedBytes::peek]
 ---
 
@@ -312,7 +312,7 @@ of the child's pgid. It is a first-class value with type
   touch, because nothing later can name it
   ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
 - In a guest, all survivors join **one shared `ral-exec/detached` leaf**,
-  limited as one command is, while each keeps its own uid/gid. A launch holds
+  limited as one command is, and runs as the one guest uid, `GUEST_ID`. A launch holds
   no teardown authority over that leaf, even if preparation or exec fails.
   Engine teardown reaches only its kept commands; machine halt reaches both
   ([[map/core/io-process|io-process]]).

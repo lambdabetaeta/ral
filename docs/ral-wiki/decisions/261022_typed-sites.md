@@ -1,8 +1,8 @@
 ---
 status: active
 generated_at_commit: 723d5391
-verified_at_commit: 723d5391
-verified_at_date: 2026-11-24
+verified_at_commit: 3b3d46e2
+verified_at_date: 2026-12-01
 anchors: [site!, Site, Surface, Silent, spelled_parent]
 ---
 
@@ -151,6 +151,11 @@ were wrong with that.
   > Every banned call in `vm-manager/src/`, the Win32 calls of the OpenVMM
   > backend included, is a `site!`. There is no raw
   > `#[allow(clippy::disallowed_methods)]` in production code.
+
+  > **Amended 2026-12-01.** Synod's shell and its sites moved into the
+  > `desktop` library (`desktop/src/site.rs`); `synod` and `exarch-gui` are
+  > thin binaries, and the `generate_context!` exception is pinned in each
+  > one's `main.rs` (`TAURI_FILES` in `lint/tests/arch/sites.rs`).
 - **One third-party-codegen exception, pinned.** `tauri::generate_context!()` in
   `synod/src/main.rs` expands to code that exits the process, and prints, when
   building the context panics, and `site!` wraps calls, not macro invocations.
@@ -201,8 +206,8 @@ were wrong with that.
 
 `lint/site.rs` (the `Site` trait and `site!`); each crate's `src/site.rs`
 (`Surface` and `Silent`, as the crate needs them), with `core/src/path/site.rs`
-for the path module's own and `synod/src/shell/site.rs` for synod's bin;
-`core/tests/sites.rs` (the scan, the group check, the workspace-lints check and the
+for the path module's own and `desktop/src/site.rs` for the desktop shell;
+`lint/tests/arch/sites.rs` (the scan, the group check, the workspace-lints check and the
 two pinned caller sets); `clippy.toml`
 (the bans, and the header that states the discipline); `spelled_parent` and
 `utf8` in `core/src/path/lex.rs`, `shown` in `core/src/path/show.rs`,

@@ -8,7 +8,7 @@
 /** @typedef {{ kind: "shared", tenure: TenureDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean }} Chip */
 
 /** @param {TenureDto[]} tenures */
-export const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
+const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
 
 /** The tenures whose withdrawal waits. @param {Pending[]} pending */
 const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.tenure] : []));

@@ -131,7 +131,7 @@ all relays. The jail installs seccomp but no per-grant fs/exec projection.
 
 Nothing in the grant vocabulary names an endpoint. The destination narrowing
 this page describes happens outside the guest, in the host's `NetPolicy`
-gate. `synod/src/folder/grant.rs` leaves `net` unvetoed to preserve the guest's
+gate. Synod's `vm_ceiling` (`synod/src/grant.rs`) leaves `net` unvetoed to preserve the guest's
 wire, not to admit arbitrary destinations. A guest command that can reach
 that wire still meets the host gate.
 

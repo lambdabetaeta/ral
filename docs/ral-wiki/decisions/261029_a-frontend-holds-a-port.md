@@ -94,10 +94,11 @@ choice; birth and reopen do not.
   `provider/bureau.rs`: normalized selection, recorded switching and attempts.
 - `exarch/src/record/{seam,session}.rs`, `tui/{app,model_picker,scrollback,tabs,tui_loop}.rs`:
   read-only catch-up, record-driven persistence and observed completion.
-- `synod/src/assistant/{guest,conversation}.rs`, `window/{state,conversation}.rs`:
-  root ids, per-agent end and launch-independent inlets.
-- `exarch/tests/layering.rs`: DAG and frontend reach checks.
+- `exarch/src/vm.rs` (`Guest::root`), `desktop/src/assistant/runtime.rs`,
+  `desktop/src/window/{state,conversation}.rs`: root ids, per-agent end and
+  launch-independent inlets.
+- `lint/tests/arch/exarch_layering.rs`: DAG and frontend reach checks.
 
 [[map/exarch/frontend|frontend]], [[map/exarch/agent|agent]],
-[[map/exarch|exarch]], [[map/synod|synod]],
+[[map/exarch|exarch]], [[map/synod|synod]], [[map/desktop|desktop]],
 [[invariants/exarch-is-a-dag|exarch-is-a-dag]].

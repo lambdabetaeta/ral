@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/]
 ---
@@ -25,14 +25,15 @@ builds a `FreezeCtx` over the cwd and scratch, reads
 restrict files' absolute paths. `lib.rs::run` passes
 `sandbox::pinned_arg0()` as `own`.
 
-For desktop Host workspaces, `for_workspace(base, folders, scratch)` builds a
-`GrantStack` scoped explicitly to `folders` (plus `scratch`), withholds
-`ShellVerb::Detach` (on all bases except `Base::Dangerous`), chooses the first
-writable folder (or `scratch`) as `cwd`, forces `Base::ReadOnly` over all
-folder mounts, and delegates final sealing to `secure_host_stack`, which pushes
-the mandatory restrict-file, credential, and own-binary carve-outs whenever
-`!stack.fs_is_top()` or `!stack.exec_is_top()`. `base_value(base)` returns
-guest ceilings as `GrantValue` for `--vm` and GUI VM mode.
+`for_workspace(base, folders, scratch)` is exarch-gui's host stack. Its cwd
+is the first writable folder, else the scratch; under a base that confines
+writes (`Base::confines_writes`, `read-only` alone), every folder is
+read-only and the cwd is the first folder. Below `dangerous`, the base's
+ceiling is extended to read every folder and write each writable one, and
+under `reasonable`, `minimal` and `confined` to execute in it, and a second
+layer admits only `ShellVerb::Chdir`, withholding `Detach`, so a rebind
+reaches every command the session started. `secure_host_stack`, which seals
+synod's host stack too, then adds the carve-outs below, as for an invocation.
 
 - **Ceiling.** `resolve_base` loads the named base; an `--extend` file loads as
   a `Fragment` and `GrantLayer::extend` adds it, still one layer (`◁`: an
@@ -60,6 +61,14 @@ Every path is held by `freeze::host_absolute` first; one it refuses fails the
 layer whole, since a deny naming nothing would fail open.
 
 ## Loading — `policy/load.rs`, `policy/base.rs`
+
+- `parse_base` is the one parser of a base's name, refusing with
+  `PolicyFailure::UnknownBase`, which offers every base. `Base` serialises in
+  its kebab-case spelling.
+- `base_value(base)` evaluates a built-in base to its `FOValue`, in a shell
+  standing at the filesystem root, since a base is closed; it is the guest
+  ceiling under `exarch --vm` and exarch-gui's VM mode. `resolve_base`
+  decodes it against a `FreezeCtx`.
 
 - Profiles load through `ral_core::shell::load::profile::load_capabilities_from_*`
   (`load_fragment_from_*` for `--extend`), the surface of ral's

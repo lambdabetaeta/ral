@@ -94,7 +94,9 @@ ranking. `grep-files` opens each file through
   cwd up to the working-tree root, `$XDG_CONFIG_HOME/exarch/skills`,
   `~/.agents/skills`, then `skill::BUILTIN` (`exarch-sandbox`, compiled in).
 - Boot's prompt section (`discover_metadata`) and both builtins share these
-  roots and judge reads by the same grant stack.
+  roots, computed from the engine's own cwd, and judge reads by the same grant
+  stack, so the prompt lists nothing `skill` cannot load. A guest's prompt
+  lists `BUILTIN` alone (`builtin_metadata`): no host root is in the guest.
 
 ## The `agent.ral` kit
 

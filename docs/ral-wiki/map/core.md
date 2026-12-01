@@ -143,8 +143,9 @@ Source text flows down a fixed ladder; each rung is a subsystem page.
 ## Authority, plumbing, surface
 
 - `egress` — pure CONNECT destination data and judgments: `Host`, `NetPolicy`,
-  `NetPolicy::admits` and `refusal` (`core/src/egress.rs`); policy loading
-  belongs to exarch's `net_policy::load`.
+  `NetPolicy::admits`, `NetPolicy::offline` (no host, no search) and
+  `refusal` (`core/src/egress.rs`); policy loading belongs to exarch's
+  `net_policy::{load, for_base}`.
 - [[map/core/capabilities|capabilities]] — the dynamic capability stack and the OS process
   sandbox (`core/src/authority/`: resolved policy and judgments in `policy/`,
   authored resolution and host system-read discovery in `grant/`, enforcement in `guard/`

@@ -1,14 +1,13 @@
 import { $ } from "./dom.js";
-import { flattenModelOptions, getBootstrap, getModelMenu, onModelMenu } from "./product.js";
+import { product } from "./product.js";
+import { flattenModelOptions, getModelMenu, onModelMenu } from "./model-menu.js";
 
 /** @typedef {import("./bindings/Opening.ts").Opening} Opening */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
-/** @typedef {import("./bindings/ModelMenu.ts").ModelMenu} ModelMenu */
 
+/** The model in force; every render of the switcher shows it. */
 /** @type {Opening | null} */
 let activeOpening = null;
-/** @type {Choice | null} */
-let activeChoice = null;
 let switchEnabled = false;
 /** @type {((choice: Choice) => void) | null} */
 let switchHandler = null;
@@ -24,104 +23,73 @@ export function setFactSwitchEnabled(enabled) {
   renderSwitcher();
 }
 
-/** @param {Opening | null} opening @param {Choice | null} [choice] */
-export function setFacts(opening, choice = null) {
+/** @param {Opening | null} opening */
+export function setFacts(opening) {
   activeOpening = opening;
-  if (choice) activeChoice = choice;
-  else if (!opening) activeChoice = null;
-
-  const model = opening?.model ?? "";
-  const label = opening?.label ?? "";
-  $("convo-model").textContent = model;
+  $("convo-model").textContent = opening?.model ?? "";
   $("convo-effort").textContent = opening?.effort ?? "";
-  $("convo-model").title = label ? label + " · " + model : "";
+  $("convo-model").title = opening ? opening.label + " · " + opening.model : "";
   $("convo-facts").classList.toggle("ready", Boolean(opening));
   renderSwitcher();
 }
 
 function renderSwitcher() {
-  const canSwitch = getBootstrap().capabilities.mid_session_model_switch;
-  const modelSpan = $("convo-model");
-  const effortSpan = $("convo-effort");
+  const canSwitch = product.capabilities.mid_session_model_switch;
   const modelSelect = /** @type {HTMLSelectElement} */ ($("convo-model-switch"));
   const effortSelect = /** @type {HTMLSelectElement} */ ($("convo-effort-switch"));
-
-  modelSpan.hidden = canSwitch;
-  effortSpan.hidden = canSwitch;
+  $("convo-model").hidden = canSwitch;
+  $("convo-effort").hidden = canSwitch;
   modelSelect.hidden = !canSwitch;
   effortSelect.hidden = !canSwitch;
   if (!canSwitch) return;
 
+  const opening = activeOpening;
   const menu = getModelMenu();
   const options = flattenModelOptions(menu);
-  modelSelect.replaceChildren();
-  options.forEach((opt, i) => {
-    const el = document.createElement("option");
-    el.value = String(i);
-    el.textContent = opt.label;
-    modelSelect.appendChild(el);
-  });
-
-  let idx = activeChoice
-    ? options.findIndex((o) => o.key === activeChoice?.account && o.model === activeChoice?.model)
-    : -1;
-  if (idx < 0 && activeOpening) {
-    idx = options.findIndex((o) => o.providerLabel === activeOpening?.label && o.model === activeOpening?.model);
-  }
-  if (idx < 0 && activeOpening) {
-    idx = options.findIndex((o) => o.model === activeOpening?.model);
-  }
+  modelSelect.replaceChildren(...options.map((opt, i) => option(String(i), opt.label)));
+  const idx = opening ? options.findIndex((o) => o.key === opening.account && o.model === opening.model) : -1;
   if (idx >= 0) {
     modelSelect.value = String(idx);
-  } else if (activeOpening) {
-    const fallback = document.createElement("option");
-    fallback.value = "-1";
-    fallback.textContent = activeOpening.label
-      ? `${activeOpening.label} — ${activeOpening.model}`
-      : activeOpening.model;
-    modelSelect.prepend(fallback);
+  } else if (opening) {
+    // The menu does not list the model in force; show it, unselectable once left.
+    modelSelect.prepend(option("-1", `${opening.label} — ${opening.model}`));
     modelSelect.value = "-1";
   }
 
   const matched = idx >= 0 ? options[idx] : null;
   const efforts = menu?.efforts ?? [];
-  const effortList = matched && !matched.reasoning
-    ? [activeOpening?.effort ?? "none"]
-    : (efforts.length ? efforts : (activeOpening?.effort ? [activeOpening.effort] : []));
-  effortSelect.replaceChildren();
-  for (const label of effortList) {
-    const el = document.createElement("option");
-    el.value = label;
-    el.textContent = label;
-    effortSelect.appendChild(el);
-  }
-  if (activeOpening?.effort && effortList.includes(activeOpening.effort)) {
-    effortSelect.value = activeOpening.effort;
-  }
+  const effortList = opening && (matched?.reasoning === false || efforts.length === 0) ? [opening.effort] : efforts;
+  effortSelect.replaceChildren(...effortList.map((label) => option(label, label)));
+  if (opening && effortList.includes(opening.effort)) effortSelect.value = opening.effort;
 
-  const ready = Boolean(activeOpening) && switchEnabled && options.length > 0;
+  const ready = opening !== null && switchEnabled && options.length > 0;
   modelSelect.disabled = !ready;
-  effortSelect.disabled = !ready || (matched !== null && !matched.reasoning);
+  effortSelect.disabled = !ready || matched?.reasoning === false;
+}
+
+/** @param {string} value @param {string} label */
+function option(value, label) {
+  const el = document.createElement("option");
+  el.value = value;
+  el.textContent = label;
+  return el;
 }
 
 function submitSwitch() {
-  if (!switchHandler) return;
-  const options = flattenModelOptions(getModelMenu());
-  const modelSelect = /** @type {HTMLSelectElement} */ ($("convo-model-switch"));
-  const effortSelect = /** @type {HTMLSelectElement} */ ($("convo-effort-switch"));
-  const opt = options[Number(modelSelect.value)];
-  if (!opt) return;
+  const opt = flattenModelOptions(getModelMenu())[Number(/** @type {HTMLSelectElement} */ ($("convo-model-switch")).value)];
+  if (!switchHandler || !opt) return;
   switchHandler({
     account: opt.key,
     model: opt.model,
-    effort: effortSelect.value || activeOpening?.effort || null,
+    effort: /** @type {HTMLSelectElement} */ ($("convo-effort-switch")).value,
   });
 }
 
 $("convo-model-switch").addEventListener("change", submitSwitch);
 $("convo-effort-switch").addEventListener("change", submitSwitch);
-onModelMenu(() => renderSwitcher());
+onModelMenu(renderSwitcher);
 
+/** @param {string} text */
 export function setStatus(text) {
   const el = $("convo-status");
   el.textContent = "";

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/agent.rs, exarch/src/agent/, exarch/src/host.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/barrier.rs, exarch/src/bus/transaction.rs, exarch/src/bus/lease.rs, exarch/src/latch.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/signals.rs, exarch/src/schedule.rs, exarch/src/enquiry.rs, exarch/src/prompt.rs, exarch/src/config.rs, exarch/src/net_policy.rs, exarch/src/net_policy/]
 ---
@@ -146,7 +146,9 @@ authority.
   helpers, takes `Option<Engine>` and retires it once; a repeat finds no
   engine and does nothing. `Body::retire_engine` records `TeardownFailed` and
   retains failures for the joiner; joiners propagate, never record them again.
-  `EngineSevered` records the loss, read once before intentional engine end.
+  `EngineSevered` records the loss, read once before intentional engine end;
+  a launch's `Factory::lost` hears it first, so a machine's factory captures
+  its console to `engine.log` for every front end.
 - `Joined` joins on drop. On unwind, mailbox drop ends life before nursery
   join guards run, then the engine drops and the name leaves the directory.
   Normal `Agent::drop` tears down if no owner did and records `SessionEnded`.
@@ -254,14 +256,19 @@ authority.
   (dismissal already joined them).
   Human text, messages
   and commands survive; preparation failure changes nothing.
-- `Agent::rebind` (`Host::rebind_engine` under an active `Hold` barrier)
-  replaces a held root agent's identity engine with updated `grants`/`cwd`
-  in-place, preserving `Transcript`: when `spare_busy` is set it returns
-  `RebindOutcome::Busy` if live workers or `Nursery::unjoined_names()` are
-  non-empty, boots and probes the new engine (`fresh.end()` on prompt failure)
-  before dismissing helpers or retiring the outgoing engine, clears stale
-  `Gone` notifications (`clear_gone`), advances engine generation, updates
-  `Transcript::System`, and returns `RebindOutcome::Rebound { teardown_failures }`.
+- `Agent::rebind` serves `Host::rebind_engine`, which refuses a helper; the
+  request waits in the root's cell, and `next` returns `Next::Rebind` before
+  taking up any item. It returns one `RebindOutcome`, sent once by the loop.
+  Under `RebindMode::SpareBusy` a live worker or `Nursery::unjoined_names()`
+  gives `Busy`. A wire engine has no rebirth and gives `Failed`. Otherwise it
+  boots the rebirth under the new grants and cwd, renders the prompt from the
+  new template (else the launch's) and records it with `set_system`. A
+  failure to boot or render changes nothing (`Failed`); a log that refuses the
+  prompt gives `LogRefused`, and the root ends. Each retires the fresh engine
+  it made. Only then
+  does it dismiss every helper, clear queued `Gone`s, swap and end the old
+  engine, and store the template and rebirth together under one lock
+  (`Recipe`), returning `Rebound { teardown_failures }`.
 - `agent/command.rs::Agent::switch_model` handles `Command::Model(Pick)`
   at rest or a mid-exchange drain. It builds through `Bureau` with launch
   `max_tokens`, commits `Txn::change_model(built.selected())`, then swaps
@@ -297,7 +304,9 @@ authority.
 - `digest.rs` bounds model-visible results; `Agent::ral` appends `TURN: <id>`
   outside those caps. Replies remain faithful values, checked by `read`.
 - `net_policy::load` reads `/etc/exarch/net-policy.ral` on Unix; Windows uses
-  the embedded policy only. Only search rides agent launch.
+  the embedded policy only. `net_policy::for_base` is a session's policy
+  under a base: `confined` admits nothing (`NetPolicy::offline`), every other
+  base what `load` reads. Only search rides agent launch.
   The network ledger belongs to netgate.
 
 [[map/exarch|exarch]], [[map/exarch/frontend|frontend]],

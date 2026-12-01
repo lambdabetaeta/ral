@@ -20,9 +20,12 @@ is separate from authoring policy.
 - **A host writes a grant value only by encoding typed axes.** `GrantValue` is
   made only from `Axes` (`ExecTable`, `FsTable`, `Target`, `Place`) in
   `authority/grant/value.rs`, so no host spells the record by hand.
-- **Authored policy uses this boundary.** synod's ceiling (`ceiling`,
-  `synod/src/folder/grant.rs`) rides `Root.config` and is decoded by
-  `engine_root` (`exarch/src/boot.rs`); exarch's boot grant is its profiles
+- **Authored policy uses this boundary.** A guest ceiling (synod's
+  `vm_ceiling` in `synod/src/grant.rs`, a `Base`'s `base_value` for
+  `exarch --vm` and exarch-gui) rides `Root.config` and is decoded by
+  `engine_root` (`exarch/src/boot.rs`); a host workspace stack
+  (`synod/src/grant.rs::host_stack`, `exarch::policy::for_workspace`) is
+  `Axes` decoded by `decode_grant` or `decode_fragment`; exarch's boot grant is its profiles
   through the loader and a root's ceiling through `engine_root`; exarch's
   carve-outs, the credential and restrict-file denies and the self layer, are
   `Axes` that `carve_out` (`exarch/src/policy.rs`) encodes and decodes with

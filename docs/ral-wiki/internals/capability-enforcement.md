@@ -1,8 +1,8 @@
 ---
-generated_at_commit: 24f73cd8
-verified_at_commit: 24f73cd8
+generated_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
+verified_at_commit: 3b3d46e2
 verified_at_date: 2026-12-01
-anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_UID, JailLimits]
+anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_ID, JailLimits]
 ---
 
 # Capability enforcement: one model, two enforcers
@@ -233,11 +233,11 @@ heads alike.
   grant supplies no additional kernel boundary for those operations.
 - Guest-visible mounts and topology, read-only mounts and Unix ownership/modes
   remain the filesystem perimeter, not arbitrary access to the host tree.
-- `GuestJail::plan` runs every command under a fixed unprivileged uid/gid
-  (`GUEST_UID = 100_000`) so sibling utilities and git/package caches share
-  consistent `/tmp/home` file ownership, while isolating each launch in its own
-  resource-limited cgroup (`JailLimits`: 6 GiB memory, 1024 pids, 400% CPU): kept
-  commands own transient `engine-<pid>/exec-<seq>` leaves;
+- Every command runs as the one unprivileged uid/gid `GUEST_ID`, so tools
+  and their caches under `HOME` (`/tmp/home`) agree on ownership.
+  `GuestJail::plan` places each launch in a resource-limited cgroup
+  (`JailLimits`: 6 GiB memory, 1024 pids, 400% CPU): kept commands own
+  transient `engine-<pid>/exec-<seq>` leaves;
   all survivors share `detached` and one command's allowance. Only kept
   launches acquire a teardown guard, so failed preparation, failed exec and
   abandoned launches never kill shared survivors. Engine teardown spares the
@@ -248,6 +248,12 @@ heads alike.
   offline network, drops supplementary groups and credentials, sets
   `NO_NEW_PRIVS`, marks descriptors above stderr close-on-exec, then installs
   seccomp. Setup failure refuses launch.
+- **Commands are kept apart only as far as one uid allows.** `ral-guest` sets
+  `kernel.yama.ptrace_scope = 3` before any engine runs, so no command
+  attaches to another or opens its memory, and the deny-set kills `ptrace`
+  and `process_vm_*`. The accepted residual: any guest command may `kill`
+  another and read its read-mode `/proc` entries, `environ` and `fd/*` among
+  them. The machine, not the uid, is the boundary to the host.
 - The stack's net veto (`GrantStack::net`) does reach the jail: ``net: `offline`` creates a fresh
   network namespace with loopback up. IP egress and outside abstract Unix
   sockets are isolated; local loopback and pathname Unix sockets remain, and a

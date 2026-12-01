@@ -1,7 +1,7 @@
 import { renderAssistantMarkdown, mathClosed } from "./math.js";
 import { highlightCode } from "./code-highlight.js";
 import { mountLiveFrames, holdLiveFrames } from "./live.js";
-import { getBootstrap } from "./product.js";
+import { product } from "./product.js";
 
 // Render each settled markdown block once; rebuild only the open tail as tokens arrive.
 
@@ -21,7 +21,7 @@ export function growProse(bubble, block) {
     return;
   }
   const nodes = renderAssistantMarkdown(tail.slice(cut));
-  if (getBootstrap().capabilities.live_pages) holdLiveFrames(nodes);
+  if (product.capabilities.live_pages) holdLiveFrames(nodes);
   live.replaceChildren(nodes);
   placeCaret(live);
 }
@@ -39,7 +39,7 @@ function liveTail(bubble) {
 function renderChunk(src) {
   const nodes = renderAssistantMarkdown(src);
   highlightCode(nodes);
-  if (getBootstrap().capabilities.live_pages) mountLiveFrames(nodes);
+  if (product.capabilities.live_pages) mountLiveFrames(nodes);
   return nodes;
 }
 

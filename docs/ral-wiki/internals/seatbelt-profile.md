@@ -292,8 +292,10 @@ processes, the launching agent's own parent among them.
   (platform binaries: Finder showed none) or from a caller holding an Apple
   entitlement. Anything launched from a shell shows its whole exec-time
   environment; argv always shows.
-- Closing it needs another uid for confined children, or a VM: synod's guest
-  (fresh-uid jails, a separate kernel) does not have it. Nor does the Linux
+- Closing it needs another uid for confined children, or a VM: a guest
+  command, under a separate kernel, sees no host process, though guest
+  commands share one uid and so read one another's environment
+  ([[internals/capability-enforcement#Guest jail|guest jail]]). Nor does the Linux
   envelope, wherever the host admits `--unshare-pid` and its own `/proc`
   ([[internals/linux-envelope|linux-envelope]]).
 - So a process holding secrets must erase them from its launch bytes: exarch's

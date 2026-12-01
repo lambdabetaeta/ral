@@ -258,8 +258,9 @@ start:
 - **Linux guest engines.** The admitted utility's own operations and its
   descendants have no per-grant fs/exec kernel projection. Direct admission and
   ral-owned effect checks remain; guest topology, mounts and Unix modes bound
-  files, while fresh credentials, cgroups, `NO_NEW_PRIVS`, descriptor marking
-  and seccomp protect each launch. ``net: `offline`` does create a private
+  files, while one unprivileged uid, cgroups, `NO_NEW_PRIVS`, descriptor
+  marking, seccomp and Yama's `ptrace_scope` 3 protect each launch; a command
+  may still signal another and read its `environ`. ``net: `offline`` does create a private
   network namespace with loopback up, but reachable pathname Unix sockets can
   relay outside it. The host's `NetPolicy` remains the destination gate
   ([[internals/capability-enforcement#Guest jail|guest jail]]).

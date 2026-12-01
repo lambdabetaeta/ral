@@ -1,6 +1,6 @@
 import { $, show, showError, clearError, actionButton } from "./dom.js";
 import { listAccounts, saveKey, forgetKey, saveEndpoint, forgetEndpoint } from "./ipc.js";
-import { getBootstrap } from "./product.js";
+import { product } from "./product.js";
 
 // Keys travel one way: only their last four characters return from the backend.
 
@@ -100,7 +100,7 @@ function accountNotes(account) {
   const notes = [];
   if (account.endpoint) notes.push("Address: " + account.endpoint);
   if (account.protocol) notes.push("Way of speaking: " + account.protocol);
-  const appName = getBootstrap().name;
+  const appName = product.name;
   switch (account.source) {
     case "signed_in":
       notes.push("You are signed in with your account, so this service needs no API key.");

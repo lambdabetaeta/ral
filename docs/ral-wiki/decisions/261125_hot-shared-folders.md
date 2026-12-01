@@ -1,10 +1,10 @@
 ---
 status: active
 amends: [261124_windows-runs-openvmm, 260730_boot-contract-is-versioned]
-generated_at_commit: 24f73cd8
-verified_at_commit: 24f73cd8
+generated_at_commit: e08de85f
+verified_at_commit: 3b3d46e2
 verified_at_date: 2026-12-01
-anchors: [Share, Shares, Exposure, Outcome, numbered, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, MOUNTS, FolderName, Survivors, Mark, ENGINE_CGROUP, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Slots, Devices, Barrier, Hold, Gate, Seat, Tenure, Ledger, Withdrawal, Inlet, preface, MountsUndialled, TooManyFolders, RebindMode, RebindOutcome, rebind_engine]
+anchors: [Share, Shares, Exposure, Outcome, numbered, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, MOUNTS, FolderName, Survivors, Mark, ENGINE_CGROUP, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Slots, Devices, Barrier, Hold, Gate, Seat, Tenure, Ledger, Withdrawal, Inlet, preface, MountsUndialled, TooManyFolders, RebindMode, RebindOutcome, rebind_engine, Proof]
 ---
 
 # Folders are shared and withdrawn while the machine runs
@@ -405,19 +405,24 @@ exposure of the initial folders, would come back as a decision.
   transient and prefaced human posts; no exarch frontend uses them.
   `wrap_reminder` moved, crate-private, to `record/context.rs`.
 
-> **Amended 2026-12-01 — Host runtime (`Runtime::Host`).** Both `synod` and
-> `exarch-gui` also support running directly on the host without a VM via
-> `Host::rebind_engine` (`RebindMode::{SpareBusy, DismissAll}`,
-> `RebindOutcome::{Rebound { teardown_failures }, Busy { workers }, Failed}`),
-> booted once with initial folders rather than starting empty. Under a held
-> `Hold` barrier (`cell.rebind.is_none()` on the mailbox condvar), `rebind_engine`
-> boots and probes the new engine with updated `GrantStack`, `CwdPath`, and
-> optional updated system prompt template *before* retiring running workers/helpers
-> and swaps engines preserving `Transcript`.
-> Host workspaces withhold `ShellVerb::Detach`, so non-empty `teardown_failures`
-> obey Law 2 identically: the conversation ends with `StopEvidence::Unconfirmed`
-> (never `Vacated`), whereas clean teardown yields `Withdrawn::Removed` and sets
-> `shell_restarted` only on live rebinds.
+> **Amended 2026-12-01 — the host runtime.** `synod` and `exarch-gui` can also
+> run the assistant on the host (`Runtime::Host`): the session boots once with
+> its opening folders, and a later change rebinds the root's engine through
+> `Host::rebind_engine`, asked under the `Hold`. A pending rebind wakes the held
+> root, which serves it before taking up any item. The new engine boots under
+> the new `GrantStack`, cwd and system prompt, the prompt is recorded, and only
+> then are helpers dismissed and the old engine retired; the transcript stays.
+> `RebindMode::SpareBusy` (an addition, or a withdrawal under
+> `Survivors::Spare`) refuses with `RebindOutcome::Busy` while a worker or
+> helper runs; `DismissAll` (`Survivors::Stop`) ends them. `Failed` changes
+> nothing; `LogRefused` ends the root; `Rebound` with any teardown failure ends
+> the conversation with `StopEvidence::Unconfirmed` (Law 2). Host stacks
+> withhold `ShellVerb::Detach` (all but exarch's `dangerous`), so a rebind
+> reaches every command the session started. A host withdrawal never claims a
+> `Withdrawn`: the rebound stack is its only proof. If that stack no longer
+> admits reading the folder, the session can no longer reach it; if it still
+> does (`dangerous`, or a profile grant covering the folder), the withdrawal
+> says exactly that.
 
 ## Where
 
@@ -440,15 +445,17 @@ exposure of the initial folders, would come back as a decision.
   `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`, `DEVICES`);
   `ttrpc.rs` (`Method::{AddVpciDevice, RemoveVpciDevice}`).
 - `exarch/src/bus/barrier.rs` (`Barrier`, `Hold`); `bus/mailbox.rs` (`Gate`,
-  `Input::Human`); `host.rs` (`try_hold`, `revoke`, `rebind_engine`,
-  `RebindOutcome`); `agent/build.rs` (`rebind`); `agent/nursery.rs`
-  (`unjoined_names`); `record.rs` (`Transient::ExchangeEnded`, the prefaces);
-  `record/context.rs` (`wrap_reminder`, `chat_messages`); `vm.rs` (`Guest`).
+  `Input::Human`, `RebindMode`, `RebindOutcome`, the rebind wake); `host.rs`
+  (`try_hold`, `revoke`, `rebind_engine`); `agent/build.rs` (`rebind`);
+  `agent/nursery.rs` (`unjoined_names`); `record.rs`
+  (`Transient::ExchangeEnded`, the prefaces); `record/context.rs`
+  (`wrap_reminder`, `chat_messages`); `vm.rs` (`Guest`, `Folder::{clear_of,
+  meets, mint}`); `policy.rs` (`for_workspace`).
 - `desktop/src/assistant/{runtime,conversation,gate,prompt}.rs` (`Runtime`,
-  `Tenure`, `Ledger`, `Seat`, the gate, `preface`); `window/state.rs` (`Inlet`);
-  `folder/grant.rs` (`clear_of`, `meets`, `mint`); `wire.rs` (`TenureDto`,
-  `Withdrawal`, `FolderChange`, `FolderOutcome`, `RequestId`); `synod/src/grant.rs`
-  (`vm_ceiling`, `host_stack`).
+  `Proof`, `Tenure`, `Ledger`, `Seat`, the gate, `preface`); `window/state.rs`
+  (`Inlet`); `folder/grant.rs` (`admit`); `wire.rs` (`TenureDto`,
+  `Withdrawal`, `FolderChange`, `FolderOutcome`, `RequestId`).
+- `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).
 
 ## See also
 
@@ -458,4 +465,4 @@ exposure of the initial folders, would come back as a decision.
 [[design/agents|agents]] (the barrier and gated admission),
 [[internals/session-record|session-record]] (prefaces in the record),
 [[design/two-enforcers|two-enforcers]] (the machine is the outer ceiling),
-[[map/synod|synod]], [[map/exarch/agent|exarch / agent]].
+[[map/synod|synod]], [[map/desktop|desktop]], [[map/exarch/agent|exarch / agent]].

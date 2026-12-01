@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/record.rs, exarch/src/main.rs, exarch/src/lib.rs, exarch/src/host.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/vm.rs, exarch/src/provider/credential.rs, exarch/src/prompt.rs, exarch/src/agent/build.rs, exarch/src/agent/desk.rs, exarch/src/agent/desk/, exarch/data/system.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/ral.md, exarch/data/context.md, exarch-gui/]
 ---
@@ -30,21 +30,30 @@ assembled.
   false for conversation). The host owns the feed and joined fleet end;
   `Host::children()` lists every child the human adopted in birth order,
   joined or not, including `/new` and `/branch` births. `Host::rebind_engine`
-  swaps a held root agent's identity engine and updated `grants`/`cwd`/prompt
-  template (`RebindMode::{SpareBusy, DismissAll}`) in-place, preserving its transcript log.
-- `vm` (behind the `vm` feature, excluded from Linux musl guest builds)
-  exports `Guest` and `MachineFactory`, lifting VM boot, `netgate::run`,
-  and live `/work/<name>` mounting/unmounting out of individual GUI products.
+  reboots a root's in-process engine under new grants, cwd and prompt
+  template, asked under a `Hold`, keeping its transcript
+  ([[map/exarch/agent|agent]]); a helper or a wire engine is refused.
+- `vm` (the default `vm` feature, left out of static musl guest builds) is
+  the one VM harness for `exarch --vm` and both desktop products:
+  `boot_media`, `available` (never inflating or hashing an image), `Folder`
+  (`admit`, `clear_of`, `meets`, `mint`), and `Guest`, which starts a booted
+  machine with its opening folders, adopts the root and `netgate`, and
+  mounts and unmounts `/work/<name>`. Its factory hears every severed engine
+  at teardown (`Factory::lost`) and appends the guest console to
+  `engine.log`.
 - `port` exports `Port`, published `AgentRow`s and command/signal types.
   Operations address an `AgentId`; `end` ends only that agent's subtree.
   A retained port keeps registry and usage, not the launch or engine factory.
 - Public launch support is `app`, `card`, `clock`, `config`, `net_policy`,
   `policy`, `prompt`, `provider`, `record`, `vm` (feature `vm`), and `wallet`. Record write handles
   (`Emitter`, `AgentLog`) are crate-private; `Born.reader` cannot append.
-- `exarch-gui` (`exarch-gui/src/{main,lib}.rs`) is the companion thin desktop
-  product composing [[map/desktop|desktop]] with `RootfsFlavor::Dev`,
-  `TerritoryPolicy::Workspace`, all six `Base` profiles, inline diff review,
-  and mid-session model switching.
+- `exarch-gui` (`exarch-gui/src/{main,lib}.rs`) is the companion desktop
+  product over [[map/desktop|desktop]]: `TerritoryPolicy::Workspace`,
+  `RootfsFlavor::Dev`, the host by default, all six `Base` profiles
+  (`reasonable` first), every login service, diff review, mid-session model
+  switching and no live pages. Its ceiling is `policy::base_value`, its
+  network `net_policy::for_base`, its host stack `policy::for_workspace`,
+  and its prompts `prompt::{assemble_guest, assemble_workspace}`.
 - `agent`, `bus`, `boot`, `cli`, `enquiry`, `headless`, `library`, `schedule`,
   `shell_eval`, `skill` and `tui` are crate-private.
 
@@ -112,9 +121,13 @@ exit code.
   `Host::found(LaunchConfig, RootEngine, provider)`
   — or, under `--resume`, the run's unclosed children of the human via
   `Host::resume` — the exarch CLI uses `RootEngine::Identity` by default,
-  or `RootfsFlavor::Dev` + `exarch::vm::Guest` under `--vm --folder <PATH>[:ro]`
-  (selecting `--base` across all six profiles, interactive `tui::run` or `headless::run_port`; rejected with `--resume`, `--chat`, `--extend`, or `--restrict`);
-  the desktop binaries share [[map/desktop|desktop]] — and hands off to one frontend — the inline TUI or the
+  or, under `--vm`, a `RootfsFlavor::Dev` machine through `exarch::vm::Guest`
+  (`run_vm`: the machine is detected first; each `--folder <PATH>[:ro]`, else
+  the launch directory, is admitted and shared; the `--base`, parsed by
+  `policy::parse_base`, gives the ceiling `base_value` and the network
+  `net_policy::for_base`; the prompt is `assemble_guest`; clap refuses `--vm`
+  with `--resume`, `--chat`, `--extend` or `--restrict`)
+  — and hands off to one frontend — the inline TUI or the
   pipe-friendly headless runner, selected explicitly by `--headless` or
   implicitly by `--prompt` (which refuses to resume a run with more than one
   open session) — which observes the host's feed. The human's children use
@@ -377,8 +390,13 @@ own surface.
   (the walk stops at the first `.git` entry; outside a repo, only `cwd/AGENTS.md`).
   Present whenever any is found; project guidance that cannot widen the grant
   ([[design/agents-md-injection|agents-md-injection]]).
-- **`Skills`** lists each discovered readable skill as one `name: description`
-  line, loaded on demand with the `skill` builtin — progressive disclosure again.
+- **`Skills`** lists each readable skill as one `name: description` line,
+  loaded on demand with the `skill` builtin — progressive disclosure again.
+  `skill::skill_roots` computes the roots from the engine's cwd for both the
+  section and the builtins, so the prompt promises only what `skill` can
+  load. `assemble_workspace` lists skills from its cwd alone, though it reads
+  every shared folder's `AGENTS.md`; `assemble_guest` lists only the
+  built-in skills, since no host skill folder is in the guest.
 - **`Surfacing`** (`data/surface.md`) belongs to the interactive base and carries
   the five Bertin marks and role set
   ([[decisions/260619_surface-carries-documents|surface-carries-documents]],

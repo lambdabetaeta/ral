@@ -426,9 +426,9 @@ for what clippy cannot state.**
   own `#[cfg(…)]` predicate implies `test` (exactly `test`, an `all(…)` with a
   `test` conjunct, or exactly `any(test, feature = "test-util")`; `any(test, unix)`
   holds in a production build and is refused); (d) the one third-party-codegen
-  exception, the `#[expect]` on `tauri::generate_context!()` in
-  `synod/src/main.rs`, pinned by file and by the `generate_context!` it
-  precedes. Its expansion exits the process on a panic, and `site!` wraps
+  exception, the `#[expect]` on `tauri::generate_context!()` in each
+  product's `main.rs` (`synod`, `exarch-gui`), pinned by file and by the
+  `generate_context!` it precedes. Its expansion exits the process on a panic, and `site!` wraps
   calls, not macro invocations. A failure names `file:line` and the rule it
   breaks. Two more checks close the other ways round the lint's name. A test over
   the same sources flags every attribute that names `clippy::style`, where the lint is

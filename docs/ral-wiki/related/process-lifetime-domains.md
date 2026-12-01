@@ -154,7 +154,7 @@ At the verified revision:
   lifetime witness is elsewhere, in a leader pin or pipeline anchor.
 - An envelope's payload group has no such pin. Holding bwrap's monitor does not
   hold its different leader ([[internals/linux-envelope|Linux envelope]]).
-- Guest commands acquire cgroups before exec and drop to fresh uids. Their
+- Guest commands acquire cgroups before exec and drop to the one guest uid. Their
   `JailCgroup` destructor requests a kill and retries directory removal briefly;
   neither operation returns a completion proof. The guest init also cleans a
   dead engine's cgroups (`ral-guest/src/init/halt.rs`).

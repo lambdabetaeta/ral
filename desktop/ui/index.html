@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title id="app-title">Assistant</title>
+  <title></title>
 
   <!-- Load vendored KaTeX first so our styles take precedence. -->
   <link rel="stylesheet" href="vendor/katex/katex.min.css" />
@@ -24,17 +24,25 @@
 <body>
   <main id="app">
 
-    <!-- ============ START: folder picker and runtime/profile choices ============ -->
-    <section id="screen-start" class="screen active">
+    <!-- ============ FAILED: the app could not describe itself ============ -->
+    <section id="screen-failed" class="screen">
       <div class="wrap">
-        <pre class="product-banner" id="product-banner" role="img" aria-label="Assistant"></pre>
+        <h1 class="title">This window could not start.</h1>
+        <p class="lede" id="failed-why"></p>
+      </div>
+    </section>
+
+    <!-- ============ START: folder picker and runtime/profile choices ============ -->
+    <section id="screen-start" class="screen">
+      <div class="wrap">
+        <pre class="product-banner" id="product-banner" role="img"></pre>
         <h1 class="title">Let's work in a folder together.</h1>
         <p class="lede" id="product-lede"></p>
-        <div class="field" id="runtime-field">
-          <span class="field-label">Where to run</span>
-          <div class="seg-toggle" role="radiogroup" aria-label="Where to run">
-            <button type="button" class="seg-btn" id="runtime-vm" data-runtime="vm" aria-pressed="false">In VM</button>
-            <button type="button" class="seg-btn" id="runtime-host" data-runtime="host" aria-pressed="true">On this computer</button>
+        <div class="field">
+          <span class="field-label" id="runtime-label">Where to run</span>
+          <div class="seg-toggle" role="radiogroup" aria-labelledby="runtime-label" aria-describedby="runtime-note">
+            <label class="seg-btn"><input type="radio" name="runtime" id="runtime-vm" />In VM</label>
+            <label class="seg-btn"><input type="radio" name="runtime" id="runtime-host" />On this computer</label>
           </div>
           <p class="field-note" id="runtime-note"></p>
         </div>

@@ -1,13 +1,13 @@
 import { $, actionButton } from "./dom.js";
 import { openFile } from "./ipc.js";
 import { accounted } from "./folders.js";
-import { renderMarkCard } from "./card-renderer.js";
-import { accumulateDiffs, diffForFile, getBootstrap } from "./product.js";
+import { renderFileDiff } from "./card-renderer.js";
+import { product } from "./product.js";
 
 /** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
 /** @typedef {import("./bindings/ChangeFile.ts").ChangeFile} ChangeFile */
-/** @typedef {import("./bindings/MarkDto.ts").MarkDto} MarkDto */
-/** @typedef {import("./product.js").DiffMark} DiffMark */
+/** @typedef {import("./bindings/FileDiff.ts").FileDiff} FileDiff */
+/** @typedef {import("./bindings/Withdrawal.ts").Withdrawal} Withdrawal */
 
 // Changes are already real; timestamp-only touches cannot prove that contents differ.
 /** @type {Record<import("./bindings/ChangeKind.ts").ChangeKind, {glyph: string, verb: string}>} */
@@ -26,36 +26,43 @@ const NOTHING_CHANGED = "Nothing has changed in this folder yet.";
 /** @type {TenureDto[]} */
 let tenures = [];
 
-// Retain shown-row identities so refreshes do not replay arrival animations.
+// Row keys, as `rowKey` spells them: shown rows do not replay arrival animations, open diffs stay open.
 let shownRows = new Set();
-/** @type {Map<string, DiffMark>} */
-let diffAcc = new Map();
 /** @type {Set<string>} */
 let expandedDiffs = new Set();
 
 function touchedLegend() {
-  const boot = getBootstrap();
-  if (boot.capabilities.diff_review) {
-    return "≈ means something wrote to the file without changing its size; the folder summary compares file metadata rather than full file contents.";
+  return product.capabilities.diff_review
+    ? "≈ means something wrote to the file without changing its size; where it is text, its diff says whether the contents differ."
+    : "≈ means something wrote to the file without changing its size. " + product.name
+      + " does not read your files, so it cannot tell you whether the contents differ.";
+}
+
+/** Why a changed file shows no rows of diff. @param {FileDiff} diff */
+function undiffedSay(diff) {
+  if (diff.diff === "text") return "No line of its text changed.";
+  switch (diff.why) {
+    case "binary":
+      return "It is not text, so there is no diff to show.";
+    case "too_large":
+      return "It is too large to diff.";
+    case "unkept":
+      return "Not diffed: when sharing began, the folder held more text than " + product.name + " keeps for review.";
+    case "unreadable":
+      return product.name + " could not read it, so there is no diff to show.";
+    default: {
+      /** @type {never} */
+      const unhandled = diff.why;
+      return unhandled;
+    }
   }
-  return "≈ means something wrote to the file without changing its size. "
-    + boot.name
-    + " does not read your files, so it cannot tell you whether the contents differ.";
 }
 
 export function resetReport() {
   tenures = [];
   shownRows = new Set();
-  diffAcc = new Map();
   expandedDiffs = new Set();
   renderReport();
-}
-
-/** @param {MarkDto[]} marks */
-export function recordDiffMarks(marks) {
-  if (accumulateDiffs(diffAcc, marks) && getBootstrap().capabilities.diff_review && tenures.length > 0) {
-    renderReport();
-  }
 }
 
 /** @param {TenureDto[]} next */
@@ -84,7 +91,7 @@ const note = (cls, content) => text("p", cls, content);
 // Disk names become text nodes, never markup.
 /** @param {string[]} names */
 function renderGap(names) {
-  const gap = note("report-gap show", getBootstrap().name + " could not read ");
+  const gap = note("report-gap show", product.name + " could not read ");
   names.forEach((name, i) => {
     if (i > 0) gap.append(i === names.length - 1 ? " and " : ", ");
     const code = document.createElement("code");
@@ -135,7 +142,7 @@ function renderSection(tenure, shown) {
   }
   // An unavailable account must never be displayed as no changes.
   if (account.account === "unavailable") {
-    section.append(note("report-gap show", getBootstrap().name
+    section.append(note("report-gap show", product.name
       + " could not look over this folder after the last message ("
       + account.why + "), so this list cannot say what has changed."));
     return section;
@@ -168,11 +175,28 @@ function sectionHead(tenure, count) {
   head.className = "folder-head";
   const name = text("span", "folder-name", tenure.name);
   name.title = tenure.label;
-  const state = text("span", "folder-state", tenure.withdrawn ? "no longer shared"
+  const state = text("span", "folder-state", tenure.withdrawn ? withdrawnState(tenure.withdrawn)
     : count === null ? ""
     : count === 1 ? "1 change" : count + " changes");
   head.append(name, state);
   return head;
+}
+
+/** The shell's `say` explains; the head only must not claim more than the proof.
+ * @param {Withdrawal} withdrawn */
+function withdrawnState(withdrawn) {
+  switch (withdrawn.proof) {
+    case "revoked":
+    case "vacated":
+      return "no longer shared";
+    case "reachable":
+      return "no longer shared, still reachable";
+    default: {
+      /** @type {never} */
+      const unhandled = withdrawn;
+      return unhandled;
+    }
+  }
 }
 
 const dirOf = (path) => path.slice(0, path.lastIndexOf("/") + 1);
@@ -219,26 +243,31 @@ function renderRow(tenure, file, index, settled) {
   return row;
 }
 
+// Only a product under diff review sends `diff`; without it the row is all there is.
 /** @param {TenureDto} tenure @param {ChangeFile} file @param {number} index @param {boolean} settled */
 function renderCard(tenure, file, index, settled) {
   const row = renderRow(tenure, file, index, settled);
-  const diff = getBootstrap().capabilities.diff_review
-    ? diffForFile(diffAcc, tenure.id, file.path, file.rename_from)
-    : null;
-  if (!diff || !(diff.hunks && diff.hunks.length)) return row;
+  const diff = file.diff;
+  if (diff === null) return row;
 
-  const key = rowKey(tenure, file);
   const item = document.createElement("div");
   item.className = "card-item";
-
   const head = document.createElement("div");
   head.className = "card-row";
+  head.append(row);
+  item.append(head);
+  if (diff.diff === "withheld" || diff.hunks.length === 0) {
+    item.append(note("card-diff-note", undiffedSay(diff)));
+    return item;
+  }
 
+  const key = rowKey(tenure, file);
+  const fullDiff = () => renderFileDiff(file.path, diff.hunks, diff.added, diff.removed);
   const diffPanel = document.createElement("div");
   diffPanel.className = "card-diff";
   const open = expandedDiffs.has(key);
   diffPanel.hidden = !open;
-  if (open) diffPanel.appendChild(renderMarkCard([diff], 2, null));
+  if (open) diffPanel.appendChild(fullDiff());
 
   const toggle = actionButton(open ? "Hide diff" : "Diff", "btn-mini card-diff-toggle", () => {
     const next = diffPanel.hidden;
@@ -247,14 +276,12 @@ function renderCard(tenure, file, index, settled) {
     else expandedDiffs.delete(key);
     toggle.textContent = next ? "Hide diff" : "Diff";
     toggle.setAttribute("aria-expanded", String(next));
-    if (next && !diffPanel.hasChildNodes()) {
-      diffPanel.appendChild(renderMarkCard([diff], 2, null));
-    }
+    if (next && !diffPanel.hasChildNodes()) diffPanel.appendChild(fullDiff());
   });
   toggle.setAttribute("aria-expanded", String(open));
 
-  head.append(row, toggle);
-  item.append(head, diffPanel);
+  head.append(toggle);
+  item.append(diffPanel);
   return item;
 }
 

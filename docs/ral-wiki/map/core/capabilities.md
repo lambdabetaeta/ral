@@ -452,10 +452,10 @@ plugins likewise name one file ([[map/repl/plugins|plugins]]).
 `tree.rs` is the one directory-tree walk, `tree::Walk`: ral enumerates, with
 `Dir::read_dir` and `Dir::open_dir`, depth first in name order, and `ignore` only
 matches (`tree/ignore.rs` is the rule engine over `ignore::gitignore`, opening
-nothing). A `Walk` is told what it may enter (`respecting_ignores`, `all`, or
-`search`, the walk every search reads: ignore rules kept, or with `hidden` all
-but `.git`, on one file system; a depth; link following; a `Filter`) and which
-region it may read (`readable_by`), judges every directory it enters, every file
+nothing). A `Walk` is told what it may enter (`respecting_ignores`;
+`work_tree`, which keeps dotfiles but skips every `.git`; `all`; or `search`,
+the walk every search reads: ignore rules kept, or with `hidden` all but `.git`,
+on one file system; a depth; link following; a `Filter`) and which region it may read (`readable_by`), judges every directory it enters, every file
 it reads for its own guidance and every entry it yields against it, polls the
 cancel scope at each entry, and yields `WalkEntry { shown, names, found }`,
 which tells a pruning from a refusal from an entry unseen. **A `Filter` is an
@@ -643,9 +643,9 @@ Inside a *guest*, `ral-guest` starts the engine as
 `--guest-engine <cgroup-root>`, named by `guest_abi::layout::ENGINE_FLAG`.
 The daemon and jail share `layout::EXEC_CONTROLLERS`. The role installs the
 [[map/core/io-process|spawn jail]], so `Command::prepare`
-(`shell/exec/command.rs`) uses it for every command: a bounded fresh
-uid and per-exec cgroup, the envelope's seccomp deny-set, and close-on-exec
-marking above stderr. The daemon disables the user namespaces bwrap needs.
+(`shell/exec/command.rs`) uses it for every command: the one unprivileged
+`GUEST_ID` and a per-exec cgroup, the envelope's seccomp deny-set, and
+close-on-exec marking above stderr. The daemon disables the user namespaces bwrap needs.
 `GrantStack::net`, the stack's one veto, carries any layer's to both the host projection
 and `JailPlan`: an offline guest command gets a fresh network namespace with
 loopback up. IP egress and outside abstract Unix sockets are out of reach;

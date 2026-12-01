@@ -27,4 +27,5 @@
       color: transparent;
       text-shadow: 0 2px 20px color-mix(in srgb, var(--accent) 22%, transparent);
     }
+    .product-banner::before { content: var(--wordmark); }
 

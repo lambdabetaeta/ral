@@ -10,7 +10,7 @@ whose top-level modules are the kinds below: `just test <kind>::` selects one.
 | cli | What does the `ral` process do: argv, env, rc, tty, signals, exit codes? | `ral` |
 | assurance | Does the OS enforce the grant? Skips without confinement; fails under `RAL_REQUIRE_SANDBOX`. | `core`, `ral` |
 | arch | Does the source text obey a structural law? | `lint/tests/arch` |
-| ui | Do the renderer and the editor grammars behave? | `synod/ui/tests`, `editors/` |
+| ui | Do the renderer and the editor grammars behave? | `desktop/ui/tests`, `editors/` |
 
 A test belongs to the first kind that can say it. A `.ral` program with stdin,
 stdout, status and stderr fragments is corpus; a value, a sink, a span or two

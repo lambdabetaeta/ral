@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 24f73cd8
+generated_at_commit: 3b3d46e2
 generated_at_date: 2026-12-01
 covers_paths: [core/src/io/, core/src/io.rs, core/src/process/, core/src/process.rs]
 ---
@@ -368,12 +368,15 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   `ReaderGone < Interrupted < Cancelled < TimedOut < Terminated < Aborted`
   order — is narrated in
   [[internals/cancellation|cancellation]].
-- `jail.rs` — the *guest spawn jail*'s decision layer: `GuestJail::plan`
-  places every command under the constant unprivileged uid/gid `GUEST_UID`
-  (`100_000`) so sibling utilities and git/toolchain caches under `/tmp/home`
-  share consistent ownership, while minting each exec a bounded `Seq` for a
-  distinct cgroup leaf (`engine-<pid>/exec-<seq>`) under `JailLimits`
-  (memory / pids / CPU), with no syscall in the plan.
+- `jail.rs` — the *guest spawn jail*'s decision layer. Every command runs as
+  the one unprivileged uid/gid `guest_abi::layout::GUEST_ID`, so tools and
+  their caches under `HOME` (`/tmp/home`) agree on ownership; `ral-guest`
+  sets Yama's `ptrace_scope` to 3, so none attaches to another or opens its
+  memory, though any may signal another or read its `environ`
+  ([[internals/capability-enforcement#Guest jail|guest jail]]).
+  `GuestJail::plan` mints each exec a bounded `Seq` for a distinct cgroup
+  leaf (`engine-<pid>/exec-<seq>`) under `JailLimits` (memory / pids / CPU),
+  with no syscall in the plan.
   There is one `GuestJail` per guest process, installed once by the
   Linux x86-64/aarch64 `--guest-engine <cgroup-root>` role, named by
   `guest_abi::layout::ENGINE_FLAG` (`jail::install_guest`, requiring one
