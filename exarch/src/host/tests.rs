@@ -428,3 +428,308 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
     assert_eq!(prompts, [("human before clear", Voice::Human)]);
     assert_eq!(host.end(), [] as [String; 0]);
 }
+
+#[test]
+fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
+    let scratch =
+        Arc::new(crate::app::Scratch::for_test(crate::app::EXARCH, "rebind-grants").unwrap());
+    let dir_a = scratch.test_sibling("dir-a").unwrap();
+    let dir_b = scratch.test_sibling("dir-b").unwrap();
+    let file_a = dir_a.path().join("a.txt");
+    let file_b = dir_b.path().join("b.txt");
+    std::fs::write(&file_a, "alpha").unwrap();
+    std::fs::write(&file_b, "beta").unwrap();
+
+    let (grants_a, cwd_a) = crate::policy::for_workspace(
+        crate::policy::Base::Reasonable,
+        &[(dir_a.path().to_path_buf(), false)],
+        &scratch,
+    )
+    .unwrap();
+    let (grants_b, cwd_b) = crate::policy::for_workspace(
+        crate::policy::Base::Reasonable,
+        &[(dir_b.path().to_path_buf(), false)],
+        &scratch,
+    )
+    .unwrap();
+
+    let run_dir = scratch.test_sibling("run").unwrap();
+    let cfg = LaunchConfig {
+        system: format!("system\n{}", crate::prompt::GRANT_PLACEHOLDER),
+        run_dir,
+        returns: false,
+        admission: Admission::Free,
+        helper_idle: crate::agent::fleet::HELPER_IDLE,
+        max_tokens: None,
+        tools: crate::provider::Toolset::offered(false),
+        allow_schedule: false,
+        resume_on_reset: false,
+        disk_warn_bytes: None,
+        fuel: 0,
+        search: false,
+        factory: None,
+        bureau: Arc::new(crate::provider::Bureau::scripted([])),
+        roles: crate::provider::roles::Roles::default(),
+    };
+    let _keep_test_dirs = Arc::clone(&scratch);
+    let engine = RootEngine::Identity {
+        scratch,
+        cwd: cwd_a,
+        grants: grants_a,
+        terminal: ral_core::io::terminal::TerminalState::default(),
+    };
+    let read_a = format!("cat {}", ral_core::text::quote_native(file_a.as_os_str()));
+    let read_b = "cat b.txt";
+    let provider = scripted(
+        "test-model",
+        Script::new()
+            .then(Reply::text("turn one ok"))
+            .then(Reply::tool_calls(vec![
+                ral_call("probe_a", &read_a),
+                ral_call("probe_b", read_b),
+            ]))
+            .then(Reply::text("turn two ok")),
+    );
+    let host = Host::found(cfg, engine, provider).unwrap();
+    let root = host.children()[0];
+    let log_file = host
+        .fleet()
+        .registry
+        .get(root)
+        .unwrap()
+        .log_dir()
+        .path()
+        .join(crate::record::RECORD);
+
+    host.port().submit(root, "turn one".into(), None).unwrap();
+    let first = until_settled(&host);
+    assert!(first.iter().any(|r| matches!(
+        r,
+        Record::Display(crate::record::Display::Answer { text, .. }) if text == "turn one ok"
+    )));
+
+    let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
+    let outcome = {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        host.rebind_engine(
+            root,
+            &mut hold,
+            grants_b,
+            Some(cwd_b),
+            Some(updated_system),
+            crate::host::RebindMode::SpareBusy,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        outcome,
+        RebindOutcome::Rebound {
+            teardown_failures: Vec::new()
+        }
+    );
+
+    host.port().submit(root, "turn two".into(), None).unwrap();
+    let second = until_settled(&host);
+    assert!(second.iter().any(|r| matches!(
+        r,
+        Record::Display(crate::record::Display::Answer { text, .. }) if text == "turn two ok"
+    )));
+    let results: Vec<_> = second
+        .iter()
+        .filter_map(|r| match r {
+            Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let probe_a = results.iter().find(|r| r.id == "probe_a").unwrap();
+    let probe_b = results.iter().find(|r| r.id == "probe_b").unwrap();
+    assert!(
+        !probe_a.content.contains("EXIT: 0") && !probe_a.content.contains("alpha"),
+        "withdrawn dir-a must be denied after rebind: {}",
+        probe_a.content
+    );
+    assert!(
+        probe_b.content.contains("beta"),
+        "new dir-b must be readable after rebind: {}",
+        probe_b.content
+    );
+
+    assert_eq!(host.end(), Vec::<String>::new());
+
+    let records = crate::record::read_records(&log_file).unwrap();
+    let systems: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Transcript(Transcript::System { text }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(systems.len(), 2, "rebind updates Transcript::System");
+    assert!(systems[1].starts_with("rebound-system"));
+    assert!(systems[1].contains(&ral_core::path::shown(dir_b.path())));
+    assert!(!systems[1].contains(&ral_core::path::shown(dir_a.path())));
+
+    let prompts: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Transcript(Transcript::UserPrompt { text, .. }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, ["turn one", "turn two"]);
+}
+
+#[test]
+fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
+    let mut root = testkit::dressed_trunk(|rt| {
+        rt.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
+    });
+    set_provider(
+        &mut root,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "w1",
+                    "let h = spawn \"busy-worker\" { test-clear-block-forever }",
+                )]))
+                .then(Reply::text("worker running")),
+        ),
+    );
+    let host = testkit::host(root);
+    let root_id = host.children()[0];
+    host.port()
+        .submit(root_id, "start worker".into(), None)
+        .unwrap();
+    let _ = until_settled(&host);
+
+    {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        let busy = host
+            .rebind_engine(
+                root_id,
+                &mut hold,
+                ral_core::authority::policy::GrantStack::default(),
+                None,
+                None,
+                crate::host::RebindMode::SpareBusy,
+            )
+            .unwrap();
+        assert!(
+            matches!(busy, RebindOutcome::Busy { ref workers } if workers.iter().any(|w| w.contains("busy-worker"))),
+            "expected Busy naming live worker, got {busy:?}"
+        );
+        let rebound = host
+            .rebind_engine(
+                root_id,
+                &mut hold,
+                ral_core::authority::policy::GrantStack::default(),
+                None,
+                None,
+                crate::host::RebindMode::DismissAll,
+            )
+            .unwrap();
+        assert_eq!(
+            rebound,
+            RebindOutcome::Rebound {
+                teardown_failures: Vec::new()
+            }
+        );
+    }
+    assert_eq!(host.end(), Vec::<String>::new());
+
+    // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
+    let mut root = trunk(false);
+    let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
+    let (emit, _unused) = crate::bus::dummy_emitter();
+    let helper = testkit::launch_child(&mut root, child, None, &emit);
+    let host = testkit::host(root);
+    let root_id = host.children()[0];
+    {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        let busy = host
+            .rebind_engine(
+                root_id,
+                &mut hold,
+                ral_core::authority::policy::GrantStack::default(),
+                None,
+                None,
+                crate::host::RebindMode::SpareBusy,
+            )
+            .unwrap();
+        assert!(
+            matches!(busy, RebindOutcome::Busy { ref workers } if workers == &["busy-helper"]),
+            "expected Busy naming unjoined helper, got {busy:?}"
+        );
+    }
+
+    // Stop the helper and wait until the root joins it; spare_busy now succeeds.
+    host.port()
+        .command(helper.id(), Command::Rewrite(Rewrite::Close))
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while helper.is_live() {
+        assert!(Instant::now() < deadline, "helper did not stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Wait until root processes Next::Gone and joins the helper thread.
+    loop {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        match host
+            .rebind_engine(
+                root_id,
+                &mut hold,
+                ral_core::authority::policy::GrantStack::default(),
+                None,
+                None,
+                crate::host::RebindMode::SpareBusy,
+            )
+            .unwrap()
+        {
+            RebindOutcome::Busy { .. } if Instant::now() < deadline => {
+                drop(hold);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            outcome => {
+                assert_eq!(
+                    outcome,
+                    RebindOutcome::Rebound {
+                        teardown_failures: Vec::new()
+                    }
+                );
+                break;
+            }
+        }
+    }
+    assert_eq!(host.end(), Vec::<String>::new());
+}
+
+#[test]
+fn rebind_engine_on_ended_root_returns_ended() {
+    let host = Host::adopt(vec![(trunk(false), None)]).unwrap();
+    let root_id = host.children()[0];
+    let handle = host.fleet().registry.get(root_id).unwrap();
+    host.port()
+        .command(root_id, Command::Rewrite(Rewrite::Close))
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while handle.is_live() {
+        assert!(Instant::now() < deadline, "root did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut hold = host.try_hold().expect("held after root end");
+    let err = host
+        .rebind_engine(
+            root_id,
+            &mut hold,
+            ral_core::authority::policy::GrantStack::default(),
+            None,
+            None,
+            crate::host::RebindMode::DismissAll,
+        )
+        .unwrap_err();
+    assert_eq!(err, Ended(root_id));
+    drop(hold);
+    assert_eq!(host.end(), Vec::<String>::new());
+}

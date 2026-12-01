@@ -205,7 +205,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: extractions/setup-just@v4
-      - run: just vm::rootfs vm::boot
+      - run: just vm::rootfs-office vm::boot
       - uses: actions/upload-artifact@v7
         with:
           name: guest-image-${{ matrix.arch }}
@@ -213,8 +213,8 @@ jobs:
             vm-image/out/boot/kernel
             vm-image/out/boot/initramfs.img
             vm-image/out/boot/boot-manifest.txt
-            vm-image/out/rootfs/rootfs.img.zst
-            vm-image/out/rootfs/rootfs.img.sha256
+            vm-image/out/rootfs-office/rootfs.img.zst
+            vm-image/out/rootfs-office/rootfs.img.sha256
           if-no-files-found: error
 
   # The OpenVMM that synod's .msi installs beside synod.exe.  The script holds

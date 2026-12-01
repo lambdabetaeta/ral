@@ -115,7 +115,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     let engine = RootEngine::guest(
         host,
         GuestPath::from_static("/work"),
-        GuestPath::from_static("/tmp"),
+        &GuestPath::from_static("/tmp"),
         ceiling.clone(),
     )
     .unwrap();

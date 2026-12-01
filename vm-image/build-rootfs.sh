@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
-# Build rootfs.img: the synod guest's Ubuntu office userland (README.md), as a
-# raw ext4 image in vm-image/out/rootfs/ (also .zst, .sha256, packages-manifest.txt,
+# Build rootfs.img: the synod guest's Ubuntu userland, as a
+# raw ext4 image in vm-image/out/rootfs-<flavor>/ (also .zst, .sha256, packages-manifest.txt,
 # verify.txt, build.log). Raw on both arches: both backends attach these bytes
 # as they are. The guest has no network: this image is the whole package
 # manager.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+FLAVOR="${1:-office}"
+case "$FLAVOR" in
+    office|dev) ;;
+    *)
+        echo "usage: $0 [office|dev]" >&2
+        exit 1
+        ;;
+esac
 
 ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
 # Pinned, not knobs: identical inputs must yield identical bytes.
@@ -15,14 +24,14 @@ SOURCE_DATE_EPOCH=1753056000  # 2026-07-21
 export ZSTD_LEVEL FS_UUID SOURCE_DATE_EPOCH
 
 preflight
-stage rootfs
-echo ">> building $SUITE/$ARCH office rootfs via $BASE_IMAGE"
+stage "rootfs-$FLAVOR"
+echo ">> building $SUITE/$ARCH $FLAVOR rootfs via $BASE_IMAGE"
 echo ">> mirror: $MIRROR"
 
 # privileged: mmdebstrap's root mode and the chroot checks bind-mount /proc,/sys,/dev.
 run_container \
-  -e ZSTD_LEVEL -e FS_UUID -e SOURCE_DATE_EPOCH \
-  -v "$SCRIPT_DIR/packages.txt:/packages.txt:ro" <<'INNER'
+  -e ZSTD_LEVEL -e FS_UUID -e SOURCE_DATE_EPOCH -e FLAVOR \
+  -v "$SCRIPT_DIR/packages-${FLAVOR}.txt:/packages.txt:ro" <<'INNER'
 export DEBIAN_FRONTEND=noninteractive
 
 echo ">> [container] installing build tooling"
@@ -50,9 +59,20 @@ mmdebstrap \
   /build/rootfs \
   "$MIRROR"
 
+echo ">> [container] configuring container users/groups and overrides"
+grep -q '^work:' /build/rootfs/etc/passwd || echo 'work:x:100000:100000:work:/tmp/home:/bin/sh' >> /build/rootfs/etc/passwd
+grep -q '^work:' /build/rootfs/etc/group || echo 'work:x:100000:' >> /build/rootfs/etc/group
+
+if [ "$FLAVOR" = "dev" ]; then
+    mkdir -p /build/rootfs/etc
+    printf '[safe]\n\tdirectory = *\n' > /build/rootfs/etc/gitconfig
+fi
+
 # Bake the fontconfig cache: a cold scan of the Noto CJK faces costs minutes at first boot.
-echo ">> [container] pre-building fontconfig cache"
-chroot /build/rootfs /usr/bin/env -i PATH=/usr/bin:/bin fc-cache -f
+if [ -x /build/rootfs/usr/bin/fc-cache ]; then
+    echo ">> [container] pre-building fontconfig cache"
+    chroot /build/rootfs /usr/bin/env -i PATH=/usr/bin:/bin fc-cache -f
+fi
 
 TREE_BYTES=$(du -sb /build/rootfs | cut -f1)
 NFILES=$(find /build/rootfs -xdev | wc -l)
@@ -66,7 +86,7 @@ GEN_BYTES=$(( (GEN_BYTES + 4095) / 4096 * 4096 ))
 truncate -s "$GEN_BYTES" /out/rootfs.img
 # Fixed UUID + hash_seed and eager init keep the bytes stable across rebuilds.
 mkfs.ext4 -q -F -t ext4 -b 4096 \
-  -L synod-rootfs \
+  -L "ral-rootfs-$FLAVOR" \
   -U "$FS_UUID" \
   -E "hash_seed=$FS_UUID,lazy_itable_init=0,lazy_journal_init=0" \
   -N "$INODES" \
@@ -99,8 +119,8 @@ echo ">> [container] installed packages: $PKG_COUNT"
 
 # --- 4. Spot-checks (chroot into the tree; the image is already built) ------
 {
-  echo "# synod rootfs verification"
-  echo "suite=$SUITE arch=$ARCH mirror=$MIRROR"
+  echo "# $FLAVOR rootfs verification"
+  echo "suite=$SUITE arch=$ARCH flavor=$FLAVOR mirror=$MIRROR"
   echo "tree_usage=$TREE_BYTES image_bytes=$IMG_BYTES zst_bytes=$ZST_BYTES fs_objects=$NFILES inodes=$INODES pkg_count=$PKG_COUNT"
   echo
 } > /out/verify.txt
@@ -109,49 +129,55 @@ for d in proc sys dev; do mount --bind "/$d" "/build/rootfs/$d"; done
 run() { chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin timeout 180 "$@"; }
 
 set +e
-echo "== python document stack ==" >> /out/verify.txt
-run python3 -c "import pandas, openpyxl, docx, pypdf, PIL; print('py imports OK:', pandas.__version__, PIL.__version__)" >> /out/verify.txt 2>&1
+if [ "$FLAVOR" = "office" ]; then
+    echo "== python document stack ==" >> /out/verify.txt
+    run python3 -c "import pandas, openpyxl, docx, pypdf, PIL; print('py imports OK:', pandas.__version__, PIL.__version__)" >> /out/verify.txt 2>&1
 
-echo "== pandoc ==" >> /out/verify.txt
-run pandoc --version 2>&1 | head -1 >> /out/verify.txt
-echo '# Hi' | run pandoc -f markdown -t html >> /out/verify.txt 2>&1
+    echo "== pandoc ==" >> /out/verify.txt
+    run pandoc --version 2>&1 | head -1 >> /out/verify.txt
+    echo '# Hi' | run pandoc -f markdown -t html >> /out/verify.txt 2>&1
 
-echo "== libreoffice headless (version from manifest + txt->pdf convert) ==" >> /out/verify.txt
-dpkg-query --admindir=/build/rootfs/var/lib/dpkg -W \
-  -f='libreoffice-core ${Version}\n' libreoffice-core >> /out/verify.txt 2>&1
-printf 'synod headless convert smoke test\n' > /build/rootfs/tmp/smoke.txt
-# soffice.bin survives SIGTERM, hence -k; a private UserInstallation avoids profile-lock hangs; cold start here is slow.
-chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin \
-  timeout -k 15 300 soffice --headless \
-    -env:UserInstallation=file:///tmp/lo-verify \
-    --convert-to pdf --outdir /tmp /tmp/smoke.txt >/dev/null 2>&1 || true
-if [ -f /build/rootfs/tmp/smoke.pdf ]; then
-  echo "txt->pdf convert: OK ($(stat -c%s /build/rootfs/tmp/smoke.pdf) bytes)" >> /out/verify.txt
+    echo "== libreoffice headless (version from manifest + txt->pdf convert) ==" >> /out/verify.txt
+    dpkg-query --admindir=/build/rootfs/var/lib/dpkg -W \
+      -f='libreoffice-core ${Version}\n' libreoffice-core >> /out/verify.txt 2>&1
+    printf 'synod headless convert smoke test\n' > /build/rootfs/tmp/smoke.txt
+    # soffice.bin survives SIGTERM, hence -k; a private UserInstallation avoids profile-lock hangs; cold start here is slow.
+    chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin \
+      timeout -k 15 300 soffice --headless \
+        -env:UserInstallation=file:///tmp/lo-verify \
+        --convert-to pdf --outdir /tmp /tmp/smoke.txt >/dev/null 2>&1 || true
+    if [ -f /build/rootfs/tmp/smoke.pdf ]; then
+      echo "txt->pdf convert: OK ($(stat -c%s /build/rootfs/tmp/smoke.pdf) bytes)" >> /out/verify.txt
+    else
+      echo "txt->pdf convert: FAILED (non-fatal spot-check)" >> /out/verify.txt
+    fi
+    rm -rf /build/rootfs/tmp/lo-verify /build/rootfs/tmp/smoke.txt /build/rootfs/tmp/smoke.pdf
+
+    echo "== tesseract languages ==" >> /out/verify.txt
+    run tesseract --list-langs >> /out/verify.txt 2>&1
+
+    echo "== other tools ==" >> /out/verify.txt
+    run qpdf --version 2>&1 | head -1 >> /out/verify.txt
+    run rg --version 2>&1 | head -1 >> /out/verify.txt
+    run ocrmypdf --version 2>&1 | head -1 >> /out/verify.txt
+
+    echo "== toolchain must be ABSENT ==" >> /out/verify.txt
+    if dpkg-query --admindir=/build/rootfs/var/lib/dpkg -W \
+         -f='${Package}\n' 2>/dev/null \
+       | grep -Ex '(gcc|gcc-[0-9]+|g\+\+|cpp|make|build-essential|dpkg-dev|binutils|libc6-dev)'; then
+      echo "WARNING: toolchain package present (see above)" >> /out/verify.txt
+    else
+      echo "clean: no gcc/g++/make/build-essential/dpkg-dev/binutils/libc6-dev" >> /out/verify.txt
+    fi
 else
-  echo "txt->pdf convert: FAILED (non-fatal spot-check)" >> /out/verify.txt
-fi
-rm -rf /build/rootfs/tmp/lo-verify
-
-echo "== tesseract languages ==" >> /out/verify.txt
-run tesseract --list-langs >> /out/verify.txt 2>&1
-
-echo "== other tools ==" >> /out/verify.txt
-run qpdf --version 2>&1 | head -1 >> /out/verify.txt
-run rg --version 2>&1 | head -1 >> /out/verify.txt
-run ocrmypdf --version 2>&1 | head -1 >> /out/verify.txt
-
-echo "== toolchain must be ABSENT ==" >> /out/verify.txt
-if dpkg-query --admindir=/build/rootfs/var/lib/dpkg -W \
-     -f='${Package}\n' 2>/dev/null \
-   | grep -Ex '(gcc|gcc-[0-9]+|g\+\+|cpp|make|build-essential|dpkg-dev|binutils|libc6-dev)'; then
-  echo "WARNING: toolchain package present (see above)" >> /out/verify.txt
-else
-  echo "clean: no gcc/g++/make/build-essential/dpkg-dev/binutils/libc6-dev" >> /out/verify.txt
+    echo "== dev tools check ==" >> /out/verify.txt
+    run gcc --version >> /out/verify.txt 2>&1
+    run git --version >> /out/verify.txt 2>&1
+    run cargo --version >> /out/verify.txt 2>&1
 fi
 set -e
 
 for d in proc sys dev; do umount "/build/rootfs/$d"; done
-rm -f /build/rootfs/tmp/smoke.txt /build/rootfs/tmp/smoke.pdf
 
 echo "ral_git_hash=$GIT_HASH" >> /out/verify.txt
 echo ">> [container] done"
@@ -160,7 +186,6 @@ INNER
 publish verify.txt
 
 img_mib() { echo $(( $(stat -c%s "$1" 2>/dev/null || stat -f%z "$1") / 1024 / 1024 )); }
-echo ">> image (mounted by hypervisor): $OUT_DIR/rootfs.img ($(img_mib "$OUT_DIR/rootfs.img") MiB)"
-echo ">> download artifact           : $OUT_DIR/rootfs.img.zst ($(img_mib "$OUT_DIR/rootfs.img.zst") MiB)"
+echo ">> image: $OUT_DIR/rootfs.img ($(img_mib "$OUT_DIR/rootfs.img") MiB)"
+echo ">> download artifact: $OUT_DIR/rootfs.img.zst ($(img_mib "$OUT_DIR/rootfs.img.zst") MiB)"
 echo ">> sha256: $(cat "$OUT_DIR/rootfs.img.sha256")"
-echo ">> manifest + verification in $OUT_DIR/"

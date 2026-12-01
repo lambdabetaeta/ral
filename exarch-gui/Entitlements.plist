@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- The one entitlement exarch-gui needs: permission to create virtual machines
+     with Virtualization.framework (the vz backend in vm-manager).  It works
+     under an ad-hoc signature, so local development never needs an Apple
+     Developer account; a Developer ID signature carries it identically when
+     the app ships.  Deliberately absent: com.apple.vm.networking.  The guest
+     does reach the network, but never through a network device the
+     hypervisor configures (SYNOD.md §6) — its only interface is a tun whose
+     one peer is netgate, a user-mode stack in this process, reached over
+     vsock.  So the entitlement Apple grants case by case is one we never
+     have to ask for, which is a consequence of the design worth stating. -->
+<dict>
+    <key>com.apple.security.virtualization</key>
+    <true/>
+</dict>
+</plist>

@@ -27,7 +27,7 @@ pub(crate) mod spawn;
 pub(crate) mod testkit;
 pub(crate) mod tools;
 
-pub use crate::bus::Admission;
+pub use crate::bus::{Admission, RebindMode, RebindOutcome};
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;

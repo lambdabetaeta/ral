@@ -3,7 +3,7 @@
   "app": {
     "security": {
       "csp": {
-        "frame-src": "http://synod-live.localhost"
+        "frame-src": "http://ral-live.localhost"
       }
     }
   },

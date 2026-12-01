@@ -38,13 +38,14 @@ pub(crate) struct Launch {
     pub factory: Option<Arc<dyn Factory>>,
     pub bureau: Arc<Bureau>,
     pub roles: Roles,
-    pub system: Arc<str>,
+    pub scratch: Arc<str>,
+    pub system: Mutex<Arc<str>>,
     pub index: Arc<BuiltinIndex>,
     pub fuel: u32,
     pub search: bool,
     pub run_dir: OwnDir,
     pub sessions_root: OwnDir,
-    pub engine: Option<Rebirth>,
+    pub engine: Mutex<Option<Rebirth>>,
     #[cfg(test)]
     pub(crate) _scratch: Option<TestDir>,
 }
@@ -53,7 +54,7 @@ impl Launch {
         &self.run_dir
     }
     pub(crate) fn engine(&self) -> io::Result<Engine> {
-        let recipe = self.engine.as_ref().ok_or_else(|| {
+        let recipe = self.engine.lock_ignore_poison().clone().ok_or_else(|| {
             io::Error::other(
                 "this host boots no further engines, so it cannot open another session",
             )
@@ -68,8 +69,38 @@ impl Launch {
         terms: &Terms,
         name: &str,
     ) -> Result<String, Severed> {
+        self.prompt_for_flags(
+            engine,
+            terms.parent.is_some(),
+            terms.returns,
+            terms.fuel > 0,
+            name,
+        )
+    }
+
+    pub(crate) fn prompt_for_flags(
+        &self,
+        engine: &Engine,
+        spawned: bool,
+        returns: bool,
+        spawns: bool,
+        name: &str,
+    ) -> Result<String, Severed> {
+        let template = Arc::clone(&self.system.lock_ignore_poison());
+        self.prompt_for_template(&template, engine, spawned, returns, spawns, name)
+    }
+
+    pub(crate) fn prompt_for_template(
+        &self,
+        template: &str,
+        engine: &Engine,
+        spawned: bool,
+        returns: bool,
+        spawns: bool,
+        name: &str,
+    ) -> Result<String, Severed> {
         let own = crate::prompt::with_grant(
-            &self.system,
+            template,
             &engine.read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())?,
         );
         Ok(if self.tools.is_empty() {
@@ -78,10 +109,10 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned: terms.parent.is_some(),
-                    returns: terms.returns,
+                    spawned,
+                    returns,
                     allow_schedule: self.allow_schedule,
-                    spawns: terms.fuel > 0,
+                    spawns,
                     roles: &self.roles,
                 },
                 name,
@@ -105,7 +136,8 @@ impl Launch {
             factory: None,
             bureau: Arc::new(Bureau::scripted([])),
             roles: Roles::default(),
-            system: Arc::from(""),
+            scratch: Arc::from(""),
+            system: Mutex::new(Arc::from("")),
             index: BuiltinIndex::resolve(
                 ral_core::test_helper::core_shell()
                     .builtin_names()
@@ -116,7 +148,7 @@ impl Launch {
             search: false,
             run_dir: OwnDir::clone(&scratch),
             sessions_root: scratch.make_dir("sessions").expect("a test sessions root"),
-            engine: None,
+            engine: Mutex::new(None),
             _scratch: Some(scratch),
         }
     }

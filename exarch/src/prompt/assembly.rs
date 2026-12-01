@@ -113,7 +113,7 @@ fn agents_files_read_the_config_dir_first_then_the_repo_chain_outermost_first() 
     let cwd = CwdPath::new(sub.clone()).unwrap();
     let reader = Boot::new(&stack, &baseline, &env, &cwd);
     assert_eq!(
-        read_agents(&sub, Some(&config), &reader).unwrap(),
+        read_agents(&[sub.as_path()], Some(&config), &reader).unwrap(),
         "config\n\nrepo\n\nsub"
     );
 }

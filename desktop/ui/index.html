@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title id="app-title">Assistant</title>
+
+  <!-- Load vendored KaTeX first so our styles take precedence. -->
+  <link rel="stylesheet" href="vendor/katex/katex.min.css" />
+
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/shell.css" />
+  <link rel="stylesheet" href="css/start.css" />
+  <link rel="stylesheet" href="css/buttons.css" />
+  <link rel="stylesheet" href="css/conversation.css" />
+  <link rel="stylesheet" href="css/document.css" />
+  <link rel="stylesheet" href="css/armillary.css" />
+  <link rel="stylesheet" href="css/dial.css" />
+  <link rel="stylesheet" href="css/cards.css" />
+  <link rel="stylesheet" href="css/report.css" />
+  <link rel="stylesheet" href="css/accounts.css" />
+</head>
+<body>
+  <main id="app">
+
+    <!-- ============ START: folder picker and runtime/profile choices ============ -->
+    <section id="screen-start" class="screen active">
+      <div class="wrap">
+        <pre class="product-banner" id="product-banner" role="img" aria-label="Assistant"></pre>
+        <h1 class="title">Let's work in a folder together.</h1>
+        <p class="lede" id="product-lede"></p>
+        <div class="field" id="runtime-field">
+          <span class="field-label">Where to run</span>
+          <div class="seg-toggle" role="radiogroup" aria-label="Where to run">
+            <button type="button" class="seg-btn" id="runtime-vm" data-runtime="vm" aria-pressed="false">In VM</button>
+            <button type="button" class="seg-btn" id="runtime-host" data-runtime="host" aria-pressed="true">On this computer</button>
+          </div>
+          <p class="field-note" id="runtime-note"></p>
+        </div>
+        <div class="field" id="profile-field" style="display: none;">
+          <label for="profile-select" class="field-label">Capability profile</label>
+          <span class="select-shell"><select id="profile-select"></select></span>
+          <p class="field-note" id="profile-summary"></p>
+        </div>
+        <div class="field" id="assistant-field" style="display: none;">
+          <label for="assistant-select" class="field-label">Assistant</label>
+          <span class="select-shell"><select id="assistant-select"></select></span>
+        </div>
+        <div class="field" id="effort-field" style="display: none;">
+          <label for="effort-select" class="field-label">Thinking</label>
+          <span class="select-shell"><select id="effort-select"></select></span>
+        </div>
+        <p id="menu-note"></p>
+        <div class="actions" id="actions">
+          <button type="button" class="btn-primary" id="pick-folder">Choose folders…</button>
+          <div class="sign-in-group" id="start-logins"></div>
+        </div>
+        <p id="sign-in-say"></p>
+        <div class="actions">
+          <button type="button" class="btn-quiet" id="open-accounts">Accounts…</button>
+        </div>
+        <div id="start-error"></div>
+      </div>
+    </section>
+
+    <!-- ============ ACCOUNTS: the services, and their keys ============ -->
+    <section id="screen-accounts" class="screen">
+      <div class="wrap">
+        <div class="accounts-head">
+          <h1 class="title">Accounts</h1>
+          <button type="button" class="btn-quiet" id="accounts-done">Done</button>
+        </div>
+        <p class="accounts-lede" id="accounts-vault"></p>
+
+        <div id="accounts-list"></div>
+        <div id="accounts-logins"></div>
+        <p id="accounts-say"></p>
+
+        <form class="add-service" id="add-service">
+          <h2>Add another service</h2>
+          <p class="add-note">For a service that isn't in the list above, or a
+            program running on this computer.</p>
+          <div class="field">
+            <label class="field-label" for="add-name">Name</label>
+            <input class="text-input" type="text" id="add-name" autocomplete="off"
+              placeholder="What you'd like to call it" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="add-address">Address</label>
+            <input class="text-input" type="text" id="add-address" autocomplete="off"
+              spellcheck="false" placeholder="https://…" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="add-protocol">Way of speaking</label>
+            <span class="select-shell"><select id="add-protocol"></select></span>
+          </div>
+          <div class="field">
+            <label class="field-label" for="add-key">Key</label>
+            <input class="text-input" type="password" id="add-key" autocomplete="off"
+              spellcheck="false" placeholder="Paste the key here" />
+          </div>
+          <label class="add-keyless"><input type="checkbox" id="add-keyless" />
+            It asks for no key, like a program running on your own computer.</label>
+          <div class="row-actions">
+            <button type="submit" class="btn-primary" id="add-save">Add this service</button>
+          </div>
+        </form>
+
+        <div id="accounts-error"></div>
+      </div>
+    </section>
+
+    <!-- ============ CONVERSATION ============ -->
+    <section id="screen-conversation" class="screen">
+      <div class="topbar">
+        <div class="meta">
+          <div class="folders">
+            <span class="chips" id="convo-chips"></span>
+            <details class="add-folder" id="add-folder" hidden>
+              <summary>Add folder</summary>
+              <div class="menu">
+                <button type="button" id="add-writable">A folder it may change…</button>
+                <button type="button" id="add-read-only">A folder it may only read…</button>
+              </div>
+            </details>
+          </div>
+          <div class="facts" id="convo-facts">
+            <span class="fact model">
+              <span class="fact-label">model</span>
+              <span class="fact-value" id="convo-model"></span>
+              <select class="fact-select" id="convo-model-switch" aria-label="Switch model" hidden></select>
+            </span>
+            <span class="fact">
+              <span class="fact-label">effort</span>
+              <span class="fact-value" id="convo-effort"></span>
+              <select class="fact-select" id="convo-effort-switch" aria-label="Switch effort" hidden></select>
+            </span>
+          </div>
+        </div>
+        <span class="status" id="convo-status"></span>
+        <span class="topbar-rule" aria-hidden="true"></span>
+        <button type="button" class="btn-quiet" id="start-again">Start again</button>
+      </div>
+
+      <div class="layout">
+        <div class="report-col">
+          <div class="report-head">
+            <h2>What's changed</h2>
+          </div>
+          <p class="report-empty" id="report-empty">Nothing has changed yet.</p>
+
+          <p class="report-gap" id="report-legend"></p>
+
+          <div class="banner" id="review-banner"></div>
+
+          <div class="reports" id="reports"></div>
+        </div>
+
+        <div class="convo-col">
+          <div class="transcript" id="transcript"></div>
+
+          <div class="ending" id="convo-ending" role="alert" hidden></div>
+          <div class="queued" id="queued" hidden></div>
+          <div class="composer">
+            <textarea id="message" placeholder="What would you like done?" rows="1"></textarea>
+            <button type="button" class="btn-stop" id="stop" hidden>Stop</button>
+            <button type="button" class="btn-send" id="send" disabled>Send</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Model prose is parsed, typeset, then scrubbed into nodes by js/math.js.
+       CSP requires local script files; vendor/ holds their licences. -->
+  <script src="vendor/marked/marked.umd.js"></script>
+  <script src="vendor/dompurify/purify.min.js"></script>
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="vendor/highlight/highlight.min.js"></script>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

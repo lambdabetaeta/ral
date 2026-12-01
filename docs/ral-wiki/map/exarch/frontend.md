@@ -1,9 +1,9 @@
 ---
-generated_at_commit: c0905f5e
-generated_at_date: 2026-11-12
-verified_at_commit: c0905f5e
-verified_at_date: 2026-11-12
-covers_paths: [exarch/src/port.rs, exarch/src/lib.rs, exarch/src/bus.rs, exarch/src/bus/, exarch/src/record.rs, exarch/src/record/, exarch/src/tui.rs, exarch/src/tui/, exarch/src/headless.rs, exarch/src/host.rs, exarch/src/boot.rs, exarch/src/agent/engine.rs, exarch/src/agent/handle.rs, exarch/src/signals.rs, exarch/src/prompt/host.rs, vendor/edtui/, core/src/external_editor.rs, core/src/io/bounded.rs]
+generated_at_commit: 24f73cd8
+generated_at_date: 2026-12-01
+verified_at_commit: 24f73cd8
+verified_at_date: 2026-12-01
+covers_paths: [exarch/src/port.rs, exarch/src/lib.rs, exarch/src/bus.rs, exarch/src/bus/, exarch/src/record.rs, exarch/src/record/, exarch/src/tui.rs, exarch/src/tui/, exarch/src/headless.rs, exarch/src/host.rs, exarch/src/boot.rs, exarch/src/agent/engine.rs, exarch/src/agent/handle.rs, exarch/src/agent/build.rs, exarch/src/agent/nursery.rs, exarch/src/signals.rs, exarch/src/prompt/host.rs, vendor/edtui/, core/src/external_editor.rs, core/src/io/bounded.rs]
 ---
 
 # Map: exarch / frontend
@@ -136,7 +136,13 @@ elapsed time, actual ending and how to use `await` / `workers`.
   logs. `try_hold` returns a `Hold` (`bus/barrier.rs`) only while no agent
   is taking up an item, never waiting; while it lives no agent takes up an
   item, so no exchange or command runs and no engine is dialled, though an
-  open job may still settle. `revoke(root)` answers `Gate::Revoked` or
+  open job may still settle. Under a held barrier, `Host::rebind_engine`
+  replaces a root agent's identity engine and updated `grants`/`cwd`
+  (`RebindOutcome::{Rebound { teardown_failures }, Busy { workers }, Failed}`),
+  waiting on the barrier condvar until any pending rebind settles, checking
+  live workers and `Nursery::unjoined_names()` when `spare_busy` is set, and
+  clearing gone notifications (`clear_gone`) before swapping engines.
+  `revoke(root)` answers `Gate::Revoked` or
   `Shut`; `Busy` only while an input that may open a job is in hand or a
   job is open; or `Ended`. After each exchange the
   owner emits `Transient::ExchangeEnded`. `Port::usage` reads run accounting. `end` and `Drop` end the fleet

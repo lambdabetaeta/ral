@@ -66,7 +66,7 @@ fn ral_core_names_no_async_runtime() {
 /// exports for its own use, must never be reached from a host.
 #[test]
 fn hosts_do_not_arm_process_lifetimes() {
-    for host in ["ral/src", "exarch/src"] {
+    for host in ["ral/src", "exarch/src", "desktop/src", "exarch-gui/src"] {
         assert_absent(host, "arm_lifetime");
     }
 }

@@ -1,11 +1,11 @@
 //! The guest process jail.
 //!
-//! [`GuestJail::plan`] decides who a spawned command becomes — a fresh
-//! unprivileged uid/gid, a kept cgroup or shared survivor membership. On Linux the
-//! sequence number behind both is guest-global, read from the counter file
+//! [`GuestJail::plan`] decides who a spawned command becomes — the unprivileged
+//! guest uid/gid, a kept cgroup or shared survivor membership. On Linux the
+//! sequence number behind `exec-{seq}` is guest-global, read from the counter file
 //! `linux::next_guest_seq` locks and increments — every booted engine mints
-//! off the one file, since two engines sharing a uid or a kept cgroup name is
-//! exactly the collision a child engine must not risk. Off Linux, where
+//! off the one file, since two engines sharing a kept cgroup name is
+//! the collision a child engine must not risk. Off Linux, where
 //! `GuestJail` is never actually installed, `plan` falls back to a plain
 //! in-process counter so this module's own tests stay portable; the `linux`
 //! submodule remains the only place a decision reaches the kernel.
@@ -25,8 +25,8 @@ use crate::authority::sandbox::Ownership;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 
-/// Cgroup limits applied to every jailed exec.  The numbers are policy for an
-/// office workload, not architecture: retune them freely.
+/// Cgroup limits applied to every jailed exec.  The numbers are policy for the
+/// guest workload, not architecture: retune them freely.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct JailLimits {
     pub(crate) memory_max: u64,
@@ -37,9 +37,9 @@ pub(crate) struct JailLimits {
 impl Default for JailLimits {
     fn default() -> Self {
         Self {
-            memory_max: 2 * 1024 * 1024 * 1024,
-            pids_max: 256,
-            cpu_quota_pct: 200,
+            memory_max: 6 * 1024 * 1024 * 1024,
+            pids_max: 1024,
+            cpu_quota_pct: 400,
         }
     }
 }
@@ -75,7 +75,7 @@ fn guest_root(args: &[OsString], euid: u32) -> Result<PathBuf, String> {
     }
     if euid != 0 {
         return Err(format!(
-            "a guest engine runs as root, since its jail drops each command to a fresh uid; \
+            "a guest engine runs as root, since its jail drops each command to an unprivileged uid; \
              this one is uid {euid}"
         ));
     }
@@ -87,8 +87,9 @@ pub(crate) fn guest() -> Option<&'static GuestJail> {
     GUEST.get()
 }
 
-pub(crate) const BASE_UID: u32 = 100_000;
-pub(super) const SPAN: u32 = u32::MAX - BASE_UID;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const GUEST_UID: u32 = 100_000;
+pub(super) const SPAN: u32 = u32::MAX - GUEST_UID;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seq(u32);
@@ -96,11 +97,6 @@ pub(crate) struct Seq(u32);
 impl Seq {
     fn new(n: u32) -> Option<Self> {
         (n < SPAN).then_some(Self(n))
-    }
-
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn uid(self) -> u32 {
-        BASE_UID + self.0
     }
 }
 
@@ -328,7 +324,7 @@ mod tests {
 
     /// The property concurrent spawns from sibling shells depend on.
     #[test]
-    fn plan_yields_pairwise_distinct_uids_and_cgroups() {
+    fn plan_yields_pairwise_distinct_cgroups_and_unprivileged_guest_uid() {
         let jail = jail();
         let Some(plans) = unwrap_or_skip(
             (0..8)
@@ -337,10 +333,7 @@ mod tests {
         ) else {
             return;
         };
-        let mut uids: Vec<_> = plans.iter().map(|p| p.seq.uid()).collect();
-        uids.sort_unstable();
-        uids.dedup();
-        assert_eq!(uids.len(), plans.len(), "a uid repeated");
+        assert_ne!(GUEST_UID, 0);
         let mut cgroups: Vec<_> = plans.iter().map(|p| p.cgroup.clone()).collect();
         cgroups.sort();
         cgroups.dedup();
@@ -348,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_uids_strictly_increase_and_never_yield_root() {
+    fn plan_seqs_increase_and_never_yield_root() {
         let jail = jail();
         let Some((a, b)) = unwrap_or_skip(
             jail.plan(Ownership::Kept, None)
@@ -356,9 +349,8 @@ mod tests {
         ) else {
             return;
         };
-        assert!(b.seq.uid() > a.seq.uid());
-        assert_ne!(a.seq.uid(), 0);
-        assert_ne!(b.seq.uid(), 0);
+        assert!(b.seq.0 > a.seq.0);
+        assert_ne!(GUEST_UID, 0);
     }
 
     #[cfg(unix)]
@@ -381,7 +373,7 @@ mod tests {
             return;
         };
         assert_eq!(gone.cgroup, other.cgroup);
-        assert_ne!(gone.seq.uid(), other.seq.uid());
+        assert_ne!(gone.seq, other.seq);
     }
 
     /// A missing `cgroup.procs` fails after limit writes. The ordinary
@@ -450,13 +442,13 @@ mod tests {
     }
 
     #[test]
-    fn the_uid_line_ends_before_the_unchanged_sentinel() {
+    fn the_seq_line_ends_before_the_unchanged_sentinel() {
         let (seq, count) = Count(SPAN - 1).take().unwrap();
-        assert_eq!(seq.uid(), u32::MAX - 1);
+        assert_eq!(seq.0, SPAN - 1);
         assert_eq!(count, Count(SPAN));
         assert_eq!(count.take(), None);
         assert_eq!(Seq::new(SPAN), None);
         assert_eq!(Seq::new(u32::MAX), None);
-        assert_eq!(Seq::new(0).unwrap().uid(), BASE_UID);
+        assert_eq!(Seq::new(0).unwrap().0, 0);
     }
 }

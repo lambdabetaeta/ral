@@ -10,7 +10,7 @@ type Graph = BTreeMap<String, BTreeSet<String>>;
 /// Modules that are test scaffolding, out of line.
 const SKIPPED: [&str; 2] = ["tests", "testkit"];
 
-const LAYERED: [(&str, &str); 16] = [
+const LAYERED: [(&str, &str); 18] = [
     ("provider", "record"),
     ("record", "bus"),
     ("bus", "agent"),
@@ -27,6 +27,8 @@ const LAYERED: [(&str, &str); 16] = [
     ("port", "host"),
     ("port", "tui"),
     ("port", "headless"),
+    ("host", "vm"),
+    ("port", "vm"),
 ];
 
 fn sources(src: &Path) -> Vec<PathBuf> {
@@ -117,11 +119,20 @@ fn frontends_reach_agents_through_the_port() {
     for (m, forbidden) in [
         ("tui", &["agent", "bus", "host"][..]),
         ("headless", &["agent", "bus"][..]),
+        ("vm", &["agent", "bus"][..]),
     ] {
         for d in forbidden {
             assert!(
                 !graph[m].contains(*d),
                 "`{m}` names `{d}` directly: reach agents through `port`"
+            );
+        }
+    }
+    for (m, deps) in &graph {
+        if m != "lib" {
+            assert!(
+                !deps.contains("vm"),
+                "module `{m}` depends on `vm`, but only `lib` may depend on `vm`"
             );
         }
     }

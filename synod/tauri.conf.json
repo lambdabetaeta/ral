@@ -3,7 +3,7 @@
   "productName": "Synod",
   "identifier": "app.synod.desktop",
   "build": {
-    "frontendDist": "./ui"
+    "frontendDist": "../desktop/ui"
   },
   "app": {
     "withGlobalTauri": true,
@@ -32,7 +32,7 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
-        "frame-src": "synod-live://localhost",
+        "frame-src": "ral-live://localhost",
         "frame-ancestors": "'none'"
       },
       "dangerousDisableAssetCspModification": ["style-src"]

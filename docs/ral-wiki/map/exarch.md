@@ -1,7 +1,7 @@
 ---
-generated_at_commit: f9ac94f8
-generated_at_date: 2026-11-12
-covers_paths: [exarch/src/port.rs, exarch/src/record.rs, exarch/src/main.rs, exarch/src/lib.rs, exarch/src/host.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/provider/credential.rs, exarch/src/prompt.rs, exarch/src/agent/build.rs, exarch/src/agent/desk.rs, exarch/src/agent/desk/, exarch/data/system.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/ral.md, exarch/data/context.md]
+generated_at_commit: 24f73cd8
+generated_at_date: 2026-12-01
+covers_paths: [exarch/src/port.rs, exarch/src/record.rs, exarch/src/main.rs, exarch/src/lib.rs, exarch/src/host.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/vm.rs, exarch/src/provider/credential.rs, exarch/src/prompt.rs, exarch/src/agent/build.rs, exarch/src/agent/desk.rs, exarch/src/agent/desk/, exarch/data/system.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/ral.md, exarch/data/context.md, exarch-gui/]
 ---
 
 # Map: exarch
@@ -25,17 +25,26 @@ assembled.
 
 **Other crates reach agents through `host` and `port` only.**
 
-- `host` exports `Host`, launch/admission types and engine construction.
+- `host` exports `Host`, `RebindMode`, `RebindOutcome`, launch/admission types and engine construction.
   `LaunchConfig` holds launch policy, including `returns` (true headless,
   false for conversation). The host owns the feed and joined fleet end;
   `Host::children()` lists every child the human adopted in birth order,
-  joined or not, including `/new` and `/branch` births.
+  joined or not, including `/new` and `/branch` births. `Host::rebind_engine`
+  swaps a held root agent's identity engine and updated `grants`/`cwd`/prompt
+  template (`RebindMode::{SpareBusy, DismissAll}`) in-place, preserving its transcript log.
+- `vm` (behind the `vm` feature, excluded from Linux musl guest builds)
+  exports `Guest` and `MachineFactory`, lifting VM boot, `netgate::run`,
+  and live `/work/<name>` mounting/unmounting out of individual GUI products.
 - `port` exports `Port`, published `AgentRow`s and command/signal types.
   Operations address an `AgentId`; `end` ends only that agent's subtree.
   A retained port keeps registry and usage, not the launch or engine factory.
 - Public launch support is `app`, `card`, `clock`, `config`, `net_policy`,
-  `policy`, `prompt`, `provider`, `record` and `wallet`. Record write handles
+  `policy`, `prompt`, `provider`, `record`, `vm` (feature `vm`), and `wallet`. Record write handles
   (`Emitter`, `AgentLog`) are crate-private; `Born.reader` cannot append.
+- `exarch-gui` (`exarch-gui/src/{main,lib}.rs`) is the companion thin desktop
+  product composing [[map/desktop|desktop]] with `RootfsFlavor::Dev`,
+  `TerritoryPolicy::Workspace`, all six `Base` profiles, inline diff review,
+  and mid-session model switching.
 - `agent`, `bus`, `boot`, `cli`, `enquiry`, `headless`, `library`, `schedule`,
   `shell_eval`, `skill` and `tui` are crate-private.
 
@@ -102,8 +111,10 @@ exit code.
   [[map/exarch/agent|agent]] through
   `Host::found(LaunchConfig, RootEngine, provider)`
   — or, under `--resume`, the run's unclosed children of the human via
-  `Host::resume` — the exarch binary uses `RootEngine::Identity`; a wire
-  engine runs remotely, and synod reuses the same construction — and hands off to one frontend — the inline TUI or the
+  `Host::resume` — the exarch CLI uses `RootEngine::Identity` by default,
+  or `RootfsFlavor::Dev` + `exarch::vm::Guest` under `--vm --folder <PATH>[:ro]`
+  (selecting `--base` across all six profiles, interactive `tui::run` or `headless::run_port`; rejected with `--resume`, `--chat`, `--extend`, or `--restrict`);
+  the desktop binaries share [[map/desktop|desktop]] — and hands off to one frontend — the inline TUI or the
   pipe-friendly headless runner, selected explicitly by `--headless` or
   implicitly by `--prompt` (which refuses to resume a run with more than one
   open session) — which observes the host's feed. The human's children use
@@ -359,7 +370,7 @@ own surface.
   ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]);
   goldens pin it for exarch's default boot grant
   (`policy/golden/default-boot-grant.md`) and synod's ceiling
-  (`synod/src/folder/golden/ceiling-grant.md`), `RAL_BLESS=1` rewriting them.
+  (`synod/src/golden/ceiling-grant.md`), `RAL_BLESS=1` rewriting them.
 - **`Workspace`** (`read_agents`) collects the `AGENTS.md` instruction files,
   outermost first so the deepest file's recency wins: the operator's
   `<config>/AGENTS.md`, then every repo `AGENTS.md` from the git root down to cwd

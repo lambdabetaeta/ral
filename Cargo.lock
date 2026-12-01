@@ -1541,6 +1541,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop"
+version = "0.11.0"
+dependencies = [
+ "block2",
+ "exarch",
+ "guest-abi",
+ "netgate",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "ral-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tempfile",
+ "ts-rs",
+ "url",
+ "vm-manager",
+]
+
+[[package]]
 name = "diff"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1945,9 +1968,11 @@ dependencies = [
  "getrandom 0.4.3",
  "gray_matter",
  "grep",
+ "guest-abi",
  "jiff",
  "keyring",
  "libc",
+ "netgate",
  "os_info",
  "pulldown-cmark",
  "ral-core",
@@ -1973,8 +1998,23 @@ dependencies = [
  "url",
  "uuid",
  "value-ext",
+ "vm-manager",
  "webpki-roots",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "exarch-gui"
+version = "0.11.0"
+dependencies = [
+ "desktop",
+ "exarch",
+ "ral-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "vm-manager",
 ]
 
 [[package]]
@@ -6978,23 +7018,14 @@ dependencies = [
 name = "synod"
 version = "0.11.0"
 dependencies = [
- "block2",
+ "desktop",
  "exarch",
  "guest-abi",
- "netgate",
- "objc2",
- "objc2-foundation",
- "objc2-web-kit",
  "ral-core",
- "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "tauri-plugin-opener",
  "tempfile",
- "ts-rs",
- "url",
  "vm-manager",
 ]
 

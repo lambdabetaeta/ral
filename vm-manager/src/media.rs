@@ -91,6 +91,21 @@ pub enum Rootfs {
     Packed { archive: PathBuf, checksum: PathBuf },
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RootfsFlavor {
+    Office,
+    Dev,
+}
+
+impl RootfsFlavor {
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Office => "rootfs-office",
+            Self::Dev => "rootfs-dev",
+        }
+    }
+}
+
 /// Boot files found together in one installation or checkout.
 pub struct Layout {
     pub kernel: PathBuf,
@@ -100,39 +115,57 @@ pub struct Layout {
 
 /// # Errors
 /// Returns [`Error::NoGuestImage`] with every directory tried.
-pub fn locate(exe: &Path) -> Result<Layout, Error> {
+pub fn locate(exe: &Path, flavor: RootfsFlavor) -> Result<Layout, Error> {
     let mut looked_in = Vec::new();
+    let stem = flavor.dir_name();
+    let flavored_name = format!("{stem}.img");
+    let flavored_zst = format!("{stem}.img.zst");
+    let flavored_sha = format!("{stem}.img.sha256");
+
     if let Some(dir) = site!(Silent::CheckoutRoot, exe => parent()) {
         let bundle = site!(Silent::CheckoutRoot, dir => parent())
             .map(|contents| contents.join("Resources").join("boot"));
         for boot in bundle.into_iter().chain([dir.join("boot")]) {
             let kernel = boot.join("kernel");
             let initramfs = boot.join("initramfs.img");
-            let archive = boot.join("rootfs.img.zst");
-            let checksum = boot.join("rootfs.img.sha256");
-            let plain = boot.join("rootfs.img");
-            looked_in.push(boot);
+            looked_in.push(boot.clone());
             if !is_file(&kernel) || !is_file(&initramfs) {
                 continue;
             }
-            let rootfs = if is_file(&archive) && is_file(&checksum) {
-                Rootfs::Packed { archive, checksum }
-            } else if is_file(&plain) {
-                Rootfs::Plain(plain)
-            } else {
-                continue;
-            };
-            return Ok(Layout {
-                kernel,
-                initramfs,
-                rootfs,
+
+            // Precedence: flavor-packed -> flavor-plain -> generic-packed -> generic-plain.
+            let found_rootfs = [
+                (boot.join(&flavored_zst), Some(boot.join(&flavored_sha))),
+                (boot.join(&flavored_name), None),
+                (
+                    boot.join("rootfs.img.zst"),
+                    Some(boot.join("rootfs.img.sha256")),
+                ),
+                (boot.join("rootfs.img"), None),
+            ]
+            .into_iter()
+            .find_map(|(img, checksum)| match checksum {
+                Some(sha) if is_file(&img) && is_file(&sha) => Some(Rootfs::Packed {
+                    archive: img,
+                    checksum: sha,
+                }),
+                None if is_file(&img) => Some(Rootfs::Plain(img)),
+                _ => None,
             });
+
+            if let Some(rootfs) = found_rootfs {
+                return Ok(Layout {
+                    kernel,
+                    initramfs,
+                    rootfs,
+                });
+            }
         }
     }
     if let Some(checkout) = checkout(exe) {
         let out = checkout.join("vm-image").join("out");
         let boot = out.join("boot");
-        let rootfs_dir = out.join("rootfs");
+        let rootfs_dir = out.join(flavor.dir_name());
         let kernel = boot.join("kernel");
         let initramfs = boot.join("initramfs.img");
         let rootfs = rootfs_dir.join("rootfs.img");
@@ -240,7 +273,9 @@ mod tests {
             let boot = dir.path().join("boot");
             let cache = dir.path().join("cache");
             packed(&boot, &token);
-            let result = locate(&dir.path().join("synod")).unwrap().ready(&cache);
+            let result = locate(&dir.path().join("synod"), RootfsFlavor::Office)
+                .unwrap()
+                .ready(&cache);
             assert!(matches!(
                 result,
                 Err(Error::HostFile {
@@ -261,7 +296,9 @@ mod tests {
         let cache = dir.path().join("cache");
         let checksum = "0".repeat(64);
         packed(&boot, &checksum);
-        let result = locate(&dir.path().join("synod")).unwrap().ready(&cache);
+        let result = locate(&dir.path().join("synod"), RootfsFlavor::Office)
+            .unwrap()
+            .ready(&cache);
         assert!(matches!(
             result,
             Err(Error::CorruptGuestImage { archive }) if archive == boot.join("rootfs.img.zst")
@@ -285,7 +322,7 @@ mod tests {
             &format!("{}  rootfs.img\n", checksum.to_ascii_uppercase()),
         );
         let ready = || {
-            locate(&dir.path().join("synod"))
+            locate(&dir.path().join("synod"), RootfsFlavor::Office)
                 .unwrap()
                 .ready(&cache)
                 .unwrap()
@@ -306,12 +343,27 @@ mod tests {
         let exe = dir.path().join("synod.exe");
         let archive = boot.join("rootfs.img.zst");
         std::fs::write(&archive, b"archive").unwrap();
-        assert!(matches!(locate(&exe).unwrap().rootfs, Rootfs::Plain(_)));
+        assert!(matches!(
+            locate(&exe, RootfsFlavor::Office).unwrap().rootfs,
+            Rootfs::Plain(_)
+        ));
         std::fs::write(boot.join("rootfs.img.sha256"), b"checksum").unwrap();
-        let layout = locate(&exe).unwrap();
+        let layout = locate(&exe, RootfsFlavor::Office).unwrap();
         assert!(
             matches!(&layout.rootfs, Rootfs::Packed { archive: found, .. } if found == &archive)
         );
+    }
+
+    #[test]
+    fn flavor_specific_plain_precedes_generic_packed() {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = dir.path().join("boot");
+        packed(&boot, &"0".repeat(64));
+        let dev_plain = boot.join("rootfs-dev.img");
+        std::fs::write(&dev_plain, b"dev").unwrap();
+        let exe = dir.path().join("exarch");
+        let layout = locate(&exe, RootfsFlavor::Dev).unwrap();
+        assert!(matches!(layout.rootfs, Rootfs::Plain(found) if found == dev_plain));
     }
 
     #[test]
@@ -322,7 +374,7 @@ mod tests {
         let beside = contents.join("MacOS").join("boot");
         installed(&bundle);
         installed(&beside);
-        let layout = locate(&contents.join("MacOS").join("synod")).unwrap();
+        let layout = locate(&contents.join("MacOS").join("synod"), RootfsFlavor::Office).unwrap();
         assert_eq!(layout.kernel, bundle.join("kernel"));
     }
 
@@ -331,19 +383,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("vm-image").join("out");
         std::fs::create_dir_all(out.join("boot")).unwrap();
-        std::fs::create_dir_all(out.join("rootfs")).unwrap();
+        std::fs::create_dir_all(out.join("rootfs-office")).unwrap();
+        std::fs::create_dir_all(out.join("rootfs-dev")).unwrap();
         std::fs::write(out.join("boot").join("kernel"), b"kernel").unwrap();
         std::fs::write(out.join("boot").join("initramfs.img"), b"init").unwrap();
-        let rootfs = out.join("rootfs").join("rootfs.img");
-        std::fs::write(&rootfs, b"rootfs").unwrap();
+        let rootfs_office = out.join("rootfs-office").join("rootfs.img");
+        let rootfs_dev = out.join("rootfs-dev").join("rootfs.img");
+        std::fs::write(&rootfs_office, b"rootfs-office").unwrap();
+        std::fs::write(&rootfs_dev, b"rootfs-dev").unwrap();
         let exe = dir
             .path()
             .join("target")
             .join("debug")
             .join("deps")
             .join("synod");
-        let layout = locate(&exe).unwrap();
-        assert!(matches!(layout.rootfs, Rootfs::Plain(found) if found == rootfs));
+        let layout_office = locate(&exe, RootfsFlavor::Office).unwrap();
+        assert!(matches!(layout_office.rootfs, Rootfs::Plain(found) if found == rootfs_office));
+        let layout_dev = locate(&exe, RootfsFlavor::Dev).unwrap();
+        assert!(matches!(layout_dev.rootfs, Rootfs::Plain(found) if found == rootfs_dev));
     }
 
     #[test]

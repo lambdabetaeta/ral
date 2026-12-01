@@ -98,9 +98,9 @@ const MACROS_LINT: &str = "clippy::disallowed_macros";
 /// `all`, which holds `style`.  Spelled in pieces, like [`LINT`].
 const LINT_GROUPS: [&str; 2] = [concat!("clippy::", "style"), concat!("clippy::", "all")];
 
-/// The file that holds the one third-party-codegen exception, and the statement
-/// it precedes.
-const TAURI_FILE: &str = "synod/src/main.rs";
+/// The files that hold the one third-party-codegen exception, and the statement
+/// they precede.
+const TAURI_FILES: &[&str] = &["synod/src/main.rs", "exarch-gui/src/main.rs"];
 const TAURI_STATEMENT: &str = "let context = tauri::generate_context!(";
 
 /// The crate roots, outside `tests/`, `examples/` and `build.rs`, that carry a
@@ -119,7 +119,9 @@ const SITE_FILE: &str = "lint/site.rs";
 /// `vm-manager` is a host tool whose names no grant judges.
 const SRC_ROOTS: &[&str] = &[
     "core/src",
+    "desktop/src",
     "exarch/src",
+    "exarch-gui/src",
     "netgate/src",
     "ral/src",
     "synod/src",
@@ -538,7 +540,7 @@ fn rule_c(source: &Source, attribute: &Attribute) -> Result<(), String> {
     verdict("(c), an outer allow", &unmet)
 }
 
-/// Rule (d): the `expect` on `tauri::generate_context!()` in `synod/src/main.rs`.
+/// Rule (d): the `expect` on `tauri::generate_context!()` in `synod/src/main.rs` and `exarch-gui/src/main.rs`.
 fn rule_d(source: &Source, attribute: &Attribute) -> Result<(), String> {
     let mut unmet = Vec::new();
     if attribute.name != "expect" {
@@ -551,8 +553,8 @@ fn rule_d(source: &Source, attribute: &Attribute) -> Result<(), String> {
     {
         unmet.push(format!("it does not name exactly {LINT} and {MACROS_LINT}"));
     }
-    if source.rel != TAURI_FILE {
-        unmet.push(format!("the file is not {TAURI_FILE}"));
+    if !TAURI_FILES.contains(&source.rel.as_str()) {
+        unmet.push(format!("the file is not one of {}", TAURI_FILES.join(", ")));
     }
     let (_, statement) = attributes_after(&source.code, attribute.end);
     if !statement.starts_with(TAURI_STATEMENT) {
@@ -919,27 +921,37 @@ fn rule_d_admits_only_the_tauri_context_expect() {
     let statement = format!("{expect}let context = tauri::generate_context!();")
         .replace("<macros>", MACROS_LINT);
     let judge_in = |rel: &str, text: &str| judged(rel, "src/main.rs", text);
-    assert!(judge_in(TAURI_FILE, &statement).is_ok());
+    for tauri_file in TAURI_FILES {
+        assert!(judge_in(tauri_file, &statement).is_ok());
+    }
 
     assert!(
         judge_in("core/src/main.rs", &statement).is_err(),
         "another file"
     );
     let other_statement = statement.replace("generate_context", "other_macro");
-    assert!(
-        judge_in(TAURI_FILE, &other_statement).is_err(),
-        "another statement"
-    );
+    for tauri_file in TAURI_FILES {
+        assert!(
+            judge_in(tauri_file, &other_statement).is_err(),
+            "another statement"
+        );
+    }
     let one_lint =
         lint("#[expect(<lint>, reason = \"r\")]\nlet context = tauri::generate_context!();");
-    assert!(judge_in(TAURI_FILE, &one_lint).is_err(), "one lint only");
+    for tauri_file in TAURI_FILES {
+        assert!(judge_in(tauri_file, &one_lint).is_err(), "one lint only");
+    }
     let three = statement.replace(", reason", ", extra, reason");
-    assert!(judge_in(TAURI_FILE, &three).is_err(), "three lints");
+    for tauri_file in TAURI_FILES {
+        assert!(judge_in(tauri_file, &three).is_err(), "three lints");
+    }
 
     // An `allow` is read by rule (c), never admitted as the exception.
     let allow = statement.replace("#[expect", "#[allow");
-    assert!(judge_in(TAURI_FILE, &allow).is_err());
-    let not_expect = source(TAURI_FILE, "src/main.rs", &allow);
-    let attribute = attribute_at(&not_expect.code, 0).expect("an attribute");
-    assert!(rule_d(&not_expect, &attribute).is_err());
+    for tauri_file in TAURI_FILES {
+        assert!(judge_in(tauri_file, &allow).is_err());
+        let not_expect = source(tauri_file, "src/main.rs", &allow);
+        let attribute = attribute_at(&not_expect.code, 0).expect("an attribute");
+        assert!(rule_d(&not_expect, &attribute).is_err());
+    }
 }

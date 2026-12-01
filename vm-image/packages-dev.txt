@@ -1,0 +1,55 @@
+# Ubuntu 26.04 LTS development userland packages
+
+# Essential build tools and compilation infrastructure
+build-essential
+cmake
+pkg-config
+
+# Version control and networking
+git
+openssh-client
+curl
+ca-certificates
+
+# Python environment
+python3
+python3-pip
+python3-venv
+
+# Rust toolchain and package manager
+rustc
+cargo
+
+# JavaScript/Node ecosystem
+nodejs
+npm
+
+# Search and text processing utilities
+ripgrep
+fd-find
+jq
+
+# File and archive management
+unzip
+zip
+tar
+gzip
+xz-utils
+patch
+diffutils
+less
+file
+
+# Database, debugging, and tracing
+sqlite3
+strace
+gdb
+
+# Core GNU tools and locale support
+coreutils
+findutils
+gawk
+grep
+sed
+libc-bin
+locales-all

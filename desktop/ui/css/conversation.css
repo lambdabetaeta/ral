@@ -1,0 +1,266 @@
+    /* --- conversation screen: two columns on a wide window ----------- */
+    #screen-conversation {
+      flex-direction: column;
+      height: 100%;
+    }
+
+    /* Status grows leftward into the folder line's slack, keeping the control fixed. */
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 10px 22px;
+      border-bottom: 1px solid var(--line);
+      background: var(--raised);
+      flex: none;
+    }
+    .topbar .meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    /* Chips wrap rather than truncate: every shared folder stays named. */
+    .topbar .folders {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .topbar .chips { display: contents; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      max-width: 100%;
+      padding: 2px 3px 2px 10px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      background: var(--raised-2);
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    /* Not yet shared, or not yet withdrawn: the outcome decides. */
+    .chip.pending {
+      color: var(--ink-faint);
+      border-style: dashed;
+      padding-right: 10px;
+    }
+    .chip.pending .chip-stop { display: none; }
+    .chip .lock {
+      flex: none;
+      width: 11px;
+      height: 11px;
+      fill: var(--ink-soft);
+      stroke: var(--ink-soft);
+      stroke-width: 0;
+    }
+    .chip .lock path { fill: none; stroke-width: 1.3; }
+    .chip-stop {
+      flex: none;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--ink-faint);
+      font-size: 14px;
+      line-height: 1;
+    }
+    .chip-stop:not(:disabled):hover { color: var(--danger); background: var(--danger-bg); }
+
+    .add-folder { position: relative; }
+    .add-folder summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 3px 10px;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--ink-soft);
+      border: 1px dashed var(--line-strong);
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .add-folder summary::-webkit-details-marker { display: none; }
+    .add-folder summary::before { content: "+ "; }
+    .add-folder summary:hover,
+    .add-folder[open] summary { color: var(--accent); border-color: var(--accent); }
+    .add-folder .menu {
+      position: absolute;
+      z-index: 10;
+      top: calc(100% + 6px);
+      left: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 4px;
+      background: var(--raised);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+    }
+    .add-folder .menu button {
+      background: transparent;
+      color: var(--ink);
+      font-size: 13.5px;
+      text-align: left;
+      white-space: nowrap;
+      padding: 8px 12px;
+      border-radius: 7px;
+    }
+    .add-folder .menu button:hover { background: var(--raised-2); color: var(--accent); }
+
+    .topbar .facts { display: flex; gap: 18px; min-width: 0; }
+    /* Hidden, not absent, until the opening names them: the labels alone
+       already hold the row's height, so the values arriving shifts nothing. */
+    .topbar .facts:not(.ready) { visibility: hidden; }
+    .topbar .fact { display: flex; align-items: baseline; gap: 6px; flex: none; }
+    /* Only the model name is long enough to need the give. */
+    .topbar .fact.model { flex: 0 1 auto; min-width: 0; }
+    .topbar .fact-label {
+      flex: none;
+      font-size: 12.5px;
+      font-weight: 500;
+      font-variant: all-small-caps;
+      letter-spacing: 0.04em;
+      color: var(--ink-faint);
+    }
+    .topbar .fact-value {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink-soft);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .topbar .fact-select {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink-soft);
+      background: var(--raised-2);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 2px 6px;
+      max-width: 240px;
+      cursor: pointer;
+    }
+    .topbar .fact-select:disabled { opacity: 0.6; cursor: default; }
+    .topbar .fact-select option {
+      background-color: var(--raised);
+      color: var(--ink);
+    }
+    .topbar .status {
+      flex: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--ink-faint);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .topbar-rule {
+      flex: none;
+      align-self: stretch;
+      width: 1px;
+      background: var(--line);
+    }
+    .topbar .status .spinner {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: var(--accent);
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+
+    .layout {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+    }
+    @media (max-width: 880px) {
+      .layout { flex-direction: column; }
+    }
+
+    .composer {
+      flex: none;
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+      padding: 14px clamp(16px, 4vw, 40px) 20px;
+      border-top: 1px solid var(--line);
+      background: var(--raised);
+    }
+    textarea#message {
+      flex: 1;
+      min-width: 0;
+      field-sizing: content;
+      box-sizing: content-box; /* lh limits count lines, not padding */
+      min-height: 1lh;
+      max-height: 5lh;
+      resize: none;
+      font-family: var(--sans);
+      font-size: 15.5px;
+      line-height: 1.5;
+      color: var(--ink);
+      background: var(--raised-2);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    textarea#message::placeholder { color: var(--ink-faint); }
+    textarea#message:disabled { opacity: 0.6; }
+    .btn-send, .btn-stop {
+      font-size: 15px;
+      font-weight: 600;
+      padding: 13px 20px;
+      flex: none;
+    }
+    .btn-send {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .btn-send:not(:disabled):hover { background: var(--accent-hover); }
+    .btn-stop {
+      background: transparent;
+      border: 1px solid var(--line);
+      color: var(--ink);
+      transition: none;
+    }
+    /* The machine was ended by a change it could not confirm; unconfirmed is the graver. */
+    .ending {
+      flex: none;
+      padding: 12px clamp(16px, 4vw, 40px);
+      border-top: 1px solid var(--warn-line);
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .ending.unconfirmed {
+      border-top-color: var(--danger-line);
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-weight: 600;
+    }
+    .queued {
+      flex: none;
+      max-height: 20vh;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: var(--ink-soft);
+      padding: 10px clamp(16px, 4vw, 40px);
+      border-top: 1px solid var(--line);
+    }

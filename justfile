@@ -2,6 +2,7 @@ set windows-shell := ['powershell.exe', '-NoLogo', '-NoProfile', '-Command']
 
 mod vm 'vm-image/mod.just'
 mod synod 'synod/mod.just'
+mod exarch_gui 'exarch-gui/mod.just'
 
 # Warnings fail every recipe, rustdoc and clippy included.  Cargo denies them
 # after compiling, so unlike `RUSTFLAGS=-D warnings` this leaves fingerprints
@@ -62,8 +63,8 @@ docs: site wiki
 
 # ts-rs emits extensionless imports, hence sloppy imports.
 
-# Type-check synod's renderer against the TypeScript its Rust types export.
-[working-directory('synod/ui')]
+# Type-check desktop's renderer against the TypeScript its Rust types export.
+[working-directory('desktop/ui')]
 ui: _bindings
     deno check --unstable-sloppy-imports js/*.js
     deno test --unstable-sloppy-imports tests/
@@ -75,7 +76,7 @@ editors:
     bash editors/ral-syntax/tests/run.sh
 
 _bindings:
-    cargo test -p synod --quiet export_bindings
+    cargo test -p desktop --quiet export_bindings
 
 # Render the static site into site/.
 [private]

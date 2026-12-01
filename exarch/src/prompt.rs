@@ -5,10 +5,11 @@ pub mod host;
 
 use crate::policy::Invocation;
 use crate::skill::{self, Boot};
-use ral_core::authority::policy::{Baseline, LocateError};
+use ral_core::authority::policy::{Baseline, GrantStack, LocateError};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
 use ral_core::protocol::probe::Grants;
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -59,47 +60,201 @@ pub fn assemble(
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
+    assemble_workspace(
+        files,
+        invocation,
+        baseline,
+        app,
+        cwd,
+        &[],
+        config_dir,
+        interactive,
+        edit,
+    )
+}
+
+/// Assemble the host system prompt for a multi-folder desktop workspace (`exarch-gui` Host mode).
+///
+/// Discovers `AGENTS.md` and `Skills` across all `folders` (falling back to `cwd` when `folders`
+/// is empty), probes `Host` at `cwd`, and lists shared folders and their read/write status.
+///
+/// # Errors
+/// If reading a `--system` file or a discovered `AGENTS.md` fails, or the stack refuses a file.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the prompt's inputs are the launch's, each read once; the launch has no struct for them"
+)]
+pub fn assemble_workspace(
+    files: &[PathBuf],
+    invocation: &Invocation,
+    baseline: &Baseline,
+    app: crate::app::App,
+    cwd: &CwdPath,
+    folders: &[(&Path, bool)],
+    config_dir: Option<&Path>,
+    interactive: bool,
+    edit: EditScheme,
+) -> Result<String, String> {
     let env = EnvVars::new();
     let mut reader = Boot::new(&invocation.stack, baseline, &env, cwd);
-    let mut sections: Vec<(Option<&str>, String)> = Vec::new();
-    // Persona is the only section `--system` replaces; the rest stand.
-    sections.push((
-        None,
-        if files.is_empty() {
-            include_str!("../data/system.md").into()
-        } else {
-            read_files(files, &reader)?
-        },
-    ));
-    sections.push((Some("Ral"), RAL_REFERENCE.into()));
-    sections.push((
-        Some("Editing"),
-        match edit {
-            EditScheme::Hash => EDIT_HASH.into(),
-            EditScheme::Replace => EDIT_REPLACE.into(),
-        },
-    ));
-    sections.push((Some("Builtins"), BUILTIN_INDEX_PLACEHOLDER.to_string()));
-    sections.push((Some("Tasks"), include_str!("../data/tasks.md").into()));
-    sections.push((
-        Some("Context management"),
-        include_str!("../data/context.md").into(),
-    ));
-    sections.push((Some("Host"), host_section(app)));
-    let agents = read_agents(cwd.as_path(), config_dir, &reader)?;
-    if !agents.is_empty() {
-        sections.push((Some("Workspace"), agents));
+    let persona = persona_section(files, &reader)?;
+    let roots: Vec<&Path> = if folders.is_empty() {
+        vec![cwd.as_path()]
+    } else {
+        folders.iter().map(|(path, _)| *path).collect()
+    };
+    let workspace = read_agents(&roots, config_dir, &reader)?;
+    let skills = discover_skills(&roots, config_dir, &mut reader);
+    let mut middle = vec![(Some("Host"), host_section_at(app, cwd.as_path()))];
+    if !folders.is_empty() {
+        let mut body = String::from("Shared host folders:\n");
+        for (path, read_only) in folders {
+            let mode = if *read_only { "read-only" } else { "writable" };
+            let _ = writeln!(body, "- {} ({mode})", ral_core::path::shown(path));
+        }
+        middle.push((Some("The folders"), body));
     }
+    Ok(assemble_spine(
+        persona,
+        edit,
+        middle,
+        workspace,
+        &skills,
+        interactive,
+    ))
+}
+
+fn discover_skills(
+    roots: &[&Path],
+    config_dir: Option<&Path>,
+    reader: &mut Boot<'_>,
+) -> Vec<skill::Skill> {
     let home_dir = ral_core::host::layout_home();
-    let skills =
-        skill::discover_metadata(cwd.as_path(), config_dir, home_dir.as_deref(), &mut reader);
+    let mut seen = HashSet::new();
+    let mut skills = Vec::new();
+    for dir in roots {
+        for skill in skill::discover_metadata(dir, config_dir, home_dir.as_deref(), reader) {
+            if seen.insert(skill.name.clone()) {
+                skills.push(skill);
+            }
+        }
+    }
+    skills
+}
+
+/// Assemble the guest system prompt for `exarch --vm` and `exarch-gui` in VM mode.
+///
+/// # Errors
+/// Fails if reading any `--system` file or host workspace `AGENTS.md` fails.
+pub fn assemble_guest(
+    files: &[PathBuf],
+    host_folders: &[PathBuf],
+    config_dir: Option<&Path>,
+    interactive: bool,
+    edit: EditScheme,
+    confined: bool,
+) -> Result<String, String> {
+    let env = EnvVars::new();
+    let cwd = match ral_core::host::cwd() {
+        Some(cwd) => cwd,
+        None => CwdPath::new(ral_core::host::temp_dir()).map_err(|e| e.to_string())?,
+    };
+    let ambient = GrantStack::default();
+    let baseline = Baseline::default();
+    let mut reader = Boot::new(&ambient, &baseline, &env, &cwd);
+    let persona = persona_section(files, &reader)?;
+
+    let folders_body = "Shared host folders are mounted under `/work/<name>` (writable or read-only as configured). `/work` itself is read-only; scratch files belong under the scratch directory named under Host.\n".to_string();
+    let net_body = if confined {
+        "Networking is offline (`net: `offline`); no network calls are permitted.\n".to_string()
+    } else {
+        "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.\n".to_string()
+    };
+
+    let folder_refs: Vec<&Path> = host_folders.iter().map(PathBuf::as_path).collect();
+    let workspace = read_agents(&folder_refs, config_dir, &reader)?;
+    let skill_cwds: Vec<&Path> = if folder_refs.is_empty() {
+        vec![cwd.as_path()]
+    } else {
+        folder_refs
+    };
+    let skills = discover_skills(&skill_cwds, config_dir, &mut reader);
+
+    Ok(assemble_spine(
+        persona,
+        edit,
+        vec![
+            (Some("Host"), guest_host_section()),
+            (Some("The folders"), folders_body),
+            (Some("Network"), net_body),
+        ],
+        workspace,
+        &skills,
+        interactive,
+    ))
+}
+
+fn persona_section(files: &[PathBuf], reader: &Boot<'_>) -> Result<String, String> {
+    // Persona is the only section `--system` replaces; the rest stand.
+    if files.is_empty() {
+        Ok(include_str!("../data/system.md").into())
+    } else {
+        read_files(files, reader)
+    }
+}
+
+fn assemble_spine(
+    persona: String,
+    edit: EditScheme,
+    middle: Vec<(Option<&str>, String)>,
+    workspace: String,
+    skills: &[skill::Skill],
+    interactive: bool,
+) -> String {
+    let mut sections: Vec<(Option<&str>, String)> = vec![
+        (None, persona),
+        (Some("Ral"), RAL_REFERENCE.into()),
+        (
+            Some("Editing"),
+            match edit {
+                EditScheme::Hash => EDIT_HASH.into(),
+                EditScheme::Replace => EDIT_REPLACE.into(),
+            },
+        ),
+        (Some("Builtins"), BUILTIN_INDEX_PLACEHOLDER.to_string()),
+        (Some("Tasks"), include_str!("../data/tasks.md").into()),
+        (
+            Some("Context management"),
+            include_str!("../data/context.md").into(),
+        ),
+    ];
+    sections.extend(middle);
+    if !workspace.is_empty() {
+        sections.push((Some("Workspace"), workspace));
+    }
     if !skills.is_empty() {
-        sections.push((Some("Skills"), skills_section(&skills)));
+        sections.push((Some("Skills"), skills_section(skills)));
     }
     if interactive {
         sections.push((Some("Surfacing"), include_str!("../data/surface.md").into()));
     }
-    Ok(render(&sections))
+    render(&sections)
+}
+
+fn guest_host_section() -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "You are an agent named '{NAME_PLACEHOLDER}'.\n");
+    let _ = writeln!(out, "- os: Linux (Ubuntu dev userland)");
+    if let Some(d) = host::now() {
+        let _ = writeln!(out, "- now: {d}");
+    }
+    let _ = writeln!(out, "- cwd: /work");
+    let _ = write!(
+        out,
+        "\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; guest temporary space, discarded when the session ends.\n",
+        crate::app::SCRATCH_VAR
+    );
+    out
 }
 
 /// [`assemble`]'s stand-in for the per-agent builtin index, never sent to a
@@ -146,12 +301,23 @@ pub(crate) fn with_grant(template: &str, grants: &Grants) -> String {
 ///
 /// # Errors
 /// A file that exists and cannot be read.
-fn read_agents(cwd: &Path, config_dir: Option<&Path>, reader: &Boot<'_>) -> Result<String, String> {
-    let chain = config_dir
-        .into_iter()
-        .chain(ral_core::path::git::work_tree_chain(cwd));
+fn read_agents(
+    roots: &[&Path],
+    config_dir: Option<&Path>,
+    reader: &Boot<'_>,
+) -> Result<String, String> {
+    let mut dirs = Vec::new();
+    for dir in config_dir.into_iter().chain(
+        roots
+            .iter()
+            .flat_map(|r| ral_core::path::git::work_tree_chain(r)),
+    ) {
+        if !dirs.iter().any(|seen: &PathBuf| seen.as_path() == dir) {
+            dirs.push(dir.to_path_buf());
+        }
+    }
     let mut texts = Vec::new();
-    for file in chain.map(|dir| dir.join("AGENTS.md")) {
+    for file in dirs.into_iter().map(|dir| dir.join("AGENTS.md")) {
         match reader.read(&file) {
             Ok(text) => texts.push(text),
             Err(LocateError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -203,9 +369,18 @@ pub fn render(sections: &[(Option<&str>, String)]) -> String {
 /// builds its own around the shared [`GRANT_PLACEHOLDER`].
 pub fn host_section(app: crate::app::App) -> String {
     let state = app.xdg_dir(ral_core::path::XdgKind::State);
+    render_host_section(&host::snapshot(state.as_deref()))
+}
+
+/// Like [`host_section`], probing `cwd` and its git repository instead of the process working directory.
+pub fn host_section_at(app: crate::app::App, cwd: &Path) -> String {
+    let state = app.xdg_dir(ral_core::path::XdgKind::State);
+    render_host_section(&host::snapshot_at(cwd, state.as_deref()))
+}
+
+fn render_host_section(snapshot: &str) -> String {
     format!(
-        "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
-        host::snapshot(state.as_deref()),
+        "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{snapshot}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
         crate::app::SCRATCH_VAR
     )
 }
@@ -399,7 +574,7 @@ mod tests {
         };
         let agents = |stack: &GrantStack| {
             let reader = Boot::new(stack, &baseline, &env, &cwd);
-            read_agents(&work, Some(&root.join("config")), &reader)
+            read_agents(&[work.as_path()], Some(&root.join("config")), &reader)
         };
         assert_eq!(agents(&reading(Vec::new())), Ok("linked text".to_owned()));
         assert_eq!(
@@ -407,6 +582,71 @@ mod tests {
             Ok(String::new()),
             "a refused file is skipped, not an error"
         );
+    }
+
+    #[test]
+    fn assemble_guest_includes_guest_sections_and_gates_surfacing() {
+        let prompt_offline = assemble_guest(
+            &[],
+            &[PathBuf::from("/tmp")],
+            None,
+            true,
+            EditScheme::Replace,
+            true,
+        )
+        .unwrap();
+        assert!(prompt_offline.contains("Linux (Ubuntu dev userland)"));
+        assert!(prompt_offline.contains("- cwd: /work"));
+        assert!(prompt_offline.contains(NAME_PLACEHOLDER));
+        assert!(prompt_offline.contains(GRANT_PLACEHOLDER));
+        assert!(prompt_offline.contains(SCRATCH_PLACEHOLDER));
+        assert!(prompt_offline.contains(crate::app::SCRATCH_VAR));
+        assert!(prompt_offline.contains("# The folders"));
+        assert!(prompt_offline.contains("net: `offline"));
+        assert!(prompt_offline.contains("# Surfacing"));
+
+        let prompt_online = assemble_guest(
+            &[],
+            &[PathBuf::from("/tmp")],
+            None,
+            false,
+            EditScheme::Replace,
+            false,
+        )
+        .unwrap();
+        assert!(prompt_online.contains("netgate"));
+        assert!(!prompt_online.contains("# Surfacing"));
+    }
+
+    #[test]
+    fn assemble_workspace_probes_supplied_cwd_and_discovers_all_shared_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_cwd = tmp.path().join("scratch-cwd");
+        let dir_ro = tmp.path().join("ro-repo");
+        std::fs::create_dir_all(&dir_cwd).unwrap();
+        std::fs::create_dir_all(&dir_ro).unwrap();
+        std::fs::write(dir_ro.join("AGENTS.md"), "repo instructions here").unwrap();
+        let cwd = CwdPath::new(dir_cwd.clone()).unwrap();
+        let invocation = Invocation {
+            stack: GrantStack::default(),
+            restricts: Vec::new(),
+        };
+        let prompt = assemble_workspace(
+            &[],
+            &invocation,
+            &Baseline::default(),
+            crate::app::EXARCH,
+            &cwd,
+            &[(dir_ro.as_path(), true)],
+            None,
+            true,
+            EditScheme::Hash,
+        )
+        .unwrap();
+        assert!(prompt.contains(&format!("- cwd: {}", ral_core::path::shown(&dir_cwd))));
+        assert!(prompt.contains("# The folders"));
+        assert!(prompt.contains(&format!("{} (read-only)", ral_core::path::shown(&dir_ro))));
+        assert!(prompt.contains("repo instructions here"));
     }
 }
 

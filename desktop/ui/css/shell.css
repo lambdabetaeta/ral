@@ -1,0 +1,30 @@
+    /* --- shell ------------------------------------------------------ */
+    #app { height: 100%; }
+
+    .screen { display: none; }
+    .screen.active { display: flex; }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Clamp monospace columns inside the 480px wrap; overflow-x guards narrower views. */
+    .product-banner {
+      margin: 0 0 22px;
+      font-family: var(--mono);
+      font-size: clamp(7.5px, 2.7vw, 13.5px);
+      line-height: 1;
+      white-space: pre;
+      overflow-x: auto;
+      /* overflow-x alone makes overflow-y auto; hide the glow's vertical overflow. */
+      overflow-y: hidden;
+      text-align: center;
+      user-select: none;
+      background: linear-gradient(175deg, var(--ink) 15%, var(--accent) 115%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      text-shadow: 0 2px 20px color-mix(in srgb, var(--accent) 22%, transparent);
+    }
+

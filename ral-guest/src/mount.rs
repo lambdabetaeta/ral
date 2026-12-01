@@ -183,15 +183,28 @@ pub(crate) fn cgroups() -> Result<(), String> {
     ensure_dir(ENGINE_CGROUP)
 }
 
-pub(crate) fn scratch_temp() -> Result<(), String> {
-    let path = format!("{SCRATCH}/tmp");
-    let mode = Mode::from_raw_mode(0o1777);
-    mkdir(path.as_str(), mode).map_err(|err| {
-        format!("could not create the guest scratch's temp directory {path}: {err}")
+pub(crate) fn ensure_scratch() -> Result<(), String> {
+    let tmp = format!("{SCRATCH}/tmp");
+    let tmp_mode = Mode::from_raw_mode(0o1777);
+    mkdir(tmp.as_str(), tmp_mode).map_err(|err| {
+        format!("could not create the guest scratch's temp directory {tmp}: {err}")
     })?;
-    rustix::fs::chmod(path.as_str(), mode).map_err(|err| {
-        format!("could not make {path} writable for guest commands with sticky mode 1777: {err}")
-    })
+    rustix::fs::chmod(tmp.as_str(), tmp_mode).map_err(|err| {
+        format!("could not make {tmp} writable for guest commands with sticky mode 1777: {err}")
+    })?;
+
+    let home = format!("{SCRATCH}/home");
+    let home_mode = Mode::from_raw_mode(0o755);
+    mkdir(home.as_str(), home_mode)
+        .map_err(|err| format!("could not create the guest home directory {home}: {err}"))?;
+    rustix::fs::chmod(home.as_str(), home_mode)
+        .map_err(|err| format!("could not set mode 0755 on {home}: {err}"))?;
+    rustix::fs::chown(
+        home.as_str(),
+        Some(rustix::fs::Uid::from_raw(100_000)),
+        Some(rustix::fs::Gid::from_raw(100_000)),
+    )
+    .map_err(|err| format!("could not chown {home} to the guest user (100000:100000): {err}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -24,3 +24,13 @@ bundle: _openvmm
 [windows]
 _openvmm:
     foreach ($file in 'openvmm.exe', 'LICENSE-OPENVMM', 'THIRDPARTY-OPENVMM') { $path = Join-Path '{{justfile_directory() / 'target' / 'openvmm'}}' $file; if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "OpenVMM is not staged: $path is missing; run scripts/build-openvmm.ps1 from the repository root first" } }
+
+[linux]
+build:
+    cargo build --features linux-gui
+
+[linux]
+bundle:
+    mkdir -p {{quote(parent_directory(notices))}}
+    {{quote(just_executable())}} --justfile {{quote(justfile())}} third-party synod "$(rustc --print host-tuple)" {{quote(notices)}}
+    cargo tauri build --features linux-gui --config tauri.bundle.conf.json

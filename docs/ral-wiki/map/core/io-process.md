@@ -1,6 +1,6 @@
 ---
-generated_at_commit: f9ac94f8
-generated_at_date: 2026-11-12
+generated_at_commit: 24f73cd8
+generated_at_date: 2026-12-01
 covers_paths: [core/src/io/, core/src/io.rs, core/src/process/, core/src/process.rs]
 ---
 
@@ -369,9 +369,11 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   order — is narrated in
   [[internals/cancellation|cancellation]].
 - `jail.rs` — the *guest spawn jail*'s decision layer: `GuestJail::plan`
-  mints each exec a bounded `Seq` whose uid/gid is `BASE_UID + seq`,
-  from 100000 through `u32::MAX - 1`, and cgroup membership under
-  `JailLimits` (memory / pids / CPU), with no syscall in the plan.
+  places every command under the constant unprivileged uid/gid `GUEST_UID`
+  (`100_000`) so sibling utilities and git/toolchain caches under `/tmp/home`
+  share consistent ownership, while minting each exec a bounded `Seq` for a
+  distinct cgroup leaf (`engine-<pid>/exec-<seq>`) under `JailLimits`
+  (memory / pids / CPU), with no syscall in the plan.
   There is one `GuestJail` per guest process, installed once by the
   Linux x86-64/aarch64 `--guest-engine <cgroup-root>` role, named by
   `guest_abi::layout::ENGINE_FLAG` (`jail::install_guest`, requiring one
@@ -382,17 +384,17 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   survivor, and the daemon removes a dead engine's tree) and read by
   `jail::guest()`; a wire-seat child engine ([[design/agents|agents]]) is
   its own process and installs its own, so the
-  sequence number behind both the uid and the cgroup name is minted
+  sequence number behind each cgroup name is minted
   **guest-globally**, not per-engine: `linux::next_guest_seq` locks a
   counter file (`/run/ral/jail.seq`, `O_CREAT`, read-increment-write under
   an exclusive `flock`, released when the file drops) so every booted
-  engine's jail mints off the one number line and two engines' first
-  spawned commands cannot collide on a uid or a cgroup name. `Count`
+  engine's jail mints off the one number line and two engines' commands
+  cannot collide on a cgroup name. `Count`
   stores the issued count: empty at birth, then ten zero-padded ASCII digits;
   corruption or exhaustion refuses the launch without writing. A fixed-width
   positional rewrite torn mid-write leaves the old, unissued count or at
   least the new count; a partial birth is corrupt, so neither reuses an
-  issued uid. The cgroup
+  issued sequence. The cgroup
   path carries the engine's own pid as a grouping label, not a uniqueness
   guarantee (the sequence file already gives that): `ral-exec/engine-<pid>/
   exec-<seq>`, so a child engine's teardown stays scoped to its own
@@ -400,8 +402,8 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   engine's stale directory name, which its own teardown tolerates.
   `plan` takes the launch's `authority::sandbox::Ownership`: a `Surrendered` (detached)
   exec goes to the one `ral-exec/detached` leaf instead, out of every engine's
-  tree. All survivors together receive `JailLimits::default()` (2 GiB memory,
-  256 tasks, 200% CPU); distinct uids still separate them. An engine's end
+  tree. Every jailed exec and the shared survivor pool receive
+  `JailLimits::default()` (6 GiB memory, 1024 pids, 400% CPU). An engine's end
   spares its survivors as it does on the host; the daemon's halt reaches them. Off a
   real Linux guest, where `GuestJail` is never actually installed, `plan`
   falls back to a bounded in-process counter so the module's own tests stay
@@ -414,7 +416,7 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp deny-set]];
   kill-whole via `cgroup.kill`, and `EBUSY`-polled removal.
   `Launch::apply_guest_jail` resolves the programs and opens `cgroup.procs`
-  before the fork (`Entry::prepare`); `Entry::enter`, the last step of the
+  before the fork (`Entry::prepare`); `Entry::enter_checked`, the last step of the
   launch's one pre-exec hook, neither allocates nor locks, and any failure
   refuses launch.
   The offline-network test probes user then network namespace creation before

@@ -14,19 +14,21 @@
 mod base;
 mod load;
 
-pub use base::Base;
 use base::resolve_base;
 pub(crate) use base::spawn_bases;
+pub use base::{Base, base_value};
 use load::{absolute_in, load_capabilities_ral, load_fragment_ral};
 use ral_core::authority::grant::freeze::{FreezeCtx, Place, host_absolute};
 use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
-use ral_core::authority::policy::{GrantLayer, GrantStack};
+use ral_core::authority::policy::{GrantLayer, GrantStack, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
-use ral_core::fact::{ExarchFailure, HostFailure, PolicyFailure, Reason};
+use ral_core::fact::{
+    ExarchFailure, HostFailure, InvalidCause, InvalidFailure, PolicyFailure, Reason,
+};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
-use ral_core::shell::grant::decode_fragment;
+use ral_core::shell::grant::{decode_fragment, decode_grant};
 use std::path::{Path, PathBuf};
 
 /// Compose a session's effective [`GrantStack`], with the restrict files'
@@ -115,6 +117,35 @@ fn compose(
         )?);
     }
 
+    let stack = secure_host_stack_with(stack, &restricts, ctx, credentials, own)?;
+
+    Ok(Invocation { stack, restricts })
+}
+
+/// Seal a host-side [`GrantStack`] with restrict-file, credential, and own-binary
+/// exclusions wherever filesystem or exec is restricted.
+///
+/// # Errors
+/// Fails if any restrict, credential, or binary path cannot be frozen or excluded.
+pub fn secure_host_stack(
+    stack: GrantStack,
+    restricts: &[PathBuf],
+    ctx: &FreezeCtx,
+) -> Result<GrantStack, Error> {
+    let credentials = crate::provider::credential_files();
+    let own = ral_core::authority::sandbox::pinned_arg0()
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_exe().ok());
+    secure_host_stack_with(stack, restricts, ctx, &credentials, own.as_deref())
+}
+
+fn secure_host_stack_with(
+    mut stack: GrantStack,
+    restricts: &[PathBuf],
+    ctx: &FreezeCtx,
+    credentials: &[PathBuf],
+    own: Option<&Path>,
+) -> Result<GrantStack, Error> {
     // Our own credentials and the restrict files are the authority a grant is
     // *made of*, never something it hands out, so they are carved out in their
     // own layer, where no profile can forget them and no `--extend` can widen
@@ -125,7 +156,7 @@ fn compose(
     // the agent, as an `--extend` file is.
     if !stack.fs_is_top() {
         if !restricts.is_empty() {
-            stack.push(deny_layer(&restricts, ctx)?);
+            stack.push(deny_layer(restricts, ctx)?);
         }
         stack.push(deny_layer(credentials, ctx)?);
     }
@@ -138,7 +169,92 @@ fn compose(
         stack.push(self_layer(own, ctx)?);
     }
 
-    Ok(Invocation { stack, restricts })
+    Ok(stack)
+}
+
+/// Build a host-side [`GrantStack`] and initial working directory for a set of
+/// shared workspace folders under `base`.
+///
+/// # Errors
+/// Fails if `cwd` is invalid, a profile or folder path fails to freeze, or
+/// sealing the stack fails.
+pub fn for_workspace(
+    base: Base,
+    folders: &[(PathBuf, bool)],
+    scratch: &crate::app::Scratch,
+) -> Result<(GrantStack, CwdPath), Error> {
+    let writable = |read_only: bool| !read_only && !matches!(base, Base::ReadOnly);
+    let chosen_cwd = if matches!(base, Base::ReadOnly) {
+        folders.first().map(|(path, _)| path)
+    } else {
+        folders
+            .iter()
+            .find_map(|(path, read_only)| writable(*read_only).then_some(path))
+    }
+    .map_or_else(|| scratch.path().to_path_buf(), PathBuf::clone);
+    let cwd = CwdPath::new(chosen_cwd).map_err(|e| {
+        Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+            "workspace".to_string(),
+            InvalidCause::Path((&e).into()),
+        ))))
+    })?;
+    let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
+
+    let mut ceiling = resolve_base(base.into(), &ctx)?;
+    if !matches!(base, Base::Dangerous) {
+        let mut fs_read = Vec::new();
+        let mut fs_write = Vec::new();
+        let mut exec_allow = Vec::new();
+        for (folder, read_only) in folders {
+            let place = Place::from(&host_absolute(folder)?);
+            fs_read.push(place.clone());
+            if writable(*read_only) {
+                fs_write.push(place.clone());
+                if matches!(base, Base::Reasonable | Base::Minimal | Base::Confined) {
+                    exec_allow.push(Target::Dir(place));
+                }
+            }
+        }
+        if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
+            let fragment = decode_fragment(
+                GrantValue::from(Axes {
+                    fs: Some(FsTable {
+                        read: fs_read,
+                        write: fs_write,
+                        ..FsTable::default()
+                    }),
+                    exec: (!exec_allow.is_empty()).then_some(ExecTable {
+                        allow: exec_allow,
+                        ..ExecTable::default()
+                    }),
+                    ..Axes::default()
+                })
+                .as_ref(),
+                "workspace",
+                &ctx,
+            )?;
+            ceiling = ceiling.extend(fragment);
+        }
+    }
+
+    let mut stack = GrantStack::default();
+    stack.push(ceiling);
+    // Withhold `Detach` so host folder withdrawal accounts for every child process.
+    if !matches!(base, Base::Dangerous) {
+        let shell_layer = decode_grant(
+            GrantValue::from(Axes {
+                shell: Some([ShellVerb::Chdir].into()),
+                ..Axes::default()
+            })
+            .as_ref(),
+            "workspace",
+            &ctx,
+        )?;
+        stack.push(shell_layer);
+    }
+
+    let stack = secure_host_stack(stack, &[], &ctx)?;
+    Ok((stack, cwd))
 }
 
 /// A session's composed authority, with the pieces its callers need by name.
@@ -523,5 +639,74 @@ mod tests {
                 withholds_gpu: true,
             },
         );
+    }
+
+    #[test]
+    fn for_workspace_covers_folder_modes_and_all_six_bases() {
+        use crate::app::{EXARCH, Scratch};
+        use ral_core::authority::policy::{Flag, FsOp};
+        use strum::VariantArray as _;
+
+        let scratch = Scratch::for_test(EXARCH, "for-workspace").unwrap();
+        let ro_root = scratch.test_sibling("ro").unwrap();
+        let rw_root = scratch.test_sibling("rw").unwrap();
+        let ro = ro_root.path().to_path_buf();
+        let rw = rw_root.path().to_path_buf();
+        let runtime = ral_core::test_helper::core_runtime();
+
+        // 0 folders picks scratch as cwd and withholds Detach on confined bases.
+        let (stack, empty_cwd) = for_workspace(Base::Reasonable, &[], &scratch).unwrap();
+        assert_eq!(empty_cwd.as_path(), scratch.path());
+        assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
+        assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)));
+
+        // Mixed folders pick first writable as cwd; read-only forbids write.
+        let (stack, mixed_cwd) = for_workspace(
+            Base::Reasonable,
+            &[(ro.clone(), true), (rw.clone(), false)],
+            &scratch,
+        )
+        .unwrap();
+        assert_eq!(mixed_cwd.as_path(), rw.as_path());
+        let admits = |op, path: &Path| {
+            stack.admits_fs(runtime.baseline(), op, &ral_core::test_helper::trace(path))
+        };
+        assert!(admits(FsOp::Read, &ro.join("a")));
+        assert!(!admits(FsOp::Write, &ro.join("a")));
+        assert!(admits(FsOp::Read, &rw.join("b")));
+        assert!(admits(FsOp::Write, &rw.join("b")));
+
+        // Read-only base forces read-only even when folder flag says writable.
+        let (ro_stack, ro_cwd) =
+            for_workspace(Base::ReadOnly, &[(rw.clone(), false)], &scratch).unwrap();
+        assert_eq!(ro_cwd.as_path(), rw.as_path());
+        assert!(ro_stack.admits_fs(
+            runtime.baseline(),
+            FsOp::Read,
+            &ral_core::test_helper::trace(rw.join("c")),
+        ));
+        assert!(!ro_stack.admits_fs(
+            runtime.baseline(),
+            FsOp::Write,
+            &ral_core::test_helper::trace(rw.join("c")),
+        ));
+
+        // All six bases resolve cleanly; only Dangerous remains ambient.
+        for &base in Base::VARIANTS {
+            let (s, _) = for_workspace(base, &[(rw.clone(), false)], &scratch).unwrap();
+            if matches!(base, Base::Dangerous) {
+                assert!(!s.is_restrictive());
+                assert!(s.permits(Flag::Shell(ShellVerb::Detach)));
+            } else {
+                assert!(s.is_restrictive());
+                assert!(!s.permits(Flag::Shell(ShellVerb::Detach)));
+                assert!(s.permits(Flag::Shell(ShellVerb::Chdir)));
+                assert!(!s.fs_is_top());
+                assert!(!s.exec_is_top());
+            }
+            if matches!(base, Base::Confined) {
+                assert_eq!(s.net(), Some(Net::Offline));
+            }
+        }
     }
 }

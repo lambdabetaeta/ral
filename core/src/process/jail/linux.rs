@@ -1,6 +1,6 @@
 //! The jail's Linux edge: cgroups, network isolation, identity and seccomp.
 
-use super::{Count, JailCgroup, JailPlan, Seq, exhausted};
+use super::{Count, GUEST_UID, JailCgroup, JailPlan, Seq, exhausted};
 use crate::authority::sandbox::Ownership;
 #[cfg(seccomp)]
 use crate::authority::{policy::Net, sandbox::Programs};
@@ -236,7 +236,7 @@ impl Entry {
         Ok((
             cgroup,
             Self {
-                uid: plan.seq.uid(),
+                uid: GUEST_UID,
                 net: plan.net,
                 cgroup_procs,
                 deny,
@@ -682,7 +682,7 @@ mod tests {
 
         #[test]
         fn the_whole_jail_drops_identity_and_installs_the_deny_set() {
-            use crate::process::jail::{BASE_UID, JailLimits};
+            use crate::process::jail::{GUEST_UID, JailLimits};
             // SAFETY: geteuid has no preconditions.
             if unsafe { libc::geteuid() } != 0 {
                 eprintln!("skipping whole guest jail: it requires euid 0");
@@ -696,11 +696,12 @@ mod tests {
                         .split_whitespace()
                         .map(|n| n.parse::<u64>().unwrap())
                         .collect::<Vec<_>>();
-                    fields[0] <= u64::from(BASE_UID) && u64::from(BASE_UID) < fields[0] + fields[2]
+                    fields[0] <= u64::from(GUEST_UID)
+                        && u64::from(GUEST_UID) < fields[0] + fields[2]
                 });
             if !mapped {
                 eprintln!(
-                    "skipping whole guest jail: BASE_UID {BASE_UID} is outside /proc/self/uid_map"
+                    "skipping whole guest jail: GUEST_UID {GUEST_UID} is outside /proc/self/uid_map"
                 );
                 return;
             }
@@ -719,7 +720,7 @@ mod tests {
             // SAFETY: the probe only makes raw syscalls after the installed setup.
             unsafe {
                 cmd.pre_exec(move || {
-                    if libc::getuid() != plan.seq.uid() {
+                    if libc::getuid() != GUEST_UID {
                         return Err(io::Error::from_raw_os_error(libc::EINVAL));
                     }
                     let vsock = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0);

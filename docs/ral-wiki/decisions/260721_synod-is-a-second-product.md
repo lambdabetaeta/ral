@@ -104,3 +104,11 @@ workspace position `vm-manager` is seamed toward).
 > **Amended 2026-10-27.** The guest member is now binary-only `ral-guest`, combining root assembly
 > and supervision in one PID 1. The runtime agreement is the std-only
 > `guest-abi` leaf; the product dependency direction is unchanged.
+
+> **Amended 2026-12-01.** Both `synod` and the new `exarch-gui` binary now share
+> the `desktop` shell crate (`[[map/desktop|desktop]]`), configured statically by
+> `&'static Product` (`RuntimeMode::{Vm, Host}`, `TerritoryPolicy`,
+> `RootfsFlavor`, feature switches, and function pointers). The guest supervisor
+> (`exarch::vm`) lives in `exarch` behind its `vm` feature rather than inside
+> `synod`, while `synod` and `exarch-gui` stay distinct thin crates with separate
+> personas, editing schemes, profiles, and policies.

@@ -1,0 +1,59 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shared desktop workspace shell over exarch for synod and exarch-gui."
+
+[lints]
+workspace = true
+
+[features]
+default = []
+linux-gui = [
+    "dep:tauri",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-opener",
+    "dep:url",
+]
+
+[dependencies]
+ral-core   = { path = "../core" }
+exarch     = { path = "../exarch" }
+vm-manager = { path = "../vm-manager" }
+guest-abi  = { path = "../guest-abi" }
+netgate    = { path = "../netgate" }
+serde      = { workspace = true }
+ts-rs      = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tauri               = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+tauri-plugin-opener = { workspace = true }
+url                 = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
+tauri               = { workspace = true, optional = true }
+tauri-plugin-dialog = { workspace = true, optional = true }
+tauri-plugin-opener = { workspace = true, optional = true }
+url                 = { workspace = true, optional = true }
+
+# The live frame's network seal (`window/seal.rs`): private WebKit settings.
+# Versions match what Tauri locks, so the tree carries one objc2.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2           = { version = "0.6.2", default-features = false, features = ["alloc"] }
+objc2            = { version = "0.6.5", features = ["exception"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "NSError", "NSKeyValueCoding", "NSObject", "NSSet", "NSString", "NSValue",
+] }
+objc2-web-kit    = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKPreferences",
+    "WKUserContentController", "WKWebViewConfiguration",
+] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+ral-core   = { path = "../core", features = ["test-util"] }
+exarch     = { path = "../exarch", features = ["test-util"] }
+tempfile   = { workspace = true }

@@ -144,8 +144,8 @@ export CARGO_TARGET_DIR=/build/target
 export CARGO_HOME=/build/cargo
 
 echo ">> [container] cargo build --release --target $RUST_TARGET"
-( cd /ral && cargo build --release --locked --target "$RUST_TARGET" \
-    -p ral-guest -p exarch )
+( cd /ral && cargo build --release --locked --target "$RUST_TARGET" -p ral-guest )
+( cd /ral && cargo build --release --locked --target "$RUST_TARGET" -p exarch --no-default-features --features coreutils )
 
 BIN="/build/target/$RUST_TARGET/release"
 file "$BIN/ral-guest" "$BIN/exarch"
@@ -159,9 +159,11 @@ echo ">> [container] generating third-party notices"
 cargo install --quiet --locked --features cli cargo-about@0.9.3
 rm -rf /build/notices && mkdir /build/notices
 for pkg in ral-guest exarch; do
-  ( cd /ral && cargo about generate --fail --locked --config packaging/about/about.toml \
-      --manifest-path "$pkg/Cargo.toml" --target "$RUST_TARGET" \
-      --name notices --output-file "/build/notices/THIRDPARTY-${pkg^^}" packaging/about )
+  ARGS=(--fail --locked --config packaging/about/about.toml --manifest-path "$pkg/Cargo.toml" --target "$RUST_TARGET" --name notices --output-file "/build/notices/THIRDPARTY-${pkg^^}")
+  if [ "$pkg" = "exarch" ]; then
+    ARGS+=(--no-default-features --features coreutils)
+  fi
+  ( cd /ral && cargo about generate "${ARGS[@]}" packaging/about )
 done
 
 # Manifest versions come from the same checkout as the guest binaries.

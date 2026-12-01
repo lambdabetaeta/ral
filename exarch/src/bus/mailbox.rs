@@ -8,7 +8,9 @@ use crate::record::{
     AgentId, ChildStatus, Control, Emitter as Recorder, Folds, JobId, Mail, Model, NonEmpty, Post,
     PostId, Schedule, Schedules, Unavailable, Voice,
 };
+use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
+use ral_core::path::CwdPath;
 use ral_core::process::{CancelCause, Scope, ScopeNode};
 use ral_core::sync::LockExt;
 use std::borrow::Borrow;
@@ -132,6 +134,7 @@ struct Cell {
     busy: bool,
     last_exchange: Option<Instant>,
     rung: BTreeMap<String, ScheduleId>,
+    rebind: Option<RebindRequest>,
 }
 
 /// A capability borrowed only inside a transaction's closure.
@@ -168,6 +171,27 @@ pub(crate) struct Rest {
     pub pending: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebindMode {
+    SpareBusy,
+    DismissAll,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RebindOutcome {
+    Rebound { teardown_failures: Vec<String> },
+    Busy { workers: Vec<String> },
+    Failed(String),
+}
+
+pub(crate) struct RebindRequest {
+    pub grants: GrantStack,
+    pub cwd: Option<CwdPath>,
+    pub system: Option<String>,
+    pub mode: RebindMode,
+    pub reply: std::sync::mpsc::SyncSender<RebindOutcome>,
+}
+
 pub(crate) enum Next {
     Take { input: Input, exchange: Lease },
     Command(Command),
@@ -175,6 +199,7 @@ pub(crate) enum Next {
     Gone(AgentId),
     Settled { stopped: bool, owes: bool },
     Ended,
+    Rebind(RebindRequest),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -858,6 +883,7 @@ impl AgentMailbox {
                     busy: false,
                     last_exchange: None,
                     rung: BTreeMap::new(),
+                    rebind: None,
                 }),
                 signal: Condvar::new(),
                 failure_noticed: AtomicBool::new(false),
@@ -901,7 +927,11 @@ impl AgentMailbox {
         txn.cell.exchange = None;
         loop {
             if !txn.is_live() {
+                drop(txn.cell.rebind.take());
                 return Next::Ended;
+            }
+            if let Some(req) = txn.cell.rebind.take() {
+                return Next::Rebind(req);
             }
             if !txn.cell.rung.is_empty() {
                 return Next::Rung;
@@ -945,7 +975,7 @@ impl AgentMailbox {
             txn.cell.waiting_for_input = !held && !rest.pending && !txn.cell.schedules_pending();
             let waited = crate::site::site!(super::transaction::Silent::CellWait,
             &self.shared.signal => wait_timeout_while(txn.cell, wait, |cell: &mut Cell| {
-                !self.shared.home.is_cancelled() && cell.rung.is_empty()
+                !self.shared.home.is_cancelled() && cell.rebind.is_none() && cell.rung.is_empty()
                     && (cell.next_index(self.shared.admission).is_none()
                         || self.shared.barrier.is_held())
             }));
@@ -1025,14 +1055,25 @@ impl AgentMailbox {
     }
 }
 
+impl AgentMailbox {
+    pub(crate) fn clear_gone(&self) {
+        let _ = self.transact(|txn| {
+            txn.cell.queue.retain(|item| !matches!(item, Item::Gone(_)));
+        });
+    }
+}
+
 impl Drop for AgentMailbox {
     fn drop(&mut self) {
         let _ended = self.transact(|txn| {
             txn.shared.home.cancel(CancelCause::Cancelled);
             txn.cell.queue.clear();
+            drop(txn.cell.rebind.take());
         });
         // Even a poisoned cell gives back its lease, or no hold is ever granted again.
-        drop(self.shared.cell.lock_ignore_poison().activity.take());
+        let mut cell = self.shared.cell.lock_ignore_poison();
+        cell.activity.take();
+        cell.rebind.take();
     }
 }
 
@@ -1079,6 +1120,34 @@ impl AgentAddress {
         };
         self.0.notify();
         Ok(value)
+    }
+
+    pub(crate) fn rebind(
+        &self,
+        grants: GrantStack,
+        cwd: Option<CwdPath>,
+        system: Option<String>,
+        mode: RebindMode,
+    ) -> Option<RebindOutcome> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let req = RebindRequest {
+            grants,
+            cwd,
+            system,
+            mode,
+            reply: tx,
+        };
+        let queued = self
+            .transact(|txn| {
+                if !txn.is_live() {
+                    return false;
+                }
+                assert!(txn.cell.rebind.is_none(), "rebind request already pending");
+                txn.cell.rebind = Some(req);
+                true
+            })
+            .ok()?;
+        queued.then(|| rx.recv().ok()).flatten()
     }
 
     pub(crate) fn ring(&self, label: String, id: ScheduleId) {

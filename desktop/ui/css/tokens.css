@@ -1,0 +1,97 @@
+    :root {
+      --serif: ui-serif, "Iowan Old Style", Georgia, "Times New Roman", serif;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, "SF Mono", "Menlo", "Consolas", monospace;
+
+      color-scheme: light dark;
+
+      /* Warm paper (light) / deep ink (dark) */
+      --paper: #f4efe6;
+      --raised: #fffdf8;
+      --raised-2: #faf5ec;
+      --sunken: #f4efe6;
+      --ink: #292420;
+      --ink-soft: #6d6459;
+      --ink-faint: #988d7e;
+      --line: #e5ddce;
+      --line-strong: #d5cab6;
+
+      --accent: #2f6d5c;
+      --accent-hover: #275c4d;
+      --accent-ink: #fbf8f1;
+
+      --discard: #9a6a52;
+      --warn: #a5641c;
+      --warn-bg: #f7ecd9;
+      --warn-line: #e6cfa6;
+      --danger: #a5401c;
+      --danger-bg: #f7ded9;
+      --danger-line: #e6b6a6;
+
+      --diff-add-bg: #e9f2ec;
+      --diff-del-bg: #f9e9e2;
+      --diff-add-ink: #3f7d52;
+      --diff-del-ink: #a5401c;
+      --diff-add-emph: #cfe5d5;
+      --diff-del-emph: #f0cfc2;
+
+      /* Syntax highlighting — see code-highlight.js. */
+      --code-keyword: #6a4f9c;
+      --code-string: #3f7d52;
+      --code-tag: #9c4f78;
+      --code-variable: #95601f;
+      --code-punct: #6d7686;
+      --code-comment: var(--ink-faint);
+      --code-number: #2f7a80;
+
+      --shadow-soft: 0 1px 2px rgba(60, 48, 32, 0.05);
+    }
+
+    :root[data-product="exarch"] {
+      --accent: #2c5d7c;
+      --accent-hover: #234b65;
+    }
+
+    /* Literals per scheme, not light-dark(): live pages read tokens from script. */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #1e1b18;
+        --raised: #2a2521;
+        --raised-2: #241f1c;
+        --sunken: #171512;
+        --ink: #efe7db;
+        --ink-soft: #aca194;
+        --ink-faint: #7e7466;
+        --line: #38322c;
+        --line-strong: #48413a;
+        --accent: #74c3aa;
+        --accent-hover: #86cfb8;
+        --accent-ink: #17201c;
+        --discard: #c79a83;
+        --warn: #e0a85e;
+        --warn-bg: #34291a;
+        --warn-line: #5a4526;
+        --danger: #e08a5e;
+        --danger-bg: #34211a;
+        --danger-line: #5a3526;
+        --diff-add-bg: #1f2c22;
+        --diff-del-bg: #2e211b;
+        --diff-add-ink: #8fcf9f;
+        --diff-del-ink: #e08a5e;
+        --diff-add-emph: #2b4a34;
+        --diff-del-emph: #4d2c22;
+        --code-keyword: #b39ddb;
+        --code-string: #8fcf9f;
+        --code-tag: #dba0c0;
+        --code-variable: #d9a565;
+        --code-punct: #9aa4b8;
+        --code-number: #7fc4c8;
+        --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.25);
+      }
+
+      :root[data-product="exarch"] {
+        --accent: #74b0d6;
+        --accent-hover: #8ac0e2;
+        --accent-ink: #141d24;
+      }
+    }

@@ -44,9 +44,11 @@ scratch/
 # The window's seam types, written from the Rust by `just ui`.  Generated
 # on demand so there is one copy of the fact and no stale checked-in twin.
 synod/ui/js/bindings/
+desktop/ui/js/bindings/
 
 # Tauri regenerates its permission schemas for the build target.
 synod/gen/
+exarch-gui/gen/
 /.agents
 /.claude
 /.pi/

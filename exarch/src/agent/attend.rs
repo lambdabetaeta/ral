@@ -66,6 +66,7 @@ impl Agent {
                     last = Some(self.exchange(&exchange, prompt, emit));
                     self.recorder().transient(Transient::ExchangeEnded);
                 }
+                Next::Rebind(req) => self.rebind(req),
             }
         }
         self.teardown()

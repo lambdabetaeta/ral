@@ -4,7 +4,9 @@ members = [
     "core",
     "ral",
     "exarch",
+    "desktop",
     "synod",
+    "exarch-gui",
     "vm-manager",
     "netgate",
     "guest-abi",
@@ -69,6 +71,11 @@ cap-fs-ext = { version = "4", default-features = false }
 # emitted TypeScript carries the serde tag and casing the JSON actually has,
 # rather than a second spelling of it.
 ts-rs      = "12"
+tauri      = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+url        = "=2.5.8"
 
 [workspace.lints.clippy]
 complexity = { level = "warn", priority = -1 }

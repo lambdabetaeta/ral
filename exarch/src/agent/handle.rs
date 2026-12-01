@@ -124,6 +124,19 @@ impl AgentHandle {
     pub(crate) fn run_dir(&self) -> &OwnDir {
         &self.0.run_dir
     }
+    pub(crate) fn rebind(
+        &self,
+        grants: ral_core::authority::policy::GrantStack,
+        cwd: Option<ral_core::path::CwdPath>,
+        system: Option<String>,
+        mode: crate::agent::RebindMode,
+    ) -> Result<crate::agent::RebindOutcome, Ended> {
+        self.0
+            .address
+            .rebind(grants, cwd, system, mode)
+            .ok_or_else(|| Ended(self.id()))
+    }
+
     pub(crate) fn elapsed(&self) -> Duration {
         self.0.started.elapsed()
     }

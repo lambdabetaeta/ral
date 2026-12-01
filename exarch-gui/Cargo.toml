@@ -1,0 +1,43 @@
+[package]
+name = "exarch-gui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Desktop application for exarch — workspaces over local or VM execution."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "exarch-gui"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+linux-gui = ["desktop/linux-gui", "dep:tauri", "dep:tauri-plugin-dialog"]
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tauri = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
+tauri = { workspace = true, optional = true }
+tauri-plugin-dialog = { workspace = true, optional = true }
+
+[dependencies]
+desktop    = { path = "../desktop" }
+exarch     = { path = "../exarch" }
+ral-core   = { path = "../core" }
+vm-manager = { path = "../vm-manager" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+ral-core = { path = "../core", features = ["test-util"] }
+exarch = { path = "../exarch", features = ["test-util"] }

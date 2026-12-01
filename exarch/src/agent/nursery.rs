@@ -41,6 +41,12 @@ impl Nursery {
         Teardown::from_join(thread.join()).failures
     }
 
+    pub(super) fn unjoined_names(&self) -> Vec<String> {
+        self.unjoined()
+            .map(|handle| handle.0.name.clone())
+            .collect()
+    }
+
     fn unjoined(&self) -> impl Iterator<Item = &AgentHandle> {
         self.0
             .iter()

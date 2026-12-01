@@ -242,6 +242,19 @@ pub struct Cli {
     /// Also offer the `thinking` relay — an experiment, so kept off `--help`.
     #[arg(long = "thinking-tool", hide = true, conflicts_with = "chat")]
     pub thinking_tool: bool,
+
+    /// Run the agent inside an isolated Linux virtual machine.
+    ///
+    /// Exarch mounts host folders specified by `--folder` into the virtual machine.
+    #[arg(long = "vm")]
+    pub vm: bool,
+
+    /// Share a host folder into the virtual machine.
+    ///
+    /// Give a path, optionally suffixed with `:ro` to mount it read-only. Repeat this
+    /// option to share multiple folders.
+    #[arg(long = "folder", value_name = "PATH[:ro]", requires = "vm")]
+    pub folders: Vec<String>,
 }
 
 impl Cli {
@@ -321,6 +334,25 @@ pub fn load_seed(
         (None, None) => None,
     };
     Ok(seed.filter(|s| !s.trim().is_empty()))
+}
+
+/// Parse a folder specification string (`PATH` or `PATH:ro`) into `(PathBuf, bool)`.
+///
+/// # Errors
+/// Fails when the folder specification or path prefix before `:ro` is empty.
+#[cfg(any(feature = "vm", test))]
+pub(crate) fn parse_folder_spec(raw: &str) -> Result<(std::path::PathBuf, bool), String> {
+    if raw.is_empty() {
+        return Err("empty folder path specification".into());
+    }
+    if let Some(prefix) = raw.strip_suffix(":ro") {
+        if prefix.is_empty() {
+            return Err("empty folder path before `:ro`".into());
+        }
+        Ok((std::path::PathBuf::from(prefix), true))
+    } else {
+        Ok((std::path::PathBuf::from(raw), false))
+    }
 }
 
 #[cfg(test)]
@@ -425,5 +457,32 @@ mod tests {
             Some(Command::Accounts)
         ));
         assert!(Cli::try_parse_from(["exarch", "accounts", "openai-codex"]).is_err());
+    }
+
+    #[test]
+    fn parses_folder_specs() {
+        assert_eq!(
+            super::parse_folder_spec("/a").unwrap(),
+            (std::path::PathBuf::from("/a"), false)
+        );
+        assert_eq!(
+            super::parse_folder_spec("/b:ro").unwrap(),
+            (std::path::PathBuf::from("/b"), true)
+        );
+        assert_eq!(
+            super::parse_folder_spec(r"C:\work:ro").unwrap(),
+            (std::path::PathBuf::from(r"C:\work"), true)
+        );
+        assert!(super::parse_folder_spec("").is_err());
+        assert!(super::parse_folder_spec(":ro").is_err());
+    }
+
+    #[test]
+    fn parses_vm_and_folders_flags() {
+        let cli =
+            Cli::try_parse_from(["exarch", "--vm", "--folder", "/a", "--folder", "/b:ro"]).unwrap();
+        assert!(cli.vm);
+        assert_eq!(cli.folders, vec!["/a", "/b:ro"]);
+        assert!(Cli::try_parse_from(["exarch", "--folder", "/a"]).is_err());
     }
 }

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3b76d0db9bb6a50452bb643af0beb67f8b11c26c
+generated_at_commit: 24f73cd8
 ---
 
 # Live pages and the network: the seal
@@ -284,9 +284,11 @@ click("spin", () => { const t = Date.now() + 10000; while (Date.now() < t) {} })
 | Sealed app | macOS 27.0.1, WebKit 22625.1.29.11.28 | pass: every row `sealed` (14 at load; `top` and `pop-up` after the clicks); the frame unchanged after all eight buttons; `spin 10 s` freezes for its 10 s | DNS: control seen, nothing from the page; connections: host capture on `example.com`'s IPv4 and IPv6 addresses, nothing; forged `open_url`: no browser opened |
 | Windows | WebView2 | not run | not run |
 
+- **Linux WebKitGTK & `Product::live_pages`.** Linux GUI builds (`--features linux-gui`) follow Windows (`may_serve_shell` returns true, unsealed). Products with `Product::live_pages == false` (`exarch-gui`) keep `live-html` blocks as plain fenced code in `desktop/ui/js/prose.js` and refuse `ral-live` scheme requests (`403` / refused in `desktop/src/window/live.rs`).
+
 ## Where
 
-- `synod/src/window/seal.rs` (macOS only): the three settings and `Sealed`. `synod/src/window/live.rs` serves the shell only once `Sealed` exists. The main window is built in `setup`. [[map/synod|synod]] locates the code.
+- `desktop/src/window/seal.rs` (macOS only): the three settings and `Sealed`. `desktop/src/window/live.rs` serves the `ral-live` shell only once `Sealed` exists (and refuses when `!product.live_pages`). The main window is built in `setup` inside `desktop/src/window/app.rs`. [[map/desktop|desktop]] locates the code.
 - `synod/data/live.md`: the page-network promise this page audits. `synod/data/network.md` describes the separate guest destination gate and its disclosure limits.
 
 ## See also

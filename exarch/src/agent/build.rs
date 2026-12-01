@@ -19,7 +19,6 @@ use crate::provider::{Provider, Toolset};
 use crate::record::Opening;
 use crate::record::{AgentId, AgentLog, Inherited, Mail, Model, Resumed, Schedules, Selected};
 use crate::shell_eval::builtins;
-use ral_core::authority::grant::value::GrantValue;
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{Severed, WireTransport};
 use ral_core::engine::EngineInstaller;
@@ -30,11 +29,12 @@ use ral_core::path::{CwdPath, EnginePath, GuestPath};
 use ral_core::process::ScopeNode;
 use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{Attach, EngineSpec, Root};
+use ral_core::sync::LockExt;
 use std::{
     collections::BTreeMap,
     io,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -148,16 +148,19 @@ impl RootEngine {
     pub fn guest(
         stream: WireStream,
         cwd: GuestPath,
-        scratch: GuestPath,
-        ceiling: GrantValue,
+        scratch: &GuestPath,
+        ceiling: impl Into<ral_core::data::FOValue>,
     ) -> Result<Self, String> {
         let transport = WireTransport::adopt(stream, Liveness::default())
             .map_err(|e| format!("could not take control of the machine: {e}"))?;
         let root = Root::new(EnginePath::Guest(cwd))
-            .with_env(guest_scratch_env(&scratch))
+            .with_env(guest_scratch_env(scratch))
             .with_config(ceiling.into());
         let attach = Attach::root(
-            EngineSpec::new(builtins::INSTALLER_TAG, EnginePath::Guest(scratch)),
+            EngineSpec::new(
+                builtins::INSTALLER_TAG,
+                EnginePath::Guest(scratch.join("home")),
+            ),
             root,
         );
         Ok(Self::Wire(WireRoot {
@@ -215,7 +218,7 @@ impl Fleet {
                 })
                 .map_err(lost)?,
         );
-        let scratch = engine
+        let scratch: Arc<str> = engine
             .read(
                 ral_core::fact::ProbeSubject::EnvVar(SCRATCH_VAR.into()),
                 |t| t.env_var(SCRATCH_VAR),
@@ -225,7 +228,11 @@ impl Fleet {
                 io::Error::other(format!(
                     "the engine has no {SCRATCH_VAR} environment variable"
                 ))
-            })?;
+            })?
+            .into();
+        let system: Arc<str> = system
+            .replace(crate::prompt::SCRATCH_PLACEHOLDER, &scratch)
+            .into();
         let fleet = Self::new(Launch {
             returns,
             admission,
@@ -238,15 +245,14 @@ impl Fleet {
             factory,
             bureau,
             roles,
-            system: system
-                .replace(crate::prompt::SCRATCH_PLACEHOLDER, &scratch)
-                .into(),
+            scratch,
+            system: Mutex::new(system),
             index,
             fuel,
             search,
             run_dir,
             sessions_root,
-            engine: engine.rebirth(),
+            engine: Mutex::new(engine.rebirth()),
             #[cfg(test)]
             _scratch: None,
         });
@@ -481,6 +487,117 @@ impl Agent {
             fleet.clone(),
         ))
     }
+    fn swap_engine(&mut self, fresh: Engine) -> Engine {
+        fresh.inherit(self.engine());
+        let outgoing = self
+            .engine
+            .replace(fresh)
+            .expect("swap replaces a live engine");
+        self.generation += 1;
+        self.engine()
+            .install(&self.mailbox.address(), self.generation);
+        outgoing
+    }
+
+    pub(crate) fn rebind(&mut self, req: crate::bus::RebindRequest) {
+        let crate::bus::RebindRequest {
+            grants,
+            cwd,
+            system,
+            mode,
+            reply,
+        } = req;
+        if mode == crate::agent::RebindMode::SpareBusy {
+            let workers = self
+                .engine()
+                .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers());
+            let mut all_busy = match workers {
+                Ok(w) => w
+                    .into_iter()
+                    .map(|w| format!("worker {} ({})", w.id, w.title))
+                    .collect::<Vec<_>>(),
+                Err(cause) => {
+                    let _ = reply.send(crate::agent::RebindOutcome::Failed(cause.to_string()));
+                    return;
+                }
+            };
+            all_busy.extend(self.body.nursery.unjoined_names());
+            if !all_busy.is_empty() {
+                let _ = reply.send(crate::agent::RebindOutcome::Busy { workers: all_busy });
+                return;
+            }
+        }
+        if let Err(why) = self.recorder().check_available() {
+            let _ = reply.send(crate::agent::RebindOutcome::Failed(why.to_string()));
+            return;
+        }
+        let Some(current) = self.engine().rebirth() else {
+            let _ = reply.send(crate::agent::RebindOutcome::Failed(
+                "no engine rebirth available".to_string(),
+            ));
+            return;
+        };
+        let next_rebirth = current.with_grants_and_cwd(grants, cwd);
+        let fresh = match next_rebirth.boot() {
+            Ok(f) => f,
+            Err(cause) => {
+                let _ = reply.send(crate::agent::RebindOutcome::Failed(cause.to_string()));
+                return;
+            }
+        };
+        let next_template: Option<Arc<str>> = system.map(|s| {
+            Arc::from(s.replace(
+                crate::prompt::SCRATCH_PLACEHOLDER,
+                &self.fleet.launch.scratch,
+            ))
+        });
+        let spawned = self.handle.0.parent.is_some();
+        let returns = self.fleet.launch.returns;
+        let spawns = self.handle.0.fuel > 0;
+        let rendered = match next_template.as_deref() {
+            Some(tmpl) => self.fleet.launch.prompt_for_template(
+                tmpl,
+                &fresh,
+                spawned,
+                returns,
+                spawns,
+                &self.handle.0.name,
+            ),
+            None => self.fleet.launch.prompt_for_flags(
+                &fresh,
+                spawned,
+                returns,
+                spawns,
+                &self.handle.0.name,
+            ),
+        };
+        let system = match rendered {
+            Ok(s) => s,
+            Err(lost) => {
+                let _ = fresh.end();
+                let _ = reply.send(crate::agent::RebindOutcome::Failed(lost.to_string()));
+                return;
+            }
+        };
+
+        let mut teardown_failures = self.body.nursery.dismiss_all();
+        self.body.nursery = Nursery::default();
+        self.mailbox.clear_gone();
+
+        let outgoing = self.swap_engine(fresh);
+        if let Err(cause) = outgoing.end() {
+            teardown_failures.push(cause.to_string());
+        }
+        if let Some(tmpl) = next_template {
+            *self.fleet.launch.system.lock_ignore_poison() = tmpl;
+        }
+        *self.fleet.launch.engine.lock_ignore_poison() = Some(next_rebirth);
+        if let Err(why) = self.body.log.set_system(system) {
+            teardown_failures.push(why.to_string());
+        }
+        let _ = reply.send(crate::agent::RebindOutcome::Rebound { teardown_failures });
+    }
+
     pub(crate) fn clear(&mut self) -> Result<(), String> {
         self.body
             .log
@@ -494,15 +611,8 @@ impl Agent {
             self.body.retire_engine(&self.handle.0.name, &fresh);
             return Err(failure.to_string());
         }
-        fresh.inherit(self.engine());
-        let outgoing = self
-            .engine
-            .replace(fresh)
-            .expect("clear replaces a live engine");
+        let outgoing = self.swap_engine(fresh);
         self.body.retire_engine(&self.handle.0.name, &outgoing);
-        self.generation += 1;
-        self.engine()
-            .install(&self.mailbox.address(), self.generation);
         self.body.pins.clear();
         #[allow(
             clippy::redundant_closure_for_method_calls,

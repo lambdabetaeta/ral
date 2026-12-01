@@ -9,7 +9,7 @@
 use crate::SessionInfo;
 use crate::card::{self, Card, Landed, Mark, Row, observation_card};
 use crate::host::Host;
-use crate::port::{Signal, Sink, WORKER_PANIC_PREFIX};
+use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::provider::{Provider, Usage};
 use crate::record::AgentId;
 use crate::record::fault::Remedy;
@@ -493,8 +493,42 @@ pub fn run(
     )
 }
 
+#[cfg(feature = "vm")]
+pub(crate) fn run_port(
+    root: AgentId,
+    port: &Port,
+    rx: &BusReceiver,
+    info: &SessionInfo<'_>,
+    p: &Provider,
+    seed: Option<String>,
+    format: OutputFormat,
+) -> Result<(), String> {
+    run_to_port_writers(
+        (root, port, rx),
+        info,
+        p,
+        seed,
+        format,
+        (&mut io::stdout(), &mut io::stderr()),
+    )
+}
+
 fn run_to(
     host: &Host,
+    info: &SessionInfo<'_>,
+    p: &Provider,
+    seed: Option<String>,
+    format: OutputFormat,
+    writers: (&mut (dyn Write + Send), &mut (dyn Write + Send)),
+) -> Result<(), String> {
+    let root = host.children()[0];
+    let port = host.port();
+    let rx = host.feed();
+    run_to_port_writers((root, &port, rx), info, p, seed, format, writers)
+}
+
+fn run_to_port_writers(
+    (root, port, rx): (AgentId, &Port, &BusReceiver),
     info: &SessionInfo<'_>,
     p: &Provider,
     seed: Option<String>,
@@ -513,12 +547,10 @@ fn run_to(
         p.model(),
         info.base
     );
-    let root = host.children()[0];
-    let log_dir = match host.feed().recv() {
+    let log_dir = match rx.recv() {
         Ok(Signal::Born(id, born)) if id == root => born.log_dir,
         _ => return Err("the first signal of a run was not its root's birth".into()),
     };
-    let port = host.port();
     let mut headless = Headless::new(root, stdout, stderr);
     let refused = port.submit(root, prompt, None).err();
     // A refused submit awaits the end, which reports the real fault.
@@ -530,7 +562,7 @@ fn run_to(
         }
     };
     while !done(&headless) {
-        match host.feed().recv_timeout(POLL) {
+        match rx.recv_timeout(POLL) {
             Ok(sig) => headless.accept(sig),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

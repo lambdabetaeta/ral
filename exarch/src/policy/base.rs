@@ -12,9 +12,14 @@
 
 use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::GrantLayer;
+use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{ExarchFailure, HostFailure, PolicyFailure, PolicyFailureUnknownBase, Reason};
+use ral_core::fact::{
+    ExarchFailure, HostFailure, InvalidCause, InvalidFailure, PolicyFailure,
+    PolicyFailureUnknownBase, Reason,
+};
 use ral_core::io::terminal::TerminalState;
+use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
@@ -70,9 +75,44 @@ pub(crate) fn spawn_bases() -> impl Iterator<Item = &'static str> + Clone {
         .map(|&base| base.into())
 }
 
-/// Resolve `name` to a [`GrantLayer`], every spelling walked against `ctx`, so
-/// `super::for_invocation` composes on already-resolved bundles.  A bare exec
-/// name this host finds nowhere, and bundles not at all, makes no allowance.
+/// Evaluate `base.source()` to its unresolved [`FOValue`] ceiling.
+///
+/// # Errors
+/// Fails if evaluating or validating the built-in policy fails.
+pub fn base_value(base: Base) -> Result<FOValue, Error> {
+    let cwd = match ral_core::host::cwd() {
+        Some(cwd) => cwd,
+        None => CwdPath::new(ral_core::host::temp_dir()).map_err(|e| {
+            Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+                "base".to_string(),
+                InvalidCause::Path((&e).into()),
+            ))))
+        })?,
+    };
+    let mut shell = ral_core::HostSurface::default()
+        .shell(TerminalState::default(), cwd)
+        .map_err(|e| e.with_context(format!("built-in base '{base}' cannot load")))?;
+    let origin = SourceOrigin::named(format!("<built-in:{base}>"));
+    let val = super::load::load(&format!("built-in base '{base}'"), || {
+        ral_core::shell::load::evaluate_closed(
+            &ral_core::shell::runtime::Mooring::adrift(),
+            &mut shell,
+            base.source(),
+            &origin,
+            Some(ral_core::typecheck::table::declared(
+                ral_core::typecheck::Form::Grant,
+            )),
+        )
+    })?;
+    FOValue::try_from(&val).map_err(|e| {
+        Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+            "base".to_string(),
+            InvalidCause::NonData(e.into()),
+        ))))
+    })
+}
+
+/// Resolve `name` to a [`GrantLayer`], every spelling walked against `ctx`.
 pub(super) fn resolve_base(name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
     let base: Base = name.parse().map_err(|_| {
         let offered = Base::VARIANTS
@@ -86,19 +126,8 @@ pub(super) fn resolve_base(name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Er
             })),
         ))))
     })?;
-    let mut shell = ral_core::HostSurface::default()
-        .shell(TerminalState::default(), ctx.cwd().clone())
-        .map_err(|e| e.with_context(format!("built-in base '{base}' cannot load")))?;
-    let origin = SourceOrigin::named(format!("<built-in:{base}>"));
-    super::load::load(&format!("built-in base '{base}'"), || {
-        ral_core::shell::load::profile::load_capabilities_from_str(
-            &ral_core::shell::runtime::Mooring::adrift(),
-            &mut shell,
-            base.source(),
-            &origin,
-            ctx,
-        )
-    })
+    let val = base_value(base)?;
+    ral_core::shell::grant::decode_grant(&val, &format!("capability file <built-in:{base}>"), ctx)
 }
 
 #[cfg(test)]
@@ -750,6 +779,41 @@ mod tests {
                 "{name} leaves these bundled tools unnamed: a bare name matches no prefix, \
                  so silence makes them unrunnable: {unsettled:?}"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_bases_evaluate_and_freeze_against_linux_guest_ctx() {
+        let cwd = CwdPath::new(PathBuf::from("/work")).expect("/work is absolute on Unix");
+        let ctx = FreezeCtx::at(EnvVars::from_pairs([("HOME", "/tmp/home")]).unwrap(), cwd)
+            .with_scratch(Some("/tmp"));
+        for &base in Base::VARIANTS {
+            let val =
+                base_value(base).unwrap_or_else(|e| panic!("base_value({base}) failed: {e:?}"));
+            let _layer = ral_core::shell::grant::decode_grant(
+                &val,
+                &format!("capability file <built-in:{base}>"),
+                &ctx,
+            )
+            .unwrap_or_else(|e| panic!("decode_grant for {base} failed: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn all_bases_base_value_decode_on_every_host() {
+        let home = host_home();
+        let cwd = std::env::temp_dir();
+        let ctx = ctx_at(&home, cwd);
+        for &base in Base::VARIANTS {
+            let val =
+                base_value(base).unwrap_or_else(|e| panic!("base_value({base}) failed: {e:?}"));
+            let _layer = ral_core::shell::grant::decode_grant(
+                &val,
+                &format!("capability file <built-in:{base}>"),
+                &ctx,
+            )
+            .unwrap_or_else(|e| panic!("decode_grant for {base} failed: {e:?}"));
         }
     }
 }

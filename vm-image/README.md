@@ -1,7 +1,7 @@
 # vm-image — the synod guest rootfs
 
 This directory builds `rootfs.img`: the **read-only Ubuntu 26.04 LTS (resolute)
-office userland** that synod boots inside its guest VM, for either of §2's two
+office or dev userland** that synod boots inside its guest VM, for either of §2's two
 guests — **arm64** for Virtualization.framework on macOS, **amd64** for OpenVMM
 on Windows. It is one of the three disks in SYNOD.md §7's stack:
 
@@ -12,14 +12,15 @@ on Windows. It is one of the three disks in SYNOD.md §7's stack:
 
 ```
 session.img  (RW, per-session)   overlayfs upper: /work + guest scratch
-rootfs.img   (RO, pinned)   <--   build-rootfs.sh BUILDS THIS ONE
+rootfs.img   (RO, pinned)   <--   build-rootfs.sh BUILDS THIS ONE (in out/rootfs-office/ or out/rootfs-dev/)
 boot.img     (ships w/ app)      kernel + ral-guest + ral engine (build-boot.sh)
 ```
 
 ## Building
 
 ```sh
-just vm::rootfs           # out/rootfs/ only
+just vm::rootfs-office    # out/rootfs-office/ only
+just vm::rootfs-dev       # out/rootfs-dev/ only
 just vm::boot [--clean]   # out/boot/ only; --clean drops the build cache first
 ```
 

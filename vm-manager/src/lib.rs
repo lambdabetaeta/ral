@@ -29,6 +29,7 @@ pub use machine::{
     Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, UnmountError,
     Wires, Withdrawn,
 };
+pub use media::RootfsFlavor;
 pub use spec::{BootArtifact, Resources, SIZE, Share};
 
 /// Lazy so a refused backend never inflates media.

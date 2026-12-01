@@ -44,6 +44,21 @@ impl Rebirth {
             rebirth: Some(self.clone()),
         })
     }
+
+    pub(crate) fn with_grants_and_cwd(
+        &self,
+        grants: ral_core::authority::policy::GrantStack,
+        cwd: Option<ral_core::path::CwdPath>,
+    ) -> Self {
+        let mut next = self.clone();
+        if let ral_core::protocol::Origin::Root(root) = &mut next.attach.origin {
+            root.grants = grants;
+            if let Some(cwd) = cwd {
+                root.cwd = ral_core::path::EnginePath::Host(cwd.into_inner());
+            }
+        }
+        next
+    }
 }
 impl Engine {
     pub(crate) fn root(

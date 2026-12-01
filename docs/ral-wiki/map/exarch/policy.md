@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3fcae877
-generated_at_date: 2026-11-13
+generated_at_commit: 24f73cd8
+generated_at_date: 2026-12-01
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/]
 ---
 
@@ -24,6 +24,15 @@ builds a `FreezeCtx` over the cwd and scratch, reads
 `Invocation { stack, restricts }`: the invocation's own layers and the
 restrict files' absolute paths. `lib.rs::run` passes
 `sandbox::pinned_arg0()` as `own`.
+
+For desktop Host workspaces, `for_workspace(base, folders, scratch)` builds a
+`GrantStack` scoped explicitly to `folders` (plus `scratch`), withholds
+`ShellVerb::Detach` (on all bases except `Base::Dangerous`), chooses the first
+writable folder (or `scratch`) as `cwd`, forces `Base::ReadOnly` over all
+folder mounts, and delegates final sealing to `secure_host_stack`, which pushes
+the mandatory restrict-file, credential, and own-binary carve-outs whenever
+`!stack.fs_is_top()` or `!stack.exec_is_top()`. `base_value(base)` returns
+guest ceilings as `GrantValue` for `--vm` and GUI VM mode.
 
 - **Ceiling.** `resolve_base` loads the named base; an `--extend` file loads as
   a `Fragment` and `GrantLayer::extend` adds it, still one layer (`◁`: an

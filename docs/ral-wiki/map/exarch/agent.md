@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e08de85f
-generated_at_date: 2026-11-25
+generated_at_commit: 24f73cd8
+generated_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/agent.rs, exarch/src/agent/, exarch/src/host.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/barrier.rs, exarch/src/bus/transaction.rs, exarch/src/bus/lease.rs, exarch/src/latch.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/signals.rs, exarch/src/schedule.rs, exarch/src/enquiry.rs, exarch/src/prompt.rs, exarch/src/config.rs, exarch/src/net_policy.rs, exarch/src/net_policy/]
 ---
 
@@ -254,6 +254,14 @@ authority.
   (dismissal already joined them).
   Human text, messages
   and commands survive; preparation failure changes nothing.
+- `Agent::rebind` (`Host::rebind_engine` under an active `Hold` barrier)
+  replaces a held root agent's identity engine with updated `grants`/`cwd`
+  in-place, preserving `Transcript`: when `spare_busy` is set it returns
+  `RebindOutcome::Busy` if live workers or `Nursery::unjoined_names()` are
+  non-empty, boots and probes the new engine (`fresh.end()` on prompt failure)
+  before dismissing helpers or retiring the outgoing engine, clears stale
+  `Gone` notifications (`clear_gone`), advances engine generation, updates
+  `Transcript::System`, and returns `RebindOutcome::Rebound { teardown_failures }`.
 - `agent/command.rs::Agent::switch_model` handles `Command::Model(Pick)`
   at rest or a mid-exchange drain. It builds through `Bureau` with launch
   `max_tokens`, commits `Txn::change_model(built.selected())`, then swaps

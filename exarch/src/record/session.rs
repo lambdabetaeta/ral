@@ -449,6 +449,10 @@ impl AgentLog {
             .map_err(Uncommitted::from)
     }
 
+    pub(crate) fn set_system(&mut self, text: String) -> Result<(), Unavailable> {
+        self.record_transcript(Transcript::System { text })
+    }
+
     // ── Transcript mutations ────────────────────────────────────────────────
 
     /// Commit a top-level user prompt, opening a turn of its own — or

@@ -1,8 +1,8 @@
 ---
-generated_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
-verified_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
-verified_at_date: 2026-11-10
-anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter, GrantStack::net]
+generated_at_commit: 24f73cd8
+verified_at_commit: 24f73cd8
+verified_at_date: 2026-12-01
+anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_UID, JailLimits]
 ---
 
 # Capability enforcement: one model, two enforcers
@@ -233,15 +233,18 @@ heads alike.
   grant supplies no additional kernel boundary for those operations.
 - Guest-visible mounts and topology, read-only mounts and Unix ownership/modes
   remain the filesystem perimeter, not arbitrary access to the host tree.
-- `GuestJail::plan` assigns a fresh uid/gid and resource-limited cgroup
-  membership: kept commands own transient `engine-<pid>/exec-<seq>` leaves;
+- `GuestJail::plan` runs every command under a fixed unprivileged uid/gid
+  (`GUEST_UID = 100_000`) so sibling utilities and git/package caches share
+  consistent `/tmp/home` file ownership, while isolating each launch in its own
+  resource-limited cgroup (`JailLimits`: 6 GiB memory, 1024 pids, 400% CPU): kept
+  commands own transient `engine-<pid>/exec-<seq>` leaves;
   all survivors share `detached` and one command's allowance. Only kept
   launches acquire a teardown guard, so failed preparation, failed exec and
   abandoned launches never kill shared survivors. Engine teardown spares the
   shared leaf; machine halt reaches it.
   `Launch::apply_guest_jail` opens the leaf's `cgroup.procs` and compiles the
   envelope's seccomp deny-set (`Entry::prepare`). As the last step of the
-  launch's one pre-exec hook, `Entry::enter` joins the cgroup, isolates an
+  launch's one pre-exec hook, `Entry::enter_checked` joins the cgroup, isolates an
   offline network, drops supplementary groups and credentials, sets
   `NO_NEW_PRIVS`, marks descriptors above stderr close-on-exec, then installs
   seccomp. Setup failure refuses launch.

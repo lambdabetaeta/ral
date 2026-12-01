@@ -21,7 +21,7 @@ pub(crate) const ENGINE_CGROUP: &str = "/sys/fs/cgroup/ral-engine";
 
 /// The entire unnetworked environment; nothing is inherited from PID 1.
 const BASE: &[(&str, &str)] = &[
-    ("HOME", "/root"),
+    ("HOME", "/tmp/home"),
     (
         "PATH",
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -223,5 +223,14 @@ mod tests {
         let crashed = epitaph(Death::Signalled(11));
         assert!(crashed.contains("killed by signal 11"), "{crashed}");
         assert!(crashed.contains("cannot be resumed"), "{crashed}");
+    }
+
+    #[test]
+    fn environment_sets_writable_guest_home() {
+        let env = environment(None);
+        assert!(
+            env.iter().any(|(k, v)| *k == "HOME" && v == "/tmp/home"),
+            "guest commands require HOME=/tmp/home under scratch: {env:?}"
+        );
     }
 }

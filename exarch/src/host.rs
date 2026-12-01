@@ -3,7 +3,9 @@
 use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::spawn::LaunchError;
-pub use crate::agent::{Admission, EngineLost, Factory, LaunchConfig, RootEngine, SPAWN_FUEL};
+pub use crate::agent::{
+    Admission, EngineLost, Factory, LaunchConfig, RebindMode, RebindOutcome, RootEngine, SPAWN_FUEL,
+};
 use crate::agent::{FIRST_NAME, Parent};
 use ral_core::sync::LockExt;
 
@@ -140,6 +142,23 @@ impl Host {
             .get(root)
             .and_then(|handle| handle.revoke())
             .ok_or(Ended(root))
+    }
+
+    /// Replace a held root agent's identity engine with updated `grants`, optional `cwd`, and optional `system` template.
+    ///
+    /// # Errors
+    /// Returns `Ended` once the root has ended.
+    pub fn rebind_engine(
+        &self,
+        root: AgentId,
+        _hold: &mut Hold,
+        grants: ral_core::authority::policy::GrantStack,
+        cwd: Option<ral_core::path::CwdPath>,
+        system: Option<String>,
+        mode: RebindMode,
+    ) -> Result<RebindOutcome, Ended> {
+        let handle = self.fleet.registry.get(root).ok_or(Ended(root))?;
+        handle.rebind(grants, cwd, system, mode)
     }
 
     /// Hold every agent of the fleet between items, unless one has an item in hand.
