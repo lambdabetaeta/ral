@@ -20,22 +20,23 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
         recorder.fail_after(0);
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let why = run_to(
-            &host,
-            &SessionInfo {
-                system_size: 0,
-                system_files: &[],
-                base: "dangerous",
-                extend: None,
-                restrict_files: &[],
-                cwd: &ral_core::host::cwd().unwrap(),
-            },
-            &Provider::scripted("test-model", Script::new()),
-            Some("please work".into()),
-            format,
-            (&mut out, &mut err),
-        )
-        .expect_err("a failed writer is not a clean finish");
+        let why = Headless::new(host.children()[0], &mut out, &mut err)
+            .run(
+                &host.port(),
+                host.feed(),
+                &SessionInfo {
+                    system_size: 0,
+                    system_files: &[],
+                    base: "dangerous",
+                    extend: None,
+                    restrict_files: &[],
+                    cwd: &ral_core::host::cwd().unwrap(),
+                },
+                &Provider::scripted("test-model", Script::new()),
+                Some("please work".into()),
+                format,
+            )
+            .expect_err("a failed writer is not a clean finish");
         assert_eq!(why, recorder.check_available().unwrap_err().to_string());
         match format {
             OutputFormat::Json => {

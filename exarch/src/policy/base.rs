@@ -21,6 +21,8 @@ use ral_core::fact::{
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 const MINIMAL_RAL: &str = include_str!("../../data/minimal.exarch.ral");
@@ -34,8 +36,21 @@ const DANGEROUS_RAL: &str = include_str!("../../data/dangerous.exarch.ral");
 const GIT_EXTENSION_RAL: &str = include_str!("../../examples/git.exarch.ral");
 
 /// A built-in capability base, loosest to tightest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+    Serialize,
+    Deserialize,
+)]
 #[strum(serialize_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub enum Base {
     Dangerous,
     Reasonable,
@@ -57,6 +72,11 @@ impl Base {
         }
     }
 
+    /// Whether this base forces every shared folder read-only.
+    pub fn confines_writes(self) -> bool {
+        matches!(self, Self::ReadOnly)
+    }
+
     /// Whether a spawn's `grant` may name this base. Each spawnable base admits
     /// the bundled coreutils (`ral_core::uutils`), which spawn by bare name: a
     /// base stating its exec admissions as directory prefixes alone denies
@@ -75,25 +95,41 @@ pub(crate) fn spawn_bases() -> impl Iterator<Item = &'static str> + Clone {
         .map(|&base| base.into())
 }
 
+/// The base `name` spells.
+///
+/// # Errors
+/// [`PolicyFailure::UnknownBase`], offering every base.
+pub fn parse_base(name: &str) -> Result<Base, Error> {
+    name.parse().map_err(|_| {
+        Error::new(Reason::Host(Box::new(HostFailure::Exarch(
+            ExarchFailure::Policy(PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
+                name: name.into(),
+                offered: Base::VARIANTS.iter().map(Base::to_string).collect(),
+            })),
+        ))))
+    })
+}
+
 /// Evaluate `base.source()` to its unresolved [`FOValue`] ceiling.
+///
+/// A base is closed: it names `cwd` only as a place the freeze resolves, so
+/// it evaluates in a shell standing at the filesystem root, whatever the
+/// process's own working directory.
 ///
 /// # Errors
 /// Fails if evaluating or validating the built-in policy fails.
+///
+/// # Panics
+/// Never: a filesystem root is a working directory.
 pub fn base_value(base: Base) -> Result<FOValue, Error> {
-    let cwd = match ral_core::host::cwd() {
-        Some(cwd) => cwd,
-        None => CwdPath::new(ral_core::host::temp_dir()).map_err(|e| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-                "base".to_string(),
-                InvalidCause::Path((&e).into()),
-            ))))
-        })?,
-    };
+    let what = format!("built-in base '{base}'");
+    let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let root = CwdPath::new(root).expect("a filesystem root is a working directory");
     let mut shell = ral_core::HostSurface::default()
-        .shell(TerminalState::default(), cwd)
-        .map_err(|e| e.with_context(format!("built-in base '{base}' cannot load")))?;
+        .shell(TerminalState::default(), root)
+        .map_err(|e| e.with_context(format!("{what} cannot load")))?;
     let origin = SourceOrigin::named(format!("<built-in:{base}>"));
-    let val = super::load::load(&format!("built-in base '{base}'"), || {
+    let val = super::load::load(&what, || {
         ral_core::shell::load::evaluate_closed(
             &ral_core::shell::runtime::Mooring::adrift(),
             &mut shell,
@@ -106,26 +142,14 @@ pub fn base_value(base: Base) -> Result<FOValue, Error> {
     })?;
     FOValue::try_from(&val).map_err(|e| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-            "base".to_string(),
+            what,
             InvalidCause::NonData(e.into()),
         ))))
     })
 }
 
-/// Resolve `name` to a [`GrantLayer`], every spelling walked against `ctx`.
-pub(super) fn resolve_base(name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
-    let base: Base = name.parse().map_err(|_| {
-        let offered = Base::VARIANTS
-            .iter()
-            .map(Base::to_string)
-            .collect::<Vec<_>>();
-        Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-            ExarchFailure::Policy(PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
-                name: name.into(),
-                offered,
-            })),
-        ))))
-    })?;
+/// Resolve `base` to a [`GrantLayer`], every spelling walked against `ctx`.
+pub(super) fn resolve_base(base: Base, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
     let val = base_value(base)?;
     ral_core::shell::grant::decode_grant(&val, &format!("capability file <built-in:{base}>"), ctx)
 }
@@ -279,18 +303,18 @@ mod tests {
     #[test]
     fn a_base_is_walked_once() {
         let ctx = ctx_at(&host_home(), "/");
-        for (name, text) in [("reasonable", REASONABLE_RAL), ("confined", CONFINED_RAL)] {
+        for base in [Base::Reasonable, Base::Confined] {
             let steps = ral_core::test_access::walk_steps;
             ral_core::path::forget_located_commands();
             let before = steps();
-            let loaded = load(name, text, &ctx);
+            let loaded = load(base.into(), base.source(), &ctx);
             let loader = steps() - before;
-            assert!(loader > 0, "{name}: the loader walks its places");
+            assert!(loader > 0, "{base}: the loader walks its places");
             ral_core::path::forget_located_commands();
             let before = steps();
-            let resolved = resolve_base(name, &ctx).expect("a bake-in resolves");
-            assert_eq!(steps() - before, loader, "{name}: walked again");
-            assert_eq!(resolved, loaded, "{name}");
+            let resolved = resolve_base(base, &ctx).expect("a bake-in resolves");
+            assert_eq!(steps() - before, loader, "{base}: walked again");
+            assert_eq!(resolved, loaded, "{base}");
         }
     }
 
@@ -797,6 +821,17 @@ mod tests {
                 &ctx,
             )
             .unwrap_or_else(|e| panic!("decode_grant for {base} failed: {e:?}"));
+        }
+    }
+
+    /// A base is spelled one way: on the wire, by `Display`, and by `parse_base`.
+    #[test]
+    fn a_base_serializes_in_the_spelling_parse_base_reads() {
+        for &base in Base::VARIANTS {
+            let json = serde_json::to_string(&base).unwrap();
+            assert_eq!(json, format!("\"{base}\""));
+            assert_eq!(serde_json::from_str::<Base>(&json).unwrap(), base);
+            assert_eq!(parse_base(&base.to_string()).unwrap(), base);
         }
     }
 

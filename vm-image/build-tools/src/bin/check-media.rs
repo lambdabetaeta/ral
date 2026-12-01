@@ -36,13 +36,13 @@ fn main() -> ExitCode {
             manifest::PROTO_CONSEQUENCE,
         )
     });
-    let product = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "guest media".to_string());
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(refusal) => {
-            eprintln!("{product} check failed: {refusal}");
+            eprintln!(
+                "the boot media in {} cannot be packaged: {refusal}",
+                shown(&boot)
+            );
             ExitCode::FAILURE
         }
     }

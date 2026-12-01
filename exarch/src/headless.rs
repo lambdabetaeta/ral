@@ -8,7 +8,6 @@
 
 use crate::SessionInfo;
 use crate::card::{self, Card, Landed, Mark, Row, observation_card};
-use crate::host::Host;
 use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::provider::{Provider, Usage};
 use crate::record::AgentId;
@@ -36,7 +35,7 @@ pub enum OutputFormat {
     Json,
 }
 
-/// The [`Sink`] behind [`run`], accumulating the run's
+/// The [`Sink`] behind [`Self::run`], accumulating the run's
 /// totals for the closing `[done]` line and the deliberate reply.
 pub struct Headless<'a> {
     out: &'a mut (dyn Write + Send),
@@ -63,7 +62,8 @@ pub struct Headless<'a> {
 }
 
 impl<'a> Headless<'a> {
-    fn new(
+    /// Narrate `root`'s run onto `out` (the reply) and `err` (everything else).
+    pub(crate) fn new(
         root_id: AgentId,
         out: &'a mut (dyn Write + Send),
         err: &'a mut (dyn Write + Send),
@@ -86,6 +86,98 @@ impl<'a> Headless<'a> {
             fault: None,
             terminal_failures: Vec::new(),
         }
+    }
+
+    /// Read the root's report in a one-shot headless run from `seed`, steered through `port`
+    /// and heard on `feed`.  Text and JSON both write the root's deliberate reply to `out`
+    /// once; all progress and operational output goes to `err`.
+    ///
+    /// # Errors
+    /// Returns `Err` if no launch prompt was supplied, the agent ends without a
+    /// reply, or writing the reply fails.
+    pub(crate) fn run(
+        mut self,
+        port: &Port,
+        feed: &BusReceiver,
+        info: &SessionInfo<'_>,
+        p: &Provider,
+        seed: Option<String>,
+        format: OutputFormat,
+    ) -> Result<(), String> {
+        let root = self.root_id;
+        let prompt = seed.ok_or("--headless requires a seed prompt: --prompt or --file")?;
+        // The account id, not a label: a label is relative to a set this banner
+        // does not have, and the id is what `--provider` takes to reproduce the run;
+        // `via=` prints what `--via` takes.
+        let via = p.via().map_or_default(|via| format!(" via={via}"));
+        let _ = writeln!(
+            self.err,
+            "exarch: provider={} model={}{via} base={}",
+            p.account().id,
+            p.model(),
+            info.base
+        );
+        let log_dir = match feed.recv() {
+            Ok(Signal::Born(id, born)) if id == root => born.log_dir,
+            _ => return Err("the first signal of a run was not its root's birth".into()),
+        };
+        let refused = port.submit(root, prompt, None).err();
+        // A refused submit awaits the end, which reports the real fault.
+        let done = |h: &Self| {
+            if refused.is_some() {
+                h.ended
+            } else {
+                h.finished()
+            }
+        };
+        while !done(&self) {
+            match feed.recv_timeout(POLL) {
+                Ok(sig) => self.accept(sig),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if let Some(refused) = refused
+            && self.status.is_none()
+            && self.fault.is_none()
+            && self.terminal_failures.is_empty()
+        {
+            self.fault = Some(refused.to_string());
+        }
+        let mut r = self.verdict();
+        self.usage = port.usage();
+        let elapsed = self.started.elapsed();
+        // A write failure here (e.g. a closed pipe) must not report as the clean
+        // success `r` would otherwise carry — text and JSON both project the same
+        // reply the run produced, whether or not the run itself succeeded.
+        let write_err = match format {
+            OutputFormat::Json => {
+                let result = result_json(&self, &r, elapsed);
+                writeln!(self.out, "{result}").err()
+            }
+            OutputFormat::Text => match self.write_reply() {
+                Ok(true) if !self.ended_with_newline => {
+                    // So the next shell prompt lands at column 1.
+                    writeln!(self.out).err()
+                }
+                Ok(_) => None,
+                Err(e) => Some(e),
+            },
+        };
+        if let Some(e) = write_err
+            && r.is_ok()
+        {
+            r = Err(format!("writing reply: {e}"));
+        }
+        let _ = writeln!(self.err, "Agent log: {log_dir}");
+        let _ = writeln!(
+            self.err,
+            "[done] {} turns · {:.1}s · {}",
+            self.turns,
+            elapsed.as_secs_f64(),
+            self.usage
+        );
+        r
     }
 
     fn finished(&self) -> bool {
@@ -467,148 +559,6 @@ impl Headless<'_> {
         let card = observation_card(&landed);
         self.print_card(&card);
     }
-}
-
-/// Read the root's report in a one-shot headless run from `seed`.
-/// Text and JSON both write the root's deliberate reply to stdout once; all
-/// progress and operational output goes to stderr.
-///
-/// # Errors
-/// Returns `Err` if no launch prompt was supplied, the agent ends without a
-/// reply, or writing the reply fails.
-pub fn run(
-    host: &Host,
-    info: &SessionInfo<'_>,
-    p: &Provider,
-    seed: Option<String>,
-    format: OutputFormat,
-) -> Result<(), String> {
-    run_to(
-        host,
-        info,
-        p,
-        seed,
-        format,
-        (&mut io::stdout(), &mut io::stderr()),
-    )
-}
-
-#[cfg(feature = "vm")]
-pub(crate) fn run_port(
-    root: AgentId,
-    port: &Port,
-    rx: &BusReceiver,
-    info: &SessionInfo<'_>,
-    p: &Provider,
-    seed: Option<String>,
-    format: OutputFormat,
-) -> Result<(), String> {
-    run_to_port_writers(
-        (root, port, rx),
-        info,
-        p,
-        seed,
-        format,
-        (&mut io::stdout(), &mut io::stderr()),
-    )
-}
-
-fn run_to(
-    host: &Host,
-    info: &SessionInfo<'_>,
-    p: &Provider,
-    seed: Option<String>,
-    format: OutputFormat,
-    writers: (&mut (dyn Write + Send), &mut (dyn Write + Send)),
-) -> Result<(), String> {
-    let root = host.children()[0];
-    let port = host.port();
-    let rx = host.feed();
-    run_to_port_writers((root, &port, rx), info, p, seed, format, writers)
-}
-
-fn run_to_port_writers(
-    (root, port, rx): (AgentId, &Port, &BusReceiver),
-    info: &SessionInfo<'_>,
-    p: &Provider,
-    seed: Option<String>,
-    format: OutputFormat,
-    (stdout, stderr): (&mut (dyn Write + Send), &mut (dyn Write + Send)),
-) -> Result<(), String> {
-    let prompt = seed.ok_or("--headless requires a seed prompt: --prompt or --file")?;
-    // The account id, not a label: a label is relative to a set this banner
-    // does not have, and the id is what `--provider` takes to reproduce the run;
-    // `via=` prints what `--via` takes.
-    let via = p.via().map_or_default(|via| format!(" via={via}"));
-    let _ = writeln!(
-        stderr,
-        "exarch: provider={} model={}{via} base={}",
-        p.account().id,
-        p.model(),
-        info.base
-    );
-    let log_dir = match rx.recv() {
-        Ok(Signal::Born(id, born)) if id == root => born.log_dir,
-        _ => return Err("the first signal of a run was not its root's birth".into()),
-    };
-    let mut headless = Headless::new(root, stdout, stderr);
-    let refused = port.submit(root, prompt, None).err();
-    // A refused submit awaits the end, which reports the real fault.
-    let done = |h: &Headless<'_>| {
-        if refused.is_some() {
-            h.ended
-        } else {
-            h.finished()
-        }
-    };
-    while !done(&headless) {
-        match rx.recv_timeout(POLL) {
-            Ok(sig) => headless.accept(sig),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    if let Some(refused) = refused
-        && headless.status.is_none()
-        && headless.fault.is_none()
-        && headless.terminal_failures.is_empty()
-    {
-        headless.fault = Some(refused.to_string());
-    }
-    let mut r = headless.verdict();
-    headless.usage = port.usage();
-    let elapsed = headless.started.elapsed();
-    // A write failure here (e.g. a closed pipe) must not report as the clean
-    // success `r` would otherwise carry — text and JSON both project the same
-    // reply the run produced, whether or not the run itself succeeded.
-    let write_err = match format {
-        OutputFormat::Json => {
-            let result = result_json(&headless, &r, elapsed);
-            writeln!(headless.out, "{result}").err()
-        }
-        OutputFormat::Text => match headless.write_reply() {
-            Ok(true) if !headless.ended_with_newline => {
-                // So the next shell prompt lands at column 1.
-                writeln!(headless.out).err()
-            }
-            Ok(_) => None,
-            Err(e) => Some(e),
-        },
-    };
-    if let Some(e) = write_err
-        && r.is_ok()
-    {
-        r = Err(format!("writing reply: {e}"));
-    }
-    let _ = writeln!(headless.err, "Agent log: {log_dir}");
-    let _ = writeln!(
-        headless.err,
-        "[done] {} turns · {:.1}s · {}",
-        headless.turns,
-        elapsed.as_secs_f64(),
-        headless.usage
-    );
-    r
 }
 
 #[cfg(test)]

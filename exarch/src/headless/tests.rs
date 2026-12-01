@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
+use crate::host::Host;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript};
 use std::time::Duration;
@@ -35,8 +36,9 @@ fn no_reply_script() -> Script {
 }
 
 fn run_frontend(host: &Host, format: OutputFormat) -> Result<(), String> {
-    run(
-        host,
+    Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr()).run(
+        &host.port(),
+        host.feed(),
         &SessionInfo {
             system_size: 0,
             system_files: &[],
@@ -271,8 +273,8 @@ fn user_json_projected_result_keeps_a_string_reply_raw() {
 }
 
 /// A seed of whitespace is no seed: [`crate::cli::load_seed`] collapses it,
-/// and `run` refuses before the provider is touched, naming both ways to
-/// supply one — the only thing a scripted caller has to go on.
+/// and [`Headless::run`] refuses before the provider is touched, naming both
+/// ways to supply one — the only thing a scripted caller has to go on.
 #[test]
 fn a_blank_seed_is_no_seed_and_the_refusal_names_every_flag() {
     use clap::Parser;
@@ -281,21 +283,24 @@ fn a_blank_seed_is_no_seed_and_the_refusal_names_every_flag() {
     let seed = crate::cli::load_seed(cli.prompt, cli.file).expect("no --file to read");
     assert_eq!(seed, None, "a blank seed must never reach the model");
 
-    let err = run(
-        &frontend_host(Script::new(), true),
-        &SessionInfo {
-            system_size: 0,
-            system_files: &[],
-            base: "dangerous",
-            extend: None,
-            restrict_files: &[],
-            cwd: &ral_core::host::cwd().expect("test process has a cwd"),
-        },
-        &Provider::scripted("test-model", Script::new()),
-        seed,
-        OutputFormat::Text,
-    )
-    .expect_err("a headless run with no seed has nothing to do");
+    let host = frontend_host(Script::new(), true);
+    let err = Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr())
+        .run(
+            &host.port(),
+            host.feed(),
+            &SessionInfo {
+                system_size: 0,
+                system_files: &[],
+                base: "dangerous",
+                extend: None,
+                restrict_files: &[],
+                cwd: &ral_core::host::cwd().expect("test process has a cwd"),
+            },
+            &Provider::scripted("test-model", Script::new()),
+            seed,
+            OutputFormat::Text,
+        )
+        .expect_err("a headless run with no seed has nothing to do");
     assert_eq!(err, "--headless requires a seed prompt: --prompt or --file");
 
     // The filter trims only to judge: real content keeps its own spacing.

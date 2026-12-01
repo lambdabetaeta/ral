@@ -14,7 +14,13 @@ fn template() -> String {
             Some("Builtins"),
             prompt::BUILTIN_INDEX_PLACEHOLDER.to_string(),
         ),
-        (Some("Host"), prompt::host_section(crate::app::EXARCH)),
+        (
+            Some("Host"),
+            prompt::host_section(
+                crate::app::EXARCH,
+                ral_core::test_helper::process_cwd().as_path(),
+            ),
+        ),
     ])
 }
 

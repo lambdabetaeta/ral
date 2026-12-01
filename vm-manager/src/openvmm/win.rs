@@ -194,7 +194,7 @@ pub(super) fn user_sid() -> io::Result<String> {
     let unread = |cause: io::Error| {
         io::Error::new(
             cause.kind(),
-            format!("synod could not read its own user identity: {cause}"),
+            format!("the host could not read its own user identity: {cause}"),
         )
     };
     let mut token: HANDLE = std::ptr::null_mut();

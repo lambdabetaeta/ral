@@ -2,17 +2,12 @@ set windows-shell := ['powershell.exe', '-NoLogo', '-NoProfile', '-Command']
 
 # Guests are built for this host's arch: nothing here cross-builds.
 
-# The userland rootfs for office or dev.
+# The userland rootfs: office (synod) or dev (exarch, exarch-gui).
 [unix]
 rootfs flavor='office':
     bash build-rootfs.sh {{flavor}}
 
-rootfs-office:
-    @just vm::rootfs office
-
-rootfs-dev:
-    @just vm::rootfs dev
-
+# Everything a guest of `flavor` boots.
 all flavor='office': (rootfs flavor) boot
 
 # The kernel and initramfs; `--clean` drops the kept build cache.

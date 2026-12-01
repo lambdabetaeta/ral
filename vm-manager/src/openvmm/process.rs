@@ -1,4 +1,4 @@
-//! `OpenVMM` runs alone in an anonymous kill-on-close job, so it cannot outlive synod.
+//! `OpenVMM` runs alone in an anonymous kill-on-close job, so it cannot outlive the host process.
 //! It is ready once its RPC socket accepts a connection; until then its exit says why not.
 
 use std::fs::{File, OpenOptions};
@@ -52,7 +52,7 @@ pub(super) struct Vmm {
 pub(super) fn start(exe: &Path, dir: &Path, log: Option<(PathBuf, File)>) -> Result<Vmm, Error> {
     let (application, directory) = (win::plain(exe)?, win::plain(dir)?);
     let unstarted = |what: &str, cause: io::Error| {
-        Error::backend(HYPERVISOR, format!("synod could not {what}: {cause}"))
+        Error::backend(HYPERVISOR, format!("the host could not {what}: {cause}"))
     };
     let job = kill_on_close_job()
         .map_err(|cause| unstarted("make the job that ties OpenVMM to it", cause))?;

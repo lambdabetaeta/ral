@@ -95,7 +95,8 @@ let allutils = ['allutils']
 let flags_of = { |feats| return !{map { |f| return "--features=$f" } $feats} }
 
 # Shared by --local and --macos.  Names are built with `intercalate`: "$os-$arch"
-# would parse as looking up `$os-`.  `sign` ad-hoc codesigns, as macOS requires.
+# would parse as looking up `$os-`.  `sign` ad-hoc codesigns, as macOS requires;
+# exarch's signature carries the entitlement `exarch --vm` needs.
 let host_build = { |target pkg name feats sign|
     echo ''
     echo "!{styled cyan '==>'} !{styled yellow $name} !{styled dim '(host cargo)'}"
@@ -104,7 +105,12 @@ let host_build = { |target pkg name feats sign|
     }
     let dst = "$cache_dir/binaries/$name"
     cp "$target/release/$pkg" $dst
-    if $sign { attempt { codesign -s - $dst } }
+    let entitled = if $[$pkg == 'exarch'] {
+        return ['--entitlements', "$repo_root/exarch/Entitlements.plist"]
+    } else {
+        return []
+    }
+    if $sign { codesign -s - -f ...$entitled $dst }
     bash "$repo_root/scripts/package-release.sh" $dst "$artifact_dir/$name.tar.gz" $host_triple ...$feats
 }
 let host_variants_ral = { |target os arch sign|

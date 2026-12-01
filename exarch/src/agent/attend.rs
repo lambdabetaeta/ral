@@ -4,8 +4,10 @@ use crate::agent::arrival::Prompt;
 use crate::agent::engine::Engine;
 use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Agent, nudge};
-use crate::bus::{AgentOutcome, Emitter, Next, Rest, WORKER_PANIC_PREFIX, panic_msg};
+use crate::agent::{Agent, EngineLost, nudge};
+use crate::bus::{
+    AgentOutcome, Emitter, Next, RebindOutcome, RebindRequest, Rest, WORKER_PANIC_PREFIX, panic_msg,
+};
 use crate::clock;
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
@@ -66,7 +68,20 @@ impl Agent {
                     last = Some(self.exchange(&exchange, prompt, emit));
                     self.recorder().transient(Transient::ExchangeEnded);
                 }
-                Next::Rebind(req) => self.rebind(req),
+                Next::Rebind(RebindRequest {
+                    grants,
+                    cwd,
+                    system,
+                    mode,
+                    reply,
+                }) => {
+                    let outcome = self.rebind(grants, cwd, system, mode);
+                    let ended = matches!(outcome, RebindOutcome::LogRefused(_));
+                    let _ = reply.send(outcome);
+                    if ended {
+                        break;
+                    }
+                }
             }
         }
         self.teardown()
@@ -216,6 +231,9 @@ impl Agent {
         let failures = self.body.nursery.dismiss_all();
         self.body.failures.extend(failures);
         if let Some(cause) = severed {
+            if let Some(factory) = &self.fleet.launch.factory {
+                factory.lost(&EngineLost::running(&cause, self.fleet.launch.run_dir()));
+            }
             self.recorder()
                 .emit_or_end(Forensic::EngineSevered { cause });
         }

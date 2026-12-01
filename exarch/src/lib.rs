@@ -3,7 +3,7 @@
 //!
 //! The whole agent is here: the CLI, capability composition, the
 //! [`agent::Agent`] exchange driver, the [`provider::Provider`] transport, and
-//! the two frontends ([`tui::run`] / [`headless::run`]).  The `exarch` binary is
+//! the two frontends ([`tui::run`] / [`headless::Headless::run`]).  The `exarch` binary is
 //! a thin shell over [`run`]; integration tests link this library directly.
 #![cfg_attr(
     test,
@@ -170,23 +170,7 @@ pub fn run() -> Result<(), String> {
         };
     }
     let seed = cli::load_seed(c.prompt.take(), c.file.take())?;
-
-    if !c.vm && !c.folders.is_empty() {
-        return Err("--folder requires --vm".into());
-    }
     if c.vm {
-        if c.resume.is_some() {
-            return Err("--vm cannot be combined with --resume".into());
-        }
-        if c.chat {
-            return Err("--vm cannot be combined with --chat".into());
-        }
-        if c.extend.is_some() {
-            return Err("--vm cannot be combined with --extend".into());
-        }
-        if !c.restrict.is_empty() {
-            return Err("--vm cannot be combined with --restrict".into());
-        }
         #[cfg(feature = "vm")]
         {
             return run_vm(&c, seed);
@@ -204,6 +188,7 @@ pub fn run() -> Result<(), String> {
         .project(launch_cwd.as_path())
         .map_err(|error| error.to_string())?;
     let prepared = prepare_provider(&c, &state_dir)?;
+    let disk_warn_bytes = config::disk_warn_bytes()?;
 
     // Before the policy freezes: a `scratch` place in a profile anchors to it.
     let scratch =
@@ -244,7 +229,7 @@ pub fn run() -> Result<(), String> {
     } else {
         prompt::assemble(
             &c.system_files,
-            &invocation,
+            &invocation.stack,
             boot_floor.baseline(),
             app::EXARCH,
             &launch_cwd,
@@ -255,15 +240,15 @@ pub fn run() -> Result<(), String> {
     };
     let system_size = system.len();
     let search = net_policy::load()?.search;
-    let opened = prepared.open(&c, (!headless).then_some(&run))?;
+    let (opened, roles) = prepared.open(&c, (!headless).then_some(&run))?;
     let config = launch_config(
         &c,
         system,
-        run.clone(),
-        opened.disk_warn_bytes,
+        run,
+        disk_warn_bytes,
         search,
         &opened.bureau,
-        opened.roles,
+        roles,
     );
     let engine = agent::RootEngine::Identity {
         scratch,
@@ -286,53 +271,34 @@ pub fn run() -> Result<(), String> {
         restrict_files: &invocation.restricts,
         cwd: &launch_cwd,
     };
+    let result = attend(&c, &host, &info, opened, seed);
     let port = host.port();
-    let result = if headless {
-        if host.children().len() == 1 {
-            headless::run(&host, &info, &opened.provider, seed, c.output_format)
-        } else {
-            Err("a headless run holds exactly one session".into())
-        }
-        .map(|()| None)
-    } else {
-        run_tui(
-            opened.screen,
-            &run,
-            port.clone(),
-            host.feed(),
-            &info,
-            &opened.bureau,
-            seed,
-            c.vi,
-        )
-    };
     let failures = host.end();
     report_and_combine(result, &port, &failures)
 }
 
+/// A launch's provider, judged before anything is set up and opened once the run exists.
 struct PreparedProvider {
     holdings: Holdings,
     available: Vec<provider::Account>,
     state_dir: OwnDir,
-    disk_warn_bytes: Option<u64>,
     tuning: provider::Tuning,
     opening: Opening,
     roles: Vec<(String, Choice)>,
 }
 
+/// What a frontend drives the session with.
 struct OpenedProvider {
     bureau: Arc<Bureau>,
     provider: Arc<provider::Provider>,
+    /// The terminal a model picker already took, which the TUI keeps.
     screen: Option<tui::TerminalGuard>,
-    roles: provider::roles::Roles,
-    disk_warn_bytes: Option<u64>,
 }
 
 fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider, String> {
     let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())?
         .prepare()?;
-    let disk_warn_bytes = config::disk_warn_bytes()?;
     let available = store.available();
     if available.is_empty() {
         return Err(
@@ -366,7 +332,6 @@ fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider
         holdings,
         available,
         state_dir: state_dir.clone(),
-        disk_warn_bytes,
         tuning,
         opening,
         roles,
@@ -374,7 +339,12 @@ fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider
 }
 
 impl PreparedProvider {
-    fn open(self, c: &cli::Cli, attended: Option<&OwnDir>) -> Result<OpenedProvider, String> {
+    /// The opened provider, and the roles minted on its bureau for the launch.
+    fn open(
+        self,
+        c: &cli::Cli,
+        attended: Option<&OwnDir>,
+    ) -> Result<(OpenedProvider, provider::roles::Roles), String> {
         let bureau = Arc::new(Bureau::Live {
             engine: Pool::new(),
             holdings: self.holdings,
@@ -385,37 +355,49 @@ impl PreparedProvider {
             &self.state_dir,
             &provider::state::State::of(&provider, &self.available),
         );
-        Ok(OpenedProvider {
-            bureau,
-            provider,
-            screen,
+        Ok((
+            OpenedProvider {
+                bureau,
+                provider,
+                screen,
+            },
             roles,
-            disk_warn_bytes: self.disk_warn_bytes,
-        })
+        ))
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "CLI frontend launcher ties together the screen, bus port, config info, and seed"
-)]
-fn run_tui(
-    screen: Option<tui::TerminalGuard>,
-    run_dir: &OwnDir,
-    port: port::Port,
-    feed: &port::BusReceiver,
+/// Drive `host`'s session through the frontend the command line chose.
+fn attend(
+    c: &cli::Cli,
+    host: &Host,
     info: &SessionInfo<'_>,
-    bureau: &Arc<Bureau>,
+    opened: OpenedProvider,
     seed: Option<String>,
-    vi: bool,
 ) -> Result<Option<tui::Leaving>, String> {
-    let screen = match screen {
-        Some(s) => Ok(s),
-        None => tui::enter(run_dir),
-    };
-    screen
-        .and_then(|s| tui::run(s, port, feed, info, bureau, seed, vi))
-        .map(Some)
+    let OpenedProvider {
+        bureau,
+        provider,
+        screen,
+    } = opened;
+    if c.is_headless() {
+        let children = host.children();
+        let [root] = children[..] else {
+            return Err("a headless run holds exactly one session".into());
+        };
+        let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+        return headless::Headless::new(root, &mut out, &mut err)
+            .run(
+                &host.port(),
+                host.feed(),
+                info,
+                &provider,
+                seed,
+                c.output_format,
+            )
+            .map(|()| None);
+    }
+    let screen = screen.map_or_else(|| tui::enter(host.run_dir()), Ok)?;
+    tui::run(screen, host.port(), host.feed(), info, &bureau, seed, c.vi).map(Some)
 }
 
 fn report_and_combine(
@@ -431,190 +413,122 @@ fn report_and_combine(
 
 #[cfg(feature = "vm")]
 fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
-    use strum::VariantArray as _;
-
+    let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
     let headless = c.is_headless();
+    let base = policy::parse_base(&c.base).map_err(|e| e.plain())?;
+    // First, so a host that cannot run a machine refuses before anything is set up.
+    let hypervisor =
+        vm_manager::detect(vm::boot_media(app::EXARCH, vm_manager::RootfsFlavor::Dev)?)
+            .map_err(|e| e.worded(shown).to_string())?;
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let folders = opening_folders(&c.folders, launch_cwd.as_path(), base)?;
+    let ceiling = policy::base_value(base).map_err(|e| e.plain())?;
+    let net_policy = net_policy::for_base(base)?;
     let state_dir = app::EXARCH
         .project(launch_cwd.as_path())
         .map_err(|error| error.to_string())?;
-
-    let base: policy::Base = c.base.parse().map_err(|_| {
-        let offered = policy::Base::VARIANTS
-            .iter()
-            .map(policy::Base::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "unknown base policy '{}'; choose one of: {}",
-            c.base, offered
-        )
-    })?;
-
-    let raw_folders = if c.folders.is_empty() {
-        vec![(launch_cwd.as_path().to_path_buf(), false)]
-    } else {
-        c.folders
-            .iter()
-            .map(|raw| cli::parse_folder_spec(raw))
-            .collect::<Result<Vec<_>, String>>()?
-    };
-    let validated_folders =
-        vm::validate_folders(&raw_folders, matches!(base, policy::Base::ReadOnly))?;
-
-    let exe =
-        std::env::current_exe().map_err(|e| format!("could not locate current executable: {e}"))?;
-    let cache = app::EXARCH
-        .own(XdgKind::Cache)
-        .map_err(|e| format!("boot cache: {e}"))?
-        .path()
-        .join("boot");
-    let media: vm_manager::BootMedia = Box::new(move || {
-        vm_manager::media::locate(&exe, vm_manager::RootfsFlavor::Dev)?.ready(&cache)
-    });
-    let hypervisor = vm_manager::detect(media)
-        .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
-
-    let ceiling = policy::base_value(base).map_err(|e| e.plain())?;
-    let net_policy = if matches!(base, policy::Base::Confined) {
-        ral_core::egress::NetPolicy {
-            hosts: std::collections::HashSet::default(),
-            search: false,
-        }
-    } else {
-        net_policy::load()?
-    };
-    let search = net_policy.search;
-    let net_config_policy = Arc::new(net_policy);
     let prepared = prepare_provider(c, &state_dir)?;
-
-    let first_folder_path = validated_folders
-        .first()
-        .map_or_else(|| launch_cwd.as_path().to_path_buf(), |f| f.path.clone());
-    let run_dir = app::EXARCH
-        .new_run(&first_folder_path)
-        .map_err(|error| format!("log dir: {error}"))?;
-    let _run_lock = app::RunLock::try_acquire(&run_dir)
-        .map_err(|error| format!("could not lock {run_dir}: {error}"))?;
-
+    let disk_warn_bytes = config::disk_warn_bytes()?;
     let audit = app::EXARCH
         .own(XdgKind::State)
         .and_then(netgate::AuditLog::open)
         .map_err(|e| format!("network audit ledger: {e}"))?;
-
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-
-    let host_paths: Vec<std::path::PathBuf> =
-        validated_folders.iter().map(|f| f.path.clone()).collect();
-    let config_dir = app::EXARCH.xdg_dir(XdgKind::Config);
+    // `--vm` conflicts with `--resume`, so the run is a new one.
+    let (run, _run_lock, _) = resolve_run(launch_cwd.as_path(), None)?;
+    let host_folders: Vec<std::path::PathBuf> =
+        folders.values().map(|share| share.folder.clone()).collect();
     let system = prompt::assemble_guest(
         &c.system_files,
-        &host_paths,
-        config_dir.as_deref(),
+        &host_folders,
+        app::EXARCH.xdg_dir(XdgKind::Config).as_deref(),
         !headless,
         c.edit,
         matches!(base, policy::Base::Confined),
     )?;
     let system_size = system.len();
-
-    let opened = prepared.open(c, (!headless).then_some(&run_dir))?;
-    let mut config = launch_config(
+    let (opened, roles) = prepared.open(c, (!headless).then_some(&run))?;
+    let config = launch_config(
         c,
         system,
-        run_dir,
-        opened.disk_warn_bytes,
-        search,
+        run,
+        disk_warn_bytes,
+        net_policy.search,
         &opened.bureau,
-        opened.roles,
+        roles,
     );
-    config.resume_on_reset = false;
-
-    let net_config = netgate::Config {
-        policy: net_config_policy,
-        audit,
-        dialer: Arc::new(netgate::System),
-    };
-
-    let booted = hypervisor.boot().map_err(|e| {
-        format!(
-            "could not start a machine: {}",
-            e.worded(|path| ral_core::path::shown(path))
-        )
-    })?;
-
+    let booted = hypervisor
+        .boot()
+        .map_err(|e| format!("could not start a machine: {}", e.worded(shown)))?;
     let guest = vm::Guest::start(
         booted,
         config,
         ceiling,
         Arc::clone(&opened.provider),
-        net_config,
+        netgate::Config {
+            policy: Arc::new(net_policy),
+            audit,
+            dialer: Arc::new(netgate::System),
+        },
+        &folders,
     )?;
-
-    for f in &validated_folders {
-        if let Err(e) = guest.mount(
-            &f.name,
-            &vm_manager::Share {
-                folder: f.path.clone(),
-                read_only: f.read_only,
-            },
-        ) {
-            let _ = guest.end();
-            let why = match e {
-                vm_manager::MountError::Refused(err) => {
-                    err.worded(|path| ral_core::path::shown(path)).to_string()
-                }
-                vm_manager::MountError::Ended { why, .. } => why,
-            };
-            return Err(format!(
-                "could not mount folder {}: {why}",
-                ral_core::path::shown(&f.path)
-            ));
-        }
-    }
 
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
         base: &c.base,
-        extend: c.extend.as_deref(),
+        extend: None,
         restrict_files: &[],
         cwd: &launch_cwd,
     };
+    let result = attend(c, guest.host(), &info, opened, seed);
+    let port = guest.host().port();
+    report_and_combine(result, &port, guest.end().err().as_slice())
+}
 
-    let port = guest.port();
-    let result = if headless {
-        headless::run_port(
-            guest.root(),
-            &port,
-            guest.feed(),
-            &info,
-            &opened.provider,
-            seed,
-            c.output_format,
-        )
-        .map(|()| None)
+/// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, admitted
+/// and named in order, read-only where asked or where `base` confines writes.
+///
+/// # Errors
+/// Refuses more folders than a machine shares, a folder [`vm::Folder::admit`] refuses, and one
+/// that meets a folder before it.
+#[cfg(feature = "vm")]
+fn opening_folders(
+    chosen: &[(std::path::PathBuf, bool)],
+    launch_cwd: &std::path::Path,
+    base: policy::Base,
+) -> Result<std::collections::BTreeMap<vm_manager::FolderName, vm_manager::Share>, String> {
+    let launch = [(launch_cwd.to_path_buf(), false)];
+    let chosen = if chosen.is_empty() {
+        &launch[..]
     } else {
-        run_tui(
-            opened.screen,
-            guest.run_dir(),
-            port.clone(),
-            guest.feed(),
-            &info,
-            &opened.bureau,
-            seed,
-            c.vi,
-        )
+        chosen
     };
-
-    let end_result = guest.end();
-    report_and_combine(
-        result,
-        &port,
-        end_result
-            .map_or_else(|e| vec![e], |()| Vec::new())
-            .as_slice(),
-    )
+    if chosen.len() > vm_manager::MAX_FOLDERS {
+        return Err(format!(
+            "At most {} folders can be shared at once, and {} were given with --folder.",
+            vm_manager::MAX_FOLDERS,
+            chosen.len()
+        ));
+    }
+    let mut admitted: Vec<(vm_manager::FolderName, vm::Folder, bool)> = Vec::new();
+    for (path, read_only) in chosen {
+        let folder = vm::Folder::admit(path)?;
+        folder.clear_of(admitted.iter().map(|(name, folder, _)| (name, folder)))?;
+        let name = folder.mint(&admitted.iter().map(|(name, ..)| name).collect::<Vec<_>>());
+        admitted.push((name, folder, *read_only || base.confines_writes()));
+    }
+    Ok(admitted
+        .into_iter()
+        .map(|(name, folder, read_only)| {
+            let share = vm_manager::Share {
+                folder: folder.root().as_path().to_path_buf(),
+                read_only,
+            };
+            (name, share)
+        })
+        .collect())
 }
 
 /// The launch's configuration under the parsed command line.
@@ -785,6 +699,7 @@ fn open(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{Declined, Host, launch_config, lock_resumable};
     use crate::agent::RootEngine;
@@ -832,6 +747,48 @@ mod tests {
             assert_eq!(host.fleet().launch.idle, idle);
             assert_eq!(host.end(), [] as [String; 0]);
         }
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn opening_folders_are_admitted_named_in_order_and_kept_apart() {
+        use super::opening_folders;
+        use crate::policy::Base;
+        let tmp = tempfile::tempdir().unwrap();
+        let alpha = tmp.path().join("alpha");
+        let beta = tmp.path().join("beta");
+        let other_beta = tmp.path().join("other").join("beta");
+        for dir in [&alpha.join("sub"), &beta, &other_beta] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, base| {
+            opening_folders(chosen, launch, base).map(|folders| {
+                (folders.iter())
+                    .map(|(name, share)| (name.as_str().to_owned(), share.read_only))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let chosen = [(alpha.clone(), false), (beta, true), (other_beta, false)];
+        assert_eq!(
+            named(&chosen, tmp.path(), Base::Reasonable).unwrap(),
+            [
+                ("alpha".to_owned(), false),
+                ("beta".to_owned(), true),
+                ("beta 2".to_owned(), false)
+            ]
+        );
+        assert_eq!(
+            named(&[], &alpha, Base::ReadOnly).unwrap(),
+            [("alpha".to_owned(), true)],
+            "the launch directory is shared, and a confining base makes it read-only"
+        );
+        let nested = [(alpha.clone(), false), (alpha.join("sub"), false)];
+        assert!(named(&nested, tmp.path(), Base::Reasonable).is_err());
+        let many: Vec<_> = (0..=vm_manager::MAX_FOLDERS)
+            .map(|i| (tmp.path().join(format!("extra-{i}")), false))
+            .collect();
+        let why = named(&many, tmp.path(), Base::Reasonable).unwrap_err();
+        assert!(why.contains("At most"), "{why}");
     }
 
     fn is_locked(run: &OwnDir) -> bool {

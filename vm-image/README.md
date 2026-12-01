@@ -1,7 +1,8 @@
-# vm-image — the synod guest rootfs
+# vm-image — the guest media
 
 This directory builds `rootfs.img`: the **read-only Ubuntu 26.04 LTS (resolute)
-office or dev userland** that synod boots inside its guest VM, for either of §2's two
+userland** a guest VM boots — the `office` flavor for synod, the `dev` flavor
+for exarch and exarch-gui — for either of §2's two
 guests — **arm64** for Virtualization.framework on macOS, **amd64** for OpenVMM
 on Windows. It is one of the three disks in SYNOD.md §7's stack:
 
@@ -19,13 +20,14 @@ boot.img     (ships w/ app)      kernel + ral-guest + ral engine (build-boot.sh)
 ## Building
 
 ```sh
-just vm::rootfs-office    # out/rootfs-office/ only
-just vm::rootfs-dev       # out/rootfs-dev/ only
+just vm::rootfs office    # out/rootfs-office/ only (the default flavor)
+just vm::rootfs dev       # out/rootfs-dev/ only
 just vm::boot [--clean]   # out/boot/ only; --clean drops the build cache first
+just vm::all dev          # both of the above for one flavor
 ```
 
 On Windows the same recipes run through `wsl.exe`, inside WSL2. The release
-workflow runs `just vm::rootfs vm::boot` on one native runner per architecture. The
+workflow runs `just vm::all office` on one native runner per architecture. The
 recipes wrap `build-rootfs.sh` and `build-boot.sh`, which are plain `bash`.
 
 **The architecture is the host's, with no override.** `common.sh` maps
@@ -69,7 +71,7 @@ processes. To run unattended, detach inside the VM with
 | `RAL_BUILD_CACHE` | boot | build cache directory; must be new, empty, or one this build made |
 | `CARGO_BUILD_JOBS` | boot | cargo jobs; under WSL, default half the cores |
 
-Outputs: `out/rootfs/` (`rootfs.img`, `rootfs.img.zst`, checksums,
+Outputs: `out/rootfs-<flavor>/` (`rootfs.img`, `rootfs.img.zst`, checksums,
 `packages-manifest.txt`, `verify.txt`, `build.log`) and `out/boot/` (`kernel`,
 `initramfs.img`, checksums, `boot-manifest.txt`, `kernel-config-check.txt`,
 `verify.txt`, `build.log`), each described below.
@@ -142,15 +144,15 @@ a missing, malformed or mismatched version.
 
 | File | What it is |
 |------|-----------|
-| `packages.txt` | The pinned package set, one per line, grouped to mirror §7's rationale. Comments and blanks are stripped by the build. |
+| `packages-office.txt`, `packages-dev.txt` | Each flavor's pinned package set, one per line, grouped by rationale. Comments and blanks are stripped by the build. |
 | `common.sh` | The skeleton both builders share (see *Building*). |
 | `build-rootfs.sh` | The rootfs pipeline: one strict-mode script that runs a container and emits the image, checksum, manifest, and verification. |
 | `build-boot.sh` | The boot-media pipeline: Ubuntu's kernel plus this repo's initramfs, with `ral-guest` and the engine inside it (see the last section). |
 | `out/` | Build products (git-ignored), for whichever architecture was built last. |
 
-Build products in `out/rootfs/`:
+Build products in `out/rootfs-<flavor>/`:
 
-- `rootfs/rootfs.img` — the ext4 image (what the hypervisor mounts)
+- `rootfs.img` — the ext4 image (what the hypervisor mounts)
 - `rootfs.img.zst` — zstd-compressed image (what a user downloads)
 - `rootfs.img.sha256`, `rootfs.img.zst.sha256` — checksums of both
 - `packages-manifest.txt` — `dpkg -l` capture; the exact version-pin record
@@ -167,8 +169,8 @@ starts (see *Two guests, one recipe*). The 24.04 base only supplies the build
 *tooling* — `mmdebstrap` builds any suite, and its shipped keyring already
 verifies 26.04's archive signature. Inside it:
 
-1. **`mmdebstrap`** assembles the rootfs *tree* from `packages.txt`.
-2. **`fc-cache -f`** in the tree pre-builds the fontconfig cache. Without it the
+1. **`mmdebstrap`** assembles the rootfs *tree* from `packages-<flavor>.txt`.
+2. **`fc-cache -f`** in the office tree pre-builds the fontconfig cache. Without it the
    first fontconfig consumer in the guest (LibreOffice, ImageMagick, any
    renderer) pays a cold scan over the whole wide font set on first boot,
    dominated by the Noto CJK faces and measured here at *minutes*. Baking
@@ -191,7 +193,7 @@ chroot checks bind-mount `/proc,/sys,/dev` — not for the image creation itself
 Run it with `just vm::rootfs` (see *Building*, which also lists the env
 knobs). The multi-GB tree and apt cache live only in the
 container's ephemeral layer (`--rm`) and are reclaimed on exit; only the final
-artifacts are written to `out/rootfs/`, via a staging dir that is published only once
+artifacts are written to `out/rootfs-<flavor>/`, via a staging dir that is published only once
 the build has stamped itself done (podman's exit status is not trusted).
 
 ### mmdebstrap over debootstrap; `minbase`; Recommends off
@@ -201,19 +203,22 @@ the build has stamped itself done (podman's exit status is not trusted).
   `important`/`standard` (they pull an `ubuntu-minimal`-ish set we do not want),
   and emphatically not `buildd` (that *is* `build-essential`). This is the
   leanest base that still has a real userland (`passwd`, `util-linux`,
-  `base-files`) — which the engine's fresh-UID-per-exec jail (§5) wants.
+  `base-files`) — which the engine's jail (§5), running every command as one
+  unprivileged user, wants.
 - **`Apt::Install-Recommends "false"`**: Recommends is the channel through which
   compilers, `-dev` headers, and desktop/X integration would sneak in. It is
-  off; everything genuinely needed is named explicitly in `packages.txt`; and
-  `verify.txt` asserts that no `gcc/g++/make/build-essential/dpkg-dev/binutils/
-  libc6-dev` landed.
+  off; everything genuinely needed is named explicitly in `packages-<flavor>.txt`;
+  and the office `verify.txt` asserts that no `gcc/g++/make/build-essential/
+  dpkg-dev/binutils/libc6-dev` landed.
 - **`--components=main,universe`**: csvkit, ripgrep, the tesseract language data,
   and the metric-compatible fonts live in `universe`.
 
 ### Reproducible-ish
 
-The image carries a **fixed UUID and hash_seed** with eager table
-initialisation, so rebuilds do not churn the bytes for cosmetic reasons. The
+The image carries a **fixed UUID and hash_seed**, one per flavor, with eager
+table initialisation, so rebuilds do not churn the bytes for cosmetic reasons
+and the two flavors are never mistaken for each other. Its label is
+`ral-<flavor>` (ext4 allows 16 bytes). The
 suite and package set are pinned, and `packages-manifest.txt` records the exact
 version of every package pulled — that file *is* the pin. For bit-for-bit
 reproducibility, point `MIRROR` at a `snapshot.ubuntu.com` timestamp instead of
@@ -277,7 +282,7 @@ on x86_64, and none is asserted for it:
 | `rootfs.img.zst` SHA-256 | `49d6ad93823a2755a7c3e1f190f208af6a36689fb4f8d132284a623b4224d4ed` |
 | Build wall time (assemble → mkfs → verify) | ~245 s |
 
-Spot-checks (`out/rootfs/verify.txt`): Python stack imports (pandas 2.3.3, Pillow
+Spot-checks (`out/rootfs-office/verify.txt`): Python stack imports (pandas 2.3.3, Pillow
 12.1.1, plus openpyxl / python-docx / pypdf); pandoc 3.7.0.2; LibreOffice
 26.2.2.2 present; tesseract languages eng/fra/deu/spa/ita/por/nld (+osd);
 qpdf 12.3.2, ripgrep 15.1.0, ocrmypdf 16.13.0; and **no toolchain present**.
@@ -289,7 +294,8 @@ an environment artifact, not an image defect: LibreOffice is installed and
 version-verified, and the fontconfig cache is pre-baked so the dominant
 first-run font scan is already paid. The convert path is expected to work in the
 real guest VM (its own kernel, full init, more resources). The check is marked
-non-fatal.
+non-fatal. The dev image's check is not: its build fails unless `gcc`, `git`
+and `cargo` each run in the tree.
 
 > SHA-256 values above are for the specific build recorded here; a rebuild
 > against the live archive will differ until the recipe is pinned to a
@@ -357,7 +363,7 @@ archive for reliability and records versions in the manifest.
 
 `rootfs.img` is only the userland; to boot, the guest also needs `boot.img` —
 still **built by a different script** (`build-boot.sh`, this directory) since
-it ships with the synod app rather than being downloaded like `rootfs.img`
+it ships with each app rather than being downloaded like `rootfs.img`
 (§7), but resolved here because the two pipelines share one pinned suite, one
 architecture, and one container of the guest's own architecture.
 
@@ -437,7 +443,11 @@ ones the pinned kernel package built as `=m` (a `=y` needs nothing shipped),
 orders them by `modules.dep`'s own transitive lines, and **fails the build** if
 a name in its table is `=m` yet absent from `modules.dep` — the signature of a
 module renamed under a kernel bump, caught at build time instead of at
-`mount(2)` in a guest nobody can log into.
+`mount(2)` in a guest nobody can log into. The command jail's kernel features
+are required, not derived: `CONFIG_SECCOMP_FILTER`, `CONFIG_NET_NS` and
+`CONFIG_SECURITY_YAMA` must be `=y`, and `CONFIG_LSM` must name `yama`, since
+`ral-guest` sets `kernel.yama.ptrace_scope = 3` at boot and refuses to go on
+without it.
 
 So the table below is the *question* the build asks of the kernel config, not a
 list of files: a driver named here is carried only if this kernel built it as a

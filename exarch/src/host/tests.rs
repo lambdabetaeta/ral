@@ -733,3 +733,65 @@ fn rebind_engine_on_ended_root_returns_ended() {
     drop(hold);
     assert_eq!(host.end(), Vec::<String>::new());
 }
+
+#[test]
+fn rebind_engine_refuses_a_helper() {
+    let mut root = trunk(false);
+    let child = testkit::marshalled_child(&root, "rebound-helper", "`inherit");
+    let (emit, _unused) = crate::bus::dummy_emitter();
+    let helper = testkit::launch_child(&mut root, child, None, &emit);
+    let host = testkit::host(root);
+    let outcome = {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        host.rebind_engine(
+            helper.id(),
+            &mut hold,
+            ral_core::authority::policy::GrantStack::default(),
+            None,
+            None,
+            crate::host::RebindMode::DismissAll,
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(&outcome, RebindOutcome::Failed(why) if why.contains("'rebound-helper' is a helper")),
+        "expected a helper to be refused, got {outcome:?}"
+    );
+    assert!(helper.is_live(), "a refused rebind leaves the helper alone");
+    assert_eq!(host.end(), Vec::<String>::new());
+}
+
+#[test]
+fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
+    let root = trunk(false);
+    let recorder = root.recorder();
+    let host = Host::adopt(vec![(root, None)]).unwrap();
+    let root_id = host.children()[0];
+    let handle = host.fleet().registry.get(root_id).unwrap();
+    let outcome = {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        recorder.fail_after(0);
+        host.rebind_engine(
+            root_id,
+            &mut hold,
+            ral_core::authority::policy::GrantStack::default(),
+            None,
+            None,
+            crate::host::RebindMode::DismissAll,
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(&outcome, RebindOutcome::LogRefused(why) if why.contains("injected record write failure")),
+        "expected the log failure to be reported as such, got {outcome:?}"
+    );
+    let deadline = Instant::now() + WAIT;
+    while handle.is_live() {
+        assert!(
+            Instant::now() < deadline,
+            "a root whose log refused did not end"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _failures = host.end();
+}

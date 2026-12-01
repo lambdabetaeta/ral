@@ -112,6 +112,10 @@ jobs:
           cargo build --release -p ${{ matrix.pkg }} --target ${{ matrix.target }} \
             ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
           mv target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.out }}
+      # `exarch --vm` boots through Virtualization.framework; an ad-hoc signature carries its entitlement.
+      - name: Sign exarch with its entitlement
+        if: matrix.out == 'exarch-macos-arm64'
+        run: codesign -s - -f --entitlements exarch/Entitlements.plist '${{ matrix.out }}'
       # The packager generates the archive's third-party notices.
       - uses: extractions/setup-just@v4
         if: startsWith(matrix.artifact, 'release-')
@@ -205,7 +209,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: extractions/setup-just@v4
-      - run: just vm::rootfs-office vm::boot
+      - run: just vm::all office
       - uses: actions/upload-artifact@v7
         with:
           name: guest-image-${{ matrix.arch }}

@@ -264,22 +264,23 @@ fn engine(scratch: Arc<Scratch>) -> RootEngine {
 fn run_json(host: &Host, provider: &Provider) -> (Value, String) {
     let mut out = Vec::new();
     let mut err = Vec::new();
-    run_to(
-        host,
-        &SessionInfo {
-            system_size: 0,
-            system_files: &[],
-            base: "dangerous",
-            extend: None,
-            restrict_files: &[],
-            cwd: &ral_core::host::cwd().unwrap(),
-        },
-        provider,
-        Some("finish safely".into()),
-        OutputFormat::Json,
-        (&mut out, &mut err),
-    )
-    .unwrap();
+    Headless::new(host.children()[0], &mut out, &mut err)
+        .run(
+            &host.port(),
+            host.feed(),
+            &SessionInfo {
+                system_size: 0,
+                system_files: &[],
+                base: "dangerous",
+                extend: None,
+                restrict_files: &[],
+                cwd: &ral_core::host::cwd().unwrap(),
+            },
+            provider,
+            Some("finish safely".into()),
+            OutputFormat::Json,
+        )
+        .unwrap();
     let result: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(result["is_error"], false);
     assert_eq!(result["result"], "safe");

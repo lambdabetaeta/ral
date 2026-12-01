@@ -5,36 +5,23 @@
 //! composes its own section instead.
 
 use crate::site::{Silent, site};
+use std::path::Path;
 
-/// Markdown list: `os`, `now`, `cwd`, `user`, `home`, `git`, `exarch logs`.
+/// Markdown list: `os`, `now`, `cwd`, `user`, `home`, `git` (`cwd`'s
+/// repository), `exarch logs`.
 ///
 /// An empty probe drops its line rather than erroring, so bare and exotic
 /// hosts still yield a well-formed prompt; baked once at boot with the rest
 /// of the prompt, so `now` names boot time.  A host with no state directory
 /// has no `exarch logs` to name.
-pub fn snapshot(exarch_state: Option<&std::path::Path>) -> String {
-    let cwd = ral_core::host::cwd();
-    snapshot_opt(
-        cwd.as_ref().map(ral_core::path::CwdPath::as_path),
-        exarch_state,
-    )
-}
-
-/// Like [`snapshot`], probing `cwd` and its git repository instead of the process working directory.
-pub fn snapshot_at(cwd: &std::path::Path, exarch_state: Option<&std::path::Path>) -> String {
-    snapshot_opt(Some(cwd), exarch_state)
-}
-
-fn snapshot_opt(cwd: Option<&std::path::Path>, exarch_state: Option<&std::path::Path>) -> String {
+pub fn snapshot(cwd: &Path, exarch_state: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "- os: {}", os_line());
     if let Some(d) = now() {
         let _ = writeln!(out, "- now: {d}");
     }
-    if let Some(cwd) = cwd {
-        let _ = writeln!(out, "- cwd: {}", ral_core::path::shown(cwd));
-    }
+    let _ = writeln!(out, "- cwd: {}", ral_core::path::shown(cwd));
     if let Some(user) = site!(Silent::HostSection, ral_core::host::user()) {
         let _ = writeln!(out, "- user: {user}");
     }
@@ -74,13 +61,10 @@ pub fn now() -> Option<String> {
 }
 
 /// `branch (clean)` or `branch (dirty)`; `None` outside a git working tree.
-fn git_line(cwd: Option<&std::path::Path>) -> Option<String> {
+fn git_line(cwd: &Path) -> Option<String> {
     let git = |args: &[&str]| {
         let mut cmd = site!(Silent::GitLaunch, std::process::Command::new("git"));
-        if let Some(dir) = cwd {
-            cmd.current_dir(dir);
-        }
-        cmd.args(args);
+        cmd.current_dir(cwd).args(args);
         let out = ral_core::process::output(&mut cmd).ok()?;
         out.status.success().then_some(out.stdout)
     };

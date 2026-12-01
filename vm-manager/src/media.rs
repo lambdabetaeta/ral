@@ -91,17 +91,22 @@ pub enum Rootfs {
     Packed { archive: PathBuf, checksum: PathBuf },
 }
 
+/// A guest userland, as `vm-image/build-rootfs.sh` builds it. An installation ships exactly one,
+/// as `boot/rootfs.img.zst`; a checkout keeps each in `vm-image/out/rootfs-<name>/`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RootfsFlavor {
+    /// Documents and office tools, without a compiler: synod's.
     Office,
+    /// Compilers and version control: exarch's and exarch-gui's.
     Dev,
 }
 
 impl RootfsFlavor {
-    pub fn dir_name(self) -> &'static str {
+    /// The argument `build-rootfs.sh` and `just vm::rootfs` take.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Office => "rootfs-office",
-            Self::Dev => "rootfs-dev",
+            Self::Office => "office",
+            Self::Dev => "dev",
         }
     }
 }
@@ -113,15 +118,13 @@ pub struct Layout {
     pub rootfs: Rootfs,
 }
 
+/// Looks for media without reading it: an installation's (inside a macOS bundle, then beside
+/// the executable), then the checkout's own build of `flavor`.
+///
 /// # Errors
 /// Returns [`Error::NoGuestImage`] with every directory tried.
 pub fn locate(exe: &Path, flavor: RootfsFlavor) -> Result<Layout, Error> {
     let mut looked_in = Vec::new();
-    let stem = flavor.dir_name();
-    let flavored_name = format!("{stem}.img");
-    let flavored_zst = format!("{stem}.img.zst");
-    let flavored_sha = format!("{stem}.img.sha256");
-
     if let Some(dir) = site!(Silent::CheckoutRoot, exe => parent()) {
         let bundle = site!(Silent::CheckoutRoot, dir => parent())
             .map(|contents| contents.join("Resources").join("boot"));
@@ -132,40 +135,26 @@ pub fn locate(exe: &Path, flavor: RootfsFlavor) -> Result<Layout, Error> {
             if !is_file(&kernel) || !is_file(&initramfs) {
                 continue;
             }
-
-            // Precedence: flavor-packed -> flavor-plain -> generic-packed -> generic-plain.
-            let found_rootfs = [
-                (boot.join(&flavored_zst), Some(boot.join(&flavored_sha))),
-                (boot.join(&flavored_name), None),
-                (
-                    boot.join("rootfs.img.zst"),
-                    Some(boot.join("rootfs.img.sha256")),
-                ),
-                (boot.join("rootfs.img"), None),
-            ]
-            .into_iter()
-            .find_map(|(img, checksum)| match checksum {
-                Some(sha) if is_file(&img) && is_file(&sha) => Some(Rootfs::Packed {
-                    archive: img,
-                    checksum: sha,
-                }),
-                None if is_file(&img) => Some(Rootfs::Plain(img)),
-                _ => None,
+            let (archive, checksum) = (boot.join("rootfs.img.zst"), boot.join("rootfs.img.sha256"));
+            let plain = boot.join("rootfs.img");
+            let rootfs = if is_file(&archive) && is_file(&checksum) {
+                Rootfs::Packed { archive, checksum }
+            } else if is_file(&plain) {
+                Rootfs::Plain(plain)
+            } else {
+                continue;
+            };
+            return Ok(Layout {
+                kernel,
+                initramfs,
+                rootfs,
             });
-
-            if let Some(rootfs) = found_rootfs {
-                return Ok(Layout {
-                    kernel,
-                    initramfs,
-                    rootfs,
-                });
-            }
         }
     }
     if let Some(checkout) = checkout(exe) {
         let out = checkout.join("vm-image").join("out");
         let boot = out.join("boot");
-        let rootfs_dir = out.join(flavor.dir_name());
+        let rootfs_dir = out.join(format!("rootfs-{}", flavor.name()));
         let kernel = boot.join("kernel");
         let initramfs = boot.join("initramfs.img");
         let rootfs = rootfs_dir.join("rootfs.img");
@@ -181,7 +170,7 @@ pub fn locate(exe: &Path, flavor: RootfsFlavor) -> Result<Layout, Error> {
             });
         }
     }
-    Err(Error::NoGuestImage { looked_in })
+    Err(Error::NoGuestImage { flavor, looked_in })
 }
 
 /// The checkout an executable under its `target` directory was built in.
@@ -352,18 +341,6 @@ mod tests {
         assert!(
             matches!(&layout.rootfs, Rootfs::Packed { archive: found, .. } if found == &archive)
         );
-    }
-
-    #[test]
-    fn flavor_specific_plain_precedes_generic_packed() {
-        let dir = tempfile::tempdir().unwrap();
-        let boot = dir.path().join("boot");
-        packed(&boot, &"0".repeat(64));
-        let dev_plain = boot.join("rootfs-dev.img");
-        std::fs::write(&dev_plain, b"dev").unwrap();
-        let exe = dir.path().join("exarch");
-        let layout = locate(&exe, RootfsFlavor::Dev).unwrap();
-        assert!(matches!(layout.rootfs, Rootfs::Plain(found) if found == dev_plain));
     }
 
     #[test]

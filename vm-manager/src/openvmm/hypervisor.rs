@@ -103,7 +103,9 @@ fn locate() -> Result<PathBuf, Error> {
     let exe = std::env::current_exe().map_err(|cause| {
         Error::backend(
             HYPERVISOR,
-            format!("synod could not tell where it is installed, and so where OpenVMM is: {cause}"),
+            format!(
+                "the host could not tell where it is installed, and so where OpenVMM is: {cause}"
+            ),
         )
     })?;
     let looked_in: Vec<PathBuf> = [
@@ -269,7 +271,7 @@ impl Hypervisor for OpenVmm {
 }
 
 fn aside(what: &str, why: &Error) {
-    eprintln!("synod: {what}: {}", why.worded(aside_spelling));
+    eprintln!("vm-manager: {what}: {}", why.worded(aside_spelling));
 }
 
 /// Accepts in short slices, so a guest that ends before dialling is reported at once.
@@ -452,7 +454,7 @@ impl Guest {
                 },
                 Err(cause) => Err(Error::backend(
                     HYPERVISOR,
-                    format!("synod could not tell whether OpenVMM had exited: {cause}"),
+                    format!("the host could not tell whether OpenVMM had exited: {cause}"),
                 )),
             },
             || {

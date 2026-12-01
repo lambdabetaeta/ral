@@ -98,10 +98,19 @@ impl<F: Fn(&EntryName) -> bool> Filter for F {
     }
 }
 
+/// Which entries beneath its root a walk skips, its filter aside.
+enum Skip {
+    Nothing,
+    /// Those an ignore rule matches, and the hidden no rule admits.
+    IgnoredAndHidden,
+    /// Those an ignore rule matches, and every `.git`, whatever the rules say.
+    IgnoredAndGit,
+}
+
 /// A tree walk, as far as it is told what to skip.
 pub struct Walk<F = ()> {
     root: LexicalPath,
-    ignores: bool,
+    skip: Skip,
     max_depth: Option<usize>,
     filter: F,
     same_file_system: bool,
@@ -109,10 +118,10 @@ pub struct Walk<F = ()> {
 }
 
 impl Walk {
-    fn new(root: &LexicalPath, ignores: bool) -> Self {
+    fn new(root: &LexicalPath, skip: Skip) -> Self {
         Self {
             root: root.clone(),
-            ignores,
+            skip,
             max_depth: None,
             filter: (),
             same_file_system: false,
@@ -124,18 +133,29 @@ impl Walk {
     /// hidden that no rule matches: a `!.visible` whitelist admits a dotfile.
     /// `root` itself always.
     pub fn respecting_ignores(root: &LexicalPath) -> Self {
-        Self::new(root, true)
+        Self::new(root, Skip::IgnoredAndHidden)
+    }
+
+    /// Every entry beneath `root` but those the ignore rules match and every
+    /// `.git`: a hidden entry no rule matches is kept.  `root` itself always.
+    pub fn work_tree(root: &LexicalPath) -> Self {
+        Self::new(root, Skip::IgnoredAndGit)
     }
 
     /// Every entry beneath `root`.
     pub fn all(root: &LexicalPath) -> Self {
-        Self::new(root, false)
+        Self::new(root, Skip::Nothing)
     }
 
     /// What a search reads beneath `root`, on its file system alone: the
     /// entries the ignore rules keep, or with `hidden` every entry but `.git`.
     pub fn search(root: &LexicalPath, hidden: bool) -> Walk<impl Filter + use<>> {
-        Self::new(root, !hidden)
+        let skip = if hidden {
+            Skip::Nothing
+        } else {
+            Skip::IgnoredAndHidden
+        };
+        Self::new(root, skip)
             .same_file_system()
             .filter(move |name: &EntryName| !hidden || name.as_os_str() != OsStr::new(".git"))
     }
@@ -153,7 +173,7 @@ impl<F: Filter> Walk<F> {
     pub fn filter<G: Filter>(self, filter: G) -> Walk<G> {
         let Self {
             root,
-            ignores,
+            skip,
             max_depth,
             same_file_system,
             follow_links,
@@ -161,7 +181,7 @@ impl<F: Filter> Walk<F> {
         } = self;
         Walk {
             root,
-            ignores,
+            skip,
             max_depth,
             filter,
             same_file_system,
@@ -404,7 +424,7 @@ impl<F: Filter> Entries<F> {
             return Ok(pruned(stat));
         }
         self.root_id = Some(dir.trace().last_id());
-        if self.walk.ignores {
+        if !matches!(self.walk.skip, Skip::Nothing) {
             self.rules = Some(self.ancestry(&dir));
         }
         let shown = self.walk.root.clone();
@@ -460,7 +480,7 @@ impl<F: Filter> Entries<F> {
             Ok(seen) => seen,
             Err(e) => {
                 let kept =
-                    self.walk.filter.yields(&state, false) && !self.ignored(&name, false, hidden);
+                    self.walk.filter.yields(&state, false) && !self.skips(&name, false, hidden);
                 return Ok(kept.then_some(WalkEntry {
                     shown,
                     names,
@@ -471,7 +491,7 @@ impl<F: Filter> Entries<F> {
         let linked =
             (self.walk.follow_links && stat.kind == Kind::Symlink).then(|| self.follow(&name));
         let is_dir = stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
-        if self.ignored(&name, is_dir, hidden) {
+        if self.skips(&name, is_dir, hidden) {
             return Ok(None);
         }
         let yields = self.walk.filter.yields(&state, is_dir);
@@ -542,9 +562,16 @@ impl<F: Filter> Entries<F> {
         )
     }
 
-    /// Whether an ignore rule drops the entry.
-    fn ignored(&self, name: &EntryName, is_dir: bool, hidden: bool) -> bool {
-        (self.rules.as_ref()).is_some_and(|rules| rules.skips(name.as_os_str(), is_dir, hidden))
+    /// Whether the walk's [`Skip`] drops the entry.
+    fn skips(&self, name: &EntryName, is_dir: bool, hidden: bool) -> bool {
+        let ignored = |hidden| {
+            (self.rules.as_ref()).is_some_and(|rules| rules.skips(name.as_os_str(), is_dir, hidden))
+        };
+        match self.walk.skip {
+            Skip::Nothing => false,
+            Skip::IgnoredAndHidden => ignored(hidden),
+            Skip::IgnoredAndGit => name.as_os_str() == ".git" || ignored(false),
+        }
     }
 
     /// List `dir`, take its ignore files, and make it the directory on top.

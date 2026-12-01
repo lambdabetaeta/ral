@@ -144,10 +144,11 @@ impl Host {
             .ok_or(Ended(root))
     }
 
-    /// Replace a held root agent's identity engine with updated `grants`, optional `cwd`, and optional `system` template.
+    /// Reboot a root's in-process engine under `grants`, at `cwd` if given, its
+    /// prompt rendered from the `system` template if given. A helper is refused.
     ///
     /// # Errors
-    /// Returns `Ended` once the root has ended.
+    /// Returns `Ended` once the agent has ended.
     pub fn rebind_engine(
         &self,
         root: AgentId,
@@ -158,6 +159,12 @@ impl Host {
         mode: RebindMode,
     ) -> Result<RebindOutcome, Ended> {
         let handle = self.fleet.registry.get(root).ok_or(Ended(root))?;
+        if handle.parent().is_some() {
+            return Ok(RebindOutcome::Failed(format!(
+                "agent '{}' is a helper, not a root: only a root's engine can be rebound",
+                handle.0.name
+            )));
+        }
         handle.rebind(grants, cwd, system, mode)
     }
 

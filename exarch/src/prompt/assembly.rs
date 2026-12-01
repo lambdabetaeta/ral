@@ -33,13 +33,9 @@ fn assembled(
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
-    let invocation = Invocation {
-        stack: GrantStack::root(),
-        restricts: Vec::new(),
-    };
     assemble(
         files,
-        &invocation,
+        &GrantStack::root(),
         &Baseline::default(),
         crate::app::EXARCH,
         &CwdPath::new(cwd.to_path_buf()).unwrap(),

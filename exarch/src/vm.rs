@@ -1,14 +1,17 @@
-//! The factory owns the machine until the host has joined every agent; folder changes
-//! share its lock with engine dials.
+//! One guest session for every front-end: folder admission, boot media, and a machine whose
+//! factory owns it until the host has joined every agent; folder changes share its lock with
+//! engine dials.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::host::{EngineLost, Factory, Gate, Hold, Host, LaunchConfig, RootEngine};
-use crate::port::{BusReceiver, Port};
+use crate::app::App;
+use crate::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
 use crate::provider::Provider;
 use crate::record::AgentId;
+use crate::site::{Silent, site};
+use ral_core::authority::policy::Ungoverned;
 use ral_core::data::FOValue;
 use ral_core::fact::{
     DurationFact, EngineFactoryFailure, EngineFactoryFailureDialTimedOut,
@@ -16,14 +19,164 @@ use ral_core::fact::{
     EngineFactoryFailurePlatform, FactoryBackend,
 };
 use ral_core::own::OwnDir;
-use ral_core::path::{GuestPath, RealPath, shown, spelled, walk_dir};
-use vm_manager::{
-    Booted, DialBackend, DialError, FolderName, GuestConsole, MAX_FOLDERS, Machine, MountError,
-    Share, Survivors, UnmountError, Withdrawn,
-};
-
+use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::LockExt;
+use vm_manager::{
+    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Machine, MountError,
+    RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
+};
+
+/// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
+/// `app`'s cache only when a backend asks for them.
+///
+/// # Errors
+/// Fails if this executable or `app`'s cache cannot be located.
+pub fn boot_media(app: App, flavor: RootfsFlavor) -> Result<BootMedia, String> {
+    let exe = std::env::current_exe().map_err(|cause| {
+        format!(
+            "{} could not locate its own executable, beside which its virtual-machine image is \
+             installed: {cause}",
+            app.name()
+        )
+    })?;
+    let cache = app
+        .own(XdgKind::Cache)
+        .map_err(|cause| format!("{} could not open its boot cache: {cause}", app.name()))?
+        .path()
+        .join("boot");
+    Ok(Box::new(move || media::locate(&exe, flavor)?.ready(&cache)))
+}
+
+/// A host folder admitted for sharing: symlink-resolved, a directory the user could list when
+/// admitted, and not a whole disk.
+#[derive(Debug)]
+pub struct Folder {
+    root: RealPath,
+}
+
+impl Folder {
+    /// Resolve `path` at selection; the machine checks again at mount, since the folder may go.
+    ///
+    /// # Errors
+    /// Refuses a missing or unopenable path, a single file, a disk's root, and a folder the user
+    /// cannot list.
+    pub fn admit(path: &Path) -> Result<Self, String> {
+        let shown = shown(path);
+        let dir = walk_dir(&spelled(path).map_err(|error| error.describe())?).map_err(
+            |e| match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    format!(
+                        "There is nothing at {shown}. Check the name, or choose the folder again."
+                    )
+                }
+                std::io::ErrorKind::PermissionDenied => format!(
+                    "This computer will not let you open {shown}. Ask whoever administers this \
+                 computer for access to it, or choose a folder you can open yourself."
+                ),
+                std::io::ErrorKind::NotADirectory => format!(
+                    "{shown} is a single file, not a folder. Choose the folder that holds it; \
+                 everything inside that folder is shared."
+                ),
+                _ => format!("{shown} could not be opened: {e}. Choose another folder."),
+            },
+        )?;
+        let root = dir.real().clone();
+        if root.is_root() {
+            return Err(if cfg!(windows) {
+                format!(
+                    "{root} is a whole drive: every file on it. Choose the one folder to work on."
+                )
+            } else {
+                format!(
+                    "{root} is the whole disk: every file on this computer. Choose the one \
+                     folder to work on."
+                )
+            });
+        }
+        // Before a grant exists, test the user's own permission to list the folder.
+        site!(Silent::SharedFolder, Ungoverned::read(dir))
+            .read_dir()
+            .map_err(|e| {
+                format!(
+                    "You cannot see what is inside {root} ({e}). Ask whoever administers this \
+                     computer whether you have permission to open this folder."
+                )
+            })?;
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &RealPath {
+        &self.root
+    }
+
+    /// Refuse a root that equals, contains or lies inside a shared one, under every spelling.
+    /// Load-bearing for authority: no component of this root's path is then writable by the
+    /// guest when the hypervisor opens it by path.
+    ///
+    /// # Errors
+    /// Names the shared folder this one meets, and how.
+    pub fn clear_of<'a>(
+        &self,
+        shared: impl IntoIterator<Item = (&'a FolderName, &'a Self)>,
+    ) -> Result<(), String> {
+        let new = &self.root;
+        shared.into_iter().try_for_each(|(name, other)| {
+            let old = &other.root;
+            let (inside, around) = (old.contains_folded(new), new.contains_folded(old));
+            let name = name.as_str();
+            match (inside, around) {
+                (false, false) => Ok(()),
+                (true, true) => Err(format!(
+                    "`{new}` is already shared, as \u{201c}{name}\u{201d}. A folder is shared \
+                     once."
+                )),
+                (true, false) => Err(format!(
+                    "`{new}` lies inside `{old}`, which is already shared as \
+                     \u{201c}{name}\u{201d}, so the assistant can already reach it there. To \
+                     share it on its own, stop sharing \u{201c}{name}\u{201d} first."
+                )),
+                (false, true) => Err(format!(
+                    "`{new}` holds `{old}`, which is already shared as \u{201c}{name}\u{201d}; \
+                     shared folders may not hold one another. Stop sharing \
+                     \u{201c}{name}\u{201d} first, or choose a folder beside it."
+                )),
+            }
+        })
+    }
+
+    /// Whether either root equals or lies inside the other, under every spelling.
+    pub fn meets(&self, other: &Self) -> bool {
+        self.root.contains_folded(&other.root) || other.root.contains_folded(&self.root)
+    }
+
+    /// This root's leaf, at most `NAME_BASE` bytes, then ` 2`, ` 3`, … until it is not `taken`.
+    ///
+    /// # Panics
+    /// Never: the leaf is made one path component, and `taken` cannot hold every candidate.
+    pub fn mint(&self, taken: &[&FolderName]) -> FolderName {
+        let leaf = ral_core::path::file_name(self.root.as_path())
+            .map(|leaf| shown(leaf).replace(|c: char| c.is_control() || c == '/', " "))
+            .filter(|leaf| !matches!(leaf.trim(), "" | "." | ".."))
+            .unwrap_or_else(|| "folder".to_owned());
+        let base = &leaf[..leaf.floor_char_boundary(NAME_BASE)];
+        (1..=taken.len() + 1)
+            .map(|n| match n {
+                1 => base.to_owned(),
+                n => format!("{base} {n}"),
+            })
+            .map(|text| {
+                FolderName::new(text).expect(
+                    "a non-empty leaf without controls or `/`, under 256 bytes, is one component",
+                )
+            })
+            .find(|name| !taken.contains(&name))
+            .expect("of these distinct names, the taken ones leave one")
+    }
+}
+
+/// Room for a ` n` suffix within a folder name's 255 bytes.
+const NAME_BASE: usize = 200;
 
 struct MachineFactory(Mutex<Box<dyn Machine>>);
 
@@ -41,8 +194,12 @@ impl Factory for MachineFactory {
             .map(WireStream::from)
             .map_err(dial_failure)
     }
-}
 
+    /// Appends the guest's console to the run's `engine.log`, headed by `lost`.
+    fn lost(&self, lost: &EngineLost) {
+        capture(lost.log_dir(), &lost.logged(), &self.console());
+    }
+}
 fn dial_failure(error: DialError) -> EngineFactoryFailure {
     match error {
         DialError::MachineThreadStopped => EngineFactoryFailure::MachineThreadStopped,
@@ -95,16 +252,19 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Start a guest machine session and adopt its root agent and `netgate` proxy.
+    /// Start a guest machine session, adopt its root agent and `netgate` proxy, and share each
+    /// of `folders` under its name.
     ///
     /// # Errors
-    /// Fails if adopting the control wire, founding the host, or starting `netgate` fails.
-    pub fn start(
+    /// Fails if adopting the control wire, founding the host, starting `netgate`, or sharing a
+    /// folder fails. The machine is then ended, and any failure to end it follows the cause.
+    pub fn start<'a>(
         booted: Booted,
         mut config: LaunchConfig,
         ceiling: impl Into<FOValue>,
         provider: Arc<Provider>,
         net: netgate::Config,
+        folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
     ) -> Result<Self, String> {
         let Booted { machine, wires } = booted;
         let root_engine = match RootEngine::guest(
@@ -114,51 +274,50 @@ impl Guest {
             ceiling,
         ) {
             Ok(engine) => engine,
-            Err(why) => {
-                let _ = machine.shutdown();
-                return Err(why);
-            }
+            Err(why) => return Err(amid(why, halt(machine).err())),
         };
         let factory = Arc::new(MachineFactory(Mutex::new(machine)));
         config.factory = Some(factory.clone());
         let host = match Host::found(config, root_engine, provider) {
             Ok(host) => host,
             Err(why) => {
-                let msg = start_failed(&factory, &why);
-                shutdown_recovered(factory);
-                return Err(msg);
+                let why = start_failed(&factory, &why);
+                // A machine still held elsewhere stops when its last holder drops it.
+                let unrecovered = Arc::into_inner(factory)
+                    .and_then(|factory| halt(factory.0.into_inner_ignore_poison()).err());
+                return Err(amid(why, unrecovered));
             }
         };
         let net = match netgate::run(wires.net.into(), net) {
             Ok(net) => net,
             Err(why) => {
-                let _ = host.end();
-                shutdown_recovered(factory);
-                return Err(format!("could not start guest networking: {why}"));
+                let mut failures = host.end();
+                failures.extend(halt(recover(factory)).err());
+                return Err(amid(
+                    format!("could not start guest networking: {why}"),
+                    failures,
+                ));
             }
         };
-        Ok(Self { factory, host, net })
+        let guest = Self { factory, host, net };
+        match folders.into_iter().try_for_each(|(name, share)| {
+            guest
+                .mount(name, share)
+                .map_err(|e| unshared(name, share, e))
+        }) {
+            Ok(()) => Ok(guest),
+            Err(why) => Err(amid(why, guest.end().err())),
+        }
     }
 
+    /// The session's one root agent.
     pub fn root(&self) -> AgentId {
         self.host.children()[0]
     }
 
-    pub fn port(&self) -> Port {
-        self.host.port()
-    }
-
-    pub fn release(&self) -> bool {
-        self.host.release(self.root())
-    }
-
-    /// `None` once the root has ended.
-    pub fn revoke(&self) -> Option<Gate> {
-        self.host.revoke(self.root()).ok()
-    }
-
-    pub fn hold(&self) -> Option<Hold> {
-        self.host.try_hold()
+    /// The host fleet the root and its helpers run in; ending it belongs to [`Self::end`].
+    pub fn host(&self) -> &Host {
+        &self.host
     }
 
     /// Mount `share` into the guest as `name`.
@@ -181,57 +340,63 @@ impl Guest {
         self.factory.0.lock_ignore_poison().unmount(name, survivors)
     }
 
-    pub fn feed(&self) -> &BusReceiver {
-        self.host.feed()
-    }
-
-    pub fn run_dir(&self) -> &OwnDir {
-        self.host.run_dir()
-    }
-
-    pub fn capture(&self, lost: &EngineLost) {
-        capture(self.run_dir(), &lost.logged(), &self.factory.console());
-    }
-
     /// Shut down the host fleet, network proxy, and hypervisor in order.
     ///
     /// # Errors
-    /// Returns any host, network, or machine shutdown error.
+    /// Returns every host, network, and machine shutdown failure, one per line.
     ///
     /// # Panics
     /// Panics if internal teardown failed to release every factory reference.
     pub fn end(self) -> Result<(), String> {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, net join, and shutdown.
-        let failures = host.end();
-        let machine = Arc::into_inner(factory)
-            .expect("host teardown must release every guest factory owner")
-            .0
-            .into_inner_ignore_poison();
+        let mut failures = host.end();
+        let machine = recover(factory);
         net.stop();
-        let net_end = net.join();
-        machine
-            .shutdown()
-            .map_err(|why| {
-                format!(
-                    "the machine did not stop cleanly: {}",
-                    why.worded(|path| shown(path))
-                )
-            })
-            .and(net_end)
-            .and_then(|()| {
-                if failures.is_empty() {
-                    Ok(())
-                } else {
-                    Err(failures.join("\n"))
-                }
-            })
+        failures.extend(net.join().err());
+        failures.extend(halt(machine).err());
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("\n"))
+        }
     }
 }
 
-fn shutdown_recovered(factory: Arc<MachineFactory>) {
-    if let Some(factory) = Arc::into_inner(factory) {
-        let _ = factory.0.into_inner_ignore_poison().shutdown();
+/// The machine, once the host has joined every agent that could dial through `factory`.
+fn recover(factory: Arc<MachineFactory>) -> Box<dyn Machine> {
+    Arc::into_inner(factory)
+        .expect("host teardown must release every guest factory owner")
+        .0
+        .into_inner_ignore_poison()
+}
+
+fn halt(machine: Box<dyn Machine>) -> Result<(), String> {
+    machine.shutdown().map_err(|why| {
+        format!(
+            "the machine did not stop cleanly: {}",
+            why.worded(|path| shown(path))
+        )
+    })
+}
+
+/// `why` a start failed, then each failure met in ending the machine for it.
+fn amid(why: String, teardown: impl IntoIterator<Item = String>) -> String {
+    std::iter::once(why)
+        .chain(teardown)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Why `share` could not be shared as `name` while the guest started.
+fn unshared(name: &FolderName, share: &Share, error: MountError) -> String {
+    match error {
+        MountError::Refused(error) => format!("{}.", error.worded(|path| shown(path))),
+        MountError::Ended { why, .. } => format!(
+            "The machine ended while sharing {} as \u{201c}{}\u{201d}: {why}.",
+            shown(&share.folder),
+            name.as_str()
+        ),
     }
 }
 
@@ -242,7 +407,7 @@ fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
     else {
         return format!("the assistant could not be set up: {why}");
     };
-    capture(lost.log_dir(), &lost.logged(), &factory.console());
+    factory.lost(lost);
     lost.to_string()
 }
 
@@ -254,108 +419,6 @@ fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
     file.write_all(console.report(why, |p| shown(p)).as_bytes())
         .ok()?;
     file.flush().ok()
-}
-
-#[derive(Clone, Debug)]
-pub struct ValidatedFolder {
-    pub path: PathBuf,
-    pub name: FolderName,
-    pub read_only: bool,
-}
-
-/// Canonicalize, readability-check, de-overlap, and name workspace folders for a VM.
-///
-/// # Errors
-/// Refuses missing/unreadable paths, files, `/`, overlapping folders, or more than `MAX_FOLDERS`.
-pub fn validate_folders(
-    specs: &[(PathBuf, bool)],
-    read_only_base: bool,
-) -> Result<Vec<ValidatedFolder>, String> {
-    if specs.len() > MAX_FOLDERS {
-        return Err(format!(
-            "at most {} folders can be shared at once, and {} were chosen.",
-            MAX_FOLDERS,
-            specs.len()
-        ));
-    }
-    let mut judged: Vec<(FolderName, RealPath, bool)> = Vec::new();
-    for (raw_path, ro) in specs {
-        let shown_path = shown(raw_path);
-        let spelled_path = spelled(raw_path).map_err(|e| e.describe())?;
-        let dir = walk_dir(&spelled_path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!(
-                "There is nothing at {shown_path}. Check the name, or choose the folder again."
-            ),
-            std::io::ErrorKind::PermissionDenied => format!(
-                "This computer will not let exarch open {shown_path}. Ask whoever administers this computer for access to it."
-            ),
-            std::io::ErrorKind::NotADirectory => format!(
-                "{shown_path} is a single file, not a folder. Choose the folder that holds it."
-            ),
-            _ => format!("exarch could not open {shown_path}: {e}."),
-        })?;
-        let real_path = dir.real().clone();
-        if real_path.is_root() {
-            return Err("refusing to share the root directory `/`".into());
-        }
-        crate::site::site!(
-            crate::site::Silent::CliArgument,
-            ral_core::authority::policy::Ungoverned::read(dir)
-        )
-        .read_dir()
-        .map_err(|e| format!("cannot read directory {shown_path}: {e}"))?;
-
-        for (old_name, old_real, _) in &judged {
-            let (inside, around) = (
-                old_real.contains_folded(&real_path),
-                real_path.contains_folded(old_real),
-            );
-            if inside || around {
-                let old_name_str = old_name.as_str();
-                if inside && around {
-                    return Err(format!(
-                        "`{shown_path}` is already shared, as “{old_name_str}”. A folder is shared once."
-                    ));
-                }
-                let kind = if inside { "lies inside" } else { "holds" };
-                return Err(format!(
-                    "`{shown_path}` {kind} `{}`, which is already shared as “{old_name_str}”; shared folders may not hold one another.",
-                    shown(old_real.as_path())
-                ));
-            }
-        }
-
-        let taken: Vec<&FolderName> = judged.iter().map(|(name, ..)| name).collect();
-        let leaf = ral_core::path::file_name(real_path.as_path())
-            .map(|leaf| {
-                ral_core::path::shown(leaf).replace(|c: char| c.is_control() || c == '/', " ")
-            })
-            .filter(|leaf| !matches!(leaf.trim(), "" | "." | ".."))
-            .unwrap_or_else(|| "folder".to_owned());
-        const NAME_BASE: usize = 200;
-        let base = &leaf[..leaf.floor_char_boundary(NAME_BASE)];
-        let name = (1..=taken.len() + 1)
-            .find_map(|n| {
-                let text = match n {
-                    1 => base.to_owned(),
-                    n => format!("{base} {n}"),
-                };
-                let name = FolderName::new(text).ok()?;
-                (!taken.contains(&&name)).then_some(name)
-            })
-            .ok_or_else(|| format!("exhausted folder names for `{shown_path}`"))?;
-
-        judged.push((name, real_path, *ro));
-    }
-
-    Ok(judged
-        .into_iter()
-        .map(|(name, real, ro)| ValidatedFolder {
-            path: real.as_path().to_path_buf(),
-            name,
-            read_only: ro || read_only_base,
-        })
-        .collect())
 }
 
 #[cfg(test)]
@@ -563,6 +626,7 @@ mod tests {
             },
             provider,
             net,
+            [],
         );
         assert!(err.is_err());
         assert!(shutdown.load(Ordering::SeqCst));
@@ -598,42 +662,95 @@ mod tests {
         drop(factory.0.into_inner_ignore_poison());
     }
 
+    fn folder(at: &Path) -> Folder {
+        std::fs::create_dir_all(at).expect("fixture folder");
+        Folder::admit(at).expect("an ordinary folder is admitted")
+    }
+
     #[test]
-    fn validate_folders_checks_modes_collisions_overlaps_and_limit() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = tmp.path().join("alpha");
-        let b = tmp.path().join("beta");
-        let nested = a.join("sub");
-        let dup_parent = tmp.path().join("other");
-        let dup_b = dup_parent.join("beta");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::create_dir(&b).unwrap();
-        std::fs::create_dir_all(&dup_b).unwrap();
+    fn a_folder_is_admitted_resolved_under_any_spelling() {
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let plain = folder(&dir.path().join("Admissions"));
+        let detour = Folder::admit(
+            &dir.path()
+                .join("Admissions")
+                .join(".")
+                .join("..")
+                .join("Admissions"),
+        )
+        .expect("the same folder, spelled otherwise");
+        assert_eq!(plain.root(), detour.root());
+        assert!(plain.meets(&detour));
+    }
 
-        let validated =
-            validate_folders(&[(a.clone(), false), (b, true), (dup_b, false)], false).unwrap();
-        assert_eq!(validated.len(), 3);
-        assert_eq!(validated[0].name.as_str(), "alpha");
-        assert!(!validated[0].read_only);
-        assert_eq!(validated[1].name.as_str(), "beta");
-        assert!(validated[1].read_only);
-        assert_eq!(validated[2].name.as_str(), "beta 2");
-        assert!(!validated[2].read_only);
+    #[test]
+    fn a_file_a_missing_path_and_the_whole_disk_are_refused() {
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let letter = dir.path().join("letter.docx");
+        std::fs::write(&letter, b"not a folder").expect("write fixture");
+        let why = Folder::admit(&letter).expect_err("a file is not a folder");
+        assert!(why.contains("is a single file, not a folder"), "{why}");
+        let why = Folder::admit(&dir.path().join("absent")).expect_err("nothing is there");
+        assert!(why.contains("There is nothing at"), "{why}");
+        #[cfg(unix)]
+        {
+            let why = Folder::admit(Path::new("/")).expect_err("the whole disk");
+            assert!(why.contains("the whole disk"), "{why}");
+        }
+    }
 
-        let ro_all = validate_folders(&[(a.clone(), false)], true).unwrap();
-        assert!(ro_all[0].read_only);
+    #[cfg(unix)]
+    #[test]
+    fn an_unlistable_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let locked = dir.path().join("Admissions");
+        std::fs::create_dir(&locked).expect("fixture folder");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o311))
+            .expect("lock the fixture");
+        let binds = std::fs::read_dir(&locked).is_err();
+        let admitted = Folder::admit(&locked);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock the fixture");
+        if binds {
+            assert!(admitted.is_err());
+        }
+    }
 
-        assert!(validate_folders(&[(a.clone(), false), (nested, false)], false).is_err());
-        assert!(validate_folders(&[(a.clone(), false), (a, false)], false).is_err());
-        assert!(validate_folders(&[(PathBuf::from("/"), false)], false).is_err());
+    #[test]
+    fn a_name_is_minted_from_the_leaf_past_the_names_taken() {
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let admissions = folder(&dir.path().join("Admissions"));
+        assert_eq!(admissions.mint(&[]).as_str(), "Admissions");
+        let taken =
+            ["Admissions", "Admissions 2"].map(|name| FolderName::new(name.into()).unwrap());
+        assert_eq!(admissions.mint(&taken.each_ref()).as_str(), "Admissions 3");
+        let long = folder(&dir.path().join("\u{e9}".repeat(120)));
+        assert_eq!(long.mint(&[]).as_str(), "\u{e9}".repeat(100));
+    }
 
-        let many: Vec<_> = (0..=MAX_FOLDERS)
-            .map(|i| {
-                let p = tmp.path().join(format!("extra-{i}"));
-                std::fs::create_dir(&p).unwrap();
-                (p, false)
-            })
-            .collect();
-        assert!(validate_folders(&many, false).is_err());
+    #[test]
+    fn a_root_equal_to_inside_or_around_a_shared_one_is_refused() {
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let (shared, beside) = (
+            folder(&dir.path().join("Admissions")),
+            folder(&dir.path().join("Finance")),
+        );
+        let name = FolderName::new("Admissions".into()).expect("a name");
+        let live = [(&name, &shared)];
+        beside.clear_of(live).expect("a folder beside a shared one");
+        assert!(!beside.meets(&shared));
+        for (other, says) in [
+            (folder(&dir.path().join("Admissions")), "already shared"),
+            (
+                folder(&dir.path().join("Admissions").join("2026")),
+                "lies inside",
+            ),
+            (folder(dir.path()), "holds"),
+        ] {
+            let why = other.clear_of(live).expect_err("an overlap");
+            assert!(why.contains(says) && why.contains("Admissions"), "{why}");
+            assert!(other.meets(&shared));
+        }
     }
 }

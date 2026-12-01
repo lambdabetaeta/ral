@@ -7,12 +7,12 @@ use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 #[cfg(test)]
 use crate::agent::fleet::HELPER_IDLE;
-use crate::agent::fleet::{Fleet, Launch, Name, Registry};
+use crate::agent::fleet::{Fleet, Launch, Name, Recipe};
 use crate::agent::handle::Shared;
 use crate::agent::index::BuiltinIndex;
 use crate::agent::loan::Loanable;
 use crate::agent::nursery::Nursery;
-use crate::agent::{Admission, Agent, AgentHandle, Body, Readings};
+use crate::agent::{Admission, Agent, AgentHandle, Body, Readings, RebindMode, RebindOutcome};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
 use crate::bus::{AgentMailbox, Emitter};
 use crate::provider::{Provider, Toolset};
@@ -74,18 +74,19 @@ pub(crate) enum Parent<'a> {
 /// What a parent lends its child.
 pub(crate) struct Terms {
     pub(crate) parent: Option<AgentHandle>,
-    home: ScopeNode,
+    /// `None`: a home cut from the fleet's root at assembly.
+    home: Option<ScopeNode>,
     pub(crate) fuel: u32,
     search: bool,
     admission: Admission,
     pub(crate) returns: bool,
 }
 impl Parent<'_> {
-    fn terms(self, launch: &Launch, registry: &Registry) -> Terms {
+    fn terms(self, launch: &Launch) -> Terms {
         match self {
             Self::Human => Terms {
                 parent: None,
-                home: registry.root.child(),
+                home: None,
                 fuel: launch.fuel,
                 search: launch.search,
                 admission: launch.admission,
@@ -93,7 +94,7 @@ impl Parent<'_> {
             },
             Self::Agent(parent, home) => Terms {
                 parent: Some(parent.clone()),
-                home,
+                home: Some(home),
                 fuel: parent.0.fuel.saturating_sub(1),
                 search: parent.0.search,
                 admission: Admission::Parent { idle: launch.idle },
@@ -159,7 +160,7 @@ impl RootEngine {
         let attach = Attach::root(
             EngineSpec::new(
                 builtins::INSTALLER_TAG,
-                EnginePath::Guest(scratch.join("home")),
+                EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
             ),
             root,
         );
@@ -230,9 +231,6 @@ impl Fleet {
                 ))
             })?
             .into();
-        let system: Arc<str> = system
-            .replace(crate::prompt::SCRATCH_PLACEHOLDER, &scratch)
-            .into();
         let fleet = Self::new(Launch {
             returns,
             admission,
@@ -246,13 +244,15 @@ impl Fleet {
             bureau,
             roles,
             scratch,
-            system: Mutex::new(system),
+            recipe: Mutex::new(Recipe {
+                template: system.into(),
+                rebirth: engine.rebirth(),
+            }),
             index,
             fuel,
             search,
             run_dir,
             sessions_root,
-            engine: Mutex::new(engine.rebirth()),
             #[cfg(test)]
             _scratch: None,
         });
@@ -281,6 +281,7 @@ impl Agent {
             admission,
             ..
         } = terms;
+        let home = home.unwrap_or_else(|| fleet.registry.root.child());
         log.record_emitter().bind(home.clone());
         engine.transport().bind(home.clone());
         let mailbox = AgentMailbox::new(
@@ -335,7 +336,7 @@ impl Agent {
         inherited: Option<Inherited>,
     ) -> Result<Self, Error> {
         let id = fresh_id();
-        let terms = parent.terms(&fleet.launch, &fleet.registry);
+        let terms = parent.terms(&fleet.launch);
         let parent = terms.parent.as_ref().map(AgentHandle::id);
         let returns = terms.returns;
         let log_name = name.name().to_string();
@@ -427,11 +428,11 @@ impl Agent {
         id: AgentId,
         provider: Arc<Provider>,
     ) -> io::Result<(Self, Resumed)> {
-        let terms = Parent::Human.terms(&fleet.launch, &fleet.registry);
-        let returns = terms.returns;
         let launch = &fleet.launch;
+        let terms = Parent::Human.terms(launch);
+        let returns = terms.returns;
         let system = launch
-            .prompt_for(&engine, &terms, name.name())
+            .prompt_for(&launch.template(), &engine, &terms, name.name())
             .map_err(|lost| io::Error::other(EngineLost::starting(&lost, launch.run_dir())))?;
         let (log, mail, schedules, model) = AgentLog::reopen(
             &launch.sessions_root,
@@ -473,7 +474,7 @@ impl Agent {
     ) -> Result<Self, Error> {
         let launch = &fleet.launch;
         let system = launch
-            .prompt_for(&engine, &terms, name.name())
+            .prompt_for(&launch.template(), &engine, &terms, name.name())
             .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
         let (log, mail, schedules, model) =
             open(&launch.sessions_root, provider.selected(), &system)?;
@@ -499,103 +500,84 @@ impl Agent {
         outgoing
     }
 
-    pub(crate) fn rebind(&mut self, req: crate::bus::RebindRequest) {
-        let crate::bus::RebindRequest {
-            grants,
-            cwd,
-            system,
-            mode,
-            reply,
-        } = req;
-        if mode == crate::agent::RebindMode::SpareBusy {
-            let workers = self
+    /// Reboot this root's engine under `grants` and `cwd`, its prompt rendered
+    /// from `template` (else the launch's), and record that prompt before
+    /// anything is torn down: a refusal leaves the old engine in place.
+    pub(crate) fn rebind(
+        &mut self,
+        grants: GrantStack,
+        cwd: Option<CwdPath>,
+        template: Option<String>,
+        mode: RebindMode,
+    ) -> RebindOutcome {
+        if mode == RebindMode::SpareBusy {
+            let workers = match self
                 .engine()
-                .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers());
-            let mut all_busy = match workers {
-                Ok(w) => w
-                    .into_iter()
-                    .map(|w| format!("worker {} ({})", w.id, w.title))
-                    .collect::<Vec<_>>(),
-                Err(cause) => {
-                    let _ = reply.send(crate::agent::RebindOutcome::Failed(cause.to_string()));
-                    return;
+                .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers())
+            {
+                Ok(workers) => workers,
+                Err(lost) => {
+                    return RebindOutcome::Failed(format!(
+                        "could not ask the shell which commands are still running: {lost}"
+                    ));
                 }
             };
-            all_busy.extend(self.body.nursery.unjoined_names());
-            if !all_busy.is_empty() {
-                let _ = reply.send(crate::agent::RebindOutcome::Busy { workers: all_busy });
-                return;
+            let busy: Vec<_> = workers
+                .into_iter()
+                .map(|w| format!("worker {} ({})", w.id, w.title))
+                .chain(self.body.nursery.unjoined_names())
+                .collect();
+            if !busy.is_empty() {
+                return RebindOutcome::Busy { workers: busy };
             }
         }
-        if let Err(why) = self.recorder().check_available() {
-            let _ = reply.send(crate::agent::RebindOutcome::Failed(why.to_string()));
-            return;
-        }
-        let Some(current) = self.engine().rebirth() else {
-            let _ = reply.send(crate::agent::RebindOutcome::Failed(
-                "no engine rebirth available".to_string(),
-            ));
-            return;
+        let Some(rebirth) = self.engine().rebirth() else {
+            return RebindOutcome::Failed(
+                "this root's engine runs over a wire, not in this process, so it cannot be rebooted under new grants: Host-mode rebind needs an in-process engine"
+                    .into(),
+            );
         };
-        let next_rebirth = current.with_grants_and_cwd(grants, cwd);
-        let fresh = match next_rebirth.boot() {
-            Ok(f) => f,
-            Err(cause) => {
-                let _ = reply.send(crate::agent::RebindOutcome::Failed(cause.to_string()));
-                return;
-            }
-        };
-        let next_template: Option<Arc<str>> = system.map(|s| {
-            Arc::from(s.replace(
-                crate::prompt::SCRATCH_PLACEHOLDER,
-                &self.fleet.launch.scratch,
-            ))
-        });
-        let spawned = self.handle.0.parent.is_some();
-        let returns = self.fleet.launch.returns;
-        let spawns = self.handle.0.fuel > 0;
-        let rendered = match next_template.as_deref() {
-            Some(tmpl) => self.fleet.launch.prompt_for_template(
-                tmpl,
-                &fresh,
-                spawned,
-                returns,
-                spawns,
-                &self.handle.0.name,
-            ),
-            None => self.fleet.launch.prompt_for_flags(
-                &fresh,
-                spawned,
-                returns,
-                spawns,
-                &self.handle.0.name,
-            ),
-        };
-        let system = match rendered {
-            Ok(s) => s,
+        let rebirth = rebirth.with_grants_and_cwd(grants, cwd);
+        let fresh = match rebirth.boot() {
+            Ok(fresh) => fresh,
             Err(lost) => {
-                let _ = fresh.end();
-                let _ = reply.send(crate::agent::RebindOutcome::Failed(lost.to_string()));
-                return;
+                return RebindOutcome::Failed(format!(
+                    "could not start the shell under its new grants: {lost}"
+                ));
             }
         };
-
+        let launch = &self.fleet.launch;
+        let template = template.map_or_else(|| launch.template(), Arc::from);
+        // Only a root is rebound (`Host::rebind_engine`), so its terms are the human's.
+        let system = match launch.prompt_for(
+            &template,
+            &fresh,
+            &Parent::Human.terms(launch),
+            &self.handle.0.name,
+        ) {
+            Ok(system) => system,
+            Err(lost) => {
+                self.body.retire_engine(&self.handle.0.name, &fresh);
+                return RebindOutcome::Failed(format!(
+                    "the restarted shell could not report its grants: {lost}"
+                ));
+            }
+        };
+        if let Err(why) = self.body.log.set_system(system) {
+            self.body.retire_engine(&self.handle.0.name, &fresh);
+            return RebindOutcome::LogRefused(why.to_string());
+        }
         let mut teardown_failures = self.body.nursery.dismiss_all();
         self.body.nursery = Nursery::default();
         self.mailbox.clear_gone();
-
-        let outgoing = self.swap_engine(fresh);
-        if let Err(cause) = outgoing.end() {
-            teardown_failures.push(cause.to_string());
+        if let Err(lost) = self.swap_engine(fresh).end() {
+            teardown_failures.push(lost.to_string());
         }
-        if let Some(tmpl) = next_template {
-            *self.fleet.launch.system.lock_ignore_poison() = tmpl;
-        }
-        *self.fleet.launch.engine.lock_ignore_poison() = Some(next_rebirth);
-        if let Err(why) = self.body.log.set_system(system) {
-            teardown_failures.push(why.to_string());
-        }
-        let _ = reply.send(crate::agent::RebindOutcome::Rebound { teardown_failures });
+        *self.fleet.launch.recipe.lock_ignore_poison() = Recipe {
+            template,
+            rebirth: Some(rebirth),
+        };
+        RebindOutcome::Rebound { teardown_failures }
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), String> {

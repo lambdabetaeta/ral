@@ -6,6 +6,7 @@ use crate::bus::AgentAddress;
 use crate::record::Forensic;
 use crate::shell_eval::{builtins, deferred_sink};
 use crate::site::{Silent, site};
+use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport};
 use ral_core::engine::EngineInstaller;
 use ral_core::error::Error;
@@ -13,7 +14,7 @@ use ral_core::fact::{
     ConnectionFault, ConnectionFaultProbeRejected, EngineCause, EngineFailure, EngineStep,
     ExarchFailure, HostFailure, ProbeSubject, Reason,
 };
-use ral_core::path::EnginePath;
+use ral_core::path::{CwdPath, EnginePath};
 use ral_core::protocol::{Attach, EngineSpec, Root};
 use std::sync::Arc;
 
@@ -31,60 +32,53 @@ pub(crate) enum Engine {
         engine: EngineSpec,
     },
 }
+/// A root engine's recipe; it holds a [`Root`], so no child is ever reborn.
 #[derive(Clone)]
 pub(crate) struct Rebirth {
     installers: &'static [EngineInstaller],
-    attach: Attach,
+    engine: EngineSpec,
+    root: Root,
     _scratch: Arc<Scratch>,
 }
 impl Rebirth {
     pub(crate) fn boot(&self) -> Result<Engine, Severed> {
+        let attach = Attach::root(self.engine.clone(), self.root.clone());
         Ok(Engine::Identity {
-            transport: Arc::new(IdentityTransport::boot(self.installers, &self.attach)?),
+            transport: Arc::new(IdentityTransport::boot(self.installers, &attach)?),
             rebirth: Some(self.clone()),
         })
     }
 
-    pub(crate) fn with_grants_and_cwd(
-        &self,
-        grants: ral_core::authority::policy::GrantStack,
-        cwd: Option<ral_core::path::CwdPath>,
-    ) -> Self {
-        let mut next = self.clone();
-        if let ral_core::protocol::Origin::Root(root) = &mut next.attach.origin {
-            root.grants = grants;
-            if let Some(cwd) = cwd {
-                root.cwd = ral_core::path::EnginePath::Host(cwd.into_inner());
-            }
+    /// This recipe under `grants`, moved to `cwd` if one is given.
+    pub(crate) fn with_grants_and_cwd(mut self, grants: GrantStack, cwd: Option<CwdPath>) -> Self {
+        self.root.grants = grants;
+        if let Some(cwd) = cwd {
+            self.root.cwd = EnginePath::Host(cwd.into_inner());
         }
-        next
+        self
     }
 }
 impl Engine {
     pub(crate) fn root(
         installers: &'static [EngineInstaller],
-        cwd: ral_core::path::CwdPath,
-        grants: ral_core::authority::policy::GrantStack,
+        cwd: CwdPath,
+        grants: GrantStack,
         terminal: ral_core::io::terminal::TerminalState,
         scratch: Arc<Scratch>,
     ) -> Result<Self, Severed> {
         let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
-        let attach = Attach::root(
-            EngineSpec::new(builtins::INSTALLER_TAG, EnginePath::Host(home.into())),
-            Root::new(EnginePath::Host(cwd.into_inner()))
+        Rebirth {
+            installers,
+            engine: EngineSpec {
+                terminal,
+                ..EngineSpec::new(builtins::INSTALLER_TAG, EnginePath::Host(home.into()))
+            },
+            root: Root::new(EnginePath::Host(cwd.into_inner()))
                 .with_env(scratch.env().clone())
                 .with_grants(grants),
-        )
-        .with_terminal(terminal);
-        let transport = Arc::new(IdentityTransport::boot(installers, &attach)?);
-        Ok(Self::Identity {
-            transport,
-            rebirth: Some(Rebirth {
-                installers,
-                attach,
-                _scratch: scratch,
-            }),
-        })
+            _scratch: scratch,
+        }
+        .boot()
     }
     /// An engine over a child transport; it cannot be reborn.
     pub(crate) fn child(transport: IdentityTransport) -> Self {

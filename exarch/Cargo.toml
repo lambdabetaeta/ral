@@ -22,7 +22,7 @@ coreutils = ["ral-core/coreutils"]
 diffutils = ["ral-core/diffutils"]
 ripgrep = ["ral-core/ripgrep"]
 test-util = ["ral-core/test-util"]
-vm = ["dep:vm-manager", "dep:netgate", "dep:guest-abi"]
+vm = ["dep:vm-manager", "dep:netgate"]
 
 [dependencies]
 ral-core   = { path = "../core", features = ["coreutils"] }
@@ -86,7 +86,7 @@ gray_matter = { version = "0.3", default-features = false, features = ["yaml"] }
 keyring    = "4.1"
 vm-manager = { path = "../vm-manager", optional = true }
 netgate    = { path = "../netgate", optional = true }
-guest-abi  = { path = "../guest-abi", optional = true }
+guest-abi  = { path = "../guest-abi" }
 
 # Unix-only bundled tools (id / kill / stat / timeout / test / tac).  Pulled
 # in through `ral-core/coreutils-unix-only` only on Unix targets — the

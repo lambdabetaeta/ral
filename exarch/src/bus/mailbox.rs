@@ -173,20 +173,30 @@ pub(crate) struct Rest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RebindMode {
+    /// Refuse while a worker or helper runs.
     SpareBusy,
+    /// Dismiss every helper, and end the old engine's workers with it.
     DismissAll,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RebindOutcome {
+    /// The new engine is in place; each failure is an uncertified teardown of
+    /// a dismissed helper or the old engine.
     Rebound { teardown_failures: Vec<String> },
+    /// Nothing changed: these workers and helpers still run.
     Busy { workers: Vec<String> },
+    /// Nothing changed, and the root lives on.
     Failed(String),
+    /// The session log refused the new system prompt: nothing was rebound,
+    /// and the root ends, as on any log failure.
+    LogRefused(String),
 }
 
 pub(crate) struct RebindRequest {
     pub grants: GrantStack,
     pub cwd: Option<CwdPath>,
+    /// The new system template, unrendered; `None` keeps the launch's.
     pub system: Option<String>,
     pub mode: RebindMode,
     pub reply: std::sync::mpsc::SyncSender<RebindOutcome>,
@@ -927,7 +937,7 @@ impl AgentMailbox {
         txn.cell.exchange = None;
         loop {
             if !txn.is_live() {
-                drop(txn.cell.rebind.take());
+                txn.cell.rebind = None;
                 return Next::Ended;
             }
             if let Some(req) = txn.cell.rebind.take() {
@@ -1068,12 +1078,12 @@ impl Drop for AgentMailbox {
         let _ended = self.transact(|txn| {
             txn.shared.home.cancel(CancelCause::Cancelled);
             txn.cell.queue.clear();
-            drop(txn.cell.rebind.take());
         });
-        // Even a poisoned cell gives back its lease, or no hold is ever granted again.
+        // Even a poisoned cell gives back its lease, or no hold is ever granted again,
+        // and drops a pending rebind, or its requester waits forever.
         let mut cell = self.shared.cell.lock_ignore_poison();
-        cell.activity.take();
-        cell.rebind.take();
+        cell.activity = None;
+        cell.rebind = None;
     }
 }
 

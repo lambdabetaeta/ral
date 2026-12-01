@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- `exarch --vm` boots its guest with Virtualization.framework, which needs
+     this entitlement; an ad-hoc signature carries it.  The guest's network is
+     a tun to a user-mode stack in this process, so com.apple.vm.networking is
+     never needed. -->
+<dict>
+    <key>com.apple.security.virtualization</key>
+    <true/>
+</dict>
+</plist>

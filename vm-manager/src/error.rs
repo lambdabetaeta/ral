@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use guest_abi::mounts::FolderName;
 use guest_abi::{boot, ports};
 
+use crate::media::RootfsFlavor;
+
 /// Windows reads `TMP` first, and only a folder of the user's own keeps the session private.
 pub(crate) const MOVE_TEMP: &str = "Point both the TMP and TEMP environment variables (Windows \
                                     reads TMP first) at a short folder on an NTFS drive that is \
                                     yours alone, such as a new folder directly in your user \
-                                    profile, and start synod again";
+                                    profile, and start the app again";
 
 const UNKEPT: &str = "This backend sends the guest's console to the owning process's standard output \
                       and keeps no copy";
@@ -101,6 +103,7 @@ pub enum Error {
         cause: String,
     },
     NoGuestImage {
+        flavor: RootfsFlavor,
         looked_in: Vec<PathBuf>,
     },
     /// Every place `openvmm.exe` was looked for.
@@ -337,15 +340,16 @@ impl fmt::Display for Worded<'_> {
         let spell = self.spell;
         match self.error {
             Error::NoBackend => f.write_str(
-                "this computer cannot run synod's virtual machine: it starts on an Apple Silicon \
-                 Mac, or on Windows with the Windows Hypervisor Platform",
+                "this computer cannot run the virtual machine: it starts on an Apple Silicon Mac, \
+                 or on Windows with the Windows Hypervisor Platform",
             ),
             Error::Unentitled => f.write_str(
-                "this copy of synod is not signed with the entitlement it needs to start a virtual \
-                 machine; ask whoever installed synod for a properly signed build",
+                "this program is not signed with the entitlement com.apple.security.virtualization, \
+                 which macOS requires to start a virtual machine; install a build signed with it \
+                 (the release builds and `just install` are)",
             ),
             Error::HypervisorPlatformOff => f.write_str(
-                "synod's virtual machine needs the Windows Hypervisor Platform, and it is not \
+                "the virtual machine needs the Windows Hypervisor Platform, and it is not \
                  turned on here. Turn it on under 'Turn Windows features on or off' → 'Windows \
                  Hypervisor Platform', or run `Enable-WindowsOptionalFeature -Online -FeatureName \
                  HypervisorPlatform` in an administrator PowerShell; then restart the computer",
@@ -357,7 +361,7 @@ impl fmt::Display for Worded<'_> {
             ),
             Error::NotAFolder(path) => write!(
                 f,
-                "{} is a file, not a folder. Please choose the folder that holds the documents to work on.",
+                "{} is a file, not a folder; only a folder can be shared",
                 spell(path)
             ),
             Error::FolderUnreadable { path, cause } => write!(
@@ -383,21 +387,23 @@ impl fmt::Display for Worded<'_> {
             ),
             Error::MissingBootFile { path, cause } => write!(
                 f,
-                "synod's virtual-machine image is missing a file it needs to start: {} ({cause}). \
-                 Ask whoever installed synod to reinstall it.",
+                "the virtual machine's image is missing a file it needs to start: {} ({cause}). \
+                 Reinstalling the app restores it.",
                 spell(path)
             ),
-            Error::NoGuestImage { looked_in } => write!(
+            Error::NoGuestImage { flavor, looked_in } => write!(
                 f,
-                "no guest image in {}; an installation puts it there; a checkout builds it \
-                 with `just vm::boot` and `just vm::rootfs`.",
-                listed(looked_in, spell)
+                "no {} guest image in {}; an installation puts it there, and a checkout builds \
+                 it with `just vm::boot` and `just vm::rootfs {}`",
+                flavor.name(),
+                listed(looked_in, spell),
+                flavor.name()
             ),
             Error::NoVmm { looked_in } => write!(
                 f,
-                "OpenVMM, which runs synod's virtual machine, is not at {}; an installation puts \
-                 openvmm.exe beside synod.exe; a checkout builds it with \
-                 `scripts/build-openvmm.ps1`.",
+                "OpenVMM, which runs the virtual machine, is not at {}; an installation puts \
+                 openvmm.exe beside the app's executable, and a checkout builds it with \
+                 `scripts/build-openvmm.ps1`",
                 listed(looked_in, spell)
             ),
             Error::CorruptGuestImage { archive } => write!(
@@ -421,7 +427,7 @@ impl fmt::Display for Worded<'_> {
                 f,
                 "{} cannot be handed to the virtual machine: its name holds characters that are \
                  not valid Unicode, and the machine is told every path as text. Renaming it, or \
-                 whichever folder above it has such a name, lets synod use it",
+                 whichever folder above it has such a name, lets the machine use it",
                 spell(path)
             ),
             Error::NotAFileUrl(path) => write!(
@@ -436,7 +442,7 @@ impl fmt::Display for Worded<'_> {
                  Windows' ordinary spelling, and in that spelling Windows reads this one as a \
                  different path (a name ending in a dot or a space, or a device name such as CON \
                  or NUL, is read differently). Renaming it, or whichever folder above it has such \
-                 a name, lets synod use it",
+                 a name, lets the machine use it",
                 spell(path)
             ),
             Error::TempNoPlainSpelling(path) => write!(
@@ -589,7 +595,7 @@ fn stale_image(f: &mut fmt::Formatter<'_>, wire: Wire) -> fmt::Result {
             f,
             "If its console shows ral-guest refusing the boot line, the guest image predates boot \
              contract {}; a checkout rebuilds it with `just vm::boot`, and an installation is \
-             fixed by reinstalling synod. ",
+             fixed by reinstalling the app. ",
             boot::CONTRACT
         ),
         Wire::Net => Ok(()),

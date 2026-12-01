@@ -245,16 +245,25 @@ pub struct Cli {
 
     /// Run the agent inside an isolated Linux virtual machine.
     ///
-    /// Exarch mounts host folders specified by `--folder` into the virtual machine.
-    #[arg(long = "vm")]
+    /// Exarch shares each `--folder` into the machine, or the launch directory
+    /// when none is given. Inside the machine the agent holds the `--base`
+    /// permission set. You cannot combine this option with `--resume`,
+    /// `--chat`, `--extend` or `--restrict`.
+    #[arg(long = "vm", conflicts_with_all = ["resume", "chat", "extend", "restrict"])]
     pub vm: bool,
 
     /// Share a host folder into the virtual machine.
     ///
-    /// Give a path, optionally suffixed with `:ro` to mount it read-only. Repeat this
-    /// option to share multiple folders.
-    #[arg(long = "folder", value_name = "PATH[:ro]", requires = "vm")]
-    pub folders: Vec<String>,
+    /// Give a path, optionally suffixed with `:ro` to share it read-only. Repeat
+    /// this option to share several folders; none may hold another. This
+    /// option requires `--vm`.
+    #[arg(
+        long = "folder",
+        value_name = "PATH[:ro]",
+        value_parser = parse_folder_spec,
+        requires = "vm"
+    )]
+    pub folders: Vec<(std::path::PathBuf, bool)>,
 }
 
 impl Cli {
@@ -336,12 +345,11 @@ pub fn load_seed(
     Ok(seed.filter(|s| !s.trim().is_empty()))
 }
 
-/// Parse a folder specification string (`PATH` or `PATH:ro`) into `(PathBuf, bool)`.
+/// A `--folder` value, `PATH` or `PATH:ro`, as the path and whether it is shared read-only.
 ///
 /// # Errors
-/// Fails when the folder specification or path prefix before `:ro` is empty.
-#[cfg(any(feature = "vm", test))]
-pub(crate) fn parse_folder_spec(raw: &str) -> Result<(std::path::PathBuf, bool), String> {
+/// Fails when the path, before any `:ro`, is empty.
+fn parse_folder_spec(raw: &str) -> Result<(std::path::PathBuf, bool), String> {
     if raw.is_empty() {
         return Err("empty folder path specification".into());
     }
@@ -482,7 +490,27 @@ mod tests {
         let cli =
             Cli::try_parse_from(["exarch", "--vm", "--folder", "/a", "--folder", "/b:ro"]).unwrap();
         assert!(cli.vm);
-        assert_eq!(cli.folders, vec!["/a", "/b:ro"]);
+        assert_eq!(
+            cli.folders,
+            [
+                (std::path::PathBuf::from("/a"), false),
+                (std::path::PathBuf::from("/b"), true)
+            ]
+        );
         assert!(Cli::try_parse_from(["exarch", "--folder", "/a"]).is_err());
+        assert!(Cli::try_parse_from(["exarch", "--vm", "--folder", ":ro"]).is_err());
+    }
+
+    #[test]
+    fn vm_refuses_what_a_guest_session_cannot_honour() {
+        for flag in [
+            &["--resume"][..],
+            &["--chat"],
+            &["--extend", "policy.ral"],
+            &["--restrict", "policy.ral"],
+        ] {
+            let args = ["exarch", "--vm"].iter().chain(flag);
+            assert!(Cli::try_parse_from(args).is_err(), "{flag:?}");
+        }
     }
 }

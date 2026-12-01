@@ -1,6 +1,6 @@
 //! The jail's Linux edge: cgroups, network isolation, identity and seccomp.
 
-use super::{Count, GUEST_UID, JailCgroup, JailPlan, Seq, exhausted};
+use super::{Count, JailCgroup, JailPlan, Seq, exhausted};
 use crate::authority::sandbox::Ownership;
 #[cfg(seccomp)]
 use crate::authority::{policy::Net, sandbox::Programs};
@@ -11,6 +11,8 @@ use crate::fact::{
 use crate::process::site::Silent;
 use crate::site::site;
 use guest_abi::layout::EXEC_CONTROLLERS;
+#[cfg(seccomp)]
+use guest_abi::layout::GUEST_ID;
 use std::io;
 use std::os::fd::OwnedFd;
 #[cfg(seccomp)]
@@ -43,7 +45,7 @@ fn mkdir_if_missing(path: &Path) -> io::Result<()> {
 /// Read-increment-write the guest-global jail sequence counter under an
 /// exclusive `flock` on the file itself, so every booted engine's
 /// [`super::GuestJail`] mints off the one number line and two never collide
-/// on a uid or a cgroup name. `O_CREAT` makes the file's first open its
+/// on a cgroup name. `O_CREAT` makes the file's first open its
 /// birth; the lock is released when `file` drops at the end of this call.
 ///
 /// # Errors
@@ -216,7 +218,6 @@ fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 /// Everything needed to enter a jail, prepared before fork.
 #[cfg(seccomp)]
 pub(in crate::process) struct Entry {
-    uid: libc::uid_t,
     net: Option<Net>,
     cgroup_procs: OwnedFd,
     deny: &'static Programs,
@@ -236,7 +237,6 @@ impl Entry {
         Ok((
             cgroup,
             Self {
-                uid: GUEST_UID,
                 net: plan.net,
                 cgroup_procs,
                 deny,
@@ -305,10 +305,10 @@ impl Entry {
             if libc::setgroups(0, std::ptr::null()) < 0 {
                 return Err((MembershipStep::DropGroups, io::Error::last_os_error()));
             }
-            if libc::setresgid(self.uid, self.uid, self.uid) < 0 {
+            if libc::setresgid(GUEST_ID, GUEST_ID, GUEST_ID) < 0 {
                 return Err((MembershipStep::SetGid, io::Error::last_os_error()));
             }
-            if libc::setresuid(self.uid, self.uid, self.uid) < 0 {
+            if libc::setresuid(GUEST_ID, GUEST_ID, GUEST_ID) < 0 {
                 return Err((MembershipStep::SetUid, io::Error::last_os_error()));
             }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
@@ -394,7 +394,6 @@ pub(crate) fn remove(cgroup: &JailCgroup) {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::jail::SPAN;
 
     #[test]
     fn the_sequence_file_keeps_its_width_and_refuses_corruption() {
@@ -408,12 +407,12 @@ mod tests {
         let error = next_guest_seq(&path).unwrap_err();
         assert_eq!(error, SequenceFailure::Malformed(b"abc".to_vec()));
         assert_eq!(std::fs::read(&path).unwrap(), b"abc");
-        std::fs::write(&path, Count(SPAN).encode()).unwrap();
+        std::fs::write(&path, Count(u32::MAX).encode()).unwrap();
         assert_eq!(
             next_guest_seq(&path).unwrap_err(),
             SequenceFailure::Exhausted
         );
-        assert_eq!(std::fs::read(&path).unwrap(), Count(SPAN).encode());
+        assert_eq!(std::fs::read(&path).unwrap(), Count(u32::MAX).encode());
     }
 
     #[cfg(seccomp)]
@@ -682,7 +681,7 @@ mod tests {
 
         #[test]
         fn the_whole_jail_drops_identity_and_installs_the_deny_set() {
-            use crate::process::jail::{GUEST_UID, JailLimits};
+            use crate::process::jail::JailLimits;
             // SAFETY: geteuid has no preconditions.
             if unsafe { libc::geteuid() } != 0 {
                 eprintln!("skipping whole guest jail: it requires euid 0");
@@ -696,12 +695,11 @@ mod tests {
                         .split_whitespace()
                         .map(|n| n.parse::<u64>().unwrap())
                         .collect::<Vec<_>>();
-                    fields[0] <= u64::from(GUEST_UID)
-                        && u64::from(GUEST_UID) < fields[0] + fields[2]
+                    fields[0] <= u64::from(GUEST_ID) && u64::from(GUEST_ID) < fields[0] + fields[2]
                 });
             if !mapped {
                 eprintln!(
-                    "skipping whole guest jail: GUEST_UID {GUEST_UID} is outside /proc/self/uid_map"
+                    "skipping whole guest jail: GUEST_ID {GUEST_ID} is outside /proc/self/uid_map"
                 );
                 return;
             }
@@ -720,7 +718,7 @@ mod tests {
             // SAFETY: the probe only makes raw syscalls after the installed setup.
             unsafe {
                 cmd.pre_exec(move || {
-                    if libc::getuid() != GUEST_UID {
+                    if libc::getuid() != GUEST_ID {
                         return Err(io::Error::from_raw_os_error(libc::EINVAL));
                     }
                     let vsock = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0);

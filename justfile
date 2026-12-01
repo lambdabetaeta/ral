@@ -123,8 +123,11 @@ install: _install-crates
     cargo_home={{quote(cargo_home)}}
     # ral-sh is a name, not a binary: the POSIX bridge lives in ral and keys on argv[0].
     ln -sfn ral "$cargo_home/bin/ral-sh"
-    # Ad-hoc signing is a macOS ritual.
-    if [ "$(uname -s)" = Darwin ]; then codesign -s - "$cargo_home/bin/ral"; fi
+    # Ad-hoc signing is a macOS ritual; exarch's carries the entitlement `exarch --vm` needs.
+    if [ "$(uname -s)" = Darwin ]; then
+        codesign -s - "$cargo_home/bin/ral"
+        codesign -s - -f --entitlements exarch/Entitlements.plist "$cargo_home/bin/exarch"
+    fi
 
 # Build and install ral and exarch from source.
 [windows]

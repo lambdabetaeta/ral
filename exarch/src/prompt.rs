@@ -3,13 +3,11 @@
 
 pub mod host;
 
-use crate::policy::Invocation;
 use crate::skill::{self, Boot};
 use ral_core::authority::policy::{Baseline, GrantStack, LocateError};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
 use ral_core::protocol::probe::Grants;
-use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -48,11 +46,11 @@ pub enum EditScheme {
 /// stack refuses a `--system` file.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the prompt's inputs are the launch's, each read once; the launch has no struct for them"
+    reason = "each input is independent and the launch's own, read once; the launch has no struct for them"
 )]
 pub fn assemble(
     files: &[PathBuf],
-    invocation: &Invocation,
+    stack: &GrantStack,
     baseline: &Baseline,
     app: crate::app::App,
     cwd: &CwdPath,
@@ -62,7 +60,7 @@ pub fn assemble(
 ) -> Result<String, String> {
     assemble_workspace(
         files,
-        invocation,
+        stack,
         baseline,
         app,
         cwd,
@@ -73,20 +71,22 @@ pub fn assemble(
     )
 }
 
-/// Assemble the host system prompt for a multi-folder desktop workspace (`exarch-gui` Host mode).
+/// [`assemble`] over shared host `folders`, each with whether it is
+/// read-only; a section lists them.
 ///
-/// Discovers `AGENTS.md` and `Skills` across all `folders` (falling back to `cwd` when `folders`
-/// is empty), probes `Host` at `cwd`, and lists shared folders and their read/write status.
+/// `AGENTS.md` is read from every folder (from `cwd` when there are none);
+/// skills are listed from `cwd` alone, the one place the `skill` builtins
+/// look.  `Host` is probed at `cwd`.
 ///
 /// # Errors
 /// If reading a `--system` file or a discovered `AGENTS.md` fails, or the stack refuses a file.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the prompt's inputs are the launch's, each read once; the launch has no struct for them"
+    reason = "each input is independent and the launch's own, read once; the launch has no struct for them"
 )]
 pub fn assemble_workspace(
     files: &[PathBuf],
-    invocation: &Invocation,
+    stack: &GrantStack,
     baseline: &Baseline,
     app: crate::app::App,
     cwd: &CwdPath,
@@ -96,7 +96,7 @@ pub fn assemble_workspace(
     edit: EditScheme,
 ) -> Result<String, String> {
     let env = EnvVars::new();
-    let mut reader = Boot::new(&invocation.stack, baseline, &env, cwd);
+    let mut reader = Boot::new(stack, baseline, &env, cwd);
     let persona = persona_section(files, &reader)?;
     let roots: Vec<&Path> = if folders.is_empty() {
         vec![cwd.as_path()]
@@ -104,8 +104,9 @@ pub fn assemble_workspace(
         folders.iter().map(|(path, _)| *path).collect()
     };
     let workspace = read_agents(&roots, config_dir, &reader)?;
-    let skills = discover_skills(&roots, config_dir, &mut reader);
-    let mut middle = vec![(Some("Host"), host_section_at(app, cwd.as_path()))];
+    let home = ral_core::host::layout_home();
+    let skills = skill::discover_metadata(cwd.as_path(), config_dir, home.as_deref(), &mut reader);
+    let mut middle = vec![(Some("Host"), host_section(app, cwd.as_path()))];
     if !folders.is_empty() {
         let mut body = String::from("Shared host folders:\n");
         for (path, read_only) in folders {
@@ -124,28 +125,15 @@ pub fn assemble_workspace(
     ))
 }
 
-fn discover_skills(
-    roots: &[&Path],
-    config_dir: Option<&Path>,
-    reader: &mut Boot<'_>,
-) -> Vec<skill::Skill> {
-    let home_dir = ral_core::host::layout_home();
-    let mut seen = HashSet::new();
-    let mut skills = Vec::new();
-    for dir in roots {
-        for skill in skill::discover_metadata(dir, config_dir, home_dir.as_deref(), reader) {
-            if seen.insert(skill.name.clone()) {
-                skills.push(skill);
-            }
-        }
-    }
-    skills
-}
-
 /// Assemble the guest system prompt for `exarch --vm` and `exarch-gui` in VM mode.
 ///
+/// `--system` files and each host folder's `AGENTS.md` are read on the host,
+/// relative paths against its working directory.  Skills are the built-in
+/// ones alone: no host skill folder is in the guest, where `skill` looks.
+///
 /// # Errors
-/// Fails if reading any `--system` file or host workspace `AGENTS.md` fails.
+/// Fails if the working directory is unavailable, or reading any `--system`
+/// file or host workspace `AGENTS.md` fails.
 pub fn assemble_guest(
     files: &[PathBuf],
     host_folders: &[PathBuf],
@@ -155,30 +143,23 @@ pub fn assemble_guest(
     confined: bool,
 ) -> Result<String, String> {
     let env = EnvVars::new();
-    let cwd = match ral_core::host::cwd() {
-        Some(cwd) => cwd,
-        None => CwdPath::new(ral_core::host::temp_dir()).map_err(|e| e.to_string())?,
-    };
+    let cwd = ral_core::host::cwd()
+        .ok_or("the guest prompt cannot be assembled: the working directory is unavailable")?;
     let ambient = GrantStack::default();
     let baseline = Baseline::default();
-    let mut reader = Boot::new(&ambient, &baseline, &env, &cwd);
+    let reader = Boot::new(&ambient, &baseline, &env, &cwd);
     let persona = persona_section(files, &reader)?;
 
     let folders_body = "Shared host folders are mounted under `/work/<name>` (writable or read-only as configured). `/work` itself is read-only; scratch files belong under the scratch directory named under Host.\n".to_string();
     let net_body = if confined {
-        "Networking is offline (`net: `offline`); no network calls are permitted.\n".to_string()
+        "Networking is offline (`` net: `offline ``): no network call is permitted.\n".to_string()
     } else {
         "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.\n".to_string()
     };
 
     let folder_refs: Vec<&Path> = host_folders.iter().map(PathBuf::as_path).collect();
     let workspace = read_agents(&folder_refs, config_dir, &reader)?;
-    let skill_cwds: Vec<&Path> = if folder_refs.is_empty() {
-        vec![cwd.as_path()]
-    } else {
-        folder_refs
-    };
-    let skills = discover_skills(&skill_cwds, config_dir, &mut reader);
+    let skills = skill::builtin_metadata();
 
     Ok(assemble_spine(
         persona,
@@ -361,24 +342,15 @@ pub fn render(sections: &[(Option<&str>, String)]) -> String {
         + "\n"
 }
 
-/// The `Host` section: where the agent stands and when "now" is, then the
-/// authority it holds.
+/// The `Host` section: where the agent stands, at `cwd`, and when "now" is,
+/// then the authority it holds.
 ///
 /// Every line is a *host* truth, which is why the composition is exarch's
 /// alone — synod's engine lives in a guest VM where none of them hold, so it
 /// builds its own around the shared [`GRANT_PLACEHOLDER`].
-pub fn host_section(app: crate::app::App) -> String {
+pub fn host_section(app: crate::app::App, cwd: &Path) -> String {
     let state = app.xdg_dir(ral_core::path::XdgKind::State);
-    render_host_section(&host::snapshot(state.as_deref()))
-}
-
-/// Like [`host_section`], probing `cwd` and its git repository instead of the process working directory.
-pub fn host_section_at(app: crate::app::App, cwd: &Path) -> String {
-    let state = app.xdg_dir(ral_core::path::XdgKind::State);
-    render_host_section(&host::snapshot_at(cwd, state.as_deref()))
-}
-
-fn render_host_section(snapshot: &str) -> String {
+    let snapshot = host::snapshot(cwd, state.as_deref());
     format!(
         "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{snapshot}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
         crate::app::SCRATCH_VAR
@@ -618,22 +590,51 @@ mod tests {
         assert!(!prompt_online.contains("# Surfacing"));
     }
 
+    /// A skill `name` under `root`, as `skill` finds one.
+    fn lay_skill(root: &Path, name: &str) {
+        let dir = root.join(".agents/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: the {name} skill\n---\nbody\n"),
+        )
+        .unwrap();
+    }
+
+    /// The guest lists only what `skill` finds in the guest: no host folder.
     #[test]
-    fn assemble_workspace_probes_supplied_cwd_and_discovers_all_shared_folders() {
+    fn assemble_guest_lists_the_built_in_skills_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        lay_skill(tmp.path(), "host-only");
+        let prompt = assemble_guest(
+            &[],
+            &[tmp.path().to_path_buf()],
+            None,
+            false,
+            EditScheme::Replace,
+            false,
+        )
+        .unwrap();
+        assert!(prompt.contains(skill::BUILTIN[0].0), "{prompt}");
+        assert!(!prompt.contains("host-only"), "{prompt}");
+    }
+
+    /// `AGENTS.md` comes from every shared folder; skills only from `cwd`,
+    /// where `skill` looks.
+    #[test]
+    fn assemble_workspace_probes_supplied_cwd_and_reads_every_shared_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let dir_cwd = tmp.path().join("scratch-cwd");
         let dir_ro = tmp.path().join("ro-repo");
         std::fs::create_dir_all(&dir_cwd).unwrap();
         std::fs::create_dir_all(&dir_ro).unwrap();
         std::fs::write(dir_ro.join("AGENTS.md"), "repo instructions here").unwrap();
+        lay_skill(&dir_cwd, "at-cwd");
+        lay_skill(&dir_ro, "in-folder");
         let cwd = CwdPath::new(dir_cwd.clone()).unwrap();
-        let invocation = Invocation {
-            stack: GrantStack::default(),
-            restricts: Vec::new(),
-        };
         let prompt = assemble_workspace(
             &[],
-            &invocation,
+            &GrantStack::default(),
             &Baseline::default(),
             crate::app::EXARCH,
             &cwd,
@@ -647,6 +648,8 @@ mod tests {
         assert!(prompt.contains("# The folders"));
         assert!(prompt.contains(&format!("{} (read-only)", ral_core::path::shown(&dir_ro))));
         assert!(prompt.contains("repo instructions here"));
+        assert!(prompt.contains("- at-cwd: the at-cwd skill"), "{prompt}");
+        assert!(!prompt.contains("in-folder"), "{prompt}");
     }
 }
 

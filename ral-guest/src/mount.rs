@@ -9,7 +9,7 @@ use rustix::mount::{
 };
 
 use crate::engine::ENGINE_CGROUP;
-use guest_abi::layout::{EXEC_CGROUP, EXEC_CONTROLLERS, SCRATCH, WORK};
+use guest_abi::layout::{EXEC_CGROUP, EXEC_CONTROLLERS, GUEST_ID, HOME, SCRATCH, WORK};
 
 /// Root-only: it holds the stage and `/work`'s writable alias.
 pub(crate) const PRIVATE: &str = "/run/ral";
@@ -193,18 +193,19 @@ pub(crate) fn ensure_scratch() -> Result<(), String> {
         format!("could not make {tmp} writable for guest commands with sticky mode 1777: {err}")
     })?;
 
-    let home = format!("{SCRATCH}/home");
     let home_mode = Mode::from_raw_mode(0o755);
-    mkdir(home.as_str(), home_mode)
-        .map_err(|err| format!("could not create the guest home directory {home}: {err}"))?;
-    rustix::fs::chmod(home.as_str(), home_mode)
-        .map_err(|err| format!("could not set mode 0755 on {home}: {err}"))?;
+    mkdir(HOME, home_mode)
+        .map_err(|err| format!("could not create the guest home directory {HOME}: {err}"))?;
+    rustix::fs::chmod(HOME, home_mode)
+        .map_err(|err| format!("could not set mode 0755 on {HOME}: {err}"))?;
     rustix::fs::chown(
-        home.as_str(),
-        Some(rustix::fs::Uid::from_raw(100_000)),
-        Some(rustix::fs::Gid::from_raw(100_000)),
+        HOME,
+        Some(rustix::fs::Uid::from_raw(GUEST_ID)),
+        Some(rustix::fs::Gid::from_raw(GUEST_ID)),
     )
-    .map_err(|err| format!("could not chown {home} to the guest user (100000:100000): {err}"))
+    .map_err(|err| {
+        format!("could not chown {HOME} to the guest user ({GUEST_ID}:{GUEST_ID}): {err}")
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -5,7 +5,8 @@
 //! `name: description`, baked once at startup by `prompt::assemble`, while the
 //! `skill-list` and `skill` builtins rescan at call time — so a skill added or
 //! edited mid-session is still found, and a body reaches the model only when
-//! asked for.
+//! asked for.  Both scan [`skill_roots`] from the engine's own cwd, so the
+//! section lists nothing the builtins cannot load.
 
 use gray_matter::Matter;
 use gray_matter::engine::YAML;
@@ -227,6 +228,14 @@ pub(crate) fn discover_metadata(
     discover_all(cwd, config_dir, home_dir, boot)
         .iter()
         .filter_map(|found| parse_skill(found).ok())
+        .collect()
+}
+
+/// Frontmatter for the built-in skills alone, for a guest engine: no host
+/// root is in the guest.
+pub(crate) fn builtin_metadata() -> Vec<Skill> {
+    builtins()
+        .filter_map(|found| parse_skill(&found).ok())
         .collect()
 }
 

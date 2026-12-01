@@ -38,69 +38,56 @@ pub(crate) struct Launch {
     pub factory: Option<Arc<dyn Factory>>,
     pub bureau: Arc<Bureau>,
     pub roles: Roles,
+    /// The scratch dir every rendered prompt names.
     pub scratch: Arc<str>,
-    pub system: Mutex<Arc<str>>,
+    pub recipe: Mutex<Recipe>,
     pub index: Arc<BuiltinIndex>,
     pub fuel: u32,
     pub search: bool,
     pub run_dir: OwnDir,
     pub sessions_root: OwnDir,
-    pub engine: Mutex<Option<Rebirth>>,
     #[cfg(test)]
     pub(crate) _scratch: Option<TestDir>,
+}
+/// What the launch renders prompts and boots roots from; a rebind replaces both at once.
+pub(crate) struct Recipe {
+    /// The system prompt, its scratch and grant placeholders unfilled.
+    pub template: Arc<str>,
+    /// `None` for a wire root: this host boots no engine like it.
+    pub rebirth: Option<Rebirth>,
 }
 impl Launch {
     pub(crate) fn run_dir(&self) -> &OwnDir {
         &self.run_dir
     }
     pub(crate) fn engine(&self) -> io::Result<Engine> {
-        let recipe = self.engine.lock_ignore_poison().clone().ok_or_else(|| {
-            io::Error::other(
-                "this host boots no further engines, so it cannot open another session",
-            )
-        })?;
-        recipe
+        let rebirth = self
+            .recipe
+            .lock_ignore_poison()
+            .rebirth
+            .clone()
+            .ok_or_else(|| {
+                io::Error::other(
+                    "this host boots no further engines, so it cannot open another session",
+                )
+            })?;
+        rebirth
             .boot()
             .map_err(|lost| io::Error::other(EngineLost::starting(&lost, self.run_dir())))
     }
+    pub(crate) fn template(&self) -> Arc<str> {
+        Arc::clone(&self.recipe.lock_ignore_poison().template)
+    }
+    /// `template` rendered for the agent `name` on `terms`, with `engine`'s grant.
     pub(crate) fn prompt_for(
         &self,
+        template: &str,
         engine: &Engine,
         terms: &Terms,
         name: &str,
     ) -> Result<String, Severed> {
-        self.prompt_for_flags(
-            engine,
-            terms.parent.is_some(),
-            terms.returns,
-            terms.fuel > 0,
-            name,
-        )
-    }
-
-    pub(crate) fn prompt_for_flags(
-        &self,
-        engine: &Engine,
-        spawned: bool,
-        returns: bool,
-        spawns: bool,
-        name: &str,
-    ) -> Result<String, Severed> {
-        let template = Arc::clone(&self.system.lock_ignore_poison());
-        self.prompt_for_template(&template, engine, spawned, returns, spawns, name)
-    }
-
-    pub(crate) fn prompt_for_template(
-        &self,
-        template: &str,
-        engine: &Engine,
-        spawned: bool,
-        returns: bool,
-        spawns: bool,
-        name: &str,
-    ) -> Result<String, Severed> {
         let own = crate::prompt::with_grant(
-            template,
+            &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
             &engine.read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())?,
         );
         Ok(if self.tools.is_empty() {
@@ -109,10 +96,10 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned,
-                    returns,
+                    spawned: terms.parent.is_some(),
+                    returns: terms.returns,
                     allow_schedule: self.allow_schedule,
-                    spawns,
+                    spawns: terms.fuel > 0,
                     roles: &self.roles,
                 },
                 name,
@@ -137,7 +124,10 @@ impl Launch {
             bureau: Arc::new(Bureau::scripted([])),
             roles: Roles::default(),
             scratch: Arc::from(""),
-            system: Mutex::new(Arc::from("")),
+            recipe: Mutex::new(Recipe {
+                template: Arc::from(""),
+                rebirth: None,
+            }),
             index: BuiltinIndex::resolve(
                 ral_core::test_helper::core_shell()
                     .builtin_names()
@@ -148,7 +138,6 @@ impl Launch {
             search: false,
             run_dir: OwnDir::clone(&scratch),
             sessions_root: scratch.make_dir("sessions").expect("a test sessions root"),
-            engine: Mutex::new(None),
             _scratch: Some(scratch),
         }
     }

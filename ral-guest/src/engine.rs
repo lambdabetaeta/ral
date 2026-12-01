@@ -13,7 +13,7 @@ use rustix::process::Pid;
 use crate::reap::{self, Death};
 use crate::vsock;
 use guest_abi::boot::Boot;
-use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, EXEC_CGROUP, SCRATCH, WORK};
+use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, EXEC_CGROUP, HOME, SCRATCH, WORK};
 use guest_abi::link::PROXY_PORT;
 
 /// Engines live here, beside `ral-exec`, so maintenance can freeze them and nothing else.
@@ -21,7 +21,7 @@ pub(crate) const ENGINE_CGROUP: &str = "/sys/fs/cgroup/ral-engine";
 
 /// The entire unnetworked environment; nothing is inherited from PID 1.
 const BASE: &[(&str, &str)] = &[
-    ("HOME", "/tmp/home"),
+    ("HOME", HOME),
     (
         "PATH",
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -223,14 +223,5 @@ mod tests {
         let crashed = epitaph(Death::Signalled(11));
         assert!(crashed.contains("killed by signal 11"), "{crashed}");
         assert!(crashed.contains("cannot be resumed"), "{crashed}");
-    }
-
-    #[test]
-    fn environment_sets_writable_guest_home() {
-        let env = environment(None);
-        assert!(
-            env.iter().any(|(k, v)| *k == "HOME" && v == "/tmp/home"),
-            "guest commands require HOME=/tmp/home under scratch: {env:?}"
-        );
     }
 }

@@ -10,4 +10,7 @@ pub trait Factory: Send + Sync {
     fn engine(
         &self,
     ) -> Result<ral_core::protocol::channel::WireStream, ral_core::fact::EngineFactoryFailure>;
+
+    /// Hears every severed engine of the fleet once, at its agent's teardown.
+    fn lost(&self, _lost: &crate::agent::EngineLost) {}
 }

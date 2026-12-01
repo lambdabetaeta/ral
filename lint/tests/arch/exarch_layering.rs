@@ -118,7 +118,7 @@ fn frontends_reach_agents_through_the_port() {
     let graph = graph();
     for (m, forbidden) in [
         ("tui", &["agent", "bus", "host"][..]),
-        ("headless", &["agent", "bus"][..]),
+        ("headless", &["agent", "bus", "host"][..]),
         ("vm", &["agent", "bus"][..]),
     ] {
         for d in forbidden {

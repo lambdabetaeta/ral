@@ -237,7 +237,10 @@ main() {
     # the archive's owner, and that user could then rewrite the binary.
     staged="$dir/.${product}.$$"
     install -m 755 "$tmp/$artifact" "$staged" || die "could not write to $dir"
-    if [ "$os" = Darwin ]; then codesign -s - "$staged" 2> /dev/null || true; fi
+    # Re-signed in place: the release's entitlements (exarch's virtualization) are kept.
+    if [ "$os" = Darwin ]; then
+        codesign -s - -f --preserve-metadata=entitlements "$staged" 2> /dev/null || true
+    fi
     "$staged" --help > /dev/null 2>&1 || die "the downloaded $product does not run on this $os $arch machine"
     mv "$staged" "$dir/$product" || die "could not install into $dir"
     mark + install "$dir/$product"

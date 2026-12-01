@@ -74,7 +74,7 @@ case "$ARCH" in
                 CONFIG_VIRTIO_BLK CONFIG_VIRTIO_CONSOLE CONFIG_VIRTIO_FS CONFIG_VSOCKETS
                 CONFIG_VIRTIO_VSOCKETS CONFIG_HYPERV_VSOCKETS CONFIG_OVERLAY_FS
                 CONFIG_EXT4_FS CONFIG_DEVTMPFS CONFIG_DEVTMPFS_MOUNT CONFIG_TUN
-                CONFIG_SECCOMP_FILTER CONFIG_NET_NS)
+                CONFIG_SECCOMP_FILTER CONFIG_NET_NS CONFIG_SECURITY_YAMA)
     # The virtio vsock transport is `vmw_vsock_virtio_transport` (not
     # `virtio_vsock`); modules.dep pulls `vsock` in. CONFIG_TUN backs no
     # device: the guest's only NIC is a tun to a host-side user-mode stack (§6).
@@ -108,7 +108,7 @@ case "$ARCH" in
                 CONFIG_SCSI CONFIG_BLK_DEV_SD
                 CONFIG_OVERLAY_FS CONFIG_EXT4_FS CONFIG_DEVTMPFS
                 CONFIG_DEVTMPFS_MOUNT CONFIG_SERIAL_8250 CONFIG_TUN
-                CONFIG_SECCOMP_FILTER CONFIG_NET_NS)
+                CONFIG_SECCOMP_FILTER CONFIG_NET_NS CONFIG_SECURITY_YAMA)
     # Real basenames as linux-modules ships them (`hv_storvsc`, `pci-hyperv`).
     declare -A MODNAME=(
       [CONFIG_HYPERV_VMBUS]=hv_vmbus [CONFIG_HYPERV_STORAGE]=hv_storvsc
@@ -279,12 +279,17 @@ KERNEL_PKG_VERSION=$(dpkg-deb -f /build/kernel-debs/"$IMAGE_PKG"_*.deb Version |
 } > /out/kernel-config-check.txt
 cat /out/kernel-config-check.txt
 
-for sym in CONFIG_SECCOMP_FILTER CONFIG_NET_NS; do
+for sym in CONFIG_SECCOMP_FILTER CONFIG_NET_NS CONFIG_SECURITY_YAMA; do
   if ! grep -qE "^$sym=y$" "$CONFIG_PATH"; then
     echo "error: $sym must be =y for the guest command jail" >&2
     exit 1
   fi
 done
+# Built in is not enough: the boot line sets no `lsm=`, so CONFIG_LSM must name yama.
+if ! grep -qE '^CONFIG_LSM=".*\byama\b' "$CONFIG_PATH"; then
+  echo "error: CONFIG_LSM does not enable yama, whose ptrace_scope=3 the guest command jail sets at boot" >&2
+  exit 1
+fi
 
 # Sorted: hash-table order would shuffle `modules_shipped=` between identical builds.
 NEEDED_MODULES=()

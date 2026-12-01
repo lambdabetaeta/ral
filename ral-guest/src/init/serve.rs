@@ -53,7 +53,6 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         layout::WORK
     );
 
-    // Disable unprivileged user namespaces before engines to preserve cross-uid ptrace isolation.
     for setting in sysctl::PLAN {
         setting.apply()?;
     }

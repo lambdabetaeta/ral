@@ -71,11 +71,13 @@ cap-fs-ext = { version = "4", default-features = false }
 # emitted TypeScript carries the serde tag and casing the JSON actually has,
 # rather than a second spelling of it.
 ts-rs      = "12"
-tauri      = { version = "2", features = [] }
-tauri-build = { version = "2", features = [] }
+tauri      = "2"
+tauri-build = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-url        = "=2.5.8"
+# Parsing a link the assistant wrote, so only a web or email link is ever
+# handed to the system.  Already in the tree through tauri.
+url        = "2"
 
 [workspace.lints.clippy]
 complexity = { level = "warn", priority = -1 }

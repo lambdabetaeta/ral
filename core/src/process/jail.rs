@@ -1,7 +1,9 @@
 //! The guest process jail.
 //!
-//! [`GuestJail::plan`] decides who a spawned command becomes — the unprivileged
-//! guest uid/gid, a kept cgroup or shared survivor membership. On Linux the
+//! [`GuestJail::plan`] decides where a spawned command lives — a kept cgroup
+//! or shared survivor membership. Every command runs as the one
+//! [`guest_abi::layout::GUEST_ID`]; `ral-guest` sets Yama's `ptrace_scope` to
+//! 3, so none may attach to another or open its memory. On Linux the
 //! sequence number behind `exec-{seq}` is guest-global, read from the counter file
 //! `linux::next_guest_seq` locks and increments — every booted engine mints
 //! off the one file, since two engines sharing a kept cgroup name is
@@ -87,16 +89,13 @@ pub(crate) fn guest() -> Option<&'static GuestJail> {
     GUEST.get()
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) const GUEST_UID: u32 = 100_000;
-pub(super) const SPAN: u32 = u32::MAX - GUEST_UID;
-
+/// Any `u32` but the last, which the counter holds once every number is spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seq(u32);
 
 impl Seq {
     fn new(n: u32) -> Option<Self> {
-        (n < SPAN).then_some(Self(n))
+        (n < u32::MAX).then_some(Self(n))
     }
 }
 
@@ -230,8 +229,8 @@ impl GuestJail {
         }
     }
 
-    /// Mint the next exec's uid/gid and cgroup: in this engine's tree for a
-    /// child it keeps, in [`DETACHED`] for one it surrenders.
+    /// Mint the next exec's cgroup: in this engine's tree for a child it
+    /// keeps, in [`DETACHED`] for one it surrenders.
     ///
     /// # Errors
     /// Returns the sequence file's io error, on a Linux guest, if it cannot
@@ -324,7 +323,7 @@ mod tests {
 
     /// The property concurrent spawns from sibling shells depend on.
     #[test]
-    fn plan_yields_pairwise_distinct_cgroups_and_unprivileged_guest_uid() {
+    fn plan_yields_pairwise_distinct_cgroups() {
         let jail = jail();
         let Some(plans) = unwrap_or_skip(
             (0..8)
@@ -333,7 +332,6 @@ mod tests {
         ) else {
             return;
         };
-        assert_ne!(GUEST_UID, 0);
         let mut cgroups: Vec<_> = plans.iter().map(|p| p.cgroup.clone()).collect();
         cgroups.sort();
         cgroups.dedup();
@@ -341,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_seqs_increase_and_never_yield_root() {
+    fn plan_seqs_increase() {
         let jail = jail();
         let Some((a, b)) = unwrap_or_skip(
             jail.plan(Ownership::Kept, None)
@@ -350,7 +348,6 @@ mod tests {
             return;
         };
         assert!(b.seq.0 > a.seq.0);
-        assert_ne!(GUEST_UID, 0);
     }
 
     #[cfg(unix)]
@@ -406,7 +403,7 @@ mod tests {
 
     #[test]
     fn counts_round_trip_and_reject_corruption() {
-        for n in [0, 1, 9, 10, 99, 999_999_999, SPAN - 1, SPAN, u32::MAX] {
+        for n in [0, 1, 9, 10, 99, 999_999_999, u32::MAX - 1, u32::MAX] {
             let count = Count(n);
             assert_eq!(Count::decode(&count.encode()), Some(count));
         }
@@ -424,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_torn_count_never_reissues_an_issued_number() {
-        for old in [0, 9, 99, 999_999_999, SPAN - 1] {
+        for old in [0, 9, 99, 999_999_999, u32::MAX - 1] {
             let new = old + 1;
             for k in 0..=10 {
                 let mut torn = Count(old).encode();
@@ -442,12 +439,11 @@ mod tests {
     }
 
     #[test]
-    fn the_seq_line_ends_before_the_unchanged_sentinel() {
-        let (seq, count) = Count(SPAN - 1).take().unwrap();
-        assert_eq!(seq.0, SPAN - 1);
-        assert_eq!(count, Count(SPAN));
+    fn the_counter_spends_every_number_but_the_last_then_stops() {
+        let (seq, count) = Count(u32::MAX - 1).take().unwrap();
+        assert_eq!(seq.0, u32::MAX - 1);
+        assert_eq!(count, Count(u32::MAX));
         assert_eq!(count.take(), None);
-        assert_eq!(Seq::new(SPAN), None);
         assert_eq!(Seq::new(u32::MAX), None);
         assert_eq!(Seq::new(0).unwrap().0, 0);
     }

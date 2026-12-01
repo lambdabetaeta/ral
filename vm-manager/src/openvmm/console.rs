@@ -74,8 +74,8 @@ impl Log {
 }
 
 /// Written where a log stops growing, so a reader who finds one ending
-/// mid-boot knows the ending is synod's and not the guest's.
-const TRUNCATED: &str = "[synod: this console log reached its size limit; what the guest said \
+/// mid-boot knows the ending is the host's and not the guest's.
+const TRUNCATED: &str = "[vm-manager: this console log reached its size limit; what the guest said \
                          after this point was not kept]";
 
 #[derive(Debug)]
@@ -127,7 +127,7 @@ impl Console {
             Ok((path, file)) => (Some(path), Some(file)),
             Err(why) => {
                 eprintln!(
-                    "synod: the guest's console will not be kept on disk: {}",
+                    "vm-manager: the guest's console will not be kept on disk: {}",
                     why.worded(aside_spelling)
                 );
                 (None, None)

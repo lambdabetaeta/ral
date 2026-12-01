@@ -559,6 +559,38 @@ fn a_whitelist_admits_a_dotfile_the_hidden_rule_would_skip() {
     assert_eq!(kept(&root), [".visible"]);
 }
 
+/// The work tree keeps what the ignore rules leave, hidden or not, and no
+/// `.git`, which no whitelist reopens.
+#[test]
+fn the_work_tree_keeps_the_hidden_and_skips_the_ignored_and_dot_git() {
+    let (_tmp, root) = tmp();
+    lay(
+        &root,
+        &[
+            (".git/HEAD", ""),
+            (".gitignore", "target/\n.env.local\n!.git\n"),
+            (".env", ""),
+            (".env.local", ""),
+            (".github/workflows/ci.yml", ""),
+            ("target/out", ""),
+            ("nested/.git", "gitdir: /nowhere\n"),
+            ("nested/src.rs", ""),
+        ],
+    );
+    assert_eq!(
+        seen(Walk::work_tree(&lexical(&root))),
+        [
+            ".env",
+            ".github",
+            ".github/workflows",
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "nested",
+            "nested/src.rs",
+        ]
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn an_entry_with_the_hidden_attribute_is_hidden() {

@@ -56,6 +56,10 @@ pub(crate) enum Silent {
     /// no card: no model named it, and the user's own argument is nothing a
     /// grant judges.
     CliArgument,
+    /// A folder the user chose to share, read under the user's own authority
+    /// to admit it before any grant exists.  It raises no card: no model named it.
+    #[cfg(feature = "vm")]
+    SharedFolder,
     /// The file an export is written to, as the user named it: `exarch export
     /// --out`, or the argument of the TUI's `/export`.  It raises no card: no
     /// model named it, and the user's own command is nothing a grant judges.

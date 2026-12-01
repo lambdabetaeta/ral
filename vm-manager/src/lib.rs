@@ -35,6 +35,57 @@ pub use spec::{BootArtifact, Resources, SIZE, Share};
 /// Lazy so a refused backend never inflates media.
 pub type BootMedia = Box<dyn FnOnce() -> Result<BootArtifact, Error>>;
 
+/// The hypervisor this host would boot with.
+enum Backend {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Vz,
+    #[cfg(windows)]
+    OpenVmm(std::path::PathBuf),
+}
+
+impl Backend {
+    /// Asks the platform and its entitlement; reads no media.
+    fn here() -> Result<Self, Error> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return if vz::entitled() {
+            Ok(Self::Vz)
+        } else {
+            Err(Error::Unentitled)
+        };
+        #[cfg(windows)]
+        return openvmm::available().map(Self::OpenVmm);
+        #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
+        Err(Error::NoBackend)
+    }
+
+    fn machine(self, artifact: BootArtifact) -> Box<dyn Hypervisor> {
+        // Paired, so that where `Backend` is empty the artifact is still consumed.
+        match (self, artifact) {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            (Self::Vz, artifact) => Box::new(vz::Vz::new(
+                artifact,
+                site!(Silent::SessionDiskFolder, std::env::temp_dir()),
+            )),
+            #[cfg(windows)]
+            (Self::OpenVmm(vmm), artifact) => Box::new(openvmm::OpenVmm::new(
+                artifact,
+                vmm,
+                site!(Silent::SessionDiskFolder, std::env::temp_dir()),
+            )),
+        }
+    }
+}
+
+/// Whether this host could boot `flavor` from the media found for `exe`: the backend, its
+/// entitlement and the media's presence, never inflating or hashing it.
+///
+/// # Errors
+/// Returns the platform, entitlement or missing-media refusal.
+pub fn available(exe: &std::path::Path, flavor: RootfsFlavor) -> Result<(), Error> {
+    Backend::here()?;
+    media::locate(exe, flavor).map(drop)
+}
+
 /// # Errors
 /// Returns the platform, entitlement or boot-file refusal.
 pub fn direct(artifact: BootArtifact) -> Result<Box<dyn Hypervisor>, Error> {
@@ -44,30 +95,8 @@ pub fn direct(artifact: BootArtifact) -> Result<Box<dyn Hypervisor>, Error> {
 /// # Errors
 /// Returns the platform, entitlement or media refusal.
 pub fn detect(media: BootMedia) -> Result<Box<dyn Hypervisor>, Error> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        if !vz::entitled() {
-            return Err(Error::Unentitled);
-        }
-        Ok(Box::new(vz::Vz::new(
-            media()?.resolve()?,
-            site!(Silent::SessionDiskFolder, std::env::temp_dir()),
-        )))
-    }
-    #[cfg(windows)]
-    {
-        let vmm = openvmm::available()?;
-        Ok(Box::new(openvmm::OpenVmm::new(
-            media()?.resolve()?,
-            vmm,
-            site!(Silent::SessionDiskFolder, std::env::temp_dir()),
-        )))
-    }
-    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
-    {
-        drop(media);
-        Err(Error::NoBackend)
-    }
+    let backend = Backend::here()?;
+    Ok(backend.machine(media()?.resolve()?))
 }
 
 #[cfg(test)]
@@ -75,6 +104,14 @@ pub fn detect(media: BootMedia) -> Result<Box<dyn Hypervisor>, Error> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_backend_nothing_is_available() {
+        assert!(matches!(
+            available(std::path::Path::new("/nonexistent"), RootfsFlavor::Dev),
+            Err(Error::NoBackend)
+        ));
+    }
 
     #[test]
     fn without_a_backend_detect_does_not_ready_media() {

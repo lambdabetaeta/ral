@@ -16,7 +16,7 @@ mod load;
 
 use base::resolve_base;
 pub(crate) use base::spawn_bases;
-pub use base::{Base, base_value};
+pub use base::{Base, base_value, parse_base};
 use load::{absolute_in, load_capabilities_ral, load_fragment_ral};
 use ral_core::authority::grant::freeze::{FreezeCtx, Place, host_absolute};
 use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
@@ -91,7 +91,7 @@ fn compose(
         .shell(TerminalState::default(), cwd.clone())
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
 
-    let mut ceiling: GrantLayer = resolve_base(base_name, ctx)?;
+    let mut ceiling: GrantLayer = resolve_base(parse_base(base_name)?, ctx)?;
     if let Some(path) = extension {
         let abs = absolute_in(cwd, path);
         ceiling = ceiling.extend(load_fragment_ral(
@@ -183,8 +183,8 @@ pub fn for_workspace(
     folders: &[(PathBuf, bool)],
     scratch: &crate::app::Scratch,
 ) -> Result<(GrantStack, CwdPath), Error> {
-    let writable = |read_only: bool| !read_only && !matches!(base, Base::ReadOnly);
-    let chosen_cwd = if matches!(base, Base::ReadOnly) {
+    let writable = |read_only: bool| !read_only && !base.confines_writes();
+    let chosen_cwd = if base.confines_writes() {
         folders.first().map(|(path, _)| path)
     } else {
         folders
@@ -200,7 +200,7 @@ pub fn for_workspace(
     })?;
     let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
 
-    let mut ceiling = resolve_base(base.into(), &ctx)?;
+    let mut ceiling = resolve_base(base, &ctx)?;
     if !matches!(base, Base::Dangerous) {
         let mut fs_read = Vec::new();
         let mut fs_write = Vec::new();
@@ -278,7 +278,7 @@ pub struct Invocation {
 /// Unknown `base_name`.
 pub fn base_layer(base_name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
     let anchor = FreezeCtx::at(EnvVars::new(), ctx.cwd().clone());
-    resolve_base(base_name, &anchor.with_scratch(ctx.scratch()))
+    resolve_base(parse_base(base_name)?, &anchor.with_scratch(ctx.scratch()))
 }
 
 /// A deny layer carving `paths` out of an otherwise-unrestricted fs policy.

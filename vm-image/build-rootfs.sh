@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Build rootfs.img: the synod guest's Ubuntu userland, as a
-# raw ext4 image in vm-image/out/rootfs-<flavor>/ (also .zst, .sha256, packages-manifest.txt,
+# Build rootfs.img: a guest's Ubuntu userland from packages-<flavor>.txt, office
+# (synod) or dev (exarch and exarch-gui), as a raw ext4 image in
+# vm-image/out/rootfs-<flavor>/ (also .zst, .sha256, packages-manifest.txt,
 # verify.txt, build.log). Raw on both arches: both backends attach these bytes
-# as they are. The guest has no network: this image is the whole package
-# manager.
+# as they are. Nothing a session installs outlives it: this image is the whole
+# package manager.
+#
+# Usage: build-rootfs.sh [office|dev]
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
+# Pinned, not knobs: identical inputs must yield identical bytes, and the two
+# flavors' filesystems are never mistaken for each other.
 FLAVOR="${1:-office}"
 case "$FLAVOR" in
-    office|dev) ;;
+    office) FS_UUID=5d9e0b7a-6f2c-4e13-9a44-73b6c0f1a201 ;;
+    dev) FS_UUID=dd0fb102-9db6-46a8-8c38-6622799797d0 ;;
     *)
         echo "usage: $0 [office|dev]" >&2
         exit 1
@@ -18,8 +24,6 @@ case "$FLAVOR" in
 esac
 
 ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
-# Pinned, not knobs: identical inputs must yield identical bytes.
-FS_UUID=5d9e0b7a-6f2c-4e13-9a44-73b6c0f1a201
 SOURCE_DATE_EPOCH=1753056000  # 2026-07-21
 export ZSTD_LEVEL FS_UUID SOURCE_DATE_EPOCH
 
@@ -60,6 +64,7 @@ mmdebstrap \
   "$MIRROR"
 
 echo ">> [container] configuring container users/groups and overrides"
+# guest_abi::layout::GUEST_ID and HOME: every guest command runs as this user.
 grep -q '^work:' /build/rootfs/etc/passwd || echo 'work:x:100000:100000:work:/tmp/home:/bin/sh' >> /build/rootfs/etc/passwd
 grep -q '^work:' /build/rootfs/etc/group || echo 'work:x:100000:' >> /build/rootfs/etc/group
 
@@ -69,7 +74,7 @@ if [ "$FLAVOR" = "dev" ]; then
 fi
 
 # Bake the fontconfig cache: a cold scan of the Noto CJK faces costs minutes at first boot.
-if [ -x /build/rootfs/usr/bin/fc-cache ]; then
+if [ "$FLAVOR" = "office" ]; then
     echo ">> [container] pre-building fontconfig cache"
     chroot /build/rootfs /usr/bin/env -i PATH=/usr/bin:/bin fc-cache -f
 fi
@@ -80,13 +85,14 @@ echo ">> [container] tree: $TREE_BYTES bytes (apparent), $NFILES filesystem obje
 
 # --- 2. Make the ext4 image from the directory, then minimize it ------------
 # mkfs generously, then resize2fs -M: rootfs.img is the RO overlay lower layer, so free space is dead weight.
+# An ext4 label holds at most 16 bytes.
 INODES=$(( NFILES + NFILES / 5 + 8192 ))            # ~20% inode slack
 GEN_BYTES=$(( TREE_BYTES * 3 / 2 + 536870912 ))     # apparent x1.5 + 512MiB
 GEN_BYTES=$(( (GEN_BYTES + 4095) / 4096 * 4096 ))
 truncate -s "$GEN_BYTES" /out/rootfs.img
 # Fixed UUID + hash_seed and eager init keep the bytes stable across rebuilds.
 mkfs.ext4 -q -F -t ext4 -b 4096 \
-  -L "ral-rootfs-$FLAVOR" \
+  -L "ral-$FLAVOR" \
   -U "$FS_UUID" \
   -E "hash_seed=$FS_UUID,lazy_itable_init=0,lazy_journal_init=0" \
   -N "$INODES" \
@@ -128,8 +134,9 @@ echo ">> [container] installed packages: $PKG_COUNT"
 for d in proc sys dev; do mount --bind "/$d" "/build/rootfs/$d"; done
 run() { chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin timeout 180 "$@"; }
 
-set +e
 if [ "$FLAVOR" = "office" ]; then
+    # Spot-checks: recorded, never fatal.
+    set +e
     echo "== python document stack ==" >> /out/verify.txt
     run python3 -c "import pandas, openpyxl, docx, pypdf, PIL; print('py imports OK:', pandas.__version__, PIL.__version__)" >> /out/verify.txt 2>&1
 
@@ -140,7 +147,7 @@ if [ "$FLAVOR" = "office" ]; then
     echo "== libreoffice headless (version from manifest + txt->pdf convert) ==" >> /out/verify.txt
     dpkg-query --admindir=/build/rootfs/var/lib/dpkg -W \
       -f='libreoffice-core ${Version}\n' libreoffice-core >> /out/verify.txt 2>&1
-    printf 'synod headless convert smoke test\n' > /build/rootfs/tmp/smoke.txt
+    printf 'headless convert smoke test\n' > /build/rootfs/tmp/smoke.txt
     # soffice.bin survives SIGTERM, hence -k; a private UserInstallation avoids profile-lock hangs; cold start here is slow.
     chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin \
       timeout -k 15 300 soffice --headless \
@@ -169,13 +176,16 @@ if [ "$FLAVOR" = "office" ]; then
     else
       echo "clean: no gcc/g++/make/build-essential/dpkg-dev/binutils/libc6-dev" >> /out/verify.txt
     fi
+    set -e
 else
     echo "== dev tools check ==" >> /out/verify.txt
-    run gcc --version >> /out/verify.txt 2>&1
-    run git --version >> /out/verify.txt 2>&1
-    run cargo --version >> /out/verify.txt 2>&1
+    for tool in gcc git cargo; do
+        run "$tool" --version >> /out/verify.txt 2>&1 || {
+            echo "error: $tool --version failed in the dev rootfs; packages-dev.txt must provide a working $tool" >&2
+            exit 1
+        }
+    done
 fi
-set -e
 
 for d in proc sys dev; do umount "/build/rootfs/$d"; done
 
