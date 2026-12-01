@@ -1,8 +1,7 @@
 //! Role-indexed folds exhaustively match the bus; helpers are tracked by identity.
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use crate::product::RuntimeMode;
-use crate::wire::{DesktopEvent, MarkDto, ReadoutDto, Severity, TenureId, marks_dto};
+use crate::wire::{DesktopEvent, ReadoutDto, Severity, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
 use exarch::port::Sink;
 use exarch::provider::ProviderError;
@@ -12,10 +11,7 @@ use exarch::record::{
     Display, Forensic, Record, Recorded, Settlement, Transcript, Transient, Voice,
     context_rows_card,
 };
-use ral_core::sync::LockExt as _;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -274,181 +270,21 @@ impl Router {
     }
 }
 
-pub(crate) struct TenureContext {
-    pub(crate) mode: RuntimeMode,
-    pub(crate) cwd: Option<PathBuf>,
-    pub(crate) tenures: Vec<(TenureId, String, PathBuf)>,
-}
-
-impl Default for TenureContext {
-    fn default() -> Self {
-        Self {
-            mode: RuntimeMode::Vm,
-            cwd: None,
-            tenures: Vec::new(),
-        }
-    }
-}
-
-pub(crate) type TenureMap = Arc<Mutex<TenureContext>>;
-
-fn match_host_tenures(
-    candidate: &str,
-    tenures: &[(TenureId, String, PathBuf)],
-) -> Option<(Option<TenureId>, String)> {
-    for (id, _, root) in tenures {
-        let root_shown = ral_core::path::shown(root);
-        let root_trimmed = root_shown.trim_end_matches('/');
-        if candidate == root_trimmed {
-            return Some((Some(*id), String::new()));
-        }
-        if let Some(rel) = candidate
-            .strip_prefix(root_trimmed)
-            .and_then(|s| s.strip_prefix('/'))
-        {
-            return Some((Some(*id), rel.to_string()));
-        }
-    }
-    None
-}
-
-fn lexical_join(base: &str, rel: &str) -> String {
-    let base = base.replace('\\', "/");
-    let (prefix, rest) = if let Some(stripped) = base.strip_prefix('/') {
-        ("/", stripped)
-    } else if base.as_bytes().get(1) == Some(&b':') {
-        let end = if base.as_bytes().get(2) == Some(&b'/') {
-            3
-        } else {
-            2
-        };
-        (&base[..end], &base[end..])
-    } else {
-        ("", base.as_str())
-    };
-    let mut parts: Vec<&str> = rest
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    for seg in rel.split('/').filter(|s| !s.is_empty() && *s != ".") {
-        if seg == ".." {
-            parts.pop();
-        } else {
-            parts.push(seg);
-        }
-    }
-    if prefix.is_empty() {
-        parts.join("/")
-    } else {
-        format!("{prefix}{}", parts.join("/"))
-    }
-}
-
-pub(crate) fn normalize_diff_path(raw: &str, ctx: &TenureContext) -> (Option<TenureId>, String) {
-    let normalized = raw.replace('\\', "/");
-    let mut rel = normalized.as_str();
-    while let Some(stripped) = rel.strip_prefix("./") {
-        rel = stripped;
-    }
-
-    if ctx.mode == RuntimeMode::Vm {
-        if rel == "/work" {
-            return (None, String::new());
-        }
-        if let Some(rest) = rel.strip_prefix("/work/") {
-            let (name, sub) = rest.split_once('/').unwrap_or((rest, ""));
-            if let Some((id, _, _)) = ctx.tenures.iter().find(|(_, n, _)| n == name) {
-                return (Some(*id), sub.to_string());
-            }
-            return (None, rest.to_string());
-        }
-        if !ral_core::path::is_absolute(rel) {
-            let (name, sub) = rel.split_once('/').unwrap_or((rel, ""));
-            if let Some((id, _, _)) = ctx.tenures.iter().find(|(_, n, _)| n == name) {
-                return (Some(*id), sub.to_string());
-            }
-        }
-    }
-
-    if let Some(found) = match_host_tenures(rel, &ctx.tenures) {
-        return found;
-    }
-
-    if ctx.mode == RuntimeMode::Host
-        && !ral_core::path::is_absolute(rel)
-        && let Some(cwd) = ctx.cwd.as_deref()
-    {
-        let joined = lexical_join(&ral_core::path::shown(cwd), rel);
-        if let Some(found) = match_host_tenures(&joined, &ctx.tenures) {
-            return found;
-        }
-    }
-
-    if ctx.tenures.len() == 1 && !ral_core::path::is_absolute(rel) {
-        return (
-            Some(ctx.tenures[0].0),
-            rel.trim_start_matches('/').to_string(),
-        );
-    }
-
-    (None, rel.trim_start_matches('/').to_string())
-}
-
 pub(crate) struct Narrator<F: FnMut(DesktopEvent)> {
     emit: F,
     router: Router,
-    tenures: TenureMap,
 }
 
 impl<F: FnMut(DesktopEvent)> Narrator<F> {
-    pub(crate) fn new(emit: F, tenures: TenureMap) -> Self {
+    pub(crate) fn new(emit: F) -> Self {
         Self {
             emit,
             router: Router::default(),
-            tenures,
         }
     }
 
-    #[cfg(test)]
-    fn for_test(emit: F) -> Self {
-        Self::new(emit, Arc::default())
-    }
-
     fn send(&mut self, event: Option<DesktopEvent>) {
-        if let Some(mut event) = event {
-            match &mut event {
-                DesktopEvent::Card { marks } | DesktopEvent::ProcessCard { marks } => {
-                    let ctx = self.tenures.lock_ignore_poison();
-                    for mark in marks {
-                        if let MarkDto::Diff {
-                            path,
-                            rel_path,
-                            tenure,
-                            ..
-                        } = mark
-                        {
-                            let (t, r) = normalize_diff_path(path, &ctx);
-                            *tenure = t;
-                            *rel_path = r;
-                        }
-                    }
-                }
-                DesktopEvent::Human { .. }
-                | DesktopEvent::Token { .. }
-                | DesktopEvent::Boundary
-                | DesktopEvent::State { .. }
-                | DesktopEvent::Preparing { .. }
-                | DesktopEvent::ToolCall { .. }
-                | DesktopEvent::HarnessCall { .. }
-                | DesktopEvent::Helpers { .. }
-                | DesktopEvent::HelperDone { .. }
-                | DesktopEvent::Usage { .. }
-                | DesktopEvent::StopReason { .. }
-                | DesktopEvent::Error { .. }
-                | DesktopEvent::ProviderError(_)
-                | DesktopEvent::Stalled(_)
-                | DesktopEvent::Failure { .. } => {}
-            }
+        if let Some(event) = event {
             (self.emit)(event);
         }
     }
@@ -986,7 +822,7 @@ mod tests {
     fn a_second_conversation_routes_its_nonzero_root_through_the_callback() {
         for root in [0, 7] {
             let mut events = Vec::new();
-            let mut narrator = Narrator::for_test(|event| events.push(event));
+            let mut narrator = Narrator::new(|event| events.push(event));
             narrator.transient(AgentId::new(root), &Transient::Token("root prose".into()));
             narrator.transient(
                 AgentId::new(root + 1),
@@ -999,122 +835,19 @@ mod tests {
     }
 
     #[test]
-    fn narrator_normalizes_diff_paths_for_vm_host_and_relative() {
-        let tenures = Arc::new(Mutex::new(TenureContext {
-            mode: RuntimeMode::Vm,
-            cwd: None,
-            tenures: vec![(
-                TenureId::from(0),
-                "Repo".into(),
-                PathBuf::from("/home/user/Repo"),
-            )],
-        }));
+    fn a_diff_mark_reaches_the_window_with_its_path_as_written() {
         let mut events = Vec::new();
-        let mut narrator = Narrator::new(|e| events.push(e), tenures);
-
+        let mut narrator = Narrator::new(|e| events.push(e));
         let card = Card(vec![Mark::Diff {
             path: "/work/Repo/src/lib.rs".into(),
             hunks: vec![],
         }]);
-        let event = narrator
-            .router
-            .route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));
+        let event =
+            (narrator.router).route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));
         narrator.send(event);
-
-        let [DesktopEvent::Card { marks }] = events.as_slice() else {
-            panic!("expected card event");
-        };
-        let [
-            crate::wire::MarkDto::Diff {
-                path,
-                rel_path,
-                tenure,
-                ..
-            },
-        ] = marks.as_slice()
-        else {
-            panic!("expected diff mark");
-        };
-        assert_eq!(*path, "/work/Repo/src/lib.rs");
-        assert_eq!(*rel_path, "src/lib.rs");
-        assert_eq!(*tenure, Some(TenureId::from(0)));
-    }
-
-    #[test]
-    fn normalize_diff_path_handles_vm_relative_and_multi_tenure_host_cwd() {
-        let vm_ctx = TenureContext {
-            mode: RuntimeMode::Vm,
-            cwd: None,
-            tenures: vec![
-                (
-                    TenureId::from(0),
-                    "repo-a".into(),
-                    PathBuf::from("/h/repo-a"),
-                ),
-                (
-                    TenureId::from(1),
-                    "repo-b".into(),
-                    PathBuf::from("/h/repo-b"),
-                ),
-            ],
-        };
-        assert_eq!(
-            normalize_diff_path("repo-a/src/lib.rs", &vm_ctx),
-            (Some(TenureId::from(0)), "src/lib.rs".into())
-        );
-        assert_eq!(
-            normalize_diff_path("./repo-b/Cargo.toml", &vm_ctx),
-            (Some(TenureId::from(1)), "Cargo.toml".into())
-        );
-
-        let host_ctx = TenureContext {
-            mode: RuntimeMode::Host,
-            cwd: Some(PathBuf::from("/h/repo-a")),
-            tenures: vec![
-                (
-                    TenureId::from(0),
-                    "repo-a".into(),
-                    PathBuf::from("/h/repo-a"),
-                ),
-                (
-                    TenureId::from(1),
-                    "repo-b".into(),
-                    PathBuf::from("/h/repo-b"),
-                ),
-            ],
-        };
-        assert_eq!(
-            normalize_diff_path("src/lib.rs", &host_ctx),
-            (Some(TenureId::from(0)), "src/lib.rs".into())
-        );
-        assert_eq!(
-            normalize_diff_path("../repo-b/Cargo.toml", &host_ctx),
-            (Some(TenureId::from(1)), "Cargo.toml".into())
-        );
-        assert_eq!(
-            normalize_diff_path("/tmp/scratch/foo.txt", &host_ctx),
-            (None, "tmp/scratch/foo.txt".into())
-        );
-    }
-
-    #[test]
-    fn helper_display_change_emits_process_card_with_normalized_diff() {
-        let tenures = Arc::new(Mutex::new(TenureContext {
-            mode: RuntimeMode::Host,
-            cwd: Some(PathBuf::from("/home/user/Docs")),
-            tenures: vec![(
-                TenureId::from(1),
-                "Docs".into(),
-                PathBuf::from("/home/user/Docs"),
-            )],
-        }));
-        let mut events = Vec::new();
-        let mut narrator = Narrator::new(|e| events.push(e), tenures);
-        let _ = narrator.router.role(AgentId::new(0));
-
         let change = Display::Change {
             change: exarch::card::Change {
-                path: "/home/user/Docs/letter.txt".into(),
+                path: "letter.txt".into(),
                 outcome: ral_core::shell::runtime::WriteOutcome::Committed,
                 diff: Some(exarch::card::Diff {
                     hunks: vec![],
@@ -1123,28 +856,27 @@ mod tests {
                 }),
             },
         };
-        let event = narrator
-            .router
-            .route_fact(AgentId::new(1), &Record::Display(change));
+        let event = (narrator.router).route_fact(AgentId::new(1), &Record::Display(change));
         narrator.send(event);
 
-        let [DesktopEvent::ProcessCard { marks }] = events.as_slice() else {
-            panic!("expected process card event");
-        };
         let [
-            crate::wire::MarkDto::Diff {
-                path,
-                rel_path,
-                tenure,
-                ..
-            },
-        ] = marks.as_slice()
+            DesktopEvent::Card { marks: trunk },
+            DesktopEvent::ProcessCard { marks: helper },
+        ] = events.as_slice()
         else {
-            panic!("expected diff mark");
+            panic!("a trunk card and a helper's process card");
         };
-        assert_eq!(*path, "/home/user/Docs/letter.txt");
-        assert_eq!(*rel_path, "letter.txt");
-        assert_eq!(*tenure, Some(TenureId::from(1)));
+        let diff_path = |marks: &[MarkDto]| {
+            marks.iter().find_map(|mark| {
+                if let MarkDto::Diff { path, .. } = mark {
+                    Some(path.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        assert_eq!(diff_path(trunk).as_deref(), Some("/work/Repo/src/lib.rs"));
+        assert_eq!(diff_path(helper).as_deref(), Some("letter.txt"));
     }
 
     #[test]

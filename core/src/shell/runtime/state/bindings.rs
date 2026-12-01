@@ -38,7 +38,7 @@ pub struct Pruned {
     pub name: String,
     /// Epochs elapsed since last use at prune time (`>= lease.idle_calls`).
     pub idle_calls: u64,
-    /// The pruned value's [`ValClos::type_name`](crate::shell::runtime::ValClos::type_name).
+    /// The pruned value's [`ValClos::type_name`](crate::ValClos::type_name).
     pub kind: String,
 }
 

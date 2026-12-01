@@ -201,6 +201,16 @@ pub enum Login {
 impl Login {
     pub const ALL: [Self; 3] = [Self::Chatgpt, Self::Codex, Self::Grok];
 
+    /// The name a person reads; [`Service::name`] is the one configuration and logs use.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Chatgpt => "ChatGPT",
+            Self::Codex => "OpenAI Codex",
+            Self::Grok => "xAI Grok",
+        }
+    }
+
     pub fn service(self) -> Service {
         let (name, adapter, meter, hosted_search) = match self {
             Self::Chatgpt => (

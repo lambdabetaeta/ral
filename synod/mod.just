@@ -1,8 +1,9 @@
 set windows-shell := ['powershell.exe', '-NoLogo', '-NoProfile', '-Command']
 
-# Guest media and synod's third-party notices are resources of
-# tauri.bundle.conf.json alone, and OpenVMM of tauri.bundle.windows.conf.json
-# alone, so a checkout without them still compiles synod.
+# Guest media are resources of tauri.bundle.conf.json alone, synod's
+# third-party notices of tauri.bundle.notices.conf.json alone, and OpenVMM of
+# tauri.bundle.windows.conf.json alone, so a checkout without them still
+# compiles synod. Linux has no VM backend, so its bundle carries no guest media.
 
 notices := justfile_directory() / 'target' / 'third-party' / 'THIRDPARTY-SYNOD'
 
@@ -11,14 +12,14 @@ notices := justfile_directory() / 'target' / 'third-party' / 'THIRDPARTY-SYNOD'
 bundle:
     mkdir -p {{quote(parent_directory(notices))}}
     {{quote(just_executable())}} --justfile {{quote(justfile())}} third-party synod "$(rustc --print host-tuple)" {{quote(notices)}}
-    cargo tauri build --config tauri.bundle.conf.json
+    cargo tauri build --config tauri.bundle.notices.conf.json --config tauri.bundle.conf.json
 
 # Bundle synod into an .msi (needs the Tauri CLI, cargo-about, an amd64 guest image and a staged OpenVMM).
 [windows]
 bundle: _openvmm
     New-Item -ItemType Directory -Force {{quote(parent_directory(notices))}} > $null
     & {{quote(just_executable())}} --justfile {{quote(justfile())}} third-party synod (rustc --print host-tuple) {{quote(notices)}}
-    cargo tauri build --config tauri.bundle.conf.json --config tauri.bundle.windows.conf.json
+    cargo tauri build --config tauri.bundle.notices.conf.json --config tauri.bundle.conf.json --config tauri.bundle.windows.conf.json
 
 # The files scripts/build-openvmm.ps1 stages, which the .msi installs beside synod.exe.
 [windows]
@@ -29,8 +30,9 @@ _openvmm:
 build:
     cargo build --features linux-gui
 
+# Bundle synod for Linux (needs the Tauri CLI and cargo-about; host runtime only).
 [linux]
 bundle:
     mkdir -p {{quote(parent_directory(notices))}}
     {{quote(just_executable())}} --justfile {{quote(justfile())}} third-party synod "$(rustc --print host-tuple)" {{quote(notices)}}
-    cargo tauri build --features linux-gui --config tauri.bundle.conf.json
+    cargo tauri build --features linux-gui --config tauri.bundle.notices.conf.json

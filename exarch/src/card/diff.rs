@@ -94,7 +94,8 @@ const PATIENCE: Duration = Duration::from_millis(250);
 
 impl Diff {
     /// The diff of `old` against `new` — the one place two texts become hunks.
-    pub(crate) fn between(old: &str, new: &str) -> Self {
+    #[must_use]
+    pub fn between(old: &str, new: &str) -> Self {
         let deadline = Instant::now() + PATIENCE;
         let diff = TextDiff::configure()
             .deadline(deadline)

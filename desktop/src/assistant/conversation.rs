@@ -1,15 +1,15 @@
 //! Shared folders and one dual-mode assistant runtime (`Vm` or `Host`).
 
 use super::accounts::{Selected, select_account};
-use super::baseline::Baseline;
+use super::baseline::{self, Baseline, Taken};
 use super::gate::Seat;
 use super::prompt::Shared;
-use super::runtime::{HostRuntime, Runtime, ShareResult, WithdrawResult};
+use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
 use crate::folder::changes::{JobReport, job_report};
-use crate::folder::grant::Grant;
+use crate::folder::diff::{self, Texts};
+use crate::folder::grant;
 use crate::folder::manifest::{Manifest, Stop};
 use crate::product::{Product, RuntimeMode, StartOptions};
-use crate::seam::narration::{TenureContext, TenureMap};
 use crate::wire::{
     Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Survivors,
     TenureDto, TenureId, Withdrawal,
@@ -18,19 +18,20 @@ use exarch::host::{Admission, HELPER_IDLE, Hold, Host, LaunchConfig, RootEngine}
 use exarch::port::{BusReceiver, Port};
 use exarch::provider::{self, Bureau, Holdings, Pool};
 use exarch::record::AgentId;
+use exarch::vm::{Folder, Guest};
 use ral_core::carrier::Severed;
+use ral_core::io::terminal::TerminalState;
 use ral_core::path::{XdgKind, shown};
-use ral_core::sync::LockExt as _;
-use std::sync::{Arc, Mutex};
-use vm_manager::{FolderName, MAX_FOLDERS, MountError, Share, StopEvidence, media};
+use std::sync::Arc;
+use vm_manager::{FolderName, MAX_FOLDERS, Share, StopEvidence, Withdrawn};
 
 /// One sharing of a folder, from its addition to its withdrawal.
 struct Tenure {
     name: FolderName,
-    grant: Grant,
+    folder: Folder,
     ledger: Ledger,
     /// `None` while shared.
-    withdrawn: Option<vm_manager::Withdrawn>,
+    withdrawn: Option<Proof>,
 }
 
 /// A folder's account: a read-only folder has none.
@@ -39,6 +40,8 @@ enum Ledger {
     /// `latest` is `None` until the first walk after sharing began.
     Kept {
         baseline: Manifest,
+        /// Under diff review, each file's text as sharing began.
+        texts: Option<Texts>,
         latest: Option<Result<JobReport, String>>,
     },
     /// The conversation ended while the folder was shared, after its last walk, for `why`.
@@ -47,24 +50,29 @@ enum Ledger {
     },
 }
 
+impl Ledger {
+    fn of((baseline, texts): Taken) -> Self {
+        Self::Kept {
+            baseline,
+            texts,
+            latest: None,
+        }
+    }
+}
+
 impl Tenure {
     fn shared(&self) -> bool {
         self.withdrawn.is_none()
     }
 
-    /// Whether the runtime may still reach the folder: a vacated VM mount may,
-    /// until the machine is confirmed stopped.
-    fn reachable(&self, stopped: bool) -> bool {
-        match self.withdrawn {
-            None => true,
-            Some(vm_manager::Withdrawn::Vacated) => !stopped,
-            Some(vm_manager::Withdrawn::Removed) => false,
-        }
+    /// The folder as the user knows it.
+    fn label(&self) -> String {
+        self.folder.root().to_string()
     }
 
     fn share(&self) -> Share {
         Share {
-            folder: self.grant.root().to_path_buf(),
+            folder: self.folder.root().as_path().to_path_buf(),
             read_only: matches!(self.ledger, Ledger::ReadOnly),
         }
     }
@@ -77,16 +85,22 @@ impl Tenure {
         }
     }
 
-    fn walk(&mut self, product: &'static Product, stop: &Stop) {
-        if let Ledger::Kept { baseline, latest } = &mut self.ledger {
-            let after = Manifest::of_folder_via(
-                self.grant.root(),
-                product.territory,
-                product.name,
-                stop,
-                &mut |_so_far| {},
-            );
-            *latest = Some(after.map(|after| job_report(baseline, &after)));
+    fn walk(&mut self, product: &Product, stop: &Stop) {
+        if let Ledger::Kept {
+            baseline,
+            texts,
+            latest,
+        } = &mut self.ledger
+        {
+            let root = self.folder.root().as_path();
+            let after = Manifest::of_folder_via(root, product, stop, &mut |_so_far| {});
+            *latest = Some(after.map(|after| {
+                let report = job_report(baseline, &after);
+                let diffs = texts
+                    .as_ref()
+                    .map_or_default(|texts| diff::diffs(&report, baseline, texts, root));
+                JobReport { diffs, ..report }
+            }));
         }
     }
 }
@@ -99,8 +113,8 @@ pub(crate) enum Step {
     /// Only the exposure is left. `baseline` is `None` for a read-only folder.
     Share {
         name: FolderName,
-        grant: Grant,
-        baseline: Option<Result<Manifest, String>>,
+        folder: Folder,
+        baseline: Option<Result<Taken, String>>,
     },
     Withdraw {
         tenure: TenureId,
@@ -118,8 +132,6 @@ pub(crate) struct Conversation {
     _run_lock: exarch::app::RunLock,
     /// Append-only: a tenure's index is its id.
     tenures: Vec<Tenure>,
-    /// Shared active-tenure lookup for diff-path normalization.
-    tenure_map: TenureMap,
     /// Stops every walk once the window moves on.
     stop: Stop,
     /// How the runtime was seen to end, once a change could not be confirmed.
@@ -128,7 +140,7 @@ pub(crate) struct Conversation {
 
 struct PendingFolder {
     name: FolderName,
-    grant: Grant,
+    folder: Folder,
     baseline: Option<Baseline>,
 }
 
@@ -144,7 +156,6 @@ impl Conversation {
         progress: &Progress,
     ) -> Result<(Self, Opening), String> {
         let options = product.normalize_options(options)?;
-        let force_read_only = product.forces_read_only(&options);
         if folders.len() > MAX_FOLDERS {
             return Err(format!(
                 "{} shares at most {MAX_FOLDERS} folders at once, and {} were chosen. \
@@ -154,13 +165,13 @@ impl Conversation {
             ));
         }
 
-        let mut judged: Vec<(FolderName, Grant, bool)> = Vec::new();
-        for folder in folders {
-            let grant = Grant::open(&folder.path, product.territory, product.name)?;
-            grant.clear_of(judged.iter().map(|(name, grant, _)| (name, grant)))?;
+        let mut judged: Vec<(FolderName, Folder, bool)> = Vec::new();
+        for chosen in folders {
+            let folder = grant::admit(&chosen.path, product)?;
+            folder.clear_of(judged.iter().map(|(name, folder, _)| (name, folder)))?;
             let taken: Vec<_> = judged.iter().map(|(name, ..)| name).collect();
-            let name = grant.mint(&taken);
-            judged.push((name, grant, folder.read_only || force_read_only));
+            let name = folder.mint(&taken);
+            judged.push((name, folder, chosen.read_only || options.read_only()));
         }
         let Some((_, first, _)) = judged.first() else {
             return Err("Choose at least one folder for the assistant to work on.".into());
@@ -168,7 +179,7 @@ impl Conversation {
 
         let hypervisor = if options.runtime == RuntimeMode::Vm {
             Some(
-                vm_manager::detect(boot_media(product)?)
+                vm_manager::detect(exarch::vm::boot_media(product.app, product.rootfs)?)
                     .map_err(|e| e.worded(|path| shown(path)).to_string())?,
             )
         } else {
@@ -192,33 +203,33 @@ impl Conversation {
 
         let run_dir = product
             .app
-            .new_run(first.root())
+            .new_run(first.root().as_path())
             .map_err(|e| format!("could not make a log folder: {e}"))?;
         let run_lock = exarch::app::RunLock::try_acquire(&run_dir)
             .map_err(|e| format!("could not lock the log folder {run_dir}: {e}"))?;
 
         let pending: Vec<PendingFolder> = judged
             .into_iter()
-            .map(|(name, grant, read_only)| {
+            .map(|(name, folder, read_only)| {
                 let baseline = (!read_only).then(|| {
                     let (progress, walking) = (Arc::clone(progress), name.clone());
                     let progress = Box::new(move |files| progress(&walking, files));
                     Baseline::spawn(
-                        grant.root().to_path_buf(),
-                        product.territory,
-                        product.name,
+                        folder.root().as_path().to_path_buf(),
+                        product,
                         stop,
                         progress,
                     )
                 });
                 PendingFolder {
                     name,
-                    grant,
+                    folder,
                     baseline,
                 }
             })
             .collect();
 
+        // The provider pool is per-conversation; holdings are shared.
         let bureau = Arc::new(Bureau::Live {
             engine: Pool::new(),
             holdings: holdings.clone(),
@@ -236,15 +247,16 @@ impl Conversation {
         let mut config = LaunchConfig {
             system: String::new(),
             run_dir,
-            allow_schedule: product.allow_schedule,
+            allow_schedule: false,
             resume_on_reset: false,
             returns: false,
             admission: Admission::Gated,
             helper_idle: HELPER_IDLE,
-            tools: provider::Toolset::offered(product.think_tool),
+            tools: provider::Toolset::offered(false),
             disk_warn_bytes,
             fuel: exarch::host::SPAWN_FUEL,
             search: policy.search,
+            // `Guest::start` installs the machine's factory once the machine exists.
             factory: None,
             bureau,
             max_tokens: None,
@@ -259,9 +271,9 @@ impl Conversation {
                     e.worded(|path| shown(path))
                 )
             })?;
-            let prepared =
-                start_vm_with_booted(product, options, pending, policy, booted, config, provider)?;
-            (Runtime::Vm(prepared.0), prepared.1)
+            let (guest, tenures) =
+                start_vm(product, options, pending, policy, booted, config, provider)?;
+            (Runtime::Vm(guest), tenures)
         } else {
             let tenures = settle_initial(product, pending)?;
             let shared = shared_of(&tenures);
@@ -269,14 +281,20 @@ impl Conversation {
                 exarch::app::Scratch::new(product.app)
                     .map_err(|e| format!("could not make scratch space: {e}"))?,
             );
+            let baseline = ral_core::Runtime::bare(TerminalState::default())
+                .map_err(|e| {
+                    e.with_context("could not read this computer's system folders")
+                        .plain()
+                })?
+                .baseline()
+                .clone();
             let (grants, cwd) = (product.host_workspace)(&options, &shared, &scratch)?;
             config.system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
-            let runtime_cwd = cwd.clone();
             let engine = RootEngine::Identity {
                 scratch: Arc::clone(&scratch),
                 cwd,
                 grants,
-                terminal: ral_core::io::terminal::TerminalState::default(),
+                terminal: TerminalState::default(),
             };
             let host = Host::found(config, engine, provider).map_err(|e| e.to_string())?;
             let root = host.children()[0];
@@ -284,31 +302,26 @@ impl Conversation {
                 Runtime::Host(HostRuntime {
                     host,
                     root,
-                    cwd: runtime_cwd,
                     scratch,
                     product,
                     options,
+                    baseline,
                     shell_restarted: false,
                 }),
                 tenures,
             )
         };
 
-        let tenure_map = Arc::new(Mutex::new(TenureContext::default()));
-        let convo = Self {
-            product,
-            options,
-            runtime,
-            _run_lock: run_lock,
-            tenures,
-            tenure_map,
-            stop: stop.clone(),
-            ended: None,
-        };
-        convo.sync_tenure_map();
-
         Ok((
-            convo,
+            Self {
+                product,
+                options,
+                runtime,
+                _run_lock: run_lock,
+                tenures,
+                stop: stop.clone(),
+                ended: None,
+            },
             Opening {
                 account: announced_account,
                 label,
@@ -322,37 +335,12 @@ impl Conversation {
         self.runtime.port()
     }
 
-    pub(crate) fn tenure_map(&self) -> TenureMap {
-        Arc::clone(&self.tenure_map)
-    }
-
-    fn sync_tenure_map(&self) {
-        let active: Vec<_> = self
-            .tenures
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.shared())
-            .map(|(idx, t)| {
-                (
-                    TenureId::from(idx),
-                    t.name.as_str().to_owned(),
-                    t.grant.root().to_path_buf(),
-                )
-            })
-            .collect();
-        *self.tenure_map.lock_ignore_poison() = TenureContext {
-            mode: self.runtime.mode(),
-            cwd: self.runtime.host_cwd(),
-            tenures: active,
-        };
-    }
-
     fn stopped(&self) -> bool {
         self.ended == Some(StopEvidence::Confirmed)
     }
 
-    /// Judges the folder and walks its baseline; refuses a root a VM may still reach.
-    fn judge(&self, folder: &ChosenFolder) -> Result<Step, String> {
+    /// Judges the folder and walks its baseline; refuses a root a machine may still pin.
+    fn judge(&self, chosen: &ChosenFolder) -> Result<Step, String> {
         if self.tenures.iter().filter(|t| t.shared()).count() >= MAX_FOLDERS {
             let full = vm_manager::Error::TooManyFolders { max: MAX_FOLDERS };
             return Err(format!(
@@ -360,35 +348,38 @@ impl Conversation {
                 full.worded(|path| shown(path))
             ));
         }
-        let grant = Grant::open(&folder.path, self.product.territory, self.product.name)?;
+        let folder = grant::admit(&chosen.path, self.product)?;
         let live = || (self.tenures.iter()).filter(|t| t.shared());
-        grant.clear_of(live().map(|t| (&t.name, &t.grant)))?;
+        folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
+        // A vacated mount may still pin its folder until the machine is confirmed stopped (Q3).
         let stopped = self.stopped();
-        let vacated = (self.tenures.iter())
-            .find(|t| !t.shared() && t.reachable(stopped) && grant.meets(&t.grant));
-        if let Some(vacated) = vacated {
+        let pinned = (self.tenures.iter()).find(|t| {
+            !stopped
+                && t.withdrawn == Some(Proof::Vm(Withdrawn::Vacated))
+                && folder.meets(&t.folder)
+        });
+        if let Some(vacated) = pinned {
             return Err(format!(
                 "`{}` was not shared: \u{201c}{}\u{201d} was shared earlier in this session; on \
                  macOS, that folder or one inside or around it can be shared again only in a new \
                  session.",
-                grant.label(),
+                folder.root(),
                 vacated.name.as_str()
             ));
         }
-        let name = grant.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
-        let read_only = folder.read_only || self.product.forces_read_only(&self.options);
+        let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
+        let read_only = chosen.read_only || self.options.read_only();
         let baseline = (!read_only).then(|| {
-            Manifest::of_folder_via(
-                grant.root(),
-                self.product.territory,
-                self.product.name,
+            baseline::take(
+                folder.root().as_path(),
+                self.product,
                 &self.stop,
                 &mut |_so_far| {},
             )
         });
         Ok(Step::Share {
             name,
-            grant,
+            folder,
             baseline,
         })
     }
@@ -397,23 +388,20 @@ impl Conversation {
     fn share(
         &mut self,
         name: FolderName,
-        grant: Grant,
-        baseline: Option<Result<Manifest, String>>,
+        folder: Folder,
+        baseline: Option<Result<Taken, String>>,
         hold: &mut Hold,
     ) -> FolderOutcome {
+        let label = folder.root().to_string();
         let ledger = match baseline {
             None => Ledger::ReadOnly,
-            Some(Ok(baseline)) => Ledger::Kept {
-                baseline,
-                latest: None,
-            },
+            Some(Ok(taken)) => Ledger::of(taken),
             Some(Err(why)) => {
                 return FolderOutcome::Refused {
                     message: format!(
-                        "`{}` was not shared: {} could not read it first to account for \
+                        "`{label}` was not shared: {} could not read it first to account for \
                          changes, so it would not be able to say what the assistant changed \
                          ({why}).",
-                        grant.label(),
                         self.product.name
                     ),
                 };
@@ -421,31 +409,27 @@ impl Conversation {
         };
         let tenure = Tenure {
             name,
-            grant,
+            folder,
             ledger,
             withdrawn: None,
         };
-        let mut next_shared = shared_of(&self.tenures);
-        next_shared.insert(tenure.name.clone(), tenure.share());
-        match self
-            .runtime
-            .share(&tenure.name, &tenure.share(), &next_shared, hold)
-        {
-            ShareResult::Added => {
+        let share = tenure.share();
+        let mut next = shared_of(&self.tenures);
+        next.insert(tenure.name.clone(), share.clone());
+        match self.runtime.share(&tenure.name, &share, &next, hold) {
+            Ok(()) => {
                 let id = TenureId::from(self.tenures.len());
                 self.tenures.push(tenure);
-                self.sync_tenure_map();
                 FolderOutcome::Added { tenure: id }
             }
-            ShareResult::Refused(message) => FolderOutcome::Refused { message },
-            ShareResult::Ended { why, stop } => ending(
-                &mut self.ended,
-                &why,
-                stop,
-                Some(&tenure.grant.label()),
-                self.product.name,
-                self.runtime.mode(),
-            ),
+            Err(Unmade::Busy(workers)) => FolderOutcome::Refused {
+                message: format!(
+                    "`{label}` was not shared: commands or helpers the assistant left running \
+                     ({workers}) must finish first."
+                ),
+            },
+            Err(Unmade::Refused(message)) => FolderOutcome::Refused { message },
+            Err(Unmade::Ended { why, stop }) => self.ending(&why, stop, Some(&label)),
         }
     }
 
@@ -467,36 +451,34 @@ impl Conversation {
                 ),
             };
         }
-        let name = current.name.clone();
-        let mut remaining_shared = shared_of(&self.tenures);
-        remaining_shared.remove(&name);
-
-        let result = self
-            .runtime
-            .withdraw(&name, &remaining_shared, survivors, hold);
-        let product_name = self.product.name;
-        let runtime_mode = self.runtime.mode();
-        match result {
-            WithdrawResult::Withdrawn(withdrawn) => {
+        let (name, share) = (current.name.clone(), current.share());
+        let mut rest = shared_of(&self.tenures);
+        rest.remove(&name);
+        match (self.runtime).withdraw(&name, &share, &rest, survivors, hold) {
+            Ok(proof) => {
                 let tenure = &mut self.tenures[usize::from(id)];
-                tenure.withdrawn = Some(withdrawn);
+                tenure.withdrawn = Some(proof);
                 tenure.walk(self.product, &self.stop);
-                self.sync_tenure_map();
                 FolderOutcome::Withdrawn { tenure: id }
             }
-            WithdrawResult::Refused(message) => FolderOutcome::Refused { message },
-            WithdrawResult::Busy(survivors) => {
-                FolderOutcome::busy(id, name.as_str(), &survivors, product_name, runtime_mode)
-            }
-            WithdrawResult::Ended { why, stop } => ending(
-                &mut self.ended,
-                &why,
-                stop,
-                None,
-                product_name,
-                runtime_mode,
+            Err(Unmade::Busy(survivors)) => FolderOutcome::busy(
+                id,
+                name.as_str(),
+                &survivors,
+                self.product,
+                self.runtime.mode(),
             ),
+            Err(Unmade::Refused(message)) => FolderOutcome::Refused { message },
+            Err(Unmade::Ended { why, stop }) => self.ending(&why, stop, None),
         }
+    }
+
+    /// The runtime has ended: no later change can be made, and `ended` records how it stopped.
+    /// `adding` is the folder, as the user knows it, whose sharing ended it.
+    fn ending(&mut self, why: &str, stop: StopEvidence, adding: Option<&str>) -> FolderOutcome {
+        let outcome = FolderOutcome::ended(why, &stop, adding, self.product, self.runtime.mode());
+        self.ended = Some(stop);
+        outcome
     }
 
     pub(crate) fn end(self) -> Result<(), String> {
@@ -504,7 +486,9 @@ impl Conversation {
     }
 }
 
-fn start_vm_with_booted(
+/// Settle the opening walks, then start the machine with every folder shared; a failure before
+/// the start stops the machine.
+fn start_vm(
     product: &'static Product,
     options: StartOptions,
     pending: Vec<PendingFolder>,
@@ -512,11 +496,10 @@ fn start_vm_with_booted(
     booted: vm_manager::Booted,
     mut config: LaunchConfig,
     provider: Arc<provider::Provider>,
-) -> Result<(exarch::vm::Guest, Vec<Tenure>), String> {
+) -> Result<(Guest, Vec<Tenure>), String> {
     let setup = || -> Result<(Vec<Tenure>, ral_core::data::FOValue, netgate::AuditLog), String> {
         let tenures = settle_initial(product, pending)?;
-        let shared = shared_of(&tenures);
-        config.system = (product.vm_prompt)(&options, &shared)?;
+        config.system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;
         let audit = product
             .app
@@ -528,11 +511,17 @@ fn start_vm_with_booted(
     let (tenures, ceiling, audit) = match setup() {
         Ok(parts) => parts,
         Err(why) => {
-            let _ = booted.machine.shutdown();
-            return Err(why);
+            return Err(match booted.machine.shutdown() {
+                Ok(()) => why,
+                Err(e) => format!(
+                    "{why}\nthe machine did not stop cleanly: {}",
+                    e.worded(|path| shown(path))
+                ),
+            });
         }
     };
-    let guest = exarch::vm::Guest::start(
+    let shared = shared_of(&tenures);
+    let guest = Guest::start(
         booted,
         config,
         ceiling,
@@ -542,17 +531,8 @@ fn start_vm_with_booted(
             audit,
             dialer: Arc::new(netgate::System),
         },
+        &shared,
     )?;
-    for tenure in &tenures {
-        if let Err(err) = guest.mount(&tenure.name, &tenure.share()) {
-            let message = match err {
-                MountError::Refused(err) => format!("{}.", err.worded(|path| shown(path))),
-                MountError::Ended { why, .. } => why,
-            };
-            let _ = guest.end();
-            return Err(message);
-        }
-    }
     Ok((guest, tenures))
 }
 
@@ -560,31 +540,29 @@ fn settle_initial(
     product: &'static Product,
     pending: Vec<PendingFolder>,
 ) -> Result<Vec<Tenure>, String> {
-    let mut tenures = Vec::with_capacity(pending.len());
-    for item in pending {
-        let ledger = match item.baseline.map(Baseline::settle) {
-            None => Ledger::ReadOnly,
-            Some(Ok(baseline)) => Ledger::Kept {
-                baseline,
-                latest: None,
-            },
-            Some(Err(why)) => {
-                return Err(format!(
-                    "`{}` could not be read before starting: {} could not account for \
-                     changes, so starting stopped ({why}).",
-                    item.grant.label(),
-                    product.name
-                ));
-            }
-        };
-        tenures.push(Tenure {
-            name: item.name,
-            grant: item.grant,
-            ledger,
-            withdrawn: None,
-        });
-    }
-    Ok(tenures)
+    pending
+        .into_iter()
+        .map(|item| {
+            let ledger = match item.baseline.map(Baseline::settle) {
+                None => Ledger::ReadOnly,
+                Some(Ok(taken)) => Ledger::of(taken),
+                Some(Err(why)) => {
+                    return Err(format!(
+                        "`{}` could not be read before starting: {} could not account for \
+                         changes, so starting stopped ({why}).",
+                        item.folder.root(),
+                        product.name
+                    ));
+                }
+            };
+            Ok(Tenure {
+                name: item.name,
+                folder: item.folder,
+                ledger,
+                withdrawn: None,
+            })
+        })
+        .collect()
 }
 
 fn shared_of(tenures: &[Tenure]) -> Shared {
@@ -592,20 +570,6 @@ fn shared_of(tenures: &[Tenure]) -> Shared {
         .filter(|t| t.shared())
         .map(|t| (t.name.clone(), t.share()))
         .collect()
-}
-
-/// The runtime has ended: no later change can be made, and `ended` records how it stopped.
-fn ending(
-    ended: &mut Option<StopEvidence>,
-    why: &str,
-    stop: StopEvidence,
-    adding: Option<&str>,
-    product_name: &str,
-    runtime: RuntimeMode,
-) -> FolderOutcome {
-    let outcome = FolderOutcome::ended(why, &stop, adding, product_name, runtime);
-    *ended = Some(stop);
-    outcome
 }
 
 impl Seat for Conversation {
@@ -642,8 +606,7 @@ impl Seat for Conversation {
     }
 
     fn settled(&mut self) {
-        let product = self.product;
-        let stop = &self.stop;
+        let (product, stop) = (self.product, &self.stop);
         (self.tenures.iter_mut())
             .filter(|t| t.shared())
             .for_each(|t| t.walk(product, stop));
@@ -675,9 +638,9 @@ impl Seat for Conversation {
         match ready {
             Step::Share {
                 name,
-                grant,
+                folder,
                 baseline,
-            } => self.share(name, grant, baseline, held),
+            } => self.share(name, folder, baseline, held),
             Step::Withdraw { tenure, survivors } => self.withdraw(tenure, survivors, held),
             Step::Refuse { message } => FolderOutcome::Refused { message },
         }
@@ -685,15 +648,15 @@ impl Seat for Conversation {
 
     fn folders(&self) -> Vec<TenureDto> {
         let stopped = self.stopped();
-        let mode = self.runtime.mode();
         (self.tenures.iter().enumerate())
             .map(|(index, t)| TenureDto {
                 id: index.into(),
                 name: t.name.as_str().to_owned(),
-                label: t.grant.label(),
-                path: t.grant.root().to_path_buf(),
+                label: t.label(),
+                path: t.folder.root().as_path().to_path_buf(),
                 read_only: matches!(t.ledger, Ledger::ReadOnly),
-                withdrawn: (t.withdrawn).map(|w| Withdrawal::of(w, t.name.as_str(), stopped, mode)),
+                withdrawn: (t.withdrawn)
+                    .map(|proof| Withdrawal::of(proof, t.name.as_str(), stopped)),
                 account: t.account(),
             })
             .collect()
@@ -714,21 +677,4 @@ impl Seat for Conversation {
             });
         let _ended = self.runtime.port().end(self.root());
     }
-}
-
-pub(crate) fn boot_media(product: &'static Product) -> Result<vm_manager::BootMedia, String> {
-    let exe = std::env::current_exe().map_err(|cause| {
-        format!(
-            "{} could not locate its executable to find boot media: {cause}",
-            product.slug
-        )
-    })?;
-    let cache = product
-        .app
-        .own(XdgKind::Cache)
-        .map_err(|cause| format!("{} could not locate its boot cache: {cause}", product.slug))?
-        .path()
-        .join("boot");
-    let rootfs = product.rootfs;
-    Ok(Box::new(move || media::locate(&exe, rootfs)?.ready(&cache)))
 }

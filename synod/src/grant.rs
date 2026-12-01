@@ -201,6 +201,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_policy_admits_the_guest_namespace_and_denies_the_host_one() {
+        let mut shell = ral_core::test_helper::core_shell();
+        let layer = (shell.decode_grant(&FOValue::from(vm_ceiling()), "the ceiling"))
+            .expect("the ceiling resolves");
+        shell.with_layer(layer, |sh| {
+            let admits = |op, path: &Path| sh.admits_fs(op, &ral_core::test_helper::trace(path));
+            for root in [guest_abi::layout::WORK, guest_abi::layout::SCRATCH] {
+                let path = Path::new(root).join("letter.docx");
+                assert!(admits(FsOp::Read, &path), "{path:?} must be readable");
+                assert!(admits(FsOp::Write, &path), "{path:?} must be writable");
+            }
+            // A host folder a user could share: outside the guest's own prefixes.
+            let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("letter.docx");
+            assert!(!admits(FsOp::Read, &host), "{host:?} must not be readable");
+            assert!(!admits(FsOp::Write, &host), "{host:?} must not be writable");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_office_toolbox_is_admitted_and_the_developer_one_is_not() {
         let ceiling = FOValue::from(vm_ceiling());
         let exec = (ceiling.field("exec")).expect("the office grant restricts exec");

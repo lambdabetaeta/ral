@@ -1,6 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use exarch::card::{Card, Field, Hunk, Mark, Measure, Span};
+use exarch::card::{Card, Diff, Field, Hunk, Mark, Measure, Span};
 use exarch::clock;
 use exarch::provider::accounts::{self, Entry};
 use exarch::record::AgentState;
@@ -10,10 +10,12 @@ use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
 
+use crate::assistant::runtime::Proof;
 use crate::folder::changes::{Change, JobReport};
+use crate::folder::diff::Undiffed;
+use crate::product::{Product, RuntimeMode};
+use exarch::policy::Base;
 use vm_manager::{StopEvidence, Withdrawn};
-
-pub(crate) use crate::product::{ProfileId, RuntimeMode};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -202,12 +204,66 @@ pub(crate) struct ProductCapabilities {
     pub(crate) mid_session_model_switch: bool,
 }
 
+/// `exarch::policy::Base` as the window spells it: declared here, never constructed.
+#[derive(TS)]
+#[ts(
+    export,
+    export_to = "../ui/js/bindings/",
+    rename = "Base",
+    type = r#""dangerous" | "reasonable" | "edit-only" | "read-only" | "minimal" | "confined""#
+)]
+pub(crate) enum BaseName {}
+
+/// A capability profile as the window offers it.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct ProfileInfo {
-    pub(crate) id: ProfileId,
-    pub(crate) label: String,
-    pub(crate) summary: String,
+pub(crate) struct Profile {
+    #[ts(as = "BaseName")]
+    pub(crate) id: Base,
+    pub(crate) label: &'static str,
+    pub(crate) summary: &'static str,
+    /// Whether it forces every shared folder read-only.
+    pub(crate) read_only: bool,
+}
+
+/// The one table of profile copy.
+impl From<Base> for Profile {
+    fn from(base: Base) -> Self {
+        let (label, summary) = match base {
+            Base::Reasonable => (
+                "Reasonable",
+                "Standard workspace capabilities with git, toolchains, and package caches \
+                 confined to the workspace and scratch.",
+            ),
+            Base::EditOnly => (
+                "Edit Only",
+                "Workspace edits permitted without spawning external tools outside bundled \
+                 utilities.",
+            ),
+            Base::ReadOnly => (
+                "Read Only",
+                "Inspection only; all workspace folders remain read-only.",
+            ),
+            Base::Minimal => (
+                "Minimal",
+                "Tightly restricted workspace read/write and bare execution surface.",
+            ),
+            Base::Confined => (
+                "Confined",
+                "Workspace-only access with outbound networking disabled.",
+            ),
+            Base::Dangerous => (
+                "Dangerous",
+                "Ambient host authority without capability confinement.",
+            ),
+        };
+        Self {
+            id: base,
+            label,
+            summary,
+            read_only: base.confines_writes(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -225,8 +281,9 @@ pub(crate) struct ProductBootstrap {
     pub(crate) name: String,
     pub(crate) tagline: String,
     pub(crate) default_runtime: RuntimeMode,
-    pub(crate) default_profile: Option<ProfileId>,
-    pub(crate) profiles: Vec<ProfileInfo>,
+    #[ts(as = "Option<BaseName>")]
+    pub(crate) default_profile: Option<Base>,
+    pub(crate) profiles: Vec<Profile>,
     pub(crate) logins: Vec<SignInServiceInfo>,
     pub(crate) vm_available: bool,
     pub(crate) vm_unavailable_reason: Option<String>,
@@ -249,8 +306,6 @@ pub(crate) enum MarkDto {
     },
     Diff {
         path: String,
-        rel_path: String,
-        tenure: Option<TenureId>,
         #[ts(type = "Record<string, any>[]")]
         hunks: Vec<Hunk>,
     },
@@ -266,12 +321,7 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
             Mark::Text { spans } => MarkDto::Text { spans },
             Mark::Measure(m) => MarkDto::Measure(m),
             Mark::Fields { rows } => MarkDto::Fields { rows },
-            Mark::Diff { path, hunks } => MarkDto::Diff {
-                rel_path: path.clone(),
-                path,
-                tenure: None,
-                hunks,
-            },
+            Mark::Diff { path, hunks } => MarkDto::Diff { path, hunks },
             Mark::Raw { bytes } => MarkDto::Raw {
                 text: String::from_utf8_lossy(&bytes).into_owned(),
             },
@@ -623,48 +673,50 @@ pub(crate) struct TenureDto {
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "proof", rename_all = "snake_case")]
 pub(crate) enum Withdrawal {
-    /// Nothing in the machine, its own system included, can reach the folder.
+    /// Nothing in the runtime, the machine's own system included, can reach the folder.
     Revoked { say: String },
     /// No program in the machine holds the folder and the machine cannot reach it afresh; macOS
     /// gives no confirmation that the machine's own system has let go of it.
     Vacated { say: String },
+    /// The folder is no longer listed as shared, but the session's profile still lets it read it.
+    Reachable { say: String },
 }
 
 impl Withdrawal {
-    /// `stopped` once the machine is confirmed stopped, which completes a vacated withdrawal.
-    pub(crate) fn of(
-        withdrawn: Withdrawn,
-        name: &str,
-        stopped: bool,
-        runtime: RuntimeMode,
-    ) -> Self {
-        match runtime {
-            RuntimeMode::Vm => match (withdrawn, stopped) {
-                (Withdrawn::Removed, _) => Self::Revoked {
-                    say: format!(
-                        "\u{201c}{name}\u{201d} is no longer shared: the machine can no longer reach it."
-                    ),
-                },
-                (Withdrawn::Vacated, true) => Self::Revoked {
-                    say: format!(
-                        "\u{201c}{name}\u{201d} is no longer shared, and the machine has since been \
-                         confirmed stopped, so nothing in it can reach the folder."
-                    ),
-                },
-                (Withdrawn::Vacated, false) => Self::Vacated {
-                    say: format!(
-                        "\u{201c}{name}\u{201d} is no longer shared: no program in the machine holds \
-                         it, and the machine cannot reach it afresh. While the machine runs, macOS \
-                         gives no confirmation that it has let go of the folder completely."
-                    ),
-                },
+    /// `stopped` once the runtime is confirmed stopped, which completes any withdrawal.
+    pub(crate) fn of(proof: Proof, name: &str, stopped: bool) -> Self {
+        let gone = format!("\u{201c}{name}\u{201d} is no longer shared");
+        match (proof, stopped) {
+            (Proof::Vm(Withdrawn::Removed), _) => Self::Revoked {
+                say: format!("{gone}: the machine can no longer reach it."),
             },
-            RuntimeMode::Host => match withdrawn {
-                Withdrawn::Removed | Withdrawn::Vacated => Self::Revoked {
-                    say: format!(
-                        "\u{201c}{name}\u{201d} is no longer shared: this session can no longer reach it."
-                    ),
-                },
+            (Proof::Host { readable: false }, _) => Self::Revoked {
+                say: format!("{gone}: this session can no longer reach it."),
+            },
+            (Proof::Vm(Withdrawn::Vacated), true) => Self::Revoked {
+                say: format!(
+                    "{gone}, and the machine has since been confirmed stopped, so nothing in it \
+                     can reach the folder."
+                ),
+            },
+            (Proof::Host { readable: true }, true) => Self::Revoked {
+                say: format!(
+                    "{gone}, and this session has since been confirmed stopped, so nothing in it \
+                     can reach the folder."
+                ),
+            },
+            (Proof::Vm(Withdrawn::Vacated), false) => Self::Vacated {
+                say: format!(
+                    "{gone}: no program in the machine holds it, and the machine cannot reach it \
+                     afresh. While the machine runs, macOS gives no confirmation that it has let \
+                     go of the folder completely."
+                ),
+            },
+            (Proof::Host { readable: true }, false) => Self::Reachable {
+                say: format!(
+                    "{gone}, but this session's capability profile still lets it read the \
+                     folder, so it can still reach it."
+                ),
             },
         }
     }
@@ -729,10 +781,10 @@ impl FolderOutcome {
         tenure: TenureId,
         name: &str,
         survivors: &str,
-        product_name: &str,
+        product: &Product,
         runtime: RuntimeMode,
     ) -> Self {
-        let noun = runtime.noun();
+        let (noun, product_name) = (runtime.noun(), product.name);
         let message = format!(
             "\u{201c}{name}\u{201d} is in use, and any of the commands running in {noun} may hold it: {survivors}. To stop sharing it, {product_name} must stop every command running in {noun}, not only these. Nothing has changed, and nothing will until you confirm."
         );
@@ -744,9 +796,10 @@ impl FolderOutcome {
         why: &str,
         stop: &StopEvidence,
         adding: Option<&str>,
-        product_name: &str,
+        product: &Product,
         runtime: RuntimeMode,
     ) -> Self {
+        let product_name = product.name;
         let adding =
             adding.map_or_default(|label| format!(", including `{label}`, which it was adding"));
         let noun = runtime.noun();
@@ -828,6 +881,39 @@ pub(crate) struct ChangeFile {
     pub(crate) kind: ChangeKind,
     /// Present only for a surviving plain file; the window sends its index and shown name.
     pub(crate) open: Option<OpenAs>,
+    /// Under diff review, for a file before or after: its contents from sharing to now.
+    pub(crate) diff: Option<FileDiff>,
+}
+
+/// A changed file's contents from when sharing began to now.
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+#[serde(tag = "diff", rename_all = "snake_case")]
+pub(crate) enum FileDiff {
+    /// No hunks when the text is unchanged; `added` and `removed` count every changed line,
+    /// including those past the rows kept.
+    Text {
+        #[ts(type = "Record<string, any>[]")]
+        hunks: Vec<Hunk>,
+        added: u32,
+        removed: u32,
+    },
+    Withheld {
+        why: Undiffed,
+    },
+}
+
+impl FileDiff {
+    fn of(diff: &Result<Diff, Undiffed>) -> Self {
+        match diff {
+            Ok(diff) => Self::Text {
+                hunks: diff.hunks.clone(),
+                added: diff.added,
+                removed: diff.removed,
+            },
+            Err(why) => Self::Withheld { why: *why },
+        }
+    }
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -860,19 +946,19 @@ impl WindowReport {
             .changes
             .iter()
             .map(|change| {
-                let (kind, shown, from) = match change {
-                    Change::Created { path, .. } => (ChangeKind::Created, path.clone(), None),
-                    Change::Modified { path, .. } => (ChangeKind::Modified, path.clone(), None),
-                    Change::Touched { path } => (ChangeKind::Touched, path.clone(), None),
-                    Change::Deleted { path, .. } => (ChangeKind::Deleted, path.clone(), None),
-                    Change::Renamed { from, to } => {
-                        (ChangeKind::Renamed, to.clone(), Some(from.clone()))
-                    }
+                let (kind, rename_from) = match change {
+                    Change::Created { .. } => (ChangeKind::Created, None),
+                    Change::Modified { .. } => (ChangeKind::Modified, None),
+                    Change::Touched { .. } => (ChangeKind::Touched, None),
+                    Change::Deleted { .. } => (ChangeKind::Deleted, None),
+                    Change::Renamed { from, .. } => (ChangeKind::Renamed, Some(from.clone())),
                 };
+                let path = change.shown();
                 ChangeFile {
-                    open: change.leaves_file().then(|| open_as(&shown)),
-                    rename_from: from,
-                    path: shown,
+                    open: change.leaves_file().then(|| open_as(path)),
+                    diff: report.diffs.get(path).map(FileDiff::of),
+                    path: path.to_owned(),
+                    rename_from,
                     kind,
                 }
             })
@@ -923,6 +1009,7 @@ mod tests {
                 },
             ],
             unreadable: Vec::new(),
+            diffs: std::collections::BTreeMap::new(),
         };
         let opens: Vec<_> = WindowReport::of(&report)
             .files
@@ -945,6 +1032,7 @@ mod tests {
                 },
             ],
             unreadable: Vec::new(),
+            diffs: std::collections::BTreeMap::new(),
         };
         let files = WindowReport::of(&report).files;
         let shown: Vec<_> = files
@@ -1015,30 +1103,74 @@ mod tests {
 
     #[test]
     fn a_withdrawal_never_says_more_than_it_proves() {
-        let say = |withdrawn, stopped| match Withdrawal::of(
-            withdrawn,
-            "Letters",
-            stopped,
-            RuntimeMode::Vm,
-        ) {
-            Withdrawal::Revoked { say } => (true, say),
-            Withdrawal::Vacated { say } => (false, say),
+        let say = |proof, stopped| match Withdrawal::of(proof, "Letters", stopped) {
+            Withdrawal::Revoked { say } => ("revoked", say),
+            Withdrawal::Vacated { say } => ("vacated", say),
+            Withdrawal::Reachable { say } => ("reachable", say),
         };
-        let (revoked, vacated) = say(Withdrawn::Vacated, false);
+        let (proved, vacated) = say(Proof::Vm(Withdrawn::Vacated), false);
         assert!(
-            !revoked && vacated.contains("gives no confirmation") && !vacated.contains("ends"),
+            proved == "vacated"
+                && vacated.contains("gives no confirmation")
+                && !vacated.contains("ends"),
             "{vacated}"
         );
-        assert!(say(Withdrawn::Vacated, true).0);
-        assert!(say(Withdrawn::Removed, false).0);
+        assert_eq!(say(Proof::Vm(Withdrawn::Vacated), true).0, "revoked");
+        assert_eq!(say(Proof::Vm(Withdrawn::Removed), false).0, "revoked");
 
-        let host_say = Withdrawal::of(Withdrawn::Removed, "Letters", false, RuntimeMode::Host);
-        match host_say {
-            Withdrawal::Revoked { say } => {
-                assert!(say.contains("this session can no longer reach it"));
-            }
-            Withdrawal::Vacated { .. } => panic!("host withdrawal is revoked"),
-        }
+        let (proved, gone) = say(Proof::Host { readable: false }, false);
+        assert!(
+            proved == "revoked" && gone.contains("this session can no longer reach it"),
+            "{gone}"
+        );
+        let (proved, kept) = say(Proof::Host { readable: true }, false);
+        assert!(
+            proved == "reachable" && kept.contains("still lets it read the folder"),
+            "{kept}"
+        );
+        assert_eq!(say(Proof::Host { readable: true }, true).0, "revoked");
+    }
+
+    #[test]
+    fn a_profile_says_whether_it_forces_folders_read_only_and_the_window_names_every_base() {
+        let every = [
+            Base::Dangerous,
+            Base::Reasonable,
+            Base::EditOnly,
+            Base::ReadOnly,
+            Base::Minimal,
+            Base::Confined,
+        ];
+        let read_only: Vec<_> = (every.into_iter())
+            .filter(|&base| Profile::from(base).read_only)
+            .collect();
+        assert_eq!(read_only, [Base::ReadOnly]);
+        let spelled: Vec<_> = every.iter().map(|b| format!("\"{b}\"")).collect();
+        assert_eq!(
+            <BaseName as TS>::inline(&ts_rs::Config::default()),
+            spelled.join(" | ")
+        );
+    }
+
+    #[test]
+    fn a_diff_is_carried_only_where_the_report_has_one() {
+        use crate::folder::manifest::EntryKind;
+        let edited = Change::Modified {
+            path: "notes.txt".into(),
+            now: EntryKind::File {
+                size: 4,
+                mtime_ns: 2,
+                mode: 0o644,
+            },
+        };
+        let report = JobReport {
+            changes: vec![edited],
+            unreadable: Vec::new(),
+            diffs: [("notes.txt".to_owned(), Err(Undiffed::Binary))].into(),
+        };
+        let file = serde_json::to_value(&WindowReport::of(&report).files[0]).unwrap();
+        assert_eq!(file["diff"]["diff"], "withheld");
+        assert_eq!(file["diff"]["why"], "binary");
     }
 
     #[test]
@@ -1048,7 +1180,7 @@ mod tests {
                 "no answer",
                 &stop,
                 Some("/u/Letters"),
-                "Synod",
+                &crate::test_fixture::OFFICE,
                 RuntimeMode::Vm,
             ) else {
                 panic!("an ending")

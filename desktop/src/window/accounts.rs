@@ -4,6 +4,7 @@ use super::state::{Accounts, SignIn};
 use crate::assistant::accounts;
 use crate::product::Product;
 use crate::wire::{AccountList, SignInStep};
+use exarch::provider::identity::Login;
 use exarch::provider::{self, Holdings, oauth};
 use ral_core::sync::LockExt;
 use std::sync::Arc;
@@ -93,23 +94,22 @@ pub(crate) fn sign_in(
     method: Option<crate::wire::SignInMethod>,
 ) -> Result<(), String> {
     let holdings = accounts.resolved()?.clone();
-    let login: exarch::provider::identity::Login = service.into();
-    if !product.allows_login(login) {
+    let login: Login = service.into();
+    if !product.logins.contains(&login) {
+        let offered: Vec<&str> = (product.logins.iter()).map(|login| login.title()).collect();
         return Err(format!(
-            "{} does not support signing in with {}.",
+            "{} does not sign in to {}; it signs in to {}.",
             product.name,
-            login.service().name
+            login.title(),
+            if offered.is_empty() {
+                "no service".to_string()
+            } else {
+                offered.join(" or ")
+            }
         ));
     }
-    let methods = oauth::methods(login);
-    let method: oauth::Method = method.map_or(methods[0], Into::into);
-    if !methods.contains(&method) {
-        return Err(format!(
-            "{} does not support sign-in method for {}.",
-            product.name,
-            login.service().name
-        ));
-    }
+    // `login_flow` refuses a method the service lacks, naming the one it has.
+    let method = method.map_or_else(|| oauth::methods(login)[0], Into::into);
 
     let cancel = {
         let mut held = state.0.lock_ignore_poison();

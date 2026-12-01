@@ -40,9 +40,9 @@
 //!       code.  The blanket is on the declaration, and nothing inside the module
 //!       carries one.
 //!   (d) The one third-party-codegen exception: the `#[expect(…)]` on the
-//!       `tauri::generate_context!()` statement of `synod/src/main.rs`, whose
-//!       expansion exits the process on a panic, and `site!` wraps calls, not
-//!       macro invocations.
+//!       `tauri::generate_context!()` statement of each product's `main.rs`
+//!       (`synod`, `exarch-gui`), whose expansion exits the process on a
+//!       panic, and `site!` wraps calls, not macro invocations.
 //!
 //! A failure names `file:line` and the rule the occurrence breaks.  The scan
 //! never spells either name of the lint in code, only in the attribute above and
@@ -115,8 +115,9 @@ const SITE_FILE: &str = "lint/site.rs";
 /// vendored `ral-ripgrep-core` opts out of the workspace clippy lints (it
 /// stays upstream-diffable) so it is *not* governed by this discipline.
 /// `netgate` is here because the CONNECT proxy is on the model's own egress
-/// path, and `synod` because its review hands a folder and a name to the OS;
-/// `vm-manager` is a host tool whose names no grant judges.
+/// path, `desktop` because its review hands a folder and a name to the OS, and
+/// the products `synod` and `exarch-gui` because they build the grants their
+/// sessions run under; `vm-manager` is a host tool whose names no grant judges.
 const SRC_ROOTS: &[&str] = &[
     "core/src",
     "desktop/src",

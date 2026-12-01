@@ -1,56 +1,16 @@
-//! Exarch desktop product descriptor connecting `desktop` to `exarch`.
+//! Exarch's desktop product: coding workspaces on the host or in a VM, under a capability profile.
 
-use desktop::{Product, ProfileDescriptor, ProfileId, RuntimeMode, StartOptions, TerritoryPolicy};
+use desktop::{Product, RuntimeMode, StartOptions, TerritoryPolicy};
 use exarch::app::EXARCH;
 use exarch::policy::Base;
 use exarch::prompt::EditScheme;
 use exarch::provider::identity::Login;
-use ral_core::egress::NetPolicy;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::XdgKind;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vm_manager::RootfsFlavor;
 
-pub static PROFILES: &[ProfileDescriptor] = &[
-    ProfileDescriptor {
-        id: ProfileId::Reasonable,
-        label: "Reasonable",
-        summary: "Standard workspace capabilities with git, toolchains, and package caches confined to the workspace and scratch.",
-    },
-    ProfileDescriptor {
-        id: ProfileId::EditOnly,
-        label: "Edit Only",
-        summary: "Workspace edits permitted without spawning external tools outside bundled utilities.",
-    },
-    ProfileDescriptor {
-        id: ProfileId::ReadOnly,
-        label: "Read Only",
-        summary: "Inspection only; all workspace folders remain read-only.",
-    },
-    ProfileDescriptor {
-        id: ProfileId::Minimal,
-        label: "Minimal",
-        summary: "Tightly restricted workspace read/write and bare execution surface.",
-    },
-    ProfileDescriptor {
-        id: ProfileId::Confined,
-        label: "Confined",
-        summary: "Workspace-only access with outbound networking disabled.",
-    },
-    ProfileDescriptor {
-        id: ProfileId::Dangerous,
-        label: "Dangerous",
-        summary: "Ambient host authority without capability confinement.",
-    },
-];
-
-fn profile_base(opts: StartOptions) -> Base {
-    opts.profile.unwrap_or(ProfileId::Reasonable).base()
-}
-
-pub static PRODUCT: Product = Product {
-    slug: "exarch",
+pub const PRODUCT: Product = Product {
     name: "Exarch",
     tagline: "Coding workspace agent over local or isolated VM folders.",
     app: EXARCH,
@@ -62,62 +22,52 @@ pub static PRODUCT: Product = Product {
     diff_review: true,
     mid_session_model_switch: true,
     default_runtime: RuntimeMode::Host,
-    default_profile: Some(ProfileId::Reasonable),
-    profiles: PROFILES,
+    profiles: &[
+        Base::Reasonable,
+        Base::EditOnly,
+        Base::ReadOnly,
+        Base::Minimal,
+        Base::Confined,
+        Base::Dangerous,
+    ],
     logins: &Login::ALL,
-    think_tool: false,
-    allow_schedule: false,
-    vm_ceiling: |opts| exarch::policy::base_value(profile_base(*opts)).map_err(|e| e.to_string()),
-    net_policy: |opts| {
-        if matches!(profile_base(*opts), Base::Confined) {
-            Ok(NetPolicy {
-                hosts: HashSet::new(),
-                search: false,
-            })
-        } else {
-            exarch::net_policy::load()
-        }
+    vm_ceiling: |opts| exarch::policy::base_value(base(*opts)?).map_err(|e| e.to_string()),
+    net_policy: |opts| exarch::net_policy::for_base(base(*opts)?),
+    vm_prompt: |opts, shared| {
+        let host_paths: Vec<PathBuf> = shared.values().map(|s| s.folder.clone()).collect();
+        exarch::prompt::assemble_guest(
+            &[],
+            &host_paths,
+            EXARCH.xdg_dir(XdgKind::Config).as_deref(),
+            true,
+            EditScheme::Hash,
+            base(*opts)? == Base::Confined,
+        )
     },
     host_workspace: |opts, shared, scratch| {
-        let base = profile_base(*opts);
         let folders: Vec<(PathBuf, bool)> = shared
             .values()
             .map(|s| (s.folder.clone(), s.read_only))
             .collect();
-        exarch::policy::for_workspace(base, &folders, scratch).map_err(|e| e.to_string())
-    },
-    vm_prompt: |opts, shared| {
-        let base = profile_base(*opts);
-        let host_paths: Vec<PathBuf> = shared.values().map(|s| s.folder.clone()).collect();
-        let cfg = EXARCH.xdg_dir(XdgKind::Config);
-        exarch::prompt::assemble_guest(
-            &[],
-            &host_paths,
-            cfg.as_deref(),
-            true,
-            EditScheme::Hash,
-            matches!(base, Base::Confined),
-        )
+        exarch::policy::for_workspace(base(*opts)?, &folders, scratch).map_err(|e| e.to_string())
     },
     host_prompt: |_, shared, grants, cwd| {
-        let boot_floor = ral_core::Runtime::bare(TerminalState::default())
-            .map_err(|e| e.with_context("exarch-gui cannot start").plain())?;
-        let cfg = EXARCH.xdg_dir(XdgKind::Config);
-        let folders: Vec<(&std::path::Path, bool)> = shared
+        let floor = ral_core::Runtime::bare(TerminalState::default()).map_err(|e| {
+            e.with_context("the workspace's system prompt cannot be assembled")
+                .plain()
+        })?;
+        let folders: Vec<(&Path, bool)> = shared
             .values()
             .map(|s| (s.folder.as_path(), s.read_only))
             .collect();
         exarch::prompt::assemble_workspace(
             &[],
-            &exarch::policy::Invocation {
-                stack: grants.clone(),
-                restricts: Vec::new(),
-            },
-            boot_floor.baseline(),
+            grants,
+            floor.baseline(),
             EXARCH,
             cwd,
             &folders,
-            cfg.as_deref(),
+            EXARCH.xdg_dir(XdgKind::Config).as_deref(),
             true,
             EditScheme::Hash,
         )
@@ -127,6 +77,15 @@ pub static PRODUCT: Product = Product {
 #[must_use]
 pub fn product() -> &'static Product {
     &PRODUCT
+}
+
+/// The profile `opts` runs under: options reach a product normalized, so it is always chosen.
+fn base(opts: StartOptions) -> Result<Base, String> {
+    opts.profile.ok_or_else(|| {
+        "exarch-gui was handed start options without a capability profile; \
+         desktop must normalize them before a session starts"
+            .into()
+    })
 }
 
 #[cfg(test)]
@@ -139,9 +98,8 @@ mod tests {
     use vm_manager::{FolderName, Share};
 
     #[test]
-    fn all_profiles_normalize_and_build_vm_ceilings_and_host_stacks() {
+    fn every_profile_builds_its_ceiling_policy_stack_and_prompt() {
         let p = product();
-        assert_eq!(p.slug, "exarch");
         let tmp = tempfile::tempdir().expect("workshop");
         let repo = tmp.path().join("repo");
         std::fs::create_dir(&repo).expect("repo");
@@ -156,63 +114,52 @@ mod tests {
             },
         );
 
-        for id in [
-            ProfileId::Reasonable,
-            ProfileId::EditOnly,
-            ProfileId::ReadOnly,
-            ProfileId::Minimal,
-            ProfileId::Confined,
-            ProfileId::Dangerous,
-        ] {
+        for &id in p.profiles {
             for runtime in [RuntimeMode::Host, RuntimeMode::Vm] {
-                let opts = StartOptions {
-                    runtime,
-                    profile: Some(id),
-                };
-                let norm = p.normalize_options(opts).expect("valid option");
-                assert_eq!(norm.profile, Some(id));
-                assert_eq!(p.forces_read_only(&opts), id == ProfileId::ReadOnly);
+                let opts = p
+                    .normalize_options(StartOptions {
+                        runtime,
+                        profile: Some(id),
+                    })
+                    .expect("an offered profile");
 
-                let ceiling = (p.vm_ceiling)(&opts);
-                assert!(ceiling.is_ok(), "vm_ceiling failed for {id:?}");
+                assert!((p.vm_ceiling)(&opts).is_ok(), "vm_ceiling failed for {id}");
 
                 let net = (p.net_policy)(&opts).expect("net_policy succeeds");
-                if id == ProfileId::Confined {
+                if id == Base::Confined {
                     assert!(net.hosts.is_empty());
                     assert!(!net.search);
                 }
 
                 let (grants, cwd) =
                     (p.host_workspace)(&opts, &shared, &scratch).expect("host_workspace succeeds");
-                if id != ProfileId::Dangerous {
+                if id != Base::Dangerous {
                     assert!(
                         !grants.permits(Flag::Shell(ShellVerb::Detach)),
-                        "{id:?} must withhold Detach in host workspace"
+                        "{id} must withhold Detach in host workspace"
                     );
                     assert!(
                         !grants.fs_is_top() && !grants.exec_is_top(),
-                        "{id:?} must keep credential isolation"
+                        "{id} must keep credential isolation"
                     );
                 }
-                if id == ProfileId::Confined {
+                if id == Base::Confined {
                     assert_eq!(grants.net(), Some(Net::Offline));
                 }
                 let trace = ral_core::test_helper::trace(repo.join("file.rs"));
                 assert!(grants.admits_fs(runtime_floor.baseline(), FsOp::Read, &trace));
                 assert_eq!(
                     grants.admits_fs(runtime_floor.baseline(), FsOp::Write, &trace),
-                    id != ProfileId::ReadOnly,
-                    "{id:?} write expectation mismatch"
+                    id != Base::ReadOnly,
+                    "{id} write expectation mismatch"
                 );
 
-                let prompt = if runtime == RuntimeMode::Host {
-                    (p.host_prompt)(&opts, &shared, &grants, &cwd)
-                } else {
-                    (p.vm_prompt)(&opts, &shared)
-                };
-                assert!(prompt.is_ok(), "prompt failed for {id:?} {runtime:?}");
+                let prompt = match runtime {
+                    RuntimeMode::Host => (p.host_prompt)(&opts, &shared, &grants, &cwd),
+                    RuntimeMode::Vm => (p.vm_prompt)(&opts, &shared),
+                }
+                .unwrap_or_else(|e| panic!("prompt failed for {id} {runtime:?}: {e}"));
                 if runtime == RuntimeMode::Host {
-                    let prompt = prompt.unwrap();
                     assert!(prompt.contains("# The folders"));
                     assert!(prompt.contains(&ral_core::path::shown(cwd.as_path())));
                 }

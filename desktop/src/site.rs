@@ -4,10 +4,11 @@ include!("../../lint/site.rs");
 pub(crate) enum Silent {
     /// Real host environment, without an overlay; territory is walked and judged afterwards.
     HostTerritory,
-    /// The user's readability check before a grant exists.
-    GrantReadability,
     /// Host change bookkeeping: listings and link targets only, never file bytes.
     FolderManifest,
+    /// Diff review: a shared text file's bytes, read on the host for the user's change report,
+    /// only for a product that reviews diffs.
+    DiffReview,
     /// Host provenance mark before opening a guest-written file; its bytes stay untouched.
     #[cfg(windows)]
     MarkOfTheWeb,

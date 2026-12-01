@@ -1,25 +1,26 @@
-//! Unified VM and Host runtime lifecycle for desktop conversations.
+//! One assistant runtime, in a machine or on the host, and the folder changes made through it.
 
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::Survivors;
-use exarch::host::{EngineLost, Gate, Hold, RebindMode, RebindOutcome};
+use exarch::host::{EngineLost, Gate, Hold, Host, RebindMode, RebindOutcome};
 use exarch::port::{BusReceiver, Port};
 use exarch::record::AgentId;
 use exarch::vm::Guest;
+use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
 use ral_core::carrier::Severed;
-use ral_core::own::OwnDir;
-use ral_core::path::{CwdPath, shown};
-use std::path::PathBuf;
+use ral_core::path::{LeafMode, shown, spelled, walk_lenient};
+use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, Share, StopEvidence, UnmountError, Withdrawn};
 
 pub(crate) struct HostRuntime {
-    pub(crate) host: exarch::host::Host,
+    pub(crate) host: Host,
     pub(crate) root: AgentId,
-    pub(crate) cwd: CwdPath,
     pub(crate) scratch: Arc<exarch::app::Scratch>,
     pub(crate) product: &'static Product,
     pub(crate) options: StartOptions,
+    /// The host's system reads, beside the stack in judging what the session can read.
+    pub(crate) baseline: Baseline,
     pub(crate) shell_restarted: bool,
 }
 
@@ -28,31 +29,37 @@ pub(crate) enum Runtime {
     Host(HostRuntime),
 }
 
-pub(crate) enum ShareResult {
-    Added,
-    Refused(String),
-    Ended { why: String, stop: StopEvidence },
+/// What a withdrawal proves of the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Proof {
+    /// The machine's own certificate.
+    Vm(Withdrawn),
+    /// The session runs under a new stack; `readable` when it still admits reading the folder.
+    Host { readable: bool },
 }
 
-pub(crate) enum WithdrawResult {
-    Withdrawn(Withdrawn),
+/// Why a folder change was not made.
+pub(crate) enum Unmade {
+    /// Commands left running may hold the folder; nothing changed. Names them.
     Busy(String),
+    /// Nothing changed.
     Refused(String),
+    /// The runtime ended for `why`; `stop` is what is known of its stopping.
     Ended { why: String, stop: StopEvidence },
 }
 
 impl Runtime {
+    fn host(&self) -> &Host {
+        match self {
+            Self::Vm(g) => g.host(),
+            Self::Host(h) => &h.host,
+        }
+    }
+
     pub(crate) fn mode(&self) -> RuntimeMode {
         match self {
             Self::Vm(_) => RuntimeMode::Vm,
             Self::Host(_) => RuntimeMode::Host,
-        }
-    }
-
-    pub(crate) fn host_cwd(&self) -> Option<PathBuf> {
-        match self {
-            Self::Vm(_) => None,
-            Self::Host(h) => Some(h.cwd.as_path().to_path_buf()),
         }
     }
 
@@ -64,53 +71,28 @@ impl Runtime {
     }
 
     pub(crate) fn port(&self) -> Port {
-        match self {
-            Self::Vm(g) => g.port(),
-            Self::Host(h) => h.host.port(),
-        }
+        self.host().port()
     }
 
     pub(crate) fn release(&self) -> bool {
-        match self {
-            Self::Vm(g) => g.release(),
-            Self::Host(h) => h.host.release(h.root),
-        }
+        self.host().release(self.root())
     }
 
     pub(crate) fn revoke(&self) -> Option<Gate> {
-        match self {
-            Self::Vm(g) => g.revoke(),
-            Self::Host(h) => h.host.revoke(h.root).ok(),
-        }
+        self.host().revoke(self.root()).ok()
     }
 
     pub(crate) fn hold(&self) -> Option<Hold> {
-        match self {
-            Self::Vm(g) => g.hold(),
-            Self::Host(h) => h.host.try_hold(),
-        }
+        self.host().try_hold()
     }
 
     pub(crate) fn feed(&self) -> &BusReceiver {
-        match self {
-            Self::Vm(g) => g.feed(),
-            Self::Host(h) => h.host.feed(),
-        }
+        self.host().feed()
     }
 
-    pub(crate) fn run_dir(&self) -> &OwnDir {
-        match self {
-            Self::Vm(g) => g.run_dir(),
-            Self::Host(h) => h.host.run_dir(),
-        }
-    }
-
+    /// A machine's console was captured as its factory heard the loss; this only words it.
     pub(crate) fn engine_lost(&self, cause: &Severed) -> String {
-        let lost = EngineLost::running(cause, self.run_dir());
-        if let Self::Vm(g) = self {
-            g.capture(&lost);
-        }
-        lost.to_string()
+        EngineLost::running(cause, self.host().run_dir()).to_string()
     }
 
     pub(crate) fn folder_path(&self, name: &FolderName, share: &Share) -> String {
@@ -123,78 +105,58 @@ impl Runtime {
     pub(crate) fn take_shell_restarted(&mut self) -> bool {
         match self {
             Self::Vm(_) => false,
-            Self::Host(h) => std::mem::replace(&mut h.shell_restarted, false),
+            Self::Host(h) => std::mem::take(&mut h.shell_restarted),
         }
     }
 
+    /// Share `share` as `name`; `next` is everything shared once it is.
     pub(crate) fn share(
         &mut self,
         name: &FolderName,
         share: &Share,
-        next_shared: &Shared,
+        next: &Shared,
         hold: &mut Hold,
-    ) -> ShareResult {
+    ) -> Result<(), Unmade> {
         match self {
-            Self::Vm(g) => match g.mount(name, share) {
-                Ok(()) => ShareResult::Added,
-                Err(MountError::Refused(error)) => {
-                    ShareResult::Refused(format!("{}.", error.worded(|path| shown(path))))
+            Self::Vm(g) => g.mount(name, share).map_err(|error| match error {
+                MountError::Refused(error) => {
+                    Unmade::Refused(format!("{}.", error.worded(|path| shown(path))))
                 }
-                Err(MountError::Ended { why, stop }) => ShareResult::Ended { why, stop },
-            },
-            Self::Host(h) => match rebind_host(
-                h,
-                next_shared,
-                hold,
-                RebindMode::SpareBusy,
-                "the assistant ended before sharing the folder",
-                "previous workspace commands could not be confirmed stopped",
-            ) {
-                HostRebind::Rebound => ShareResult::Added,
-                HostRebind::Busy(workers) => ShareResult::Refused(format!(
-                    "cannot add folder while background commands or helpers are still running ({}); wait for them to finish first.",
-                    workers.join(", ")
-                )),
-                HostRebind::Refused(why) => ShareResult::Refused(why),
-                HostRebind::Ended { why, stop } => ShareResult::Ended { why, stop },
-            },
+                MountError::Ended { why, stop } => Unmade::Ended { why, stop },
+            }),
+            Self::Host(h) => rebind(h, next, hold, RebindMode::SpareBusy).map(drop),
         }
     }
 
+    /// Withdraw `share`, shared as `name`; `rest` is everything shared once it is not.
     pub(crate) fn withdraw(
         &mut self,
         name: &FolderName,
-        remaining_shared: &Shared,
+        share: &Share,
+        rest: &Shared,
         survivors: Survivors,
         hold: &mut Hold,
-    ) -> WithdrawResult {
+    ) -> Result<Proof, Unmade> {
         match self {
-            Self::Vm(g) => match g.unmount(name, survivors.into()) {
-                Ok(w) => WithdrawResult::Withdrawn(w),
-                Err(UnmountError::Busy(w)) => WithdrawResult::Busy(w),
-                Err(UnmountError::Refused(error)) => {
-                    WithdrawResult::Refused(format!("{}.", error.worded(|path| shown(path))))
-                }
-                Err(UnmountError::Ended { why, stop }) => WithdrawResult::Ended { why, stop },
-            },
+            Self::Vm(g) => g
+                .unmount(name, survivors.into())
+                .map(Proof::Vm)
+                .map_err(|error| match error {
+                    UnmountError::Busy(survivors) => Unmade::Busy(survivors),
+                    UnmountError::Refused(error) => {
+                        Unmade::Refused(format!("{}.", error.worded(|path| shown(path))))
+                    }
+                    UnmountError::Ended { why, stop } => Unmade::Ended { why, stop },
+                }),
             Self::Host(h) => {
                 let mode = match survivors {
                     Survivors::Spare => RebindMode::SpareBusy,
                     Survivors::Stop => RebindMode::DismissAll,
                 };
-                match rebind_host(
-                    h,
-                    remaining_shared,
-                    hold,
-                    mode,
-                    "the assistant ended before withdrawing the folder",
-                    "background commands could not be confirmed stopped after withdrawal",
-                ) {
-                    HostRebind::Rebound => WithdrawResult::Withdrawn(Withdrawn::Removed),
-                    HostRebind::Busy(workers) => WithdrawResult::Busy(workers.join(", ")),
-                    HostRebind::Refused(why) => WithdrawResult::Refused(why),
-                    HostRebind::Ended { why, stop } => WithdrawResult::Ended { why, stop },
-                }
+                let stack = rebind(h, rest, hold, mode)?;
+                Ok(Proof::Host {
+                    readable: reads(&stack, &h.baseline, &share.folder),
+                })
             }
         }
     }
@@ -215,53 +177,84 @@ impl Runtime {
     }
 }
 
-enum HostRebind {
-    Rebound,
-    Busy(Vec<String>),
-    Refused(String),
-    Ended { why: String, stop: StopEvidence },
-}
-
-fn rebind_host(
+/// Rebind the root to `shared`, returning the stack it now runs under.
+fn rebind(
     h: &mut HostRuntime,
     shared: &Shared,
     hold: &mut Hold,
     mode: RebindMode,
-    ended_early: &str,
-    teardown_why: &str,
-) -> HostRebind {
-    let (grants, cwd) = match (h.product.host_workspace)(&h.options, shared, &h.scratch) {
-        Ok(res) => res,
-        Err(e) => return HostRebind::Refused(e),
+) -> Result<GrantStack, Unmade> {
+    let (stack, cwd) =
+        (h.product.host_workspace)(&h.options, shared, &h.scratch).map_err(Unmade::Refused)?;
+    let system =
+        (h.product.host_prompt)(&h.options, shared, &stack, &cwd).map_err(Unmade::Refused)?;
+    // Only `host.end()` certifies a root's teardown, and it runs after this outcome is told.
+    let unconfirmed = || StopEvidence::Unconfirmed {
+        why: "nothing has yet confirmed that the commands it started have stopped".into(),
     };
-    let system = match (h.product.host_prompt)(&h.options, shared, &grants, &cwd) {
-        Ok(sys) => sys,
-        Err(e) => return HostRebind::Refused(e),
-    };
-    let next_cwd = cwd.clone();
     match h
         .host
-        .rebind_engine(h.root, hold, grants, Some(cwd), Some(system), mode)
+        .rebind_engine(h.root, hold, stack.clone(), Some(cwd), Some(system), mode)
     {
         Ok(RebindOutcome::Rebound { teardown_failures }) => {
-            h.cwd = next_cwd;
             h.shell_restarted = true;
             if teardown_failures.is_empty() {
-                HostRebind::Rebound
+                Ok(stack)
             } else {
-                HostRebind::Ended {
-                    why: teardown_why.into(),
+                Err(Unmade::Ended {
+                    why: "commands from before the change could not be confirmed stopped".into(),
                     stop: StopEvidence::Unconfirmed {
                         why: teardown_failures.join("; "),
                     },
-                }
+                })
             }
         }
-        Ok(RebindOutcome::Failed(why)) => HostRebind::Refused(why),
-        Ok(RebindOutcome::Busy { workers }) => HostRebind::Busy(workers),
-        Err(_) => HostRebind::Ended {
-            why: ended_early.into(),
-            stop: StopEvidence::Confirmed,
-        },
+        Ok(RebindOutcome::Busy { workers }) => Err(Unmade::Busy(workers.join(", "))),
+        Ok(RebindOutcome::Failed(why)) => Err(Unmade::Refused(why)),
+        Ok(RebindOutcome::LogRefused(why)) => Err(Unmade::Ended {
+            why: format!("the conversation's log refused the new instructions: {why}"),
+            stop: unconfirmed(),
+        }),
+        Err(_) => Err(Unmade::Ended {
+            why: "the assistant had already ended".into(),
+            stop: unconfirmed(),
+        }),
+    }
+}
+
+/// Whether `stack` admits reading `folder`; a folder that cannot be walked is not proved unread.
+fn reads(stack: &GrantStack, baseline: &Baseline, folder: &Path) -> bool {
+    spelled(folder)
+        .ok()
+        .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
+        .is_none_or(|trace| stack.admits_fs(baseline, FsOp::Read, &trace))
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::test_fixture::workshop;
+    use exarch::app::{EXARCH, Scratch};
+    use exarch::policy::{Base, for_workspace};
+
+    #[test]
+    fn a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so() {
+        let dir = workshop("runtime-reads");
+        let (kept, gone) = (dir.path().join("kept"), dir.path().join("gone"));
+        for folder in [&kept, &gone] {
+            std::fs::create_dir(folder).expect("fixture folder");
+        }
+        let scratch = Scratch::for_test(EXARCH, "runtime-reads").expect("scratch");
+        let stack = |base| {
+            for_workspace(base, &[(kept.clone(), false)], &scratch)
+                .expect("a workspace stack")
+                .0
+        };
+        let baseline = Baseline::default();
+        let confined = stack(Base::Confined);
+        assert!(reads(&confined, &baseline, &kept));
+        assert!(!reads(&confined, &baseline, &gone));
+        assert!(reads(&stack(Base::Dangerous), &baseline, &gone));
     }
 }

@@ -112,8 +112,7 @@ pub(crate) fn open_file(
         mark_from_elsewhere(&target.path, product.name);
     }
     match target.how {
-        OpenAs::Open => tauri_plugin_opener::open_path(&target.path, None::<&str>)
-            .map_err(|e| format!("Could not open {}: {e}", shown(&target.path))),
+        OpenAs::Open => open_with_default(&target.path),
         OpenAs::Reveal => app
             .opener()
             .reveal_item_in_dir(&target.path)
@@ -169,6 +168,12 @@ pub(crate) fn open_url(
         .map_err(|e| format!("Could not open {url}: {e}"))
 }
 
+/// Caller must pass a checked document: the system can run whatever this path names.
+fn open_with_default(path: &Path) -> Result<(), String> {
+    tauri_plugin_opener::open_path(path, None::<&str>)
+        .map_err(|e| format!("Could not open {}: {e}", shown(path)))
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
@@ -185,6 +190,7 @@ mod tests {
                 rename_from: None,
                 kind: ChangeKind::Created,
                 open: Some(open_as(name)),
+                diff: None,
             })
             .collect();
         let held = Held {

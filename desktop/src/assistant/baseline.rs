@@ -1,45 +1,57 @@
 //! An opening walk starts alongside boot and settles before its folder is shared.
 
+use crate::folder::diff::{self, Texts};
 use crate::folder::manifest::{Manifest, Progress, Stop};
-use crate::product::TerritoryPolicy;
+use crate::product::Product;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
+
+/// A writable folder as sharing began: its manifest, and its texts under diff review.
+pub(crate) type Taken = (Manifest, Option<Texts>);
+
+/// Walk `root` for `product`, then, under diff review, keep its texts.
+pub(crate) fn take(
+    root: &Path,
+    product: &Product,
+    stop: &Stop,
+    progress: Progress<'_>,
+) -> Result<Taken, String> {
+    let manifest = Manifest::of_folder_via(root, product, stop, progress)?;
+    let texts = (product.diff_review)
+        .then(|| diff::keep(root, &manifest, stop, product.name))
+        .transpose()?;
+    Ok((manifest, texts))
+}
 
 pub(crate) struct Baseline {
     /// `None` once settled.
-    walk: Option<JoinHandle<Result<Manifest, String>>>,
+    walk: Option<JoinHandle<Result<Taken, String>>>,
     /// Shared by every walk of a conversation: only an ending conversation abandons a walk.
     stop: Stop,
-    product_name: &'static str,
+    product: &'static Product,
 }
 
 impl Baseline {
     pub(crate) fn spawn(
-        root: std::path::PathBuf,
-        policy: TerritoryPolicy,
-        product_name: &'static str,
+        root: PathBuf,
+        product: &'static Product,
         stop: &Stop,
         mut progress: Box<dyn FnMut(u64) + Send>,
     ) -> Self {
         let walk_stop = stop.clone();
         let handle = std::thread::spawn(move || {
-            Manifest::of_folder_via(
-                &root,
-                policy,
-                product_name,
-                &walk_stop,
-                &mut progress as Progress<'_>,
-            )
+            take(&root, product, &walk_stop, &mut progress as Progress<'_>)
         });
         Self {
             walk: Some(handle),
             stop: stop.clone(),
-            product_name,
+            product,
         }
     }
 
-    pub(crate) fn settle(mut self) -> Result<Manifest, String> {
+    pub(crate) fn settle(mut self) -> Result<Taken, String> {
         let walk = (self.walk.take()).expect("only settling or dropping takes the walk");
-        let name = self.product_name;
+        let name = self.product.name;
         walk.join().unwrap_or_else(|_| {
             Err(format!(
                 "{name} crashed while reading the folder, so it cannot say what changed."
@@ -61,25 +73,23 @@ impl Drop for Baseline {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::test_fixture::workshop;
+    use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
 
     /// A stopped walk is an error; joining must not trip its stop switch.
     #[test]
-    fn a_settled_baseline_hands_back_the_whole_folder() {
+    fn a_settled_baseline_hands_back_the_whole_folder_and_texts_only_under_review() {
         let dir = workshop("baseline-settled");
         std::fs::write(dir.path().join("letter.txt"), b"dear all").expect("fixture");
 
-        let stop = Stop::default();
-        let baseline = Baseline::spawn(
-            dir.path().to_path_buf(),
-            TerritoryPolicy::StrictOffice,
-            "Synod",
-            &stop,
-            Box::new(|_so_far| {}),
-        );
-        let manifest = baseline.settle().expect("the baseline walk succeeds");
-        assert!(manifest.entries.contains_key("letter.txt"));
-        assert!(!stop.is_stopped());
+        for (product, reviews) in [(&OFFICE, false), (&WORKSPACE, true)] {
+            let stop = Stop::default();
+            let baseline =
+                Baseline::spawn(dir.path().to_path_buf(), product, &stop, Box::new(|_| {}));
+            let (manifest, texts) = baseline.settle().expect("the baseline walk succeeds");
+            assert!(manifest.entries.contains_key("letter.txt"));
+            assert_eq!(texts.is_some(), reviews);
+            assert!(!stop.is_stopped());
+        }
     }
 
     #[test]
@@ -88,13 +98,7 @@ mod tests {
         std::fs::write(dir.path().join("letter.txt"), b"dear all").expect("fixture");
 
         let stop = Stop::default();
-        let baseline = Baseline::spawn(
-            dir.path().to_path_buf(),
-            TerritoryPolicy::StrictOffice,
-            "Synod",
-            &stop,
-            Box::new(|_so_far| {}),
-        );
+        let baseline = Baseline::spawn(dir.path().to_path_buf(), &OFFICE, &stop, Box::new(|_| {}));
         drop(baseline);
         assert!(
             stop.is_stopped(),

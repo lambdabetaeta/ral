@@ -12,6 +12,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Only the checked open_url command may open transcript links; disable injected click handling.
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
@@ -51,6 +52,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             files::open_url,
             highlight::highlight_ral,
         ])
+        // One close owner waits with bounded grace; repeated requests cannot bypass it.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

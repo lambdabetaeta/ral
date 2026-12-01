@@ -54,7 +54,7 @@ pub(crate) fn select_account(
         let logins: Vec<String> = product
             .logins
             .iter()
-            .map(|login| login.service().name.as_str().to_string())
+            .map(|login| login.title().to_string())
             .collect();
         let message = if logins.is_empty() {
             "no assistant account is set up on this computer: ask whoever administers this \

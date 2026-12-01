@@ -16,7 +16,7 @@
 
 mod assistant;
 mod folder;
-pub mod product;
+mod product;
 mod seam;
 mod site;
 #[cfg(test)]
@@ -34,9 +34,7 @@ mod test_fixture;
 mod window;
 mod wire;
 
-pub use product::{
-    Product, ProfileDescriptor, ProfileId, RuntimeMode, Shared, StartOptions, TerritoryPolicy,
-};
+pub use product::{Product, RuntimeMode, Shared, StartOptions, TerritoryPolicy};
 
 #[cfg(any(
     target_os = "macos",
@@ -53,9 +51,16 @@ pub fn run(product: &'static Product, context: tauri::Context<tauri::Wry>) {
     all(target_os = "linux", not(target_env = "musl"), feature = "linux-gui")
 )))]
 pub fn run_unavailable(product: &'static Product) -> std::process::ExitCode {
+    let remedy = if cfg!(all(target_os = "linux", not(target_env = "musl"))) {
+        "rebuild with `--features linux-gui`"
+    } else if cfg!(target_os = "linux") {
+        "the window needs glibc, so build for a glibc target with `--features linux-gui`"
+    } else {
+        "the window runs only on macOS, Windows and glibc Linux"
+    };
     ral_core::errln!(
-        "{}: desktop window is disabled; rebuild with `--features linux-gui` on Linux.",
-        product.slug
+        "{}: this build has no desktop window; {remedy}.",
+        product.name
     );
     std::process::ExitCode::FAILURE
 }

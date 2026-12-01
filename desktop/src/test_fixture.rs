@@ -1,3 +1,40 @@
+use crate::product::{Product, RuntimeMode, TerritoryPolicy};
+
+/// An office product, as Synod is: stat-only accounts and no capability profiles.
+pub(crate) const OFFICE: Product = Product {
+    name: "Synod",
+    tagline: "",
+    app: exarch::app::SYNOD,
+    config_file: "providers.ral",
+    config_label: "provider settings",
+    territory: TerritoryPolicy::StrictOffice,
+    rootfs: vm_manager::RootfsFlavor::Office,
+    live_pages: false,
+    diff_review: false,
+    mid_session_model_switch: false,
+    default_runtime: RuntimeMode::Vm,
+    profiles: &[],
+    logins: &[],
+    vm_ceiling: |_| Err(UNUSED.into()),
+    net_policy: |_| Err(UNUSED.into()),
+    vm_prompt: |_, _| Err(UNUSED.into()),
+    host_workspace: |_, _, _| Err(UNUSED.into()),
+    host_prompt: |_, _, _, _| Err(UNUSED.into()),
+};
+
+/// A workspace product, as exarch-gui is: work-tree walks and diff review.
+pub(crate) const WORKSPACE: Product = Product {
+    name: "Exarch",
+    app: exarch::app::EXARCH,
+    territory: TerritoryPolicy::Workspace,
+    rootfs: vm_manager::RootfsFlavor::Dev,
+    diff_review: true,
+    default_runtime: RuntimeMode::Host,
+    ..OFFICE
+};
+
+const UNUSED: &str = "a fixture product builds no session";
+
 /// Canonical target avoids symlink ambiguity and overlap with the guest's granted /tmp.
 pub(crate) fn workshop(tag: &str) -> tempfile::TempDir {
     // CARGO_TARGET_TMPDIR is only set for integration tests.

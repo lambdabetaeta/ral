@@ -87,6 +87,15 @@ pub struct NetPolicy {
 }
 
 impl NetPolicy {
+    /// Admits no host and no provider-side search.
+    #[must_use]
+    pub fn offline() -> Self {
+        Self {
+            hosts: std::collections::HashSet::new(),
+            search: false,
+        }
+    }
+
     #[must_use]
     pub fn admits(&self, host: &Host) -> bool {
         self.hosts.contains(host)

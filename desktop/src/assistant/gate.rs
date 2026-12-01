@@ -34,7 +34,7 @@ pub(crate) trait Seat {
     fn ready(&mut self, change: &FolderChange) -> Self::Ready;
     /// A workspace folder's path string for the assistant prompt.
     fn folder_path(&self, name: &vm_manager::FolderName, share: &vm_manager::Share) -> String;
-    /// Whether the shell restarted since the last settled job.
+    /// Whether a change restarted the shell since last asked.
     fn take_shell_restarted(&mut self) -> bool;
     /// Make a prepared change while no agent takes up an item.
     fn change(&mut self, ready: Self::Ready, held: &mut Hold) -> FolderOutcome;
@@ -86,8 +86,8 @@ enum Release {
     Taken,
 }
 
-/// The newest preface, as the agent has read it: `told` advances only once it is `Read`
-/// and the job that read it is certified.
+/// The newest preface, as the agent has read it: what it was `told`, and a restart it is owed
+/// word of, advance only once it is `Read` and the job that read it is certified.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Note {
     Unheard,
@@ -130,11 +130,12 @@ pub(crate) fn run<S: Seat>(
     let mut pending = None;
     let mut release = Release::Shut;
     let mut told = UNTOLD;
+    let mut restarted = false;
     let mut note = Note::Unheard;
     let mut ready = None;
     loop {
         if pending.is_none()
-            && let Err(failure) = tend(seat, stage, &mut release, &told, &mut ready)
+            && let Err(failure) = tend(seat, stage, &mut release, &told, &mut restarted, &mut ready)
         {
             if let Some(message) = failure {
                 stage.failure(message);
@@ -233,6 +234,7 @@ pub(crate) fn run<S: Seat>(
             }
             if note == Note::Read {
                 told = seat.shared();
+                restarted = false;
                 note = Note::Unheard;
             }
             seat.settled();
@@ -248,13 +250,15 @@ pub(crate) fn run<S: Seat>(
 }
 
 /// Release the next job, or make the change heading the queue once no job can run and no
-/// message is ahead of it. `ready` keeps a change prepared while the hold is refused.
+/// message is ahead of it. `ready` keeps a change prepared while the hold is refused; each
+/// preface tells of a restart until one telling it is read.
 /// `Err(None)`: a change ended the conversation and said so.
 fn tend<S: Seat>(
     seat: &mut S,
     stage: &impl Stage,
     release: &mut Release,
     told: &Shared,
+    restarted: &mut bool,
     ready: &mut Option<(RequestId, S::Ready)>,
 ) -> Result<(), Option<String>> {
     loop {
@@ -283,12 +287,12 @@ fn tend<S: Seat>(
         let outcome = seat.change(prepared, &mut hold);
         drop(hold);
         let ends = outcome.ends();
-        let restarted = seat.take_shell_restarted();
+        *restarted |= seat.take_shell_restarted();
         let preface = prompt::preface(
             told,
             &seat.shared(),
             |name, share| seat.folder_path(name, share),
-            restarted,
+            *restarted,
         );
         stage
             .changed(request, outcome, seat.folders(), preface)
@@ -407,6 +411,8 @@ mod tests {
         gate: Gate,
         waiting: Cell<bool>,
         hold: Box<dyn Fn() -> Option<Hold> + 'a>,
+        /// Whether the next change restarts the shell.
+        restarts: bool,
     }
 
     impl<'a> FakeSeat<'a> {
@@ -419,6 +425,7 @@ mod tests {
                 gate: Gate::Revoked,
                 waiting: Cell::new(false),
                 hold: Box::new(|| None),
+                restarts: false,
             }
         }
     }
@@ -454,7 +461,7 @@ mod tests {
             String::new()
         }
         fn take_shell_restarted(&mut self) -> bool {
-            false
+            std::mem::take(&mut self.restarts)
         }
         fn hold(&self) -> Option<Hold> {
             (self.hold)()
@@ -491,6 +498,7 @@ mod tests {
         /// Whether the window still wants jobs.
         began: bool,
         changes: RefCell<VecDeque<(RequestId, FolderChange)>>,
+        prefaces: RefCell<Vec<Option<String>>>,
     }
 
     impl FakeStage {
@@ -501,6 +509,7 @@ mod tests {
                 after_done: Box::new(|_| {}),
                 began: true,
                 changes: RefCell::default(),
+                prefaces: RefCell::default(),
             }
         }
     }
@@ -535,8 +544,9 @@ mod tests {
             _: RequestId,
             _: FolderOutcome,
             _: Vec<TenureDto>,
-            _: Option<String>,
+            preface: Option<String>,
         ) -> Result<(), String> {
+            self.prefaces.borrow_mut().push(preface);
             self.changes.borrow_mut().pop_front();
             self.log.borrow_mut().push("changed".into());
             Ok(())
@@ -571,7 +581,14 @@ mod tests {
         let mut ready = None;
         let mut release = Release::Taken;
         let mut step = |release: &mut Release, seat: &mut FakeSeat<'_>| {
-            tend(seat, &stage, release, &Shared::new(), &mut ready)
+            tend(
+                seat,
+                &stage,
+                release,
+                &Shared::new(),
+                &mut false,
+                &mut ready,
+            )
         };
         assert_eq!(step(&mut release, &mut seat), Ok(()));
         assert!(log.borrow().is_empty(), "a taken release is awaited");
@@ -624,7 +641,14 @@ mod tests {
         let (mut release, mut ready) = (Release::Shut, None);
         for _ in 0..2 {
             assert_eq!(
-                tend(&mut seat, &stage, &mut release, &Shared::new(), &mut ready),
+                tend(
+                    &mut seat,
+                    &stage,
+                    &mut release,
+                    &Shared::new(),
+                    &mut false,
+                    &mut ready
+                ),
                 Ok(())
             );
         }
@@ -642,6 +666,44 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_is_told_with_every_change_until_a_telling_is_read() {
+        let run_dir = ral_core::own::OwnDir::for_test("gate-restart").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (_tx, rx) = exarch::port::channel();
+        let log = Log::default();
+        let stage = FakeStage::new(&log);
+        stage
+            .changes
+            .borrow_mut()
+            .extend([withdrawal(), withdrawal()]);
+        let mut seat = FakeSeat::new(&rx, &log, || true);
+        seat.hold = Box::new(|| host.try_hold());
+        seat.restarts = true;
+        let (mut release, mut restarted) = (Release::Shut, false);
+        assert_eq!(
+            tend(
+                &mut seat,
+                &stage,
+                &mut release,
+                &Shared::new(),
+                &mut restarted,
+                &mut None
+            ),
+            Ok(())
+        );
+        let prefaces = stage.prefaces.borrow();
+        assert_eq!(prefaces.len(), 2, "both changes are made");
+        for preface in prefaces.iter() {
+            let preface = preface.as_deref().expect("a restart is told");
+            assert!(preface.contains("shell restarted"), "{preface}");
+        }
+        assert!(restarted, "owed until a telling is read");
+        drop(prefaces);
+        drop(seat);
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
     fn messages_ahead_of_a_change_are_released_first() {
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
@@ -651,7 +713,14 @@ mod tests {
         seat.waiting.set(true);
         let mut release = Release::Shut;
         assert_eq!(
-            tend(&mut seat, &stage, &mut release, &Shared::new(), &mut None),
+            tend(
+                &mut seat,
+                &stage,
+                &mut release,
+                &Shared::new(),
+                &mut false,
+                &mut None
+            ),
             Ok(())
         );
         assert_eq!(*log.borrow(), ["release"]);

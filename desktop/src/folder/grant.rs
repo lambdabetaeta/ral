@@ -1,196 +1,77 @@
-//! Each shared folder is one resolved host root; capabilities name guest paths only.
+//! A shared folder is `exarch::vm`'s admission; an office product refuses more on top.
 
+use crate::product::{Product, TerritoryPolicy};
 use crate::site::{Silent, site};
-use guest_abi::mounts::FolderName;
-use ral_core::authority::policy::Ungoverned;
-use ral_core::path::{LeafMode, RealPath, shown, spelled, walk_dir, walk_lenient};
+use exarch::vm::Folder;
+use ral_core::path::{LeafMode, RealPath, shown, spelled, walk_lenient};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
-pub(crate) struct Grant {
-    /// Absolute, symlink-resolved and readable when opened.
-    root: RealPath,
+/// Admit `path` for `product`; the machine checks again at mount, since the folder may go.
+pub(crate) fn admit(path: &Path, product: &Product) -> Result<Folder, String> {
+    let folder = Folder::admit(path)?;
+    if product.territory == TerritoryPolicy::StrictOffice {
+        refuse_too_much(folder.root(), &Territory::of_this_host(product.name)?)?;
+    }
+    Ok(folder)
 }
 
-impl Grant {
-    /// Resolve at selection; the machine checks again at boot because the folder may disappear.
-    pub(crate) fn open(
-        folder: &Path,
-        policy: crate::product::TerritoryPolicy,
-        product_name: &str,
-    ) -> Result<Self, String> {
-        let shown = shown(folder);
-        let dir = walk_dir(&spelled(folder).map_err(|error| error.describe())?).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!(
-                "There is nothing at {shown}. Check the name, \
-                 or choose the folder again from the picker."
-            ),
-            std::io::ErrorKind::PermissionDenied => format!(
-                "This computer will not let {product_name} open {shown}. \
-                 Ask whoever administers this computer for access to it, or choose a folder you can open yourself."
-            ),
-            std::io::ErrorKind::NotADirectory => format!(
-                "{shown} is a single file, not a folder. \
-                 Choose the folder that holds it, and {product_name} will work on everything inside."
-            ),
-            _ => format!("{product_name} could not open {shown}: {e}. Please choose another folder."),
-        })?;
-        let root = dir.real().clone();
-
-        if root.is_root() {
-            return Err(format!(
-                "{root} is the whole disk: every file on this computer. \
+/// Refuse home, its ancestors and settings trees; only strict temp descendants are exempt.
+fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String> {
+    let Some(home) = territory.home.as_ref() else {
+        return Ok(());
+    };
+    if root.contains_folded(home) {
+        return Err(if home.contains_folded(root) {
+            format!(
+                "{} is your whole home folder: your entire computer's worth of files. \
+                 Choose the one folder that holds the documents for this job, \
+                 such as {}.",
+                root,
+                shown(home.as_path().join("Documents").join("Admissions"))
+            )
+        } else {
+            format!(
+                "{root} contains your home folder, and so nearly everything you own. \
                  Choose the one folder that holds the documents for this job."
-            ));
-        }
-
-        // Before a grant exists, test the user's own permission to list the folder.
-        site!(Silent::GrantReadability, Ungoverned::read(dir))
-            .read_dir()
-            .map_err(|e| {
-                format!(
-                    "{product_name} cannot see what is inside {root} ({e}). \
-                     Ask whoever administers this computer whether you have permission to open this folder.",
-                )
-            })?;
-
-        if policy == crate::product::TerritoryPolicy::StrictOffice {
-            Self::refuse_too_much(&root, &Territory::of_this_host(product_name)?)?;
-        }
-
-        Ok(Self { root })
+            )
+        });
     }
 
-    /// Refuse home, its ancestors and settings trees; only strict temp descendants are exempt.
-    fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String> {
-        let Some(home) = territory.home.as_ref() else {
-            return Ok(());
-        };
-        if root.contains_folded(home) {
-            return Err(if home.contains_folded(root) {
-                format!(
-                    "{} is your whole home folder: your entire computer's worth of files. \
-                     Choose the one folder that holds the documents for this job, \
-                     such as {}.",
-                    root,
-                    shown(home.as_path().join("Documents").join("Admissions"))
-                )
-            } else {
-                format!(
-                    "{root} contains your home folder, and so nearly everything you own. \
-                     Choose the one folder that holds the documents for this job."
-                )
-            });
-        }
-
-        let in_scratch = territory
-            .scratch
-            .as_ref()
-            .is_some_and(|tmp| tmp.contains(root) && root != tmp);
-        if in_scratch {
-            return Ok(());
-        }
-        let settings_refusal = || {
-            format!(
-                "{} is where the programs on this computer keep their own settings, \
-                 and some of what is kept there runs by itself the next time you sign in. \
-                 Choose a folder of documents instead, such as one inside {}.",
-                root,
-                shown(home.as_path().join("Documents"))
-            )
-        };
-        for tree in &territory.settings {
-            if tree.contains_folded(root) {
-                return Err(settings_refusal());
-            }
-            if root.contains_folded(tree) {
-                return Err(format!(
-                    "{root} holds {tree}, where the programs on this computer keep their own settings, \
-                     and some of what is kept there runs by itself the next time you sign in. \
-                     Choose the one folder inside it that holds the documents for this job."
-                ));
-            }
-        }
-        let hidden = (root.relative_to(home).unwrap_or_default().first())
-            .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
-        if hidden {
+    let in_scratch = territory
+        .scratch
+        .as_ref()
+        .is_some_and(|tmp| tmp.contains(root) && root != tmp);
+    if in_scratch {
+        return Ok(());
+    }
+    let settings_refusal = || {
+        format!(
+            "{} is where the programs on this computer keep their own settings, \
+             and some of what is kept there runs by itself the next time you sign in. \
+             Choose a folder of documents instead, such as one inside {}.",
+            root,
+            shown(home.as_path().join("Documents"))
+        )
+    };
+    for tree in &territory.settings {
+        if tree.contains_folded(root) {
             return Err(settings_refusal());
         }
-        Ok(())
+        if root.contains_folded(tree) {
+            return Err(format!(
+                "{root} holds {tree}, where the programs on this computer keep their own settings, \
+                 and some of what is kept there runs by itself the next time you sign in. \
+                 Choose the one folder inside it that holds the documents for this job."
+            ));
+        }
     }
-
-    pub(crate) fn root(&self) -> &Path {
-        self.root.as_path()
+    let hidden = (root.relative_to(home).unwrap_or_default().first())
+        .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
+    if hidden {
+        return Err(settings_refusal());
     }
-
-    /// The folder as the user knows it.
-    pub(crate) fn label(&self) -> String {
-        self.root.to_string()
-    }
-
-    /// Refuse a root that equals, contains or lies inside a shared one, under every spelling.
-    /// Load-bearing for authority: no component of this root's path is then writable by the
-    /// guest when the hypervisor opens it by path.
-    pub(crate) fn clear_of<'a>(
-        &self,
-        shared: impl IntoIterator<Item = (&'a FolderName, &'a Self)>,
-    ) -> Result<(), String> {
-        let new = &self.root;
-        shared.into_iter().try_for_each(|(name, other)| {
-            let old = &other.root;
-            let (inside, around) = (old.contains_folded(new), new.contains_folded(old));
-            let name = name.as_str();
-            match (inside, around) {
-                (false, false) => Ok(()),
-                (true, true) => Err(format!(
-                    "`{new}` is already shared, as \u{201c}{name}\u{201d}. A folder is shared \
-                     once."
-                )),
-                (true, false) => Err(format!(
-                    "`{new}` lies inside `{old}`, which is already shared as \
-                     \u{201c}{name}\u{201d}, so the assistant can already reach it there. To \
-                     share it on its own, stop sharing \u{201c}{name}\u{201d} first."
-                )),
-                (false, true) => Err(format!(
-                    "`{new}` holds `{old}`, which is already shared as \u{201c}{name}\u{201d}; \
-                     shared folders may not hold one another. Stop sharing \
-                     \u{201c}{name}\u{201d} first, or choose a folder beside it."
-                )),
-            }
-        })
-    }
-
-    /// Whether either root equals or lies inside the other, under every spelling.
-    pub(crate) fn meets(&self, other: &Self) -> bool {
-        self.root.contains_folded(&other.root) || other.root.contains_folded(&self.root)
-    }
-
-    /// This root's leaf, at most `NAME_BASE` bytes, then ` 2`, ` 3`, … until it is not `taken`.
-    pub(crate) fn mint(&self, taken: &[&FolderName]) -> FolderName {
-        let leaf = ral_core::path::file_name(self.root.as_path())
-            .map(|leaf| {
-                ral_core::path::shown(leaf).replace(|c: char| c.is_control() || c == '/', " ")
-            })
-            .filter(|leaf| !matches!(leaf.trim(), "" | "." | ".."))
-            .unwrap_or_else(|| "folder".to_owned());
-        let base = &leaf[..leaf.floor_char_boundary(NAME_BASE)];
-        (1..=taken.len() + 1)
-            .map(|n| match n {
-                1 => base.to_owned(),
-                n => format!("{base} {n}"),
-            })
-            .map(|text| {
-                FolderName::new(text).expect(
-                    "a non-empty leaf without controls or `/`, under 256 bytes, is one component",
-                )
-            })
-            .find(|name| !taken.contains(&name))
-            .expect("of these distinct names, the taken ones leave one")
-    }
+    Ok(())
 }
-
-/// Room for a ` n` suffix within a folder name's 255 bytes.
-const NAME_BASE: usize = 200;
 
 #[derive(Debug, Default)]
 struct Territory {
@@ -261,41 +142,9 @@ fn settings_trees(
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-#[allow(
-    clippy::disallowed_macros,
-    reason = "[test] libtest captures print macros"
-)]
 mod tests {
     use super::*;
-    use crate::product::TerritoryPolicy;
-    use crate::test_fixture::workshop;
-
-    fn refusal(folder: &Path) -> String {
-        Grant::open(folder, TerritoryPolicy::StrictOffice, "Synod")
-            .expect_err("this folder must be refused")
-    }
-
-    #[test]
-    fn a_file_is_not_a_folder() {
-        let dir = workshop("grant-file");
-        let letter = dir.path().join("letter.docx");
-        std::fs::write(&letter, b"not a folder").expect("write fixture");
-        let message = refusal(&letter);
-        assert!(
-            message.contains("is a single file, not a folder"),
-            "a file should be refused in the user's vocabulary: {message}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_whole_disk_is_refused() {
-        let message = refusal(Path::new("/"));
-        assert!(
-            message.contains("the whole disk"),
-            "granting / should be refused as a slip: {message}"
-        );
-    }
+    use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
 
     struct Fake {
         _dir: tempfile::TempDir,
@@ -321,7 +170,7 @@ mod tests {
 
         fn judged(&self, root: &Path) -> Result<(), String> {
             let root = position(root, "Synod").expect("a fixture resolves");
-            Grant::refuse_too_much(&root, &self.territory())
+            refuse_too_much(&root, &self.territory())
         }
     }
 
@@ -335,7 +184,7 @@ mod tests {
         let tree = settings_trees(Some(&home), |_| None).remove(0);
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
         let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
-        let message = Grant::refuse_too_much(&root, &territory)
+        let message = refuse_too_much(&root, &territory)
             .expect_err("a folder inside an absent settings tree must be refused");
         assert!(
             message.contains("keep their own settings"),
@@ -393,7 +242,7 @@ mod tests {
             assert!(
                 message.contains("keep their own settings"),
                 "{} should be refused as settings: {message}",
-                ral_core::path::shown(&root)
+                shown(&root)
             );
         }
         fake.judged(&home.join("Documents").join(".drafts"))
@@ -433,118 +282,26 @@ mod tests {
             "Synod",
         )
         .expect("the Startup folder resolves");
-        Grant::refuse_too_much(&startup, &territory).expect_err("the real Startup folder");
-        let (_dir, grant) = granted("grant-real-temp");
-        Grant::refuse_too_much(
-            &position(grant.root(), "Synod").expect("the grant resolves"),
+        refuse_too_much(&startup, &territory).expect_err("the real Startup folder");
+        let dir = workshop("grant-real-temp");
+        refuse_too_much(
+            &position(dir.path(), "Synod").expect("the workshop resolves"),
             &territory,
         )
         .expect("a folder inside temp");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn an_unlistable_folder_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("temp workshop");
-        let locked = dir.path().join("Admissions");
-        std::fs::create_dir(&locked).expect("fixture folder");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o311))
-            .expect("lock the fixture");
-        let binds = std::fs::read_dir(&locked).is_err();
-        let opened = Grant::open(&locked, TerritoryPolicy::StrictOffice, "Synod");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
-            .expect("unlock the fixture");
-        if !binds {
-            eprintln!("permissions do not bind here (running as root); skipping");
-            return;
-        }
-        assert!(opened.is_err());
-    }
-
-    #[test]
-    fn an_ordinary_folder_opens_resolved() {
+    fn both_products_admit_an_ordinary_folder_and_refuse_a_file() {
         let dir = workshop("grant-ordinary");
-        let admissions = dir.path().join("Admissions");
-        std::fs::create_dir(&admissions).expect("fixture folder");
-        let grant = Grant::open(
-            &dir.path()
-                .join("Admissions")
-                .join(".")
-                .join("..")
-                .join("Admissions"),
-            TerritoryPolicy::StrictOffice,
-            "Synod",
-        )
-        .expect("an ordinary folder must open");
-        assert_eq!(grant.root(), admissions);
-        assert_eq!(grant.mint(&[]).as_str(), "Admissions");
-    }
-
-    #[test]
-    fn a_name_is_minted_from_the_leaf_past_the_names_taken() {
-        let (_dir, grant) = granted("grant-mint");
-        let taken =
-            ["Admissions", "Admissions 2"].map(|name| FolderName::new(name.into()).unwrap());
-        assert_eq!(grant.mint(&taken.each_ref()).as_str(), "Admissions 3");
-        let dir = workshop("grant-mint-long");
-        let long = dir.path().join("é".repeat(120));
-        std::fs::create_dir(&long).expect("a long folder");
-        let name = Grant::open(&long, TerritoryPolicy::StrictOffice, "Synod")
-            .expect("it opens")
-            .mint(&[]);
-        assert_eq!(name.as_str(), "é".repeat(100));
-    }
-
-    #[test]
-    fn a_root_equal_to_inside_or_around_a_shared_one_is_refused() {
-        let dir = workshop("grant-overlap");
-        let at = |rel: &str| {
-            let path = dir.path().join(rel);
-            std::fs::create_dir_all(&path).expect("fixture folder");
-            Grant::open(&path, TerritoryPolicy::StrictOffice, "Synod")
-                .expect("fixture folder must open")
-        };
-        let (shared, beside) = (at("Admissions"), at("Finance"));
-        let name = FolderName::new("Admissions".into()).expect("a name");
-        let live = [(&name, &shared)];
-        beside.clear_of(live).expect("a folder beside a shared one");
-        for (other, says) in [
-            (at("Admissions"), "already shared"),
-            (at("Admissions/2026"), "lies inside"),
-        ] {
-            let why = other.clear_of(live).expect_err("an overlap");
-            assert!(why.contains(says) && why.contains("Admissions"), "{why}");
-        }
-        let around = Grant::open(dir.path(), TerritoryPolicy::StrictOffice, "Synod")
-            .expect("the workshop opens");
-        let why = around.clear_of(live).expect_err("an overlap");
-        assert!(why.contains("holds"), "{why}");
-    }
-
-    #[test]
-    fn workspace_policy_permits_repo_or_dotfile_folder_under_home_while_refusing_root() {
-        let dir = workshop("grant-workspace");
         let repo = dir.path().join("my-repo");
         std::fs::create_dir_all(repo.join(".git")).expect("repo fixture");
-        let grant = Grant::open(&repo, TerritoryPolicy::Workspace, "Synod")
-            .expect("workspace policy permits repo under home/workshop");
-        assert_eq!(grant.root(), repo);
-
-        #[cfg(unix)]
-        {
-            let err = Grant::open(Path::new("/"), TerritoryPolicy::Workspace, "Synod")
-                .expect_err("root must be refused even under workspace policy");
-            assert!(err.contains("whole disk"));
+        std::fs::write(repo.join("notes.txt"), b"notes").expect("file fixture");
+        for product in [&OFFICE, &WORKSPACE] {
+            let folder = admit(&repo, product).expect("an ordinary folder is admitted");
+            assert_eq!(folder.root().as_path(), repo);
+            let why = admit(&repo.join("notes.txt"), product).expect_err("a file");
+            assert!(why.contains("is a single file, not a folder"), "{why}");
         }
-    }
-
-    fn granted(tag: &str) -> (tempfile::TempDir, Grant) {
-        let dir = workshop(tag);
-        let root = dir.path().join("Admissions");
-        std::fs::create_dir(&root).expect("granted folder");
-        let grant = Grant::open(&root, TerritoryPolicy::StrictOffice, "Synod")
-            .expect("fixture folder must open");
-        (dir, grant)
     }
 }

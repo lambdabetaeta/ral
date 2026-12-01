@@ -1,6 +1,8 @@
 //! Stat-only changes distinguish evidence of modification from a timestamp-only touch.
 
+use crate::folder::diff::Undiffed;
 use crate::folder::manifest::{EntryKind, Manifest, merge_unread};
+use exarch::card::Diff;
 use ral_core::path::key_within;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -31,13 +33,25 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn key(&self) -> &str {
+    /// Its path before the job.
+    pub(crate) fn key(&self) -> &str {
         match self {
             Self::Created { path, .. }
             | Self::Modified { path, .. }
             | Self::Touched { path }
             | Self::Deleted { path, .. } => path,
             Self::Renamed { from, .. } => from,
+        }
+    }
+
+    /// Its path now: a rename's destination.
+    pub(crate) fn shown(&self) -> &str {
+        match self {
+            Self::Renamed { to, .. } => to,
+            Self::Created { path, .. }
+            | Self::Modified { path, .. }
+            | Self::Touched { path }
+            | Self::Deleted { path, .. } => path,
         }
     }
 
@@ -52,10 +66,12 @@ impl Change {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct JobReport {
     pub(crate) changes: Vec<Change>,
     pub(crate) unreadable: Vec<String>,
+    /// Under diff review, each changed file's diff, keyed by its path now; else empty.
+    pub(crate) diffs: BTreeMap<String, Result<Diff, Undiffed>>,
 }
 
 type Fingerprint = (u64, u64);
@@ -148,6 +164,7 @@ pub(crate) fn job_report(before: &Manifest, after: &Manifest) -> JobReport {
     JobReport {
         changes,
         unreadable,
+        diffs: BTreeMap::new(),
     }
 }
 

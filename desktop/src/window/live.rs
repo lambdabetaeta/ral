@@ -1,7 +1,6 @@
 //! Live pages run in a sealed frame that holds no bridge and reaches no network.
 
 use std::borrow::Cow;
-use tauri::Manager;
 use tauri::http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};
 
 pub(crate) const SCHEME: &str = "ral-live";
@@ -70,16 +69,6 @@ pub(crate) fn serve<R: tauri::Runtime>(
     ctx: tauri::UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
 ) -> Response<Cow<'static, [u8]>> {
-    if !ctx
-        .app_handle()
-        .state::<&'static crate::product::Product>()
-        .live_pages
-    {
-        return plain(
-            StatusCode::NOT_FOUND,
-            "live pages are disabled for this product".to_owned(),
-        );
-    }
     if request.method() != Method::GET {
         return plain(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -128,6 +117,7 @@ pub(crate) fn serve<R: tauri::Runtime>(
 /// The shell runs the model's code, so it waits on the seal; Windows and Linux have none to wait on.
 #[cfg(target_os = "macos")]
 fn may_serve_shell<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    use tauri::Manager as _;
     app.try_state::<super::seal::Sealed>().is_some()
 }
 

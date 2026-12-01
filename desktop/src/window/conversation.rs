@@ -6,18 +6,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::state::{Accounts, Handle, Held, Inlet, Owner, Review, Running};
-use crate::assistant::conversation::{Conversation, Progress, boot_media};
+use crate::assistant::conversation::{Conversation, Progress};
 use crate::assistant::gate::{self, Seat, Stage};
 use crate::folder::manifest::Stop;
 use crate::product::{Product, RuntimeMode, StartOptions};
 use crate::wire::{
     AgentStateDto, Choice, ChosenFolder, ConversationEvent, ConversationUpdate, DesktopEvent,
     FolderAccount, FolderChange, FolderOutcome, JobId, ModelMenu, Opening, PickedFolder,
-    Preparation, ProductBootstrap, ProductCapabilities, ProfileInfo, RequestId, SignInServiceInfo,
+    Preparation, ProductBootstrap, ProductCapabilities, Profile, RequestId, SignInServiceInfo,
     TenureDto,
 };
 use exarch::port::Port;
-use exarch::provider::{self, Holdings, Selected, identity::Login, oauth};
+use exarch::provider::{self, Holdings, Selected, oauth};
 use exarch::record::AgentId;
 use ral_core::sync::LockExt;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -168,24 +168,14 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
         .collect()
 }
 
-fn login_label(login: Login) -> &'static str {
-    match login {
-        Login::Chatgpt => "ChatGPT",
-        Login::Codex => "OpenAI Codex",
-        Login::Grok => "xAI Grok",
-    }
-}
-
-#[tauri::command]
+/// Async: probing for the guest image must not stall the window.
+#[tauri::command(async)]
 pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstrap {
-    let (vm_available, vm_unavailable_reason) = match boot_media(*product).and_then(|media| {
-        vm_manager::detect(media).map_err(|e| e.worded(|path| shown(path)).to_string())
-    }) {
-        Ok(_) => (true, None),
-        Err(why) => (false, Some(why)),
-    };
+    let vm = exarch::vm::available(product.app, product.rootfs);
+    let vm_unavailable_reason = vm.err();
+    let vm_available = vm_unavailable_reason.is_none();
     ProductBootstrap {
-        product: product.slug.to_string(),
+        product: product.app.name().to_string(),
         name: product.name.to_string(),
         tagline: product.tagline.to_string(),
         default_runtime: if vm_available {
@@ -193,22 +183,19 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
         } else {
             RuntimeMode::Host
         },
-        default_profile: product.default_profile,
+        default_profile: product.profiles.first().copied(),
         profiles: product
             .profiles
             .iter()
-            .map(|p| ProfileInfo {
-                id: p.id,
-                label: p.label.to_string(),
-                summary: p.summary.to_string(),
-            })
+            .copied()
+            .map(Profile::from)
             .collect(),
         logins: product
             .logins
             .iter()
             .map(|login| SignInServiceInfo {
                 id: (*login).into(),
-                label: login_label(*login).to_string(),
+                label: login.title().to_string(),
                 methods: oauth::methods(*login)
                     .iter()
                     .copied()
@@ -240,13 +227,8 @@ pub(crate) fn list_models(
 
 /// Attempt correlates updates; it grants no authority.
 #[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri command binds launch parameters straight from the UI"
-)]
 pub(crate) fn start_conversation(
     app: AppHandle,
-    state: State<'_, Running>,
     accounts: State<'_, Accounts>,
     product: State<'_, &'static Product>,
     folders: Vec<ChosenFolder>,
@@ -255,15 +237,15 @@ pub(crate) fn start_conversation(
     attempt: String,
 ) -> Result<(), String> {
     let holdings = accounts.resolved()?.clone();
+    let product = *product;
     spawn_conversation(
         app,
-        state.0.clone(),
-        *product,
-        holdings,
-        folders,
-        choice,
-        options,
         attempt,
+        Box::new(move |stop, progress| {
+            Conversation::begin(
+                product, options, &folders, &holdings, choice, stop, progress,
+            )
+        }),
     )
 }
 
@@ -399,24 +381,19 @@ fn registered<'a>(held: &'a mut Owner, attempt: &str) -> Result<&'a mut Handle, 
     Ok(handle)
 }
 
+/// Begins a conversation from what the window chose.
+type Begin = Box<
+    dyn FnOnce(&Stop, &Progress) -> Result<(Conversation, Opening), String>
+        + Send
+        + panic::UnwindSafe,
+>;
+
 /// Register atomically; the new worker joins its predecessor outside the owner lock.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "window launch arguments pass straight into the worker thread"
-)]
-fn spawn_conversation(
-    app: AppHandle,
-    slot: Arc<Mutex<Owner>>,
-    product: &'static Product,
-    holdings: Holdings,
-    folders: Vec<ChosenFolder>,
-    choice: Choice,
-    options: StartOptions,
-    attempt: String,
-) -> Result<(), String> {
+fn spawn_conversation(app: AppHandle, attempt: String, begin: Begin) -> Result<(), String> {
     static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
 
+    let slot = app.state::<Running>().0.clone();
     let mut held = slot.lock_ignore_poison();
     let registration = held
         .open()
@@ -432,16 +409,7 @@ fn spawn_conversation(
     };
     let thread_baseline_stop = baseline_stop.clone();
     let join = std::thread::spawn(move || {
-        run_conversation(
-            emitter,
-            superseded,
-            product,
-            holdings,
-            &folders,
-            choice,
-            options,
-            thread_baseline_stop,
-        );
+        run_conversation(&emitter, superseded, &thread_baseline_stop, begin);
     });
     *registration = Some(Handle {
         generation,
@@ -455,20 +423,7 @@ fn spawn_conversation(
 }
 
 /// Join before the new baseline, then stand down if superseded.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "matches spawn_conversation parameters on the worker thread"
-)]
-fn run_conversation(
-    emitter: Emitter,
-    superseded: Option<Handle>,
-    product: &'static Product,
-    holdings: Holdings,
-    folders: &[ChosenFolder],
-    choice: Choice,
-    options: StartOptions,
-    baseline_stop: Stop,
-) {
+fn run_conversation(emitter: &Emitter, superseded: Option<Handle>, stop: &Stop, begin: Begin) {
     if let Some(old) = superseded {
         emitter.preparing(Preparation::FinishingPrevious);
         let _ = old.stop().join();
@@ -478,18 +433,8 @@ fn run_conversation(
     }
     emitter.preparing(Preparation::Starting);
 
-    let ended = drive(
-        &emitter,
-        product,
-        &holdings,
-        folders,
-        choice,
-        options,
-        &baseline_stop,
-    );
-
     // Ok means restart or close already vacated the slot; nothing remains to announce.
-    if let Err(explained) = ended {
+    if let Err(explained) = drive(emitter, stop, begin) {
         emitter.ended(explained);
     }
 }
@@ -511,31 +456,14 @@ fn caught<T>(
 }
 
 /// Shuts down whatever conversation began; a panic voids its accounts first and is narrated last.
-fn drive(
-    emitter: &Emitter,
-    product: &'static Product,
-    holdings: &Holdings,
-    folders: &[ChosenFolder],
-    choice: Choice,
-    options: StartOptions,
-    stop: &Stop,
-) -> Result<(), bool> {
+fn drive(emitter: &Emitter, stop: &Stop, begin: Begin) -> Result<(), bool> {
     const STOPPED: &str = "the conversation driver stopped unexpectedly";
     // After a panic the emitter only publishes: its slot is read through `lock_ignore_poison`,
     // and each publication is one critical section.
     let publisher = panic::AssertUnwindSafe(emitter);
     let (begun, attended) = caught(|begun| {
         let publisher = &publisher;
-        attend(
-            publisher.0,
-            product,
-            holdings,
-            folders,
-            choice,
-            options,
-            stop,
-            begun,
-        )
+        attend(publisher.0, stop, begin, begun)
     });
     let Some(ended) = attended else {
         if let Some(mut conversation) = begun {
@@ -552,18 +480,10 @@ fn drive(
 }
 
 /// Begins the conversation into `begun` and runs it to its end.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "carries conversation launch inputs directly into Conversation::begin"
-)]
 fn attend(
     emitter: &Emitter,
-    product: &'static Product,
-    holdings: &Holdings,
-    folders: &[ChosenFolder],
-    choice: Choice,
-    options: StartOptions,
     stop: &Stop,
+    begin: Begin,
     begun: &mut Option<Conversation>,
 ) -> Result<(), bool> {
     let walk_emitter = emitter.clone();
@@ -575,24 +495,20 @@ fn attend(
             });
         }
     });
-    let (conversation, opening) =
-        match Conversation::begin(product, options, folders, holdings, choice, stop, &progress) {
-            Ok(started) => started,
-            Err(e) => {
-                emitter.failure(e);
-                return Err(true);
-            }
-        };
-    let mut sink = crate::seam::narration::Narrator::new(
-        |event| {
-            let human = matches!(&event, DesktopEvent::Human { .. });
-            emitter.event(event);
-            if human {
-                emitter.queue();
-            }
-        },
-        conversation.tenure_map(),
-    );
+    let (conversation, opening) = match begin(stop, &progress) {
+        Ok(started) => started,
+        Err(e) => {
+            emitter.failure(e);
+            return Err(true);
+        }
+    };
+    let mut sink = crate::seam::narration::Narrator::new(|event| {
+        let human = matches!(&event, DesktopEvent::Human { .. });
+        emitter.event(event);
+        if human {
+            emitter.queue();
+        }
+    });
     let conversation = begun.insert(conversation);
 
     emitter.opening(opening);
@@ -740,8 +656,9 @@ impl Stage for Emitter {
     }
 
     fn model_changed(&self, selected: Selected) {
+        // Every pick this window makes, at `begin` and in `switch_model`, is `Tuning::for_model`'s.
         let effort = provider::effort_label(&selected.tuning.effort)
-            .unwrap_or_else(provider::default_effort_label)
+            .expect("Tuning::for_model yields only efforts the ladder names")
             .to_string();
         self.emit(ConversationUpdate::ModelChanged {
             opening: Opening {

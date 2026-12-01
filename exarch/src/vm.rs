@@ -33,19 +33,32 @@ use vm_manager::{
 /// # Errors
 /// Fails if this executable or `app`'s cache cannot be located.
 pub fn boot_media(app: App, flavor: RootfsFlavor) -> Result<BootMedia, String> {
-    let exe = std::env::current_exe().map_err(|cause| {
-        format!(
-            "{} could not locate its own executable, beside which its virtual-machine image is \
-             installed: {cause}",
-            app.name()
-        )
-    })?;
+    let exe = own_exe(app)?;
     let cache = app
         .own(XdgKind::Cache)
         .map_err(|cause| format!("{} could not open its boot cache: {cause}", app.name()))?
         .path()
         .join("boot");
     Ok(Box::new(move || media::locate(&exe, flavor)?.ready(&cache)))
+}
+
+/// Whether this host can run `app`'s `flavor` machine, without inflating or hashing its image.
+///
+/// # Errors
+/// Why it cannot, worded for the person choosing where to run.
+pub fn available(app: App, flavor: RootfsFlavor) -> Result<(), String> {
+    vm_manager::available(&own_exe(app)?, flavor)
+        .map_err(|e| e.worded(|path| shown(path)).to_string())
+}
+
+fn own_exe(app: App) -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map_err(|cause| {
+        format!(
+            "{} could not locate its own executable, beside which its virtual-machine image is \
+             installed: {cause}",
+            app.name()
+        )
+    })
 }
 
 /// A host folder admitted for sharing: symlink-resolved, a directory the user could list when

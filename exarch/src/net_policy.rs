@@ -26,10 +26,7 @@ const LABEL: &str = "network policy";
 /// [`load`]'s, for every base but `confined`.
 pub fn for_base(base: Base) -> Result<NetPolicy, String> {
     match base {
-        Base::Confined => Ok(NetPolicy {
-            hosts: std::collections::HashSet::new(),
-            search: false,
-        }),
+        Base::Confined => Ok(NetPolicy::offline()),
         _ => load(),
     }
 }

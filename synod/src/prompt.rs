@@ -10,6 +10,15 @@ use ral_core::path::{CwdPath, XdgKind};
 /// Trusted config, never a granted folder; instructions cannot widen authority.
 const HOUSE_RULES: &str = "house-rules.md";
 
+const VM_TOOLBOX: &str = "Everything named below is already installed. `pip3 install --user` can add \
+    more from permitted package sites, but nothing installed survives past this conversation — \
+    solve the problem with these first.";
+
+const HOST_TOOLBOX: &str = "This is the user's own computer, not a prepared machine: of the \
+    programs the grant under Host names, only those it has installed will run, and nothing can be \
+    installed. Check with `which` before planning around one; when one is missing, tell the user \
+    rather than working around it.";
+
 /// Assemble the VM guest prompt.
 ///
 /// # Errors
@@ -25,8 +34,9 @@ pub fn assemble_vm(_opts: &StartOptions, _shared: &Shared) -> Result<String, Str
         include_str!("../data/folder.md"),
     );
     assemble_spine(
+        VM_TOOLBOX,
         folders,
-        include_str!("../data/network.md").into(),
+        include_str!("../data/network.md"),
         host_section(
             "Linux (Ubuntu userland)",
             WORK,
@@ -50,10 +60,10 @@ pub fn assemble_host(
         include_str!("../data/folder.md"),
         include_str!("../data/host.md"),
     );
-    let network = "Networking is offline in host mode (`net: `offline`); no outbound network calls are permitted.\n".to_string();
     assemble_spine(
+        HOST_TOOLBOX,
         folders,
-        network,
+        include_str!("../data/host-network.md"),
         host_section(
             std::env::consts::OS,
             &ral_core::path::shown(cwd.as_path()),
@@ -62,7 +72,12 @@ pub fn assemble_host(
     )
 }
 
-fn assemble_spine(folders: String, network: String, host: String) -> Result<String, String> {
+fn assemble_spine(
+    toolbox: &str,
+    folders: String,
+    network: &str,
+    host: String,
+) -> Result<String, String> {
     let mut sections: Vec<(Option<&str>, String)> = vec![
         (None, include_str!("../data/system.md").into()),
         (
@@ -74,9 +89,12 @@ fn assemble_spine(folders: String, network: String, host: String) -> Result<Stri
             ),
         ),
         (Some("Editing"), exarch::prompt::EDIT_REPLACE.into()),
-        (Some("Toolbox"), include_str!("../data/toolbox.md").into()),
+        (
+            Some("Toolbox"),
+            format!("{toolbox}\n\n{}", include_str!("../data/toolbox.md")),
+        ),
         (Some("The folders"), folders),
-        (Some("Network"), network),
+        (Some("Network"), network.into()),
         (Some("Host"), host),
     ];
     let rules = UserFile::xdg(SYNOD.name(), XdgKind::Config, HOUSE_RULES)

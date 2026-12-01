@@ -1,5 +1,3 @@
-Everything named below is already installed. `pip3 install --user` can add more from permitted package sites, but nothing installed survives past this conversation — solve the problem with these first.
-
 ## Spreadsheets
 
 `in2csv` is the quickest way to see inside a workbook, and `csvlook` prints a table you can read:

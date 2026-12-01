@@ -1,5 +1,6 @@
 //! Stat-only manifests never read file bytes or follow links; keys are slash-joined relative paths.
 
+use crate::product::{Product, TerritoryPolicy};
 use crate::site::{Silent, site};
 use ral_core::authority::policy::Ungoverned;
 use ral_core::path::tree::{Found, Unentered, Walk, WalkEntry};
@@ -57,8 +58,7 @@ impl Manifest {
     pub(crate) fn of_folder(root: &Path) -> Result<Self, String> {
         Self::of_folder_via(
             root,
-            crate::product::TerritoryPolicy::StrictOffice,
-            "Synod",
+            &crate::test_fixture::OFFICE,
             &Stop::default(),
             &mut |_so_far| {},
         )
@@ -67,30 +67,25 @@ impl Manifest {
     /// A stopped walk is an error, never a short manifest.
     pub(crate) fn of_folder_via(
         root: &Path,
-        policy: crate::product::TerritoryPolicy,
-        product_name: &str,
+        product: &Product,
         stop: &Stop,
         progress: Progress<'_>,
     ) -> Result<Self, String> {
+        let name = product.name;
         let named = spelled(root).map_err(|error| error.describe())?;
         let mut manifest = Self::default();
         let mut files: u64 = 0;
-        let walk = match policy {
-            crate::product::TerritoryPolicy::StrictOffice => Walk::all(&named),
-            crate::product::TerritoryPolicy::Workspace => Walk::respecting_ignores(&named),
+        let walk = match product.territory {
+            TerritoryPolicy::StrictOffice => Walk::all(&named),
+            TerritoryPolicy::Workspace => Walk::work_tree(&named),
         };
         for entry in walk
             .readable_by(site!(Silent::FolderManifest, Ungoverned::region()))
             .entries(stop.scope())
         {
-            let entry = entry.map_err(|_| {
-                format!(
-                    "{product_name} stopped reading this folder before it had finished, so it \
-                     cannot say what changed."
-                )
-            })?;
+            let entry = entry.map_err(|_| unfinished(name))?;
             if entry.depth() == 0 {
-                entered(&entry, root, product_name)?;
+                entered(&entry, root, name)?;
                 continue;
             }
             let key = entry.key().ok_or_else(|| {
@@ -99,7 +94,7 @@ impl Manifest {
                     shown(spelled_parent(entry.shown.as_path()).unwrap_or(root))
                 )
             })?;
-            if manifest.record(&entry, key, product_name)? {
+            if manifest.record(&entry, key, name)? {
                 files += 1;
                 progress(files);
             }
@@ -170,6 +165,14 @@ impl Manifest {
         self.entries.insert(key, kind);
         Ok(file)
     }
+}
+
+/// Why a stopped reading of a folder accounts for nothing.
+pub(crate) fn unfinished(product_name: &str) -> String {
+    format!(
+        "{product_name} stopped reading this folder before it had finished, so it cannot say \
+         what changed."
+    )
 }
 
 /// An unentered root fails the whole manifest; an empty one would falsely imply deletions.
@@ -252,7 +255,6 @@ impl Stop {
         self.0.cancel(RootCause::Cancelled);
     }
 
-    #[cfg(test)]
     pub(crate) fn is_stopped(&self) -> bool {
         self.0.is_cancelled()
     }
@@ -290,7 +292,7 @@ pub(crate) fn merge_unread(a: &[String], b: &[String]) -> Vec<String> {
 )]
 mod tests {
     use super::*;
-    use crate::test_fixture::workshop;
+    use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
 
     #[test]
     fn files_folders_and_empty_folders_are_all_recorded() {
@@ -337,15 +339,9 @@ mod tests {
         std::fs::create_dir(dir.path().join("empty")).expect("fixture");
 
         let mut seen = Vec::new();
-        Manifest::of_folder_via(
-            dir.path(),
-            crate::product::TerritoryPolicy::StrictOffice,
-            "Synod",
-            &Stop::default(),
-            &mut |so_far| {
-                seen.push(so_far);
-            },
-        )
+        Manifest::of_folder_via(dir.path(), &OFFICE, &Stop::default(), &mut |so_far| {
+            seen.push(so_far);
+        })
         .expect("an ordinary folder reads");
 
         assert_eq!(
@@ -363,13 +359,8 @@ mod tests {
         std::fs::write(dir.path().join("c.txt"), b"more").expect("fixture");
 
         let stop = Stop::default();
-        let result = Manifest::of_folder_via(
-            dir.path(),
-            crate::product::TerritoryPolicy::StrictOffice,
-            "Synod",
-            &stop,
-            &mut |_so_far| stop.stop(),
-        );
+        let result =
+            Manifest::of_folder_via(dir.path(), &OFFICE, &stop, &mut |_so_far| stop.stop());
 
         assert!(
             result.is_err(),
@@ -384,16 +375,11 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub")).expect("fixture");
         std::fs::write(dir.path().join("sub").join("x.txt"), b"gone").expect("fixture");
 
-        let manifest = Manifest::of_folder_via(
-            dir.path(),
-            crate::product::TerritoryPolicy::StrictOffice,
-            "Synod",
-            &Stop::default(),
-            &mut |_so_far| {
+        let manifest =
+            Manifest::of_folder_via(dir.path(), &OFFICE, &Stop::default(), &mut |_so_far| {
                 std::fs::remove_dir_all(dir.path().join("sub")).expect("fixture");
-            },
-        )
-        .expect("a folder that vanishes is not a failure");
+            })
+            .expect("a folder that vanishes is not a failure");
 
         assert_eq!(manifest.unread, vec!["sub".to_string()]);
         assert!(manifest.entries.contains_key("a.txt"));
@@ -444,35 +430,42 @@ mod tests {
     }
 
     #[test]
-    fn strict_office_counts_ignores_while_workspace_skips() {
+    fn an_office_walk_counts_everything_and_a_work_tree_walk_keeps_dotfiles_but_not_git() {
         let dir = workshop("manifest-policy");
         let root = dir.path();
         std::fs::write(root.join(".gitignore"), b"target/\n").expect("git ignore fixture");
         std::fs::create_dir_all(root.join("target")).expect("target dir");
         std::fs::write(root.join("target").join("out.txt"), b"compiled").expect("target file");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        std::fs::write(root.join(".git").join("HEAD"), b"ref").expect("git file");
+        std::fs::write(root.join(".env"), b"KEY=1").expect("dotfile");
         std::fs::write(root.join("note.txt"), b"notes").expect("ordinary file");
 
-        let strict = Manifest::of_folder_via(
-            root,
-            crate::product::TerritoryPolicy::StrictOffice,
-            "Synod",
-            &Stop::default(),
-            &mut |_| {},
-        )
-        .expect("strict office walk");
-        assert!(strict.entries.contains_key("target/out.txt"));
-        assert!(strict.entries.contains_key(".gitignore"));
-
-        let workspace = Manifest::of_folder_via(
-            root,
-            crate::product::TerritoryPolicy::Workspace,
-            "Synod",
-            &Stop::default(),
-            &mut |_| {},
-        )
-        .expect("workspace walk");
-        assert!(!workspace.entries.contains_key("target/out.txt"));
-        assert!(workspace.entries.contains_key("note.txt"));
+        let walked = |product| {
+            Manifest::of_folder_via(root, product, &Stop::default(), &mut |_| {})
+                .expect("the walk succeeds")
+                .entries
+        };
+        let office = walked(&OFFICE);
+        for key in [
+            "target/out.txt",
+            ".gitignore",
+            ".git/HEAD",
+            ".env",
+            "note.txt",
+        ] {
+            assert!(office.contains_key(key), "{key} in the office walk");
+        }
+        let workspace = walked(&WORKSPACE);
+        for key in [".gitignore", ".env", "note.txt"] {
+            assert!(workspace.contains_key(key), "{key} in the work-tree walk");
+        }
+        for key in ["target/out.txt", ".git", ".git/HEAD"] {
+            assert!(
+                !workspace.contains_key(key),
+                "{key} not in the work-tree walk"
+            );
+        }
     }
 
     #[test]
