@@ -1,6 +1,6 @@
 //! Shared-folder turn preface shared across VM and Host sessions.
 
-pub(crate) use crate::product::Shared;
+use crate::product::Shared;
 use vm_manager::{FolderName, Share};
 
 /// Note ahead of a human message when shared folders changed or the shell restarted.

@@ -840,7 +840,11 @@ mod tests {
         let mut narrator = Narrator::new(|e| events.push(e));
         let card = Card(vec![Mark::Diff {
             path: "/work/Repo/src/lib.rs".into(),
-            hunks: vec![],
+            diff: exarch::card::Diff {
+                hunks: vec![],
+                added: 0,
+                removed: 0,
+            },
         }]);
         let event =
             (narrator.router).route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));

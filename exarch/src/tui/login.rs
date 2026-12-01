@@ -73,7 +73,7 @@ impl LoginOverlay {
         renewals.sort_by(|(_, a), (_, b)| (&a.handle, &a.id).cmp(&(&b.handle, &b.id)));
         let mut choices = Vec::new();
         for login in Login::ALL {
-            let heading = login.service().name.to_string();
+            let heading = login.title().to_string();
             for &method in oauth::methods(login) {
                 choices.push(Choice {
                     sign_in: SignIn::New(login, method),

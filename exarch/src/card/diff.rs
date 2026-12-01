@@ -6,19 +6,16 @@ use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, DiffTag, InlineChange, TextDiff};
 use std::time::{Duration, Instant};
 
-/// Total changed lines across `hunks`, context counting for nothing — the
-/// magnitude `Card::magnitude` and `tui::line`'s size bar both read.
-pub(crate) fn hunk_magnitude(hunks: &[Hunk]) -> u32 {
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "changed-line count cannot approach u32::MAX"
-    )]
-    let n = hunks
+/// The insertion and deletion rows across `hunks`.
+fn tally(hunks: &[Hunk]) -> (u32, u32) {
+    hunks
         .iter()
         .flat_map(|h| h.rows.iter())
-        .filter(|r| matches!(r, Row::Del(_) | Row::Add(_)))
-        .count() as u32;
-    n
+        .fold((0, 0), |(a, r): (u32, u32), row| match row {
+            Row::Add(_) => (a.saturating_add(1), r),
+            Row::Del(_) => (a, r.saturating_add(1)),
+            Row::Context(_) => (a, r),
+        })
 }
 
 /// One grouped hunk of a whole-file diff, carried by a `Mark::Diff`: context,
@@ -133,9 +130,26 @@ impl Diff {
         }
     }
 
+    /// `hunks` with each count raised to at least the changed rows they keep,
+    /// all a hand-composed diff can vouch for.
+    pub(crate) fn carrying(hunks: Vec<Hunk>, added: u32, removed: u32) -> Self {
+        let (kept_added, kept_removed) = tally(&hunks);
+        Self {
+            hunks,
+            added: added.max(kept_added),
+            removed: removed.max(kept_removed),
+        }
+    }
+
+    /// Changed lines, kept or cut.
+    pub(crate) fn lines(&self) -> u32 {
+        self.added.saturating_add(self.removed)
+    }
+
     /// Changed lines counted but not kept.
     pub(crate) fn cut(&self) -> u32 {
-        (self.added + self.removed).saturating_sub(hunk_magnitude(&self.hunks))
+        let (added, removed) = tally(&self.hunks);
+        self.lines().saturating_sub(added.saturating_add(removed))
     }
 }
 

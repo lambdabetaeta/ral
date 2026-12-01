@@ -35,7 +35,7 @@ impl Change {
 
     /// Changed lines, kept or cut.
     pub(crate) fn lines(&self) -> u32 {
-        self.diff.as_ref().map_or(0, |d| d.added + d.removed)
+        self.diff.as_ref().map_or(0, Diff::lines)
     }
 }
 
@@ -66,8 +66,7 @@ pub(crate) fn heading(path: &str, outcome: WriteOutcome) -> Vec<Span> {
 /// A change as a card, for a printer that draws one fact at a time.
 ///
 /// Its diff names the file, or else its heading does.  A write that did not
-/// commit says so above whatever it left, and a diff cut at the source says
-/// what it cut.
+/// commit says so above whatever it left.
 pub fn change_card(change: &Change) -> Card {
     let heading = || Mark::Text {
         spans: heading(&change.path, change.outcome),
@@ -76,17 +75,11 @@ pub fn change_card(change: &Change) -> Card {
         return Card(vec![heading()]);
     };
     let unsettled = (change.outcome != WriteOutcome::Committed).then(heading);
-    let cut = (diff.cut() > 0).then(|| Mark::Text {
-        spans: vec![Span::new(
-            Role::Muted,
-            format!("… {} more changed lines", diff.cut()),
-        )],
-    });
     let diff = Mark::Diff {
         path: change.path.clone(),
-        hunks: diff.hunks.clone(),
+        diff: diff.clone(),
     };
-    Card(unsettled.into_iter().chain([diff]).chain(cut).collect())
+    Card(unsettled.into_iter().chain([diff]).collect())
 }
 
 #[cfg(test)]
@@ -147,20 +140,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_diff_ends_in_a_note_of_what_it_cut() {
+    fn a_cut_diff_is_carried_with_every_changed_line_counted() {
         let big = "x\n".repeat(2500);
-        let change = Change::of(&write(
-            Some(b""),
-            Some(big.as_bytes()),
-            WriteOutcome::Committed,
-        ))
-        .unwrap();
-        let cut = change.diff.as_ref().unwrap().cut();
-        assert!(cut > 0);
-        let card = change_card(&change);
-        let [Mark::Diff { .. }, Mark::Text { spans }] = card.marks() else {
-            panic!("the diff, then a cut note: {card:?}");
+        let card = card_of(Some(b""), Some(big.as_bytes()), WriteOutcome::Committed);
+        let [Mark::Diff { diff, .. }] = card.marks() else {
+            panic!("the diff alone: {card:?}");
         };
-        assert!(spans[0].text.contains(&cut.to_string()));
+        assert!(diff.cut() > 0);
+        assert_eq!(card.magnitude(), Some(2500));
     }
 }

@@ -57,11 +57,11 @@ function renderProductChrome() {
   $("product-banner").setAttribute("aria-label", product.name);
   $("product-lede").textContent = product.tagline;
 
-  vmRadio.disabled = !product.vm_available;
+  vmRadio.disabled = product.vm_unavailable !== null;
   (product.default_runtime === "vm" ? vmRadio : hostRadio).checked = true;
   const runtimeNote = $("runtime-note");
-  runtimeNote.textContent = product.vm_unavailable_reason ?? "";
-  runtimeNote.classList.toggle("show", product.vm_unavailable_reason !== null);
+  runtimeNote.textContent = product.vm_unavailable ?? "";
+  runtimeNote.classList.toggle("show", product.vm_unavailable !== null);
 
   profileSelect.replaceChildren(...product.profiles.map((profile) => {
     const opt = document.createElement("option");
@@ -69,7 +69,7 @@ function renderProductChrome() {
     opt.textContent = profile.label;
     return opt;
   }));
-  profileSelect.value = product.default_profile ?? "";
+  profileSelect.value = product.profiles[0]?.id ?? "";
   $("profile-field").style.display = product.profiles.length > 0 ? "" : "none";
   renderProfile();
 }

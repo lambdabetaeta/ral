@@ -50,6 +50,7 @@ impl ExarchDesk {
             Parent::Agent(&call.handle, call.home.child()),
             reserved,
             self.child_engine(parent)?,
+            &call.fleet.launch.recipe().template,
             provider,
             inherited,
         )

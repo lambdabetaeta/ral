@@ -77,6 +77,11 @@ impl Base {
         matches!(self, Self::ReadOnly)
     }
 
+    /// Whether a session under this base has no network at all.
+    pub fn offline(self) -> bool {
+        matches!(self, Self::Confined)
+    }
+
     /// Whether a spawn's `grant` may name this base. Each spawnable base admits
     /// the bundled coreutils (`ral_core::uutils`), which spawn by bare name: a
     /// base stating its exec admissions as directory prefixes alone denies

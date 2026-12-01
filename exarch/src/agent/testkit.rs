@@ -421,6 +421,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
         Parent::Agent(&parent.handle, parent.mailbox.home().child()),
         reserved,
         engine,
+        &parent.fleet.launch.recipe().template,
         parent.body.client.clone(),
         (memory == Memory::Mnemon).then(|| parent.body.log.inherited_context()),
     )
@@ -437,16 +438,16 @@ pub(crate) fn human_child(
     let name = name
         .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
         .map_err(|error| error.to_string())?;
-    let engine = session
-        .fleet
-        .launch
-        .engine()
+    let recipe = session.fleet.launch.recipe();
+    let engine = recipe
+        .boot(session.fleet.launch.run_dir())
         .map_err(|error| error.to_string())?;
     Agent::born(
         &session.fleet,
         Parent::Human,
         name,
         engine,
+        &recipe.template,
         session.body.client.clone(),
         (memory == crate::record::Memory::Mnemon).then(|| session.body.log.inherited_context()),
     )

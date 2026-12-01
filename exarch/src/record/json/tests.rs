@@ -338,18 +338,22 @@ fn card() -> Card {
         },
         Mark::Diff {
             path: "file".into(),
-            hunks: vec![Hunk {
-                old: 1,
-                new: 2,
-                rows: vec![
-                    Row::Context(vec![Seg::plain("context")]),
-                    Row::Del(vec![]),
-                    Row::Add(vec![Seg {
-                        emph: true,
-                        text: "new".into(),
-                    }]),
-                ],
-            }],
+            diff: Diff {
+                hunks: vec![Hunk {
+                    old: 1,
+                    new: 2,
+                    rows: vec![
+                        Row::Context(vec![Seg::plain("context")]),
+                        Row::Del(vec![]),
+                        Row::Add(vec![Seg {
+                            emph: true,
+                            text: "new".into(),
+                        }]),
+                    ],
+                }],
+                added: 4,
+                removed: 1,
+            },
         },
         Mark::Raw {
             bytes: vec![0, 255],
@@ -375,7 +379,7 @@ fn record_json_card_tags_flattened_measures_and_adjacent_rows_preserve_bytes() {
         }),
     });
     let _: Card =
-        json::from_slice(br#"[["text",[]],["fields",[]],["diff","p",[]],["raw",[0,255]]]"#)
+        json::from_slice(br#"[["text",[]],["fields",[]],["diff","p",[[],0,0]],["raw",[0,255]]]"#)
             .unwrap();
     let row: Row = json::from_slice(br#"{"segs":[],"tag":"add","ignored":true}"#).unwrap();
     assert!(matches!(row, Row::Add(v) if v.is_empty()));
@@ -987,8 +991,9 @@ fn record_json_adjacent_numeric_buffering_depends_on_tag_content_order_only() {
     );
     assert!(matches!(*error.cause, DecodeCause::JsonNumber(c) if c.text == "1e400"));
     for row in [tag_first, content_first] {
-        let mark =
-            format!(r#"{{"mark":"diff","path":"p","hunks":[{{"old":1,"new":1,"rows":[{row}]}}]}}"#);
+        let mark = format!(
+            r#"{{"mark":"diff","path":"p","diff":{{"hunks":[{{"old":1,"new":1,"rows":[{row}]}}],"added":1,"removed":0}}}}"#
+        );
         assert!(
             matches!(*failure::<Mark>(&mark).cause, DecodeCause::JsonNumber(c) if c.text == "1e400")
         );

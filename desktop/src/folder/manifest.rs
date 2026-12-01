@@ -120,7 +120,7 @@ impl Manifest {
                 Kind::Dir => EntryKind::Folder,
                 Kind::File => EntryKind::File {
                     size: stat.len,
-                    mtime_ns: mtime_ns(stat),
+                    mtime_ns: epoch_ns(stat.mtime),
                     mode: file_mode(stat),
                 },
                 Kind::Symlink => match link_target(&entry.shown) {
@@ -237,9 +237,9 @@ fn file_mode(stat: &Stat) -> u32 {
     };
 }
 
-fn mtime_ns(stat: &Stat) -> u64 {
-    stat.mtime
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+/// `t` in nanoseconds since the epoch; 0 when unknown.
+pub(crate) fn epoch_ns(t: Option<std::time::SystemTime>) -> u64 {
+    t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 

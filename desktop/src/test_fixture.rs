@@ -54,26 +54,13 @@ pub(crate) fn scripted_host(
     script: exarch::provider::scripted::Script,
 ) -> exarch::host::Host {
     use exarch::app::{SYNOD, Scratch};
-    use exarch::host::{Admission, HELPER_IDLE, LaunchConfig, RootEngine};
-    use exarch::provider::{Bureau, Provider, Toolset};
+    use exarch::host::{LaunchConfig, RootEngine};
+    use exarch::provider::Provider;
     use std::sync::Arc;
 
     let config = LaunchConfig {
-        system: "system".into(),
-        run_dir: ral_core::own::OwnDir::clone(run_dir),
-        returns: false,
-        admission: Admission::Gated,
-        helper_idle: HELPER_IDLE,
-        tools: Toolset::default(),
-        allow_schedule: false,
-        resume_on_reset: false,
-        disk_warn_bytes: None,
-        fuel: 0,
-        search: false,
         factory,
-        bureau: Arc::new(Bureau::scripted([])),
-        max_tokens: None,
-        roles: exarch::provider::roles::Roles::default(),
+        ..LaunchConfig::for_test(run_dir)
     };
     let engine = RootEngine::Identity {
         scratch: Arc::new(Scratch::for_test(SYNOD, "synod-host").expect("engine scratch")),

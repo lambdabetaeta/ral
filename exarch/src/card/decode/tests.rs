@@ -154,14 +154,14 @@ fn an_unknown_row_tag_degrades_to_context() {
             seg_row("add", "b"),
         ]),
     )]);
-    let Mark::Diff { hunks, .. } = only(mark(
+    let Mark::Diff { diff, .. } = only(mark(
         "diff",
         vec![("path", s("a.rs")), ("hunks", list(vec![hunk]))],
     )) else {
         panic!("a diff mark");
     };
     assert!(matches!(
-        hunks[0].rows.as_slice(),
+        diff.hunks[0].rows.as_slice(),
         [Row::Context(_), Row::Context(_), Row::Add(_)]
     ));
 }
@@ -188,22 +188,48 @@ fn an_edit_round_trips_as_a_committed_change() {
     assert_eq!(rows(&got), rows(&diff));
 }
 
+/// A count is at least the changed rows a diff keeps; absent, it is exactly them.
 #[test]
-fn only_a_complete_edit_decodes() {
-    let FOValue::Variant { payload, .. } = encode_edit("a.rs", &an_edit()) else {
+fn a_diff_counts_at_least_the_rows_it_keeps() {
+    let counted = |counts: Vec<(&str, FOValue)>| {
+        let rows = list(vec![
+            seg_row("add", "a"),
+            seg_row("del", "b"),
+            seg_row("context", "c"),
+        ]);
+        let hunks = list(vec![map_value(vec![("rows", rows)])]);
+        let fields = [vec![("path", s("a.rs")), ("hunks", hunks)], counts].concat();
+        let Mark::Diff { diff, .. } = only(mark("diff", fields)) else {
+            panic!("a diff mark");
+        };
+        (diff.added, diff.removed)
+    };
+    assert_eq!(counted(vec![]), (1, 1));
+    assert_eq!(
+        counted(vec![("added", int(40)), ("removed", int(0))]),
+        (40, 1)
+    );
+}
+
+#[test]
+fn an_edit_needs_its_path_alone() {
+    let diff = an_edit();
+    let FOValue::Variant { payload, .. } = encode_edit("a.rs", &diff) else {
         unreachable!("an edit is a variant")
     };
     let record = *payload.expect("an edit carries a record");
     assert!(value_to_edit(&variant("card", record.clone())).is_none());
     assert!(value_to_edit(&s("edit")).is_none());
-    for missing in ["path", "added", "removed"] {
+    let without = |missing: &str| {
         let FOValue::Map { entries } = record.clone() else {
             unreachable!("an edit's payload is a record")
         };
         let entries = entries.into_iter().filter(|(k, _)| k != missing).collect();
-        assert!(
-            value_to_edit(&variant("edit", FOValue::Map { entries })).is_none(),
-            "an edit without `{missing}`"
-        );
-    }
+        value_to_edit(&variant("edit", FOValue::Map { entries }))
+    };
+    assert!(without("path").is_none(), "an edit without its path");
+    let uncounted = without("added")
+        .and_then(|change| change.diff)
+        .expect("an edit without its counts");
+    assert_eq!((uncounted.added, uncounted.removed), (2, diff.removed));
 }

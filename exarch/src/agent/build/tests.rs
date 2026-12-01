@@ -472,7 +472,8 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     fs::rename(&source, &moved).unwrap();
     let fleet = &parent.fleet;
     let name = fleet.registry.name("unopened").unwrap();
-    let engine = fleet.launch.engine().unwrap();
+    let recipe = fleet.launch.recipe();
+    let engine = recipe.boot(fleet.launch.run_dir()).unwrap();
     let crate::agent::engine::EngineKind::Identity(transport) = engine.kind() else {
         panic!("the fixture uses an identity engine")
     };
@@ -482,6 +483,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
         Parent::Agent(&parent.handle, parent.mailbox.home().child()),
         name,
         engine,
+        &recipe.template,
         parent.body.client.clone(),
         Some(inherited),
     )

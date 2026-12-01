@@ -171,19 +171,16 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
 /// Async: probing for the guest image must not stall the window.
 #[tauri::command(async)]
 pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstrap {
-    let vm = exarch::vm::available(product.app, product.rootfs);
-    let vm_unavailable_reason = vm.err();
-    let vm_available = vm_unavailable_reason.is_none();
+    let vm_unavailable = exarch::vm::available(product.app, product.rootfs).err();
     ProductBootstrap {
         product: product.app.name().to_string(),
         name: product.name.to_string(),
         tagline: product.tagline.to_string(),
-        default_runtime: if vm_available {
+        default_runtime: if vm_unavailable.is_none() {
             product.default_runtime
         } else {
             RuntimeMode::Host
         },
-        default_profile: product.profiles.first().copied(),
         profiles: product
             .profiles
             .iter()
@@ -203,8 +200,7 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
                     .collect(),
             })
             .collect(),
-        vm_available,
-        vm_unavailable_reason,
+        vm_unavailable,
         capabilities: ProductCapabilities {
             live_pages: product.live_pages,
             diff_review: product.diff_review,

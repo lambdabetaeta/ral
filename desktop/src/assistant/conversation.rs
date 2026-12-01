@@ -3,13 +3,12 @@
 use super::accounts::{Selected, select_account};
 use super::baseline::{self, Baseline, Taken};
 use super::gate::Seat;
-use super::prompt::Shared;
 use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
 use crate::folder::changes::{JobReport, job_report};
 use crate::folder::diff::{self, Texts};
 use crate::folder::grant;
 use crate::folder::manifest::{Manifest, Stop};
-use crate::product::{Product, RuntimeMode, StartOptions};
+use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::{
     Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Survivors,
     TenureDto, TenureId, Withdrawal,
@@ -23,7 +22,8 @@ use ral_core::carrier::Severed;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::{XdgKind, shown};
 use std::sync::Arc;
-use vm_manager::{FolderName, MAX_FOLDERS, Share, StopEvidence, Withdrawn};
+use std::time::SystemTime;
+use vm_manager::{FolderName, Share, StopEvidence, Withdrawn};
 
 /// One sharing of a folder, from its addition to its withdrawal.
 struct Tenure {
@@ -93,12 +93,14 @@ impl Tenure {
         } = &mut self.ledger
         {
             let root = self.folder.root().as_path();
+            let began = SystemTime::now();
             let after = Manifest::of_folder_via(root, product, stop, &mut |_so_far| {});
+            let last = (latest.take().and_then(Result::ok)).map_or_default(|report| report.diffs);
             *latest = Some(after.map(|after| {
                 let report = job_report(baseline, &after);
                 let diffs = texts
                     .as_ref()
-                    .map_or_default(|texts| diff::diffs(&report, baseline, texts, root));
+                    .map_or_default(|texts| diff::diffs(&report, texts, &after, began, root, last));
                 JobReport { diffs, ..report }
             }));
         }
@@ -156,23 +158,11 @@ impl Conversation {
         progress: &Progress,
     ) -> Result<(Self, Opening), String> {
         let options = product.normalize_options(options)?;
-        if folders.len() > MAX_FOLDERS {
-            return Err(format!(
-                "{} shares at most {MAX_FOLDERS} folders at once, and {} were chosen. \
-                 Start with fewer; more can be added as others stop being needed.",
-                product.name,
-                folders.len()
-            ));
-        }
-
-        let mut judged: Vec<(FolderName, Folder, bool)> = Vec::new();
-        for chosen in folders {
-            let folder = grant::admit(&chosen.path, product)?;
-            folder.clear_of(judged.iter().map(|(name, folder, _)| (name, folder)))?;
-            let taken: Vec<_> = judged.iter().map(|(name, ..)| name).collect();
-            let name = folder.mint(&taken);
-            judged.push((name, folder, chosen.read_only || options.read_only()));
-        }
+        let judged = exarch::vm::opening_folders(
+            folders.iter().map(|c| (c.path.as_path(), c.read_only)),
+            |path| grant::admit(path, product),
+            options.read_only(),
+        )?;
         let Some((_, first, _)) = judged.first() else {
             return Err("Choose at least one folder for the assistant to work on.".into());
         };
@@ -341,15 +331,9 @@ impl Conversation {
 
     /// Judges the folder and walks its baseline; refuses a root a machine may still pin.
     fn judge(&self, chosen: &ChosenFolder) -> Result<Step, String> {
-        if self.tenures.iter().filter(|t| t.shared()).count() >= MAX_FOLDERS {
-            let full = vm_manager::Error::TooManyFolders { max: MAX_FOLDERS };
-            return Err(format!(
-                "Nothing was shared: {}.",
-                full.worded(|path| shown(path))
-            ));
-        }
-        let folder = grant::admit(&chosen.path, self.product)?;
         let live = || (self.tenures.iter()).filter(|t| t.shared());
+        exarch::vm::room_for(live().count() + 1)?;
+        let folder = grant::admit(&chosen.path, self.product)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped (Q3).
         let stopped = self.stopped();

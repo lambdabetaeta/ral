@@ -25,9 +25,10 @@ const LABEL: &str = "network policy";
 /// # Errors
 /// [`load`]'s, for every base but `confined`.
 pub fn for_base(base: Base) -> Result<NetPolicy, String> {
-    match base {
-        Base::Confined => Ok(NetPolicy::offline()),
-        _ => load(),
+    if base.offline() {
+        Ok(NetPolicy::offline())
+    } else {
+        load()
     }
 }
 

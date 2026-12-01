@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3b3d46e2
+generated_at_commit: ac492f4f
 generated_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/record.rs, exarch/src/main.rs, exarch/src/lib.rs, exarch/src/host.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/boot.rs, exarch/src/vm.rs, exarch/src/provider/credential.rs, exarch/src/prompt.rs, exarch/src/agent/build.rs, exarch/src/agent/desk.rs, exarch/src/agent/desk/, exarch/data/system.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/ral.md, exarch/data/context.md, exarch-gui/]
 ---
@@ -36,11 +36,15 @@ assembled.
 - `vm` (the default `vm` feature, left out of static musl guest builds) is
   the one VM harness for `exarch --vm` and both desktop products:
   `boot_media`, `available` (never inflating or hashing an image), `Folder`
-  (`admit`, `clear_of`, `meets`, `mint`), and `Guest`, which starts a booted
-  machine with its opening folders, adopts the root and `netgate`, and
-  mounts and unmounts `/work/<name>`. Its factory hears every severed engine
-  at teardown (`Factory::lost`) and appends the guest console to
-  `engine.log`.
+  (`admit`, `clear_of`, `meets`, `mint`), `room_for` (the one refusal of more
+  than `MAX_FOLDERS`, at opening or mid-session, worded by
+  `vm_manager::Error::TooManyFolders`), `opening_folders` (the one opening
+  admission: the count refused before any is admitted, then each admitted by the caller's
+  function, cleared, named and made read-only where asked), and `Guest`,
+  which starts a booted machine with its opening folders, adopts the root and
+  `netgate`, and mounts and unmounts `/work/<name>`. Its factory hears every
+  severed engine at teardown (`Factory::lost`) and appends the guest console
+  to `engine.log` once, at the first loss.
 - `port` exports `Port`, published `AgentRow`s and command/signal types.
   Operations address an `AgentId`; `end` ends only that agent's subtree.
   A retained port keeps registry and usage, not the launch or engine factory.
@@ -122,8 +126,9 @@ exit code.
   — or, under `--resume`, the run's unclosed children of the human via
   `Host::resume` — the exarch CLI uses `RootEngine::Identity` by default,
   or, under `--vm`, a `RootfsFlavor::Dev` machine through `exarch::vm::Guest`
-  (`run_vm`: the machine is detected first; each `--folder <PATH>[:ro]`, else
-  the launch directory, is admitted and shared; the `--base`, parsed by
+  (`run_vm`: `vm::available` is probed first; each `--folder <PATH>[:ro]`, else
+  the launch directory, is admitted by `vm::opening_folders` and shared, and
+  the machine is detected last of the checks; the `--base`, parsed by
   `policy::parse_base`, gives the ceiling `base_value` and the network
   `net_policy::for_base`; the prompt is `assemble_guest`; clap refuses `--vm`
   with `--resume`, `--chat`, `--extend` or `--restrict`)
@@ -392,7 +397,7 @@ own surface.
   ([[design/agents-md-injection|agents-md-injection]]).
 - **`Skills`** lists each readable skill as one `name: description` line,
   loaded on demand with the `skill` builtin — progressive disclosure again.
-  `skill::skill_roots` computes the roots from the engine's cwd for both the
+  `skill::roots` computes the roots from the engine's cwd for both the
   section and the builtins, so the prompt promises only what `skill` can
   load. `assemble_workspace` lists skills from its cwd alone, though it reads
   every shared folder's `AGENTS.md`; `assemble_guest` lists only the

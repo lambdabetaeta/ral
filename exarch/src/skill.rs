@@ -5,7 +5,7 @@
 //! `name: description`, baked once at startup by `prompt::assemble`, while the
 //! `skill-list` and `skill` builtins rescan at call time — so a skill added or
 //! edited mid-session is still found, and a body reaches the model only when
-//! asked for.  Both scan [`skill_roots`] from the engine's own cwd, so the
+//! asked for.  Both scan [`roots`] from the engine's own cwd, so the
 //! section lists nothing the builtins cannot load.
 
 use gray_matter::Matter;
@@ -34,14 +34,21 @@ pub struct Skill {
     pub description: String,
 }
 
-/// Project roots before personal roots; exarch's own wins within each scope.
-/// Shared project roots run from cwd up to the working tree's root. Every root
-/// comes before [`BUILTIN`].
-pub(crate) fn skill_roots(
-    cwd: &Path,
-    config_dir: Option<&Path>,
-    home_dir: Option<&Path>,
-) -> Vec<PathBuf> {
+/// The skill roots seen from `cwd`: project roots before personal roots,
+/// exarch's own winning within each scope. Shared project roots run from cwd
+/// up to the working tree's root. Every root comes before [`BUILTIN`].
+pub(crate) fn roots(cwd: &Path) -> Vec<PathBuf> {
+    roots_in(
+        cwd,
+        crate::app::EXARCH
+            .xdg_dir(ral_core::path::XdgKind::Config)
+            .as_deref(),
+        ral_core::host::layout_home().as_deref(),
+    )
+}
+
+/// [`roots`] for exarch's config dir `config_dir` and the user's `home_dir`.
+fn roots_in(cwd: &Path, config_dir: Option<&Path>, home_dir: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(cwd.join(".exarch").join("skills"))
         .chain(
             ral_core::path::git::work_tree_chain(cwd)
@@ -197,16 +204,11 @@ pub(crate) fn builtin(name: &str) -> Option<Found> {
     builtins().find(|found| found.name == name)
 }
 
-/// Every readable skill directory under the roots, then the built-ins; the
+/// Every readable skill directory under `roots`, then the built-ins; the
 /// first wins a name collision. Reads no file contents.
-pub(crate) fn discover_all(
-    cwd: &Path,
-    config_dir: Option<&Path>,
-    home_dir: Option<&Path>,
-    judge: &mut impl Judge,
-) -> Vec<Found> {
+pub(crate) fn discover_all(roots: &[PathBuf], judge: &mut impl Judge) -> Vec<Found> {
     let mut seen = HashSet::new();
-    skill_roots(cwd, config_dir, home_dir)
+    roots
         .iter()
         .flat_map(|root| scan_dir(root, judge))
         .chain(builtins())
@@ -219,13 +221,8 @@ pub(crate) fn discover_all(
 /// Runs once at boot, before a `Shell` exists, so it judges by the session's
 /// whole grant stack ([`Boot`]), the one this agent will run under, as
 /// `skill-list` and `skill` judge by the shell.
-pub(crate) fn discover_metadata(
-    cwd: &Path,
-    config_dir: Option<&Path>,
-    home_dir: Option<&Path>,
-    boot: &mut Boot<'_>,
-) -> Vec<Skill> {
-    discover_all(cwd, config_dir, home_dir, boot)
+pub(crate) fn discover_metadata(roots: &[PathBuf], boot: &mut Boot<'_>) -> Vec<Skill> {
+    discover_all(roots, boot)
         .iter()
         .filter_map(|found| parse_skill(found).ok())
         .collect()

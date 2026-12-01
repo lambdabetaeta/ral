@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e09e5acacd6c419dd33338be7efa6919a39901cf
-generated_at_date: 2026-11-10
+generated_at_commit: ac492f4f
+generated_at_date: 2026-12-01
 covers_paths: [exarch/src/record/fault.rs, exarch/src/card.rs, exarch/src/card/diff.rs, exarch/src/card/change.rs, exarch/src/card/value.rs, exarch/src/card/decode.rs, exarch/src/card/encode.rs, exarch/src/card/observation.rs, exarch/src/card/done.rs, exarch/src/card/testkit.rs, exarch/src/card/resources.rs, exarch/src/shell_eval.rs, exarch/src/agent/desk.rs, exarch/src/bus/post.rs, exarch/src/headless.rs, exarch/src/tui/line.rs, exarch/src/tui/diff.rs, exarch/src/tui/palette.rs, exarch/src/tui/block.rs, exarch/src/tui/group.rs, exarch/src/tui/rail.rs, exarch/src/record.rs, exarch/src/record/stream.rs, exarch/src/record/view.rs, exarch/src/tui/scrollback.rs, exarch/data/agent.ral]
 ---
 
@@ -41,9 +41,10 @@ A `` `card `` is a `List` of marks rendered top-to-bottom on one scrollback
   dropped on decode like any other unread field. The columns are the *card's*, not the mark's: a card of
   several `fields` marks — `/limits`, one section per account — aligns as one
   table, since a selective alignment that restarts per section selects nothing.
-- **`diff`** `[path, hunks]` — the dense composite, binding four variables exarch
-  already computes: size (magnitude bar), grain (add/del texture), value (rail
-  lightness), shape (`▎`). The one mark that earns graded disclosure and
+- **`diff`** `[path, hunks, added, removed]` — the dense composite, a file's
+  `Diff`: hunks kept, counts of every changed line. It binds four variables
+  exarch already computes: size (magnitude bar), grain (add/del texture), value
+  (rail lightness), shape (`▎`). The one mark that earns graded disclosure and
   cross-emit aggregation.
 - **`raw`** — un-encoded ink: pre-formed bytes appended verbatim, for output
   outside the grammar. Honest about being an image, not an encoding.
@@ -62,9 +63,12 @@ shape is `Variant{label:"card", payload: List<mark>}`; each mark is
 top-level value returns `None` and is dropped. Decoding never fails *within* a
 recognised card: an unknown mark label or role degrades to plain `text`,
 because a card is a deliberate user-facing act, not a sentinel that might be
-malformed. The `diff` mark reads a `path` and a `hunks` list — each hunk its
+malformed. The `diff` mark reads a `path`, a `hunks` list — each hunk its
 first line before (`old`) and after (`new`) the edit, and a `rows` list of `{tag, text}` records; a missing `hunks`
-lifts to empty so a bare diff still renders. A worker's cards
+lifts to empty so a bare diff still renders — and `added`/`removed`, which
+`Diff::carrying` raises to at least the changed rows kept, so an absent count
+is exactly them. An `edit` carries the same record, read by the same
+`decode_diff`. A worker's cards
 arrive in its settled batch and decode here unchanged
 ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 
@@ -193,8 +197,8 @@ the rung it opens at — or the complete diff at `Full`; a card of only
 `text`/`fields`/`measure`/`raw` is inert, rendered whole. The rail shape is `▎`
 for a file mutation — a run of changes or a kit's diff card — and none for a
 framed surfaced card; an observation card folds onto the call above it in its
-group rather than carrying its own rail. `magnitude()` is the summed diff
-magnitude, feeding the rail's value-step; `lines_changed()` exposes the same
+group rather than carrying its own rail. `magnitude()` is the summed
+`Diff::lines` of its diff marks, feeding the rail's value-step; `lines_changed()` exposes the same
 total as the matrix's write footprint, distinct from prose volume.
 
 A file change is not a card but a fact, `card/change.rs`'s `Change { path,
@@ -208,7 +212,9 @@ rows with exact `added`/`removed` counts. The mirror holds a run of them as
 its changes stacked under one header, every header at every rung, `Summary`
 sharing `DIFF_PEEK_ROWS` across the run and `Full` ending a source-cut diff in
 `⋮ N more changed lines`. Headless and synod draw one change at a time through
-`change_card`. Every other card is its own block: the scrollback reads a
+`change_card`, whose `diff` mark carries the whole `Diff`; each renderer
+(`diff_body`, `card_stderr`, desktop's `renderMarkCard`, which the change
+report shares) heads it with the true counts and marks the cut itself. Every other card is its own block: the scrollback reads a
 `Display::Card`'s card once, as the fold opens it, and pushes it as a barrier;
 an observation effect is instead a `Member::Effect` folded onto the call that
 issued it.

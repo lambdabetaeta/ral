@@ -4,7 +4,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use crate::app::App;
 use crate::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
@@ -23,8 +23,8 @@ use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::LockExt;
 use vm_manager::{
-    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Machine, MountError,
-    RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
+    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, MAX_FOLDERS, Machine,
+    MountError, RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
 };
 
 /// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
@@ -191,26 +191,78 @@ impl Folder {
 /// Room for a ` n` suffix within a folder name's 255 bytes.
 const NAME_BASE: usize = 200;
 
-struct MachineFactory(Mutex<Box<dyn Machine>>);
+/// Refuses `count` folders shared at once when a machine shares fewer.
+///
+/// # Errors
+/// When `count` exceeds [`MAX_FOLDERS`].
+pub fn room_for(count: usize) -> Result<(), String> {
+    if count <= MAX_FOLDERS {
+        return Ok(());
+    }
+    let full = vm_manager::Error::TooManyFolders { max: MAX_FOLDERS };
+    Err(format!(
+        "Nothing was shared: {}.",
+        full.worded(|path| shown(path))
+    ))
+}
+
+/// The folders a session opens with, in `chosen` order: each admitted by `admit`, clear of those
+/// before it, named apart from them, and read-only where chosen so or wherever `read_only`.
+///
+/// # Errors
+/// Refuses more than a machine shares, and the first folder `admit` or [`Folder::clear_of`]
+/// refuses.
+pub fn opening_folders<'a>(
+    chosen: impl IntoIterator<Item = (&'a Path, bool), IntoIter: ExactSizeIterator>,
+    admit: impl Fn(&Path) -> Result<Folder, String>,
+    read_only: bool,
+) -> Result<Vec<(FolderName, Folder, bool)>, String> {
+    let chosen = chosen.into_iter();
+    room_for(chosen.len())?;
+    let mut admitted: Vec<(FolderName, Folder, bool)> = Vec::with_capacity(chosen.len());
+    for (path, chosen_read_only) in chosen {
+        let folder = admit(path)?;
+        folder.clear_of(admitted.iter().map(|(name, folder, _)| (name, folder)))?;
+        let name = folder.mint(&admitted.iter().map(|(name, ..)| name).collect::<Vec<_>>());
+        admitted.push((name, folder, chosen_read_only || read_only));
+    }
+    Ok(admitted)
+}
+
+struct MachineFactory {
+    machine: Mutex<Box<dyn Machine>>,
+    console: Once,
+}
 
 impl MachineFactory {
-    fn console(&self) -> GuestConsole {
-        self.0.lock_ignore_poison().console()
+    fn new(machine: Box<dyn Machine>) -> Self {
+        Self {
+            machine: Mutex::new(machine),
+            console: Once::new(),
+        }
+    }
+
+    /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
+    /// loss only: one machine has one console, and each loss would append all of it again.
+    fn capture_once(&self, lost: &EngineLost) {
+        self.console.call_once(|| {
+            let console = self.machine.lock_ignore_poison().console();
+            capture(lost.log_dir(), &lost.logged(), &console);
+        });
     }
 }
 
 impl Factory for MachineFactory {
     fn engine(&self) -> Result<WireStream, EngineFactoryFailure> {
-        self.0
+        self.machine
             .lock_ignore_poison()
             .dial_engine()
             .map(WireStream::from)
             .map_err(dial_failure)
     }
 
-    /// Appends the guest's console to the run's `engine.log`, headed by `lost`.
     fn lost(&self, lost: &EngineLost) {
-        capture(lost.log_dir(), &lost.logged(), &self.console());
+        self.capture_once(lost);
     }
 }
 fn dial_failure(error: DialError) -> EngineFactoryFailure {
@@ -289,7 +341,7 @@ impl Guest {
             Ok(engine) => engine,
             Err(why) => return Err(amid(why, halt(machine).err())),
         };
-        let factory = Arc::new(MachineFactory(Mutex::new(machine)));
+        let factory = Arc::new(MachineFactory::new(machine));
         config.factory = Some(factory.clone());
         let host = match Host::found(config, root_engine, provider) {
             Ok(host) => host,
@@ -297,7 +349,7 @@ impl Guest {
                 let why = start_failed(&factory, &why);
                 // A machine still held elsewhere stops when its last holder drops it.
                 let unrecovered = Arc::into_inner(factory)
-                    .and_then(|factory| halt(factory.0.into_inner_ignore_poison()).err());
+                    .and_then(|factory| halt(factory.machine.into_inner_ignore_poison()).err());
                 return Err(amid(why, unrecovered));
             }
         };
@@ -338,7 +390,7 @@ impl Guest {
     /// # Errors
     /// Propagates VM mount refusals or connection loss.
     pub fn mount(&self, name: &FolderName, share: &Share) -> Result<(), MountError> {
-        self.factory.0.lock_ignore_poison().mount(name, share)
+        self.factory.machine.lock_ignore_poison().mount(name, share)
     }
 
     /// Withdraw `name` from the guest under `survivors` semantics.
@@ -350,7 +402,10 @@ impl Guest {
         name: &FolderName,
         survivors: Survivors,
     ) -> Result<Withdrawn, UnmountError> {
-        self.factory.0.lock_ignore_poison().unmount(name, survivors)
+        self.factory
+            .machine
+            .lock_ignore_poison()
+            .unmount(name, survivors)
     }
 
     /// Shut down the host fleet, network proxy, and hypervisor in order.
@@ -380,7 +435,7 @@ impl Guest {
 fn recover(factory: Arc<MachineFactory>) -> Box<dyn Machine> {
     Arc::into_inner(factory)
         .expect("host teardown must release every guest factory owner")
-        .0
+        .machine
         .into_inner_ignore_poison()
 }
 
@@ -420,7 +475,7 @@ fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
     else {
         return format!("the assistant could not be set up: {why}");
     };
-    factory.lost(lost);
+    factory.capture_once(lost);
     lost.to_string()
 }
 
@@ -494,34 +549,19 @@ mod tests {
 
     fn machine_factory() -> (Arc<MachineFactory>, Arc<AtomicBool>) {
         let shutdown = Arc::new(AtomicBool::new(false));
-        let factory = Arc::new(MachineFactory(Mutex::new(Box::new(FakeMachine {
+        let factory = Arc::new(MachineFactory::new(Box::new(FakeMachine {
             guest_ends: Arc::default(),
             shutdown: shutdown.clone(),
-        }))));
+        })));
         (factory, shutdown)
     }
 
     fn host_with_factory(factory: &Arc<MachineFactory>, run_dir: &OwnDir) -> Host {
         use crate::app::{EXARCH, Scratch};
-        use crate::host::{Admission, HELPER_IDLE, LaunchConfig, RootEngine};
-        use crate::provider::{Bureau, Provider, Toolset};
 
         let config = LaunchConfig {
-            system: "system".into(),
-            run_dir: OwnDir::clone(run_dir),
-            returns: false,
-            admission: Admission::Gated,
-            helper_idle: HELPER_IDLE,
-            tools: Toolset::default(),
-            allow_schedule: false,
-            resume_on_reset: false,
-            disk_warn_bytes: None,
-            fuel: 0,
-            search: false,
             factory: Some(factory.clone()),
-            bureau: Arc::new(Bureau::scripted([])),
-            max_tokens: None,
-            roles: crate::provider::roles::Roles::default(),
+            ..LaunchConfig::for_test(run_dir)
         };
         let engine = RootEngine::Identity {
             scratch: Arc::new(Scratch::for_test(EXARCH, "vm-host").expect("engine scratch")),
@@ -549,7 +589,7 @@ mod tests {
         assert_eq!(port.queued(root), Err(Ended(root)));
         let machine = Arc::into_inner(factory)
             .expect("joined agents and signal forwarding release every factory owner")
-            .0
+            .machine
             .into_inner_ignore_poison();
         machine.shutdown().expect("recovered machine shuts down");
         assert!(shutdown.load(Ordering::SeqCst));
@@ -585,9 +625,6 @@ mod tests {
 
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
-        use crate::host::{Admission, HELPER_IDLE, LaunchConfig};
-        use crate::provider::{Bureau, Provider, Toolset};
-
         let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
         let shutdown = Arc::new(AtomicBool::new(false));
         let (control_peer, control_wire) = local_pair().expect("control wire");
@@ -603,23 +640,7 @@ mod tests {
                 net: net_wire,
             },
         };
-        let config = LaunchConfig {
-            system: "system".into(),
-            run_dir: OwnDir::clone(&run_dir),
-            returns: false,
-            admission: Admission::Gated,
-            helper_idle: HELPER_IDLE,
-            tools: Toolset::default(),
-            allow_schedule: false,
-            resume_on_reset: false,
-            disk_warn_bytes: None,
-            fuel: 0,
-            search: false,
-            factory: None,
-            bureau: Arc::new(Bureau::scripted([])),
-            max_tokens: None,
-            roles: crate::provider::roles::Roles::default(),
-        };
+        let config = LaunchConfig::for_test(&run_dir);
         let provider = Arc::new(Provider::scripted(
             "test-model",
             Script::new().then(Reply::text("done")),
@@ -654,12 +675,24 @@ mod tests {
     }
 
     #[test]
+    fn the_console_is_captured_at_the_first_loss_only() {
+        let run_dir = OwnDir::for_test("guest-capture-once").expect("run directory");
+        let (factory, _) = machine_factory();
+        let cause =
+            ral_core::carrier::Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+        factory.lost(&EngineLost::running(&cause, &run_dir));
+        factory.lost(&EngineLost::starting(&cause, &run_dir));
+        let log = std::fs::read_to_string(run_dir.path().join(FILE)).expect("captured loss");
+        assert_eq!(log.matches("Assistant engine lost").count(), 1, "{log}");
+    }
+
+    #[test]
     fn one_engine_is_dialled_and_the_host_end_returned() {
         let guest_ends = Arc::new(Mutex::new(Vec::new()));
-        let factory = MachineFactory(Mutex::new(Box::new(FakeMachine {
+        let factory = MachineFactory::new(Box::new(FakeMachine {
             guest_ends: Arc::clone(&guest_ends),
             shutdown: Arc::default(),
-        })));
+        }));
 
         let mut host = factory.engine().expect("the fake machine dials");
         let mut ends = guest_ends.lock_ignore_poison();
@@ -672,7 +705,7 @@ mod tests {
         host.read_exact(&mut buf).expect("the host reads it");
         assert_eq!(&buf, b"ack");
 
-        drop(factory.0.into_inner_ignore_poison());
+        drop(factory.machine.into_inner_ignore_poison());
     }
 
     fn folder(at: &Path) -> Folder {
@@ -740,6 +773,41 @@ mod tests {
         assert_eq!(admissions.mint(&taken.each_ref()).as_str(), "Admissions 3");
         let long = folder(&dir.path().join("\u{e9}".repeat(120)));
         assert_eq!(long.mint(&[]).as_str(), "\u{e9}".repeat(100));
+    }
+
+    /// Opening folders are named apart in order, forced read-only on demand, and refused past the
+    /// machine's limit or where one meets another.
+    #[test]
+    fn opening_folders_are_admitted_in_order() {
+        let dir = tempfile::tempdir().expect("temp workshop");
+        let (one, two) = (
+            dir.path().join("a").join("Work"),
+            dir.path().join("b").join("Work"),
+        );
+        for at in [&one, &two] {
+            std::fs::create_dir_all(at).expect("fixture folder");
+        }
+        let chosen = [(one.as_path(), false), (two.as_path(), true)];
+        let opened = opening_folders(chosen, Folder::admit, false).expect("two folders");
+        let named: Vec<_> = opened
+            .iter()
+            .map(|(name, _, read_only)| (name.as_str(), *read_only))
+            .collect();
+        assert_eq!(named, [("Work", false), ("Work 2", true)]);
+        let forced = opening_folders(chosen, Folder::admit, true).expect("two folders");
+        assert!(forced.iter().all(|(.., read_only)| *read_only));
+
+        let why = opening_folders(
+            [(one.as_path(), false), (dir.path(), false)],
+            Folder::admit,
+            false,
+        )
+        .expect_err("a folder holding another");
+        assert!(why.contains("holds"), "{why}");
+        let many = vec![(one.as_path(), false); MAX_FOLDERS + 1];
+        let why = opening_folders(many, |_| panic!("refused before admission"), false)
+            .expect_err("too many");
+        assert!(why.starts_with("Nothing was shared"), "{why}");
     }
 
     #[test]

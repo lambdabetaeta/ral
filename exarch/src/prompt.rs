@@ -44,31 +44,15 @@ pub enum EditScheme {
 /// # Errors
 /// If reading a `--system` file or a discovered `AGENTS.md` fails, or the
 /// stack refuses a `--system` file.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each input is independent and the launch's own, read once; the launch has no struct for them"
-)]
 pub fn assemble(
     files: &[PathBuf],
     stack: &GrantStack,
     baseline: &Baseline,
-    app: crate::app::App,
     cwd: &CwdPath,
-    config_dir: Option<&Path>,
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
-    assemble_workspace(
-        files,
-        stack,
-        baseline,
-        app,
-        cwd,
-        &[],
-        config_dir,
-        interactive,
-        edit,
-    )
+    assemble_workspace(files, stack, baseline, cwd, &[], interactive, edit)
 }
 
 /// [`assemble`] over shared host `folders`, each with whether it is
@@ -80,18 +64,12 @@ pub fn assemble(
 ///
 /// # Errors
 /// If reading a `--system` file or a discovered `AGENTS.md` fails, or the stack refuses a file.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each input is independent and the launch's own, read once; the launch has no struct for them"
-)]
 pub fn assemble_workspace(
     files: &[PathBuf],
     stack: &GrantStack,
     baseline: &Baseline,
-    app: crate::app::App,
     cwd: &CwdPath,
     folders: &[(&Path, bool)],
-    config_dir: Option<&Path>,
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
@@ -103,10 +81,9 @@ pub fn assemble_workspace(
     } else {
         folders.iter().map(|(path, _)| *path).collect()
     };
-    let workspace = read_agents(&roots, config_dir, &reader)?;
-    let home = ral_core::host::layout_home();
-    let skills = skill::discover_metadata(cwd.as_path(), config_dir, home.as_deref(), &mut reader);
-    let mut middle = vec![(Some("Host"), host_section(app, cwd.as_path()))];
+    let workspace = read_agents(&roots, &reader)?;
+    let skills = skill::discover_metadata(&skill::roots(cwd.as_path()), &mut reader);
+    let mut middle = vec![(Some("Host"), host_section(cwd.as_path()))];
     if !folders.is_empty() {
         let mut body = String::from("Shared host folders:\n");
         for (path, read_only) in folders {
@@ -130,6 +107,7 @@ pub fn assemble_workspace(
 /// `--system` files and each host folder's `AGENTS.md` are read on the host,
 /// relative paths against its working directory.  Skills are the built-in
 /// ones alone: no host skill folder is in the guest, where `skill` looks.
+/// The Network section is `base`'s.
 ///
 /// # Errors
 /// Fails if the working directory is unavailable, or reading any `--system`
@@ -137,10 +115,9 @@ pub fn assemble_workspace(
 pub fn assemble_guest(
     files: &[PathBuf],
     host_folders: &[PathBuf],
-    config_dir: Option<&Path>,
     interactive: bool,
     edit: EditScheme,
-    confined: bool,
+    base: crate::policy::Base,
 ) -> Result<String, String> {
     let env = EnvVars::new();
     let cwd = ral_core::host::cwd()
@@ -151,14 +128,14 @@ pub fn assemble_guest(
     let persona = persona_section(files, &reader)?;
 
     let folders_body = "Shared host folders are mounted under `/work/<name>` (writable or read-only as configured). `/work` itself is read-only; scratch files belong under the scratch directory named under Host.\n".to_string();
-    let net_body = if confined {
+    let net_body = if base.offline() {
         "Networking is offline (`` net: `offline ``): no network call is permitted.\n".to_string()
     } else {
         "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.\n".to_string()
     };
 
     let folder_refs: Vec<&Path> = host_folders.iter().map(PathBuf::as_path).collect();
-    let workspace = read_agents(&folder_refs, config_dir, &reader)?;
+    let workspace = read_agents(&folder_refs, &reader)?;
     let skills = skill::builtin_metadata();
 
     Ok(assemble_spine(
@@ -282,7 +259,18 @@ pub(crate) fn with_grant(template: &str, grants: &Grants) -> String {
 ///
 /// # Errors
 /// A file that exists and cannot be read.
-fn read_agents(
+fn read_agents(roots: &[&Path], reader: &Boot<'_>) -> Result<String, String> {
+    read_agents_in(
+        roots,
+        crate::app::EXARCH
+            .xdg_dir(ral_core::path::XdgKind::Config)
+            .as_deref(),
+        reader,
+    )
+}
+
+/// [`read_agents`] with the operator's file in `config_dir`.
+fn read_agents_in(
     roots: &[&Path],
     config_dir: Option<&Path>,
     reader: &Boot<'_>,
@@ -348,8 +336,8 @@ pub fn render(sections: &[(Option<&str>, String)]) -> String {
 /// Every line is a *host* truth, which is why the composition is exarch's
 /// alone — synod's engine lives in a guest VM where none of them hold, so it
 /// builds its own around the shared [`GRANT_PLACEHOLDER`].
-pub fn host_section(app: crate::app::App, cwd: &Path) -> String {
-    let state = app.xdg_dir(ral_core::path::XdgKind::State);
+pub fn host_section(cwd: &Path) -> String {
+    let state = crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::State);
     let snapshot = host::snapshot(cwd, state.as_deref());
     format!(
         "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{snapshot}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
@@ -546,7 +534,7 @@ mod tests {
         };
         let agents = |stack: &GrantStack| {
             let reader = Boot::new(stack, &baseline, &env, &cwd);
-            read_agents(&[work.as_path()], Some(&root.join("config")), &reader)
+            read_agents_in(&[work.as_path()], Some(&root.join("config")), &reader)
         };
         assert_eq!(agents(&reading(Vec::new())), Ok("linked text".to_owned()));
         assert_eq!(
@@ -561,10 +549,9 @@ mod tests {
         let prompt_offline = assemble_guest(
             &[],
             &[PathBuf::from("/tmp")],
-            None,
             true,
             EditScheme::Replace,
-            true,
+            crate::policy::Base::Confined,
         )
         .unwrap();
         assert!(prompt_offline.contains("Linux (Ubuntu dev userland)"));
@@ -580,10 +567,9 @@ mod tests {
         let prompt_online = assemble_guest(
             &[],
             &[PathBuf::from("/tmp")],
-            None,
             false,
             EditScheme::Replace,
-            false,
+            crate::policy::Base::Reasonable,
         )
         .unwrap();
         assert!(prompt_online.contains("netgate"));
@@ -609,10 +595,9 @@ mod tests {
         let prompt = assemble_guest(
             &[],
             &[tmp.path().to_path_buf()],
-            None,
             false,
             EditScheme::Replace,
-            false,
+            crate::policy::Base::Reasonable,
         )
         .unwrap();
         assert!(prompt.contains(skill::BUILTIN[0].0), "{prompt}");
@@ -636,10 +621,8 @@ mod tests {
             &[],
             &GrantStack::default(),
             &Baseline::default(),
-            crate::app::EXARCH,
             &cwd,
             &[(dir_ro.as_path(), true)],
-            None,
             true,
             EditScheme::Hash,
         )

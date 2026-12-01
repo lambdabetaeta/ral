@@ -11,9 +11,8 @@ export function renderMarkCard(marks, rung = 2, onCycle = null) {
   let room = rung === 0 ? 0 : rung === 1 ? DIFF_PEEK_ROWS : Infinity;
   for (const m of marks || []) {
     if (m.mark === "diff") {
-      const rows = diffRows(m.hunks);
-      const el = diffFrame(m.path, rows, tally(rows, "add"), tally(rows, "del"), rung > 0, onCycle);
-      if (rung > 0) room -= appendDiffRows(el, m.hunks, room);
+      const el = diffFrame(m.path, diffRows(m.hunks), m.added, m.removed, rung > 0, onCycle);
+      if (rung > 0) room -= appendDiffRows(el, m.hunks, m.added + m.removed, room);
       card.appendChild(el);
     } else {
       card.appendChild(renderMark(m));
@@ -106,25 +105,8 @@ function renderFieldsMark(m) {
   return grid;
 }
 
-/** One changed file in full, as the change report shows it.
- * @param {string} path @param {Record<string, any>[]} hunks
- * @param {number} added @param {number} removed every changed line, including those past the rows carried */
-export function renderFileDiff(path, hunks, added, removed) {
-  const card = document.createElement("div");
-  card.className = "mark-card";
-  const rows = diffRows(hunks);
-  const el = diffFrame(path, rows, added, removed, true, null);
-  appendDiffRows(el, hunks, Infinity);
-  if (tally(rows, "add") + tally(rows, "del") < added + removed) el.appendChild(elisionRow());
-  card.appendChild(el);
-  return card;
-}
-
 /** @param {Record<string, any>[]} hunks */
 const diffRows = (hunks) => hunks.flatMap((h) => h.rows || []);
-
-/** @param {Record<string, any>[]} rows @param {"add" | "del"} tag */
-const tally = (rows, tag) => rows.filter((r) => r.tag === tag).length;
 
 /** @param {string} path @param {Record<string, any>[]} rows @param {number} added @param {number} removed
  * @param {boolean} expanded @param {(() => void) | null} onCycle */
@@ -203,8 +185,9 @@ function renderDiffCounts(add, del) {
   return counts;
 }
 
-/** @param {HTMLElement} container @param {Record<string, any>[]} hunks @param {number} room */
-function appendDiffRows(container, hunks, room) {
+/** Up to `room` rows, ending in an elision where they stop short of the `changed` lines counted.
+ * @param {HTMLElement} container @param {Record<string, any>[]} hunks @param {number} changed @param {number} room */
+function appendDiffRows(container, hunks, changed, room) {
   let shown = 0;
   let maxNo = 0;
   for (const [i, hunk] of hunks.entries()) {
@@ -250,7 +233,9 @@ function appendDiffRows(container, hunks, room) {
       shown++;
     }
   }
-  if (shown < diffRows(hunks).length) container.appendChild(elisionRow());
+  const rows = diffRows(hunks);
+  const kept = rows.filter((r) => r.tag === "add" || r.tag === "del").length;
+  if (shown < rows.length || kept < changed) container.appendChild(elisionRow());
   container.style.setProperty("--gutter-digits", String(String(maxNo).length));
   return shown;
 }

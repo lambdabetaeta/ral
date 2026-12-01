@@ -29,7 +29,6 @@ fn tree() -> (tempfile::TempDir, PathBuf) {
 fn assembled(
     files: &[PathBuf],
     cwd: &Path,
-    config: Option<&Path>,
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
@@ -37,9 +36,7 @@ fn assembled(
         files,
         &GrantStack::root(),
         &Baseline::default(),
-        crate::app::EXARCH,
         &CwdPath::new(cwd.to_path_buf()).unwrap(),
-        config,
         interactive,
         edit,
     )
@@ -55,7 +52,7 @@ fn headings(prompt: &str) -> Vec<&str> {
 }
 
 fn plain(cwd: &Path, interactive: bool, edit: EditScheme) -> String {
-    assembled(&[], cwd, None, interactive, edit).unwrap()
+    assembled(&[], cwd, interactive, edit).unwrap()
 }
 
 #[test]
@@ -70,10 +67,18 @@ fn sections_come_in_the_order_they_are_built() {
 
 #[test]
 fn workspace_appears_only_where_an_agents_file_is_found() {
-    let (_tmp, root) = tree();
-    assert!(!headings(&plain(&root, false, EditScheme::Replace)).contains(&"Workspace"));
-    fs::write(root.join("AGENTS.md"), "found").unwrap();
-    assert!(headings(&plain(&root, false, EditScheme::Replace)).contains(&"Workspace"));
+    let spine = |workspace: &str| {
+        assemble_spine(
+            String::new(),
+            EditScheme::Replace,
+            Vec::new(),
+            workspace.into(),
+            &[],
+            false,
+        )
+    };
+    assert!(!headings(&spine("")).contains(&"Workspace"));
+    assert!(headings(&spine("found")).contains(&"Workspace"));
 }
 
 /// `--system` replaces the persona and nothing after it.
@@ -84,7 +89,7 @@ fn system_files_replace_only_the_persona() {
     fs::write(&first, "first persona").unwrap();
     fs::write(&second, "second persona").unwrap();
     let default = plain(&root, true, EditScheme::Replace);
-    let custom = assembled(&[first, second], &root, None, true, EditScheme::Replace).unwrap();
+    let custom = assembled(&[first, second], &root, true, EditScheme::Replace).unwrap();
     assert!(custom.starts_with("first persona\n\nsecond persona\n\n# Ral"));
     assert!(default.starts_with(include_str!("../../data/system.md").trim_end()));
     assert_eq!(headings(&custom), headings(&default));
@@ -109,7 +114,7 @@ fn agents_files_read_the_config_dir_first_then_the_repo_chain_outermost_first() 
     let cwd = CwdPath::new(sub.clone()).unwrap();
     let reader = Boot::new(&stack, &baseline, &env, &cwd);
     assert_eq!(
-        read_agents(&[sub.as_path()], Some(&config), &reader).unwrap(),
+        read_agents_in(&[sub.as_path()], Some(&config), &reader).unwrap(),
         "config\n\nrepo\n\nsub"
     );
 }
@@ -118,7 +123,7 @@ fn agents_files_read_the_config_dir_first_then_the_repo_chain_outermost_first() 
 fn an_agents_file_that_exists_but_cannot_be_read_fails_the_assembly() {
     let (_tmp, root) = tree();
     fs::write(root.join("AGENTS.md"), [0xffu8, 0xfe, 0xfd]).unwrap();
-    let error = assembled(&[], &root, None, false, EditScheme::Replace).unwrap_err();
+    let error = assembled(&[], &root, false, EditScheme::Replace).unwrap_err();
     assert!(error.contains("AGENTS.md"), "{error}");
 }
 

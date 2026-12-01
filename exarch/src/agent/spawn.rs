@@ -140,10 +140,9 @@ pub(crate) fn human_child(
     let reserved = name
         .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
         .map_err(|error| error.to_string())?;
-    let engine = session
-        .fleet
-        .launch
-        .engine()
+    let recipe = session.fleet.launch.recipe();
+    let engine = recipe
+        .boot(session.fleet.launch.run_dir())
         .map_err(|error| error.to_string())?;
     let inherited = (memory == Memory::Mnemon).then(|| session.body.log.inherited_context());
     let root = Agent::born(
@@ -151,6 +150,7 @@ pub(crate) fn human_child(
         Parent::Human,
         reserved,
         engine,
+        &recipe.template,
         session.body.client.clone(),
         inherited,
     )

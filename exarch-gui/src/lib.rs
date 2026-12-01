@@ -6,7 +6,6 @@ use exarch::policy::Base;
 use exarch::prompt::EditScheme;
 use exarch::provider::identity::Login;
 use ral_core::io::terminal::TerminalState;
-use ral_core::path::XdgKind;
 use std::path::{Path, PathBuf};
 use vm_manager::RootfsFlavor;
 
@@ -35,14 +34,7 @@ pub const PRODUCT: Product = Product {
     net_policy: |opts| exarch::net_policy::for_base(base(*opts)?),
     vm_prompt: |opts, shared| {
         let host_paths: Vec<PathBuf> = shared.values().map(|s| s.folder.clone()).collect();
-        exarch::prompt::assemble_guest(
-            &[],
-            &host_paths,
-            EXARCH.xdg_dir(XdgKind::Config).as_deref(),
-            true,
-            EditScheme::Hash,
-            base(*opts)? == Base::Confined,
-        )
+        exarch::prompt::assemble_guest(&[], &host_paths, true, EditScheme::Hash, base(*opts)?)
     },
     host_workspace: |opts, shared, scratch| {
         let folders: Vec<(PathBuf, bool)> = shared
@@ -64,10 +56,8 @@ pub const PRODUCT: Product = Product {
             &[],
             grants,
             floor.baseline(),
-            EXARCH,
             cwd,
             &folders,
-            EXARCH.xdg_dir(XdgKind::Config).as_deref(),
             true,
             EditScheme::Hash,
         )

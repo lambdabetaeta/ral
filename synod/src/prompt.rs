@@ -34,7 +34,7 @@ pub fn assemble_vm(_opts: &StartOptions, _shared: &Shared) -> Result<String, Str
         include_str!("../data/folder.md"),
     );
     assemble_spine(
-        VM_TOOLBOX,
+        &format!("{VM_TOOLBOX}\n\n{}", include_str!("../data/toolbox.md")),
         folders,
         include_str!("../data/network.md"),
         host_section(
@@ -89,10 +89,7 @@ fn assemble_spine(
             ),
         ),
         (Some("Editing"), exarch::prompt::EDIT_REPLACE.into()),
-        (
-            Some("Toolbox"),
-            format!("{toolbox}\n\n{}", include_str!("../data/toolbox.md")),
-        ),
+        (Some("Toolbox"), toolbox.into()),
         (Some("The folders"), folders),
         (Some("Network"), network.into()),
         (Some("Host"), host),
@@ -124,4 +121,32 @@ fn host_section(os: &str, cwd: &str, scratch_note: &str) -> String {
         exarch::app::SCRATCH_VAR,
         exarch::prompt::SCRATCH_PLACEHOLDER
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use desktop::RuntimeMode;
+
+    #[test]
+    fn only_the_machine_prompt_names_the_installed_toolbox() {
+        let toolbox = include_str!("../data/toolbox.md");
+        let opts = |runtime| StartOptions {
+            runtime,
+            profile: None,
+        };
+        let vm = assemble_vm(&opts(RuntimeMode::Vm), &Shared::new()).expect("the VM prompt");
+        let cwd = CwdPath::new(std::path::PathBuf::from(WORK)).expect("an absolute cwd");
+        let host = assemble_host(
+            &opts(RuntimeMode::Host),
+            &Shared::new(),
+            &GrantStack::default(),
+            &cwd,
+        )
+        .expect("the host prompt");
+        assert!(vm.contains(toolbox.trim()));
+        assert!(!host.contains(toolbox.trim()));
+        assert!(host.contains(HOST_TOOLBOX));
+    }
 }

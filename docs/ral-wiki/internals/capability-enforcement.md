@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
+generated_at_commit: 64b60eaf
 verified_at_commit: 3b3d46e2
 verified_at_date: 2026-12-01
 anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_ID, JailLimits]

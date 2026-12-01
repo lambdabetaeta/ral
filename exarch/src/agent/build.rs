@@ -50,6 +50,14 @@ fn seed_id_counter(sessions_root: &OwnDir) -> io::Result<()> {
     }
     Ok(())
 }
+/// `why` a rebind gave up on `fresh`, which never became the agent's engine,
+/// with any failure to certify its teardown.
+fn abandon(fresh: &Engine, why: String) -> String {
+    match fresh.end() {
+        Ok(()) => why,
+        Err(lost) => format!("{why}; the unused new shell could not be confirmed stopped: {lost}"),
+    }
+}
 fn with_teardown_failures(error: io::Error, failures: &[String]) -> io::Error {
     if failures.is_empty() {
         error
@@ -74,19 +82,19 @@ pub(crate) enum Parent<'a> {
 /// What a parent lends its child.
 pub(crate) struct Terms {
     pub(crate) parent: Option<AgentHandle>,
-    /// `None`: a home cut from the fleet's root at assembly.
-    home: Option<ScopeNode>,
+    home: ScopeNode,
     pub(crate) fuel: u32,
     search: bool,
     admission: Admission,
     pub(crate) returns: bool,
 }
 impl Parent<'_> {
-    fn terms(self, launch: &Launch) -> Terms {
+    fn terms(self, fleet: &Fleet) -> Terms {
+        let launch = &fleet.launch;
         match self {
             Self::Human => Terms {
                 parent: None,
-                home: None,
+                home: fleet.registry.root.child(),
                 fuel: launch.fuel,
                 search: launch.search,
                 admission: launch.admission,
@@ -94,7 +102,7 @@ impl Parent<'_> {
             },
             Self::Agent(parent, home) => Terms {
                 parent: Some(parent.clone()),
-                home: Some(home),
+                home,
                 fuel: parent.0.fuel.saturating_sub(1),
                 search: parent.0.search,
                 admission: Admission::Parent { idle: launch.idle },
@@ -120,6 +128,30 @@ pub struct LaunchConfig {
     pub factory: Option<Arc<dyn Factory>>,
     pub bureau: Arc<crate::provider::Bureau>,
     pub roles: crate::provider::roles::Roles,
+}
+#[cfg(any(test, feature = "test-util"))]
+impl LaunchConfig {
+    /// A gated root without tools, spawn fuel or engine factory, logging under `run_dir`.
+    #[must_use]
+    pub fn for_test(run_dir: &OwnDir) -> Self {
+        Self {
+            system: "system".into(),
+            run_dir: OwnDir::clone(run_dir),
+            returns: false,
+            admission: Admission::Gated,
+            helper_idle: crate::agent::fleet::HELPER_IDLE,
+            tools: Toolset::default(),
+            max_tokens: None,
+            allow_schedule: false,
+            resume_on_reset: false,
+            disk_warn_bytes: None,
+            fuel: 0,
+            search: false,
+            factory: None,
+            bureau: Arc::new(crate::provider::Bureau::scripted([])),
+            roles: crate::provider::roles::Roles::default(),
+        }
+    }
 }
 /// Where a root's ral engine runs.
 pub enum RootEngine {
@@ -281,7 +313,6 @@ impl Agent {
             admission,
             ..
         } = terms;
-        let home = home.unwrap_or_else(|| fleet.registry.root.child());
         log.record_emitter().bind(home.clone());
         engine.transport().bind(home.clone());
         let mailbox = AgentMailbox::new(
@@ -326,17 +357,18 @@ impl Agent {
             _name: name,
         }
     }
-    /// A new agent under `parent`, in a fresh log.
+    /// A new agent under `parent`, in a fresh log, its prompt rendered from `template`.
     pub(crate) fn born(
         fleet: &Arc<Fleet>,
         parent: Parent<'_>,
         name: Name,
         engine: Engine,
+        template: &str,
         provider: Arc<Provider>,
         inherited: Option<Inherited>,
     ) -> Result<Self, Error> {
         let id = fresh_id();
-        let terms = parent.terms(&fleet.launch);
+        let terms = parent.terms(fleet);
         let parent = terms.parent.as_ref().map(AgentHandle::id);
         let returns = terms.returns;
         let log_name = name.name().to_string();
@@ -345,6 +377,7 @@ impl Agent {
             terms,
             name,
             engine,
+            template,
             provider,
             |sessions, selected, system| {
                 AgentLog::create(
@@ -396,6 +429,7 @@ impl Agent {
             )));
         };
         let (fleet, first_engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
+        let recipe = fleet.launch.recipe();
         let mut founding = Some(first_engine);
         let mut roots: Vec<(Self, Resumed)> = Vec::new();
         for (id, name) in std::iter::once(first).chain(live) {
@@ -404,8 +438,10 @@ impl Agent {
                     .registry
                     .name(&name)
                     .map_err(|why| io::Error::other(why.to_string()))?;
-                let engine = founding.take().map_or_else(|| fleet.launch.engine(), Ok)?;
-                Self::reopen(&fleet, name, engine, id, provider.clone())
+                let engine = founding
+                    .take()
+                    .map_or_else(|| recipe.boot(fleet.launch.run_dir()), Ok)?;
+                Self::reopen(&fleet, name, engine, &recipe.template, id, provider.clone())
             })();
             match reopened {
                 Ok(root) => roots.push(root),
@@ -425,14 +461,22 @@ impl Agent {
         fleet: &Arc<Fleet>,
         name: Name,
         engine: Engine,
+        template: &str,
         id: AgentId,
         provider: Arc<Provider>,
     ) -> io::Result<(Self, Resumed)> {
         let launch = &fleet.launch;
-        let terms = Parent::Human.terms(launch);
+        let terms = Parent::Human.terms(fleet);
         let returns = terms.returns;
         let system = launch
-            .prompt_for(&launch.template(), &engine, &terms, name.name())
+            .prompt_for(
+                template,
+                &engine,
+                name.name(),
+                terms.parent.as_ref(),
+                returns,
+                terms.fuel,
+            )
             .map_err(|lost| io::Error::other(EngineLost::starting(&lost, launch.run_dir())))?;
         let (log, mail, schedules, model) = AgentLog::reopen(
             &launch.sessions_root,
@@ -469,12 +513,20 @@ impl Agent {
         terms: Terms,
         name: Name,
         engine: Engine,
+        template: &str,
         provider: Arc<Provider>,
         open: impl FnOnce(&OwnDir, &Selected, &str) -> Result<(AgentLog, Mail, Schedules, Model), Error>,
     ) -> Result<Self, Error> {
         let launch = &fleet.launch;
         let system = launch
-            .prompt_for(&launch.template(), &engine, &terms, name.name())
+            .prompt_for(
+                template,
+                &engine,
+                name.name(),
+                terms.parent.as_ref(),
+                terms.returns,
+                terms.fuel,
+            )
             .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
         let (log, mail, schedules, model) =
             open(&launch.sessions_root, provider.selected(), &system)?;
@@ -547,25 +599,26 @@ impl Agent {
             }
         };
         let launch = &self.fleet.launch;
-        let template = template.map_or_else(|| launch.template(), Arc::from);
-        // Only a root is rebound (`Host::rebind_engine`), so its terms are the human's.
+        let template = template.map_or_else(|| launch.recipe().template, Arc::from);
+        // Only a root is rebound (`Host::rebind_engine`), and a root returns as its launch says.
         let system = match launch.prompt_for(
             &template,
             &fresh,
-            &Parent::Human.terms(launch),
             &self.handle.0.name,
+            self.handle.0.parent.as_ref(),
+            launch.returns,
+            self.handle.0.fuel,
         ) {
             Ok(system) => system,
             Err(lost) => {
-                self.body.retire_engine(&self.handle.0.name, &fresh);
-                return RebindOutcome::Failed(format!(
-                    "the restarted shell could not report its grants: {lost}"
+                return RebindOutcome::Failed(abandon(
+                    &fresh,
+                    format!("the restarted shell could not report its grants: {lost}"),
                 ));
             }
         };
         if let Err(why) = self.body.log.set_system(system) {
-            self.body.retire_engine(&self.handle.0.name, &fresh);
-            return RebindOutcome::LogRefused(why.to_string());
+            return RebindOutcome::LogRefused(abandon(&fresh, why.to_string()));
         }
         let mut teardown_failures = self.body.nursery.dismiss_all();
         self.body.nursery = Nursery::default();
@@ -630,16 +683,16 @@ impl Agent {
             .registry
             .name(name)
             .map_err(|error| error.to_string())?;
-        let engine = self
-            .fleet
-            .launch
-            .engine()
+        let recipe = self.fleet.launch.recipe();
+        let engine = recipe
+            .boot(self.fleet.launch.run_dir())
             .map_err(|error| error.to_string())?;
         Self::born(
             &self.fleet,
             Parent::Agent(&self.handle, self.mailbox.home().child()),
             name,
             engine,
+            &recipe.template,
             self.body.client.clone(),
             None,
         )
@@ -658,7 +711,17 @@ impl Agent {
             .registry
             .name(FIRST_NAME)
             .map_err(|why| io::Error::other(why.to_string()))?;
-        Self::born(&fleet, Parent::Human, name, engine, provider, None).map_err(io::Error::other)
+        let template = fleet.launch.recipe().template;
+        Self::born(
+            &fleet,
+            Parent::Human,
+            name,
+            engine,
+            &template,
+            provider,
+            None,
+        )
+        .map_err(io::Error::other)
     }
     /// # Errors
     /// Refuses chat, wire engines, missing sessions, or failed construction.
@@ -730,7 +793,17 @@ impl Agent {
             .registry
             .name(FIRST_NAME)
             .map_err(|why| io::Error::other(why.to_string()))?;
-        Self::born(&fleet, Parent::Human, name, engine, provider, None).map_err(io::Error::other)
+        let template = fleet.launch.recipe().template;
+        Self::born(
+            &fleet,
+            Parent::Human,
+            name,
+            engine,
+            &template,
+            provider,
+            None,
+        )
+        .map_err(io::Error::other)
     }
 }
 #[cfg(test)]

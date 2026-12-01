@@ -281,12 +281,11 @@ pub(crate) struct ProductBootstrap {
     pub(crate) name: String,
     pub(crate) tagline: String,
     pub(crate) default_runtime: RuntimeMode,
-    #[ts(as = "Option<BaseName>")]
-    pub(crate) default_profile: Option<Base>,
+    /// The first is the default.
     pub(crate) profiles: Vec<Profile>,
     pub(crate) logins: Vec<SignInServiceInfo>,
-    pub(crate) vm_available: bool,
-    pub(crate) vm_unavailable_reason: Option<String>,
+    /// Why this computer cannot run the machine; `None` when it can.
+    pub(crate) vm_unavailable: Option<String>,
     pub(crate) capabilities: ProductCapabilities,
 }
 
@@ -304,10 +303,13 @@ pub(crate) enum MarkDto {
         #[ts(type = "Record<string, any>[]")]
         rows: Vec<Field>,
     },
+    /// `added` and `removed` count every changed line, including those past the rows kept.
     Diff {
         path: String,
         #[ts(type = "Record<string, any>[]")]
         hunks: Vec<Hunk>,
+        added: u32,
+        removed: u32,
     },
     Raw {
         text: String,
@@ -321,7 +323,20 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
             Mark::Text { spans } => MarkDto::Text { spans },
             Mark::Measure(m) => MarkDto::Measure(m),
             Mark::Fields { rows } => MarkDto::Fields { rows },
-            Mark::Diff { path, hunks } => MarkDto::Diff { path, hunks },
+            Mark::Diff {
+                path,
+                diff:
+                    Diff {
+                        hunks,
+                        added,
+                        removed,
+                    },
+            } => MarkDto::Diff {
+                path,
+                hunks,
+                added,
+                removed,
+            },
             Mark::Raw { bytes } => MarkDto::Raw {
                 text: String::from_utf8_lossy(&bytes).into_owned(),
             },
@@ -956,7 +971,7 @@ impl WindowReport {
                 let path = change.shown();
                 ChangeFile {
                     open: change.leaves_file().then(|| open_as(path)),
-                    diff: report.diffs.get(path).map(FileDiff::of),
+                    diff: report.diffs.get(path).map(|(_, diff)| FileDiff::of(diff)),
                     path: path.to_owned(),
                     rename_from,
                     kind,
@@ -1009,7 +1024,7 @@ mod tests {
                 },
             ],
             unreadable: Vec::new(),
-            diffs: std::collections::BTreeMap::new(),
+            diffs: crate::folder::diff::Diffs::new(),
         };
         let opens: Vec<_> = WindowReport::of(&report)
             .files
@@ -1032,7 +1047,7 @@ mod tests {
                 },
             ],
             unreadable: Vec::new(),
-            diffs: std::collections::BTreeMap::new(),
+            diffs: crate::folder::diff::Diffs::new(),
         };
         let files = WindowReport::of(&report).files;
         let shown: Vec<_> = files
@@ -1166,7 +1181,7 @@ mod tests {
         let report = JobReport {
             changes: vec![edited],
             unreadable: Vec::new(),
-            diffs: [("notes.txt".to_owned(), Err(Undiffed::Binary))].into(),
+            diffs: [("notes.txt".to_owned(), (None, Err(Undiffed::Binary)))].into(),
         };
         let file = serde_json::to_value(&WindowReport::of(&report).files[0]).unwrap();
         assert_eq!(file["diff"]["diff"], "withheld");

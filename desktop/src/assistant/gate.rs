@@ -2,7 +2,8 @@
 //! before the next is released, and a folder change heading the window's queue waits for
 //! that, for the messages ahead of it, and for a hold on the fleet.
 
-use crate::assistant::prompt::{self, Shared};
+use crate::assistant::prompt;
+use crate::product::Shared;
 use crate::wire::{FolderChange, FolderOutcome, JobId, RequestId, TenureDto};
 use exarch::host::{Gate, Hold};
 use exarch::port::{BusReceiver, Signal, Sink};

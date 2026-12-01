@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3b3d46e2
+generated_at_commit: ac492f4f
 generated_at_date: 2026-12-01
 covers_paths: [desktop/]
 ---
@@ -46,10 +46,11 @@ and `WORKSPACE` products tests run.
 - `bootstrap` is an async command: `exarch::vm::available` checks backend,
   entitlement and media presence without inflating or hashing an image, and an
   unavailable machine defaults the window to `RuntimeMode::Host` with the
-  reason. `ProductBootstrap` carries the product's copy, its
+  reason, `ProductBootstrap::vm_unavailable` (`None` when the machine can
+  run). `ProductBootstrap` carries the product's copy, its
   `ProductCapabilities` (the three window switches, a DTO only), its
-  `Profile`s (`Profile::from(Base)` is the one table of label, summary and
-  read-only-ness) and each login's `Login::title`.
+  `Profile`s, the first the default (`Profile::from(Base)` is the one table of
+  label, summary and read-only-ness), and each login's `Login::title`.
 
 ## Folder and report
 
@@ -82,8 +83,16 @@ and `WORKSPACE` products tests run.
   began: UTF-8 only, at most `FILE_CAP` (512 KiB) a file and `FOLDER_CAP`
   (32 MiB) a folder. After each walk `diffs` gives every changed file, before
   or after, `Diff::between` its kept text and the file now, read name by name
-  without following a link; otherwise it says why (`Undiffed::{Binary,
-  TooLarge, Unkept, Unreadable}`). Synod reads no file's bytes.
+  without following a link and paid for, in path order, out of `REPORT_CAP`
+  (8 MiB) a report; otherwise it says why (`Undiffed::{Binary, TooLarge,
+  Unkept, Overflow, Unreadable}`). Synod reads no file's bytes.
+- **A diff is taken once per file state.** Each diff is stamped with its
+  change's path before the job and the `(size, mtime_ns)` fingerprint of the
+  file now; the next walk reuses a diff whose stamp still holds, neither
+  reading nor diffing it again, yet charges it to the report as if read, so
+  the report does not depend on what was reused. A file modified within
+  `GRAIN_NS` (2 s, FAT's timestamp grain) of the walk, an `Overflow` and an
+  `Unreadable` are never stamped.
 - `JobReport { changes, unreadable, diffs }` has no serde form.
   `WindowReport::of` makes each `ChangeFile`, with `FileDiff::{Text,
   Withheld}`; `Change::leaves_file` says where Open/Reveal applies, and
@@ -100,9 +109,11 @@ against; shared machinery stays with exarch and vm-manager.**
   chosen by id; with none, the refusal names each `Login::title`.
   `menu.rs` serves cached listings and refreshes off every lock;
   `signin.rs` words `LoginPhase` as `SignInStep`.
-- `Conversation::begin` normalizes the options, refuses more than
-  `MAX_FOLDERS`, admits, clears and names each folder (read-only when chosen
-  so or when the profile confines writes), then, for `Vm`, detects the
+- `Conversation::begin` normalizes the options and admits the opening
+  folders through `exarch::vm::opening_folders` with `grant::admit` (more than
+  `MAX_FOLDERS` refused before any is admitted, each cleared and named,
+  read-only when chosen so or when the profile confines writes); the count is
+  refused, at opening or mid-session, by `exarch::vm::room_for`. Then, for `Vm`, it detects the
   machine before anything else is set up. It opens the run directory under `RunLock` (anchored to the first
   folder), spawns each writable folder's `Baseline`, and launches the root
   `Admission::Gated`, `returns: false`, without scheduling or reset-resume,

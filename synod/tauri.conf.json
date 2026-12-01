@@ -56,7 +56,7 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "entitlements": "./Entitlements.plist",
+      "entitlements": "../exarch/Entitlements.plist",
       "signingIdentity": "-"
     }
   }

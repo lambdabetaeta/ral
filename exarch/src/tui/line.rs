@@ -299,7 +299,7 @@ fn render_mark(mark: &Mark, cols: Cols, width: usize, at: Detail) -> Vec<Line<'s
             .collect(),
         Mark::Measure(m) => vec![render_measure(m, cols.readout)],
         Mark::Fields { rows } => render_fields(rows, cols, width),
-        Mark::Diff { path, hunks } => super::diff::diff_body(path, hunks, width, at),
+        Mark::Diff { path, diff } => super::diff::diff_body(path, diff, width, at),
         // Bytes are an image, not an encoding: folding them would be a lie
         // about the payload, so a long row runs past the measure.
         Mark::Raw { bytes } => render_raw(bytes),

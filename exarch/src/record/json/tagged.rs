@@ -1,7 +1,7 @@
 //! Tagged cards and settlements select payloads without serde Content replay.
 use super::{
     Card, Count, CountRule, DecodeCause, DecodeFailure, Fields, JsonEncodeFailure, JsonRef,
-    JsonShape, JsonShapeFailure, Mirror, RawChildFailure, RawHunk, Row, Serialize, Settlement,
+    JsonShape, JsonShapeFailure, Mirror, RawChildFailure, RawDiff, Row, Serialize, Settlement,
     UnknownField, decode_structural, duplicate, length, missing, shape, unknown_tag,
 };
 use crate::card::{Field, Mark, Measure, Readout, Seg};
@@ -217,7 +217,7 @@ pub(crate) enum RawMark {
     Text { spans: Vec<crate::card::Span> },
     Measure(RawMeasure),
     Fields { rows: Vec<Field> },
-    Diff { path: String, hunks: Vec<RawHunk> },
+    Diff { path: String, diff: RawDiff },
     Raw { bytes: Vec<u8> },
 }
 impl Mirror for RawMark {
@@ -228,14 +228,14 @@ impl Mirror for RawMark {
             "text" => read_fields!(fields, false, Self::Text, { spans: Vec<crate::card::Span> => required }),
             "measure" => RawMeasure::fields(fields).map(Self::Measure),
             "fields" => read_fields!(fields, false, Self::Fields, { rows: Vec<Field> => required }),
-            "diff" => read_fields!(fields, false, Self::Diff, { path: String => required, hunks: Vec<RawHunk> => required }),
+            "diff" => read_fields!(fields, false, Self::Diff, { path: String => required, diff: RawDiff => required }),
             "raw" => read_fields!(fields, false, Self::Raw, { bytes: Vec<u8> => required }),
             _ => unreachable!("checked tag"),
         })().map_err(|e: DecodeFailure| e.payload(tag))
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         match self {
-            Self::Diff { hunks, .. } => hunks.check().map_err(|e| e.field("hunks").payload("diff")),
+            Self::Diff { diff, .. } => diff.check().map_err(|e| e.field("diff").payload("diff")),
             Self::Text { .. } | Self::Measure(_) | Self::Fields { .. } | Self::Raw { .. } => Ok(()),
         }
     }
@@ -246,9 +246,9 @@ impl Mirror for RawMark {
             },
             Self::Measure(v) => Mark::Measure(v.hydrate()),
             Self::Fields { rows } => Mark::Fields { rows: rows.clone() },
-            Self::Diff { path, hunks } => Mark::Diff {
+            Self::Diff { path, diff } => Mark::Diff {
                 path: path.clone(),
-                hunks: hunks.hydrate(),
+                diff: diff.hydrate(),
             },
             Self::Raw { bytes } => Mark::Raw {
                 bytes: bytes.clone(),
@@ -262,10 +262,9 @@ impl Mirror for RawMark {
             },
             Mark::Measure(v) => Self::Measure(RawMeasure::from_value(v)?),
             Mark::Fields { rows } => Self::Fields { rows: rows.clone() },
-            Mark::Diff { path, hunks } => Self::Diff {
+            Mark::Diff { path, diff } => Self::Diff {
                 path: path.clone(),
-                hunks: <Vec<RawHunk> as Mirror>::from_value(hunks)
-                    .map_err(|e| e.field("hunks").payload("diff"))?,
+                diff: RawDiff::from_value(diff).map_err(|e| e.field("diff").payload("diff"))?,
             },
             Mark::Raw { bytes } => Self::Raw {
                 bytes: bytes.clone(),

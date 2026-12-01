@@ -371,8 +371,8 @@ impl fmt::Display for Worded<'_> {
             ),
             Error::TooManyFolders { max } => write!(
                 f,
-                "the machine already shares {max} folders, the most it can; stop sharing one \
-                 before adding another"
+                "a machine shares at most {max} folders at once; share fewer, or stop sharing \
+                 one before adding another"
             ),
             Error::MountRefused { folder, name, why } => write!(
                 f,

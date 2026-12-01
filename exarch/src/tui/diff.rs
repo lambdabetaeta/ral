@@ -17,26 +17,17 @@ use ratatui::{
 pub(super) const DIFF_PEEK_ROWS: usize = 10;
 
 /// A [`crate::card::Mark::Diff`]'s body at `width`, graded by disclosure: `Tally` the header
-/// alone, `Summary` its first [`DIFF_PEEK_ROWS`] rows, `Full` every hunk.  No
+/// alone, `Summary` its first [`DIFF_PEEK_ROWS`] rows, `Full` every row kept.  No
 /// leading blank — the unframed card renderer owns the one blank that opens the
 /// block.  The densest object on screen: size in the header bar, grain in the
 /// addition ratio, value in the rail's lightness, shape in its `▎` glyph.
-pub(super) fn diff_body(
-    path: &str,
-    hunks: &[Hunk],
-    width: usize,
-    at: Detail,
-) -> Vec<Line<'static>> {
-    let hunks: Vec<&Hunk> = hunks.iter().collect();
-    let counts = (
-        count_rows(&hunks, |r| matches!(r, DiffRow::Add(_))),
-        count_rows(&hunks, |r| matches!(r, DiffRow::Del(_))),
-    );
-    let mut ls = vec![header(path, Some(counts), None)];
+pub(super) fn diff_body(path: &str, diff: &Diff, width: usize, at: Detail) -> Vec<Line<'static>> {
+    let hunks: Vec<&Hunk> = diff.hunks.iter().collect();
+    let mut ls = vec![header(path, Some((diff.added, diff.removed)), None)];
     match at {
         Detail::Tally => {}
-        Detail::Summary => ls.extend(hunk_rows(&hunks, width, DIFF_PEEK_ROWS, 0)),
-        Detail::Full => ls.extend(hunk_rows(&hunks, width, usize::MAX, 0)),
+        Detail::Summary => ls.extend(hunk_rows(&hunks, width, DIFF_PEEK_ROWS, diff.cut())),
+        Detail::Full => ls.extend(hunk_rows(&hunks, width, usize::MAX, diff.cut())),
     }
     ls
 }
@@ -57,9 +48,9 @@ pub(super) fn changes_body(changes: &[Change], width: usize, at: Detail) -> Vec<
         let diffs: Vec<&Diff> = file.iter().filter_map(|c| c.diff.as_ref()).collect();
         let worst = file.iter().map(|c| c.outcome).max();
         let counts = (!diffs.is_empty()).then(|| {
-            diffs
-                .iter()
-                .fold((0, 0), |(a, r), d| (a + d.added, r + d.removed))
+            diffs.iter().fold((0, 0), |(a, r): (u32, u32), d| {
+                (a.saturating_add(d.added), r.saturating_add(d.removed))
+            })
         });
         // How it settled is news when it did not commit, or all there is to say.
         let settled = worst.filter(|w| *w != WriteOutcome::Committed || counts.is_none());
@@ -86,17 +77,6 @@ fn by_path(changes: &[Change]) -> Vec<(&str, Vec<&Change>)> {
     files
 }
 
-/// Rows across every hunk satisfying `pred` — the tallies a kit diff's header
-/// reads, having no counts of its own.
-fn count_rows(hunks: &[&Hunk], pred: impl Fn(&DiffRow) -> bool) -> u32 {
-    let n = hunks
-        .iter()
-        .flat_map(|h| h.rows.iter())
-        .filter(|r| pred(r))
-        .count();
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 /// A file's header row: `diff  <path>` with its [`size_bar`] and
 /// addition-ratio [`grain_run`] when there are `counts` to show, else
 /// `write  <path>`; and how it `settled`, when that is news.  Shared by every
@@ -111,7 +91,7 @@ fn header(path: &str, counts: Option<(u32, u32)>, settled: Option<WriteOutcome>)
     if let Some((added, removed)) = counts {
         spans.extend([
             Span::raw("  "),
-            size_bar(added + removed),
+            size_bar(added.saturating_add(removed)),
             Span::raw("  "),
             grain_run(added, removed),
         ]);

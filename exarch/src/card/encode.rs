@@ -139,18 +139,20 @@ fn encode_hunks(hunks: &[Hunk]) -> FOValue {
     )
 }
 
+/// A file's diff, as a `diff` mark and an `edit` both carry it.
+fn encode_diff(path: &str, diff: &Diff) -> FOValue {
+    record(vec![
+        ("path", string(path)),
+        ("hunks", encode_hunks(&diff.hunks)),
+        ("added", count(diff.added)),
+        ("removed", count(diff.removed)),
+    ])
+}
+
 /// What an edit surfaces: the file it changed and the diff it took there,
 /// read back by [`value_to_edit`](super::decode::value_to_edit).
 pub(crate) fn encode_edit(path: &str, diff: &Diff) -> FOValue {
-    tagged(
-        "edit",
-        record(vec![
-            ("path", string(path)),
-            ("hunks", encode_hunks(&diff.hunks)),
-            ("added", count(diff.added)),
-            ("removed", count(diff.removed)),
-        ]),
-    )
+    tagged("edit", encode_diff(path, diff))
 }
 
 fn encode_mark(mark: &Mark) -> FOValue {
@@ -164,13 +166,7 @@ fn encode_mark(mark: &Mark) -> FOValue {
                 list(rows.iter().map(encode_field).collect()),
             )]),
         ),
-        Mark::Diff { path, hunks } => tagged(
-            "diff",
-            record(vec![
-                ("path", string(path.clone())),
-                ("hunks", encode_hunks(hunks)),
-            ]),
-        ),
+        Mark::Diff { path, diff } => tagged("diff", encode_diff(path, diff)),
         Mark::Raw { bytes } => tagged(
             "raw",
             record(vec![(

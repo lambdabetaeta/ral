@@ -90,7 +90,7 @@ ranking. `grep-files` opens each file through
   the grant.
 - `skill : Str → F Str` — one skill's `SKILL.md` body. The name is validated
   first, which keeps the path inside its root.
-- `skill_roots`, first name wins: `<cwd>/.exarch/skills`, `.agents/skills` from
+- `skill::roots(cwd)`, first name wins: `<cwd>/.exarch/skills`, `.agents/skills` from
   cwd up to the working-tree root, `$XDG_CONFIG_HOME/exarch/skills`,
   `~/.agents/skills`, then `skill::BUILTIN` (`exarch-sandbox`, compiled in).
 - Boot's prompt section (`discover_metadata`) and both builtins share these

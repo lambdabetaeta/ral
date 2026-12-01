@@ -43,19 +43,11 @@ pub(crate) fn value_to_edit(v: &FOValue) -> Option<Change> {
     if label != "edit" {
         return None;
     }
-    let m = record(payload.as_deref()?)?;
+    let (path, diff) = decode_diff(record(payload.as_deref()?)?)?;
     Some(Change {
-        path: str_field(m, "path")?,
+        path,
         outcome: WriteOutcome::Committed,
-        diff: Some(Diff {
-            hunks: items(m, "hunks")
-                .iter()
-                .filter_map(record)
-                .map(decode_hunk)
-                .collect(),
-            added: count_field(m, "added")?,
-            removed: count_field(m, "removed")?,
-        }),
+        diff: Some(diff),
     })
 }
 
@@ -82,9 +74,10 @@ fn decode_mark(v: &FOValue) -> Mark {
         "fields" => Mark::Fields {
             rows: rec.map_or_default(decode_rows),
         },
-        "diff" => rec
-            .and_then(decode_diff)
-            .unwrap_or_else(|| plain_text(label)),
+        "diff" => rec.and_then(decode_diff).map_or_else(
+            || plain_text(label),
+            |(path, diff)| Mark::Diff { path, diff },
+        ),
         "raw" => Mark::Raw {
             bytes: rec.map_or_default(decode_raw_bytes),
         },
@@ -174,16 +167,21 @@ fn decode_field(v: &FOValue) -> Field {
     Field { label, value }
 }
 
-/// Decode a kit-composed `diff` — by hand, the shape `Diff::between` builds
-/// for the host's own changes.  Only `path` is required.
-fn decode_diff(m: &FOValue) -> Option<Mark> {
+/// A file's diff, as a `diff` mark or an `edit` carries it — by hand, the
+/// shape `Diff::between` builds for the host's own changes.  Only `path` is
+/// required; an absent count is the changed rows the hunks keep.
+fn decode_diff(m: &FOValue) -> Option<(String, Diff)> {
     let path = str_field(m, "path")?;
     let hunks = items(m, "hunks")
         .iter()
         .filter_map(record)
         .map(decode_hunk)
         .collect();
-    Some(Mark::Diff { path, hunks })
+    let counted = |field| count_field(m, field).unwrap_or(0);
+    Some((
+        path,
+        Diff::carrying(hunks, counted("added"), counted("removed")),
+    ))
 }
 
 /// A missing `old` or `new` defaults to 1, the file's first line.

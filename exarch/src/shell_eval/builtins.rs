@@ -1032,24 +1032,19 @@ fn builtin_skill(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Sett
             .into(),
         );
     }
-    let cwd = shell.cwd();
-    let config_dir = crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::Config);
-    let home_dir = ral_core::host::layout_home();
     // A root that lacks the skill, or may not be read, is not a miss for the
     // name: walk to the next.
-    let on_disk = skill::skill_roots(&cwd, config_dir.as_deref(), home_dir.as_deref())
-        .into_iter()
-        .find_map(|root| {
-            let dir = root.join(name);
-            let file = shell.file(&shell.anchor(&dir.join("SKILL.md")))?;
-            Some(skill::Found {
-                name: name.to_owned(),
-                source: skill::Source::Disk {
-                    dir,
-                    file: Box::new(file),
-                },
-            })
-        });
+    let on_disk = skill::roots(&shell.cwd()).into_iter().find_map(|root| {
+        let dir = root.join(name);
+        let file = shell.file(&shell.anchor(&dir.join("SKILL.md")))?;
+        Some(skill::Found {
+            name: name.to_owned(),
+            source: skill::Source::Disk {
+                dir,
+                file: Box::new(file),
+            },
+        })
+    });
     let found = on_disk.or_else(|| skill::builtin(name)).ok_or_else(|| {
         skill::refusal(SkillFailure::Missing(SkillFailureMissing {
             name: name.into(),
@@ -1078,11 +1073,8 @@ fn scheme_skill_list(_: &mut Binders) -> Ty {
     reason = "registered as a `BuiltinBody::Static` fn pointer; the `Settled<ValClos>` return is the shape the builtin table dispatches through, not a choice of this body."
 )]
 fn builtin_skill_list(_args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
-    let cwd = shell.cwd();
-    let config_dir = crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::Config);
     let (mut entries, mut errors) = (Vec::new(), Vec::new());
-    let home_dir = ral_core::host::layout_home();
-    for found in skill::discover_all(&cwd, config_dir.as_deref(), home_dir.as_deref(), shell) {
+    for found in skill::discover_all(&skill::roots(&shell.cwd()), shell) {
         match skill::parse_skill(&found) {
             Ok(s) => entries.push(format!("{}: {}", s.name, s.description)),
             Err(why) => errors.push(format!(

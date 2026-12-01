@@ -38,7 +38,6 @@ pub use diff::{Diff, Hunk, Row, Seg};
 
 pub(crate) use change::settled;
 pub(crate) use decode::{value_to_card, value_to_edit};
-pub(crate) use diff::hunk_magnitude;
 pub(crate) use done::value_to_done;
 pub(crate) use encode::{encode_card, encode_edit};
 pub(crate) use observation::{Effect, Landed, observation_card, observation_spans};
@@ -182,7 +181,7 @@ pub enum Mark {
     Text { spans: Vec<Span> },
     Measure(Measure),
     Fields { rows: Vec<Field> },
-    Diff { path: String, hunks: Vec<Hunk> },
+    Diff { path: String, diff: Diff },
     Raw { bytes: Vec<u8> },
 }
 
@@ -215,19 +214,13 @@ impl Card {
     /// none.  The rail's value step and the matrix's lines-touched readout
     /// both rank cards by this.
     pub(crate) fn magnitude(&self) -> Option<u32> {
-        let mut any = false;
-        let total = self
-            .0
+        self.0
             .iter()
             .filter_map(|m| match m {
-                Mark::Diff { hunks, .. } => {
-                    any = true;
-                    Some(hunk_magnitude(hunks))
-                }
+                Mark::Diff { diff, .. } => Some(diff.lines()),
                 _ => None,
             })
-            .sum();
-        any.then_some(total)
+            .reduce(u32::saturating_add)
     }
 }
 
@@ -343,7 +336,11 @@ mod tests {
             },
             Mark::Diff {
                 path: "a.rs".into(),
-                hunks: vec![],
+                diff: Diff {
+                    hunks: vec![],
+                    added: 0,
+                    removed: 0,
+                },
             },
             Mark::Raw {
                 bytes: b"x \n y".to_vec(),

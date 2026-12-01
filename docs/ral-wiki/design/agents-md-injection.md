@@ -8,14 +8,14 @@ of what it can cause: it can cause nothing.
 
 ## Discovery
 
-`read_agents(cwd, config_dir, reader)` (`exarch/src/prompt.rs`) gathers the files
-*outermost first*, so the most specific file is read last and its recency
-dominates:
+`read_agents(roots, reader)` (`exarch/src/prompt.rs`) gathers the files for each
+root (the cwd, or each shared folder) *outermost first*, so the most specific file
+is read last and its recency dominates:
 
-- **The operator's `<config>/AGENTS.md` leads** — from the trusted
+- **The operator's `<config>/AGENTS.md` leads** — from exarch's own trusted
   [[design/exarch-config-dir|config dir]], the same root `config.ral` loads from;
   it is absent where the host names no config base.
-- **Then every repo `AGENTS.md` from the git root down to `cwd`**, deepest last.
+- **Then every repo `AGENTS.md` from the git root down to the root**, deepest last.
   The chain is `path::git::work_tree_chain`, stopping at the first directory holding
   a `.git` *entry* — file or directory, so worktrees and submodules count — which bounds discovery to the
   project the agent was launched in.

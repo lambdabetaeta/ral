@@ -16,10 +16,7 @@ fn template() -> String {
         ),
         (
             Some("Host"),
-            prompt::host_section(
-                crate::app::EXARCH,
-                ral_core::test_helper::process_cwd().as_path(),
-            ),
+            prompt::host_section(ral_core::test_helper::process_cwd().as_path()),
         ),
     ])
 }

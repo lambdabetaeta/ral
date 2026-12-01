@@ -242,9 +242,9 @@ fn card_stderr(card: &Card) -> Vec<String> {
                     out.push(format!("  {}: {}", f.label, f.value.plain()));
                 }
             }
-            Mark::Diff { path, hunks } => {
+            Mark::Diff { path, diff } => {
                 out.push(format!("[diff: {path}]"));
-                for h in hunks {
+                for h in &diff.hunks {
                     for row in &h.rows {
                         let text = row.text();
                         out.push(match row {
@@ -253,6 +253,9 @@ fn card_stderr(card: &Card) -> Vec<String> {
                             Row::Add(_) => format!("  + {text}"),
                         });
                     }
+                }
+                if diff.cut() > 0 {
+                    out.push(format!("  … {} more changed lines", diff.cut()));
                 }
             }
             Mark::Raw { bytes } => {

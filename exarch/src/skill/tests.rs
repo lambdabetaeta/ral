@@ -74,7 +74,8 @@ fn shared_roots_follow_project_then_personal_precedence() {
         config.join("skills"),
         home.join(".agents/skills"),
     ];
-    assert_eq!(skill_roots(&cwd, Some(&config), Some(&home)), expected);
+    let roots = roots_in(&cwd, Some(&config), Some(&home));
+    assert_eq!(roots, expected);
     for (index, root) in expected.iter().enumerate() {
         for name in ["dup".to_owned(), format!("skill-{index}")] {
             let dir = root.join(&name);
@@ -87,14 +88,14 @@ fn shared_roots_follow_project_then_personal_precedence() {
         }
     }
     let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.clone()).unwrap();
+    let at = CwdPath::new(cwd).unwrap();
     let mut reader = boot(&grants, &baseline, &env, &at);
-    let metadata = discover_metadata(&cwd, Some(&config), Some(&home), &mut reader);
+    let metadata = discover_metadata(&roots, &mut reader);
     assert_eq!(metadata.len(), 6 + BUILTIN.len());
     for index in 0..expected.len() {
         assert!(metadata.iter().any(|s| s.name == format!("skill-{index}")));
     }
-    let all = discover_all(&cwd, Some(&config), Some(&home), &mut reader);
+    let all = discover_all(&roots, &mut reader);
     let dup: Vec<_> = all.iter().filter(|s| s.name == "dup").collect();
     assert_eq!(dup.len(), 1);
     assert_eq!(dir_of(dup[0]), Some(expected[0].join("dup").as_path()));
@@ -136,9 +137,7 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
     let (baseline, env) = (Baseline::default(), EnvVars::new());
     let at = CwdPath::new(work.clone()).unwrap();
     let all = discover_all(
-        &work,
-        Some(&config),
-        Some(&config),
+        &roots_in(&work, Some(&config), Some(&config)),
         &mut boot(&grants, &baseline, &env, &at),
     );
     let names: Vec<_> = all.iter().map(|found| found.name.as_str()).collect();
@@ -167,7 +166,7 @@ fn builtins_are_listed_when_no_root_has_them() {
     let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
     let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
     let mut reader = boot(&grants, &baseline, &env, &at);
-    let metadata = discover_metadata(cwd.path(), None, None, &mut reader);
+    let metadata = discover_metadata(&roots_in(cwd.path(), None, None), &mut reader);
     let names: Vec<_> = metadata.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, BUILTIN.map(|(name, _)| name));
 }
@@ -187,9 +186,7 @@ fn a_project_skill_shadows_a_builtin() {
     let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
     let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
     let all = discover_all(
-        cwd.path(),
-        None,
-        None,
+        &roots_in(cwd.path(), None, None),
         &mut boot(&grants, &baseline, &env, &at),
     );
     let hits: Vec<_> = all.iter().filter(|found| found.name == name).collect();
@@ -214,7 +211,7 @@ fn discovered(cwd: &Path) -> Vec<String> {
     let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
     let at = CwdPath::new(cwd.to_path_buf()).unwrap();
     let mut reader = boot(&grants, &baseline, &env, &at);
-    let mut names: Vec<_> = discover_all(cwd, None, None, &mut reader)
+    let mut names: Vec<_> = discover_all(&roots_in(cwd, None, None), &mut reader)
         .into_iter()
         .map(|found| found.name)
         .filter(|name| BUILTIN.iter().all(|(builtin, _)| builtin != name))
@@ -258,7 +255,7 @@ fn metadata_silently_drops_a_skill_whose_frontmatter_fails() {
     let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
     let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
     let mut reader = boot(&grants, &baseline, &env, &at);
-    let listed = discover_metadata(cwd.path(), None, None, &mut reader);
+    let listed = discover_metadata(&roots_in(cwd.path(), None, None), &mut reader);
     let names: Vec<_> = listed.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,

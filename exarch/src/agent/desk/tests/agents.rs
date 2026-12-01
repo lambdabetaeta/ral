@@ -1086,6 +1086,7 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
             crate::agent::build::Parent::Agent(&agent, agent.mailbox.home().child()),
             fleet.registry.name("helper").unwrap(),
             crate::agent::engine::Engine::child(crate::boot::test_transport()),
+            &fleet.launch.recipe().template,
             Arc::new(Provider::scripted("test-model", Script::new())),
             None,
         )

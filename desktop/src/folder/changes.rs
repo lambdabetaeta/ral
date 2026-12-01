@@ -1,8 +1,7 @@
 //! Stat-only changes distinguish evidence of modification from a timestamp-only touch.
 
-use crate::folder::diff::Undiffed;
+use crate::folder::diff::Diffs;
 use crate::folder::manifest::{EntryKind, Manifest, merge_unread};
-use exarch::card::Diff;
 use ral_core::path::key_within;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -71,12 +70,13 @@ pub(crate) struct JobReport {
     pub(crate) changes: Vec<Change>,
     pub(crate) unreadable: Vec<String>,
     /// Under diff review, each changed file's diff, keyed by its path now; else empty.
-    pub(crate) diffs: BTreeMap<String, Result<Diff, Undiffed>>,
+    pub(crate) diffs: Diffs,
 }
 
-type Fingerprint = (u64, u64);
+/// A file's size and modification time.
+pub(crate) type Fingerprint = (u64, u64);
 
-fn fingerprint(kind: &EntryKind) -> Option<Fingerprint> {
+pub(crate) fn fingerprint(kind: &EntryKind) -> Option<Fingerprint> {
     match kind {
         EntryKind::File { size, mtime_ns, .. } => Some((*size, *mtime_ns)),
         EntryKind::Folder | EntryKind::Link { .. } => None,
@@ -164,7 +164,7 @@ pub(crate) fn job_report(before: &Manifest, after: &Manifest) -> JobReport {
     JobReport {
         changes,
         unreadable,
-        diffs: BTreeMap::new(),
+        diffs: Diffs::new(),
     }
 }
 

@@ -41,9 +41,18 @@ impl Host {
             .registry
             .name(FIRST_NAME)
             .map_err(|why| io::Error::other(why.to_string()))?;
+        let template = fleet.launch.recipe().template;
         Self::adopt(vec![(
-            Agent::born(&fleet, Parent::Human, name, engine, provider, None)
-                .map_err(io::Error::other)?,
+            Agent::born(
+                &fleet,
+                Parent::Human,
+                name,
+                engine,
+                &template,
+                provider,
+                None,
+            )
+            .map_err(io::Error::other)?,
             None,
         )])
     }

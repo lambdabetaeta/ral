@@ -146,6 +146,16 @@ pub enum Method {
     Device,
 }
 
+impl Method {
+    /// The flow as a person reads it.
+    const fn phrase(self) -> &'static str {
+        match self {
+            Self::Browser => "a browser",
+            Self::Device => "a device code",
+        }
+    }
+}
+
 pub fn methods(login: Login) -> &'static [Method] {
     match login {
         Login::Chatgpt => &[Method::Browser],
@@ -213,18 +223,17 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 fn validate_method(login: Login, method: Method) -> Result<(), String> {
-    match (login, method) {
-        (Login::Chatgpt | Login::Codex, Method::Browser)
-        | (Login::Codex | Login::Grok, Method::Device) => Ok(()),
-        (Login::Chatgpt, Method::Device) => Err(format!(
-            "{} signs in through a browser; it has no device-code flow",
-            login.service().name
-        )),
-        (Login::Grok, Method::Browser) => Err(format!(
-            "{} signs in through a device code; it has no browser flow",
-            login.service().name
-        )),
+    let offered = methods(login);
+    if offered.contains(&method) {
+        return Ok(());
     }
+    let offered: Vec<_> = offered.iter().map(|m| m.phrase()).collect();
+    Err(format!(
+        "{} signs in through {}, not {}",
+        login.title(),
+        offered.join(" or "),
+        method.phrase()
+    ))
 }
 
 /// A renewal may update a credential or its label, never its full identity.
@@ -1071,14 +1080,20 @@ mod tests {
                 &cancel,
             )
             .unwrap_err();
-            assert!(error.contains("openai-chatgpt") && error.contains("no device-code flow"));
+            assert_eq!(
+                error,
+                "ChatGPT signs in through a browser, not a device code"
+            );
             let error = login_flow(
                 &SignIn::New(Login::Grok, Method::Browser),
                 |_| panic!("no phase"),
                 &cancel,
             )
             .unwrap_err();
-            assert!(error.contains("xai-grok") && error.contains("no browser flow"));
+            assert_eq!(
+                error,
+                "xAI Grok signs in through a device code, not a browser"
+            );
             cancel.store(true, Ordering::Relaxed);
             for login in Login::ALL {
                 let error = login_flow(

@@ -1,6 +1,5 @@
 //! Fleet names, launch services, and the human's nursery.
 
-use crate::agent::build::Terms;
 use crate::agent::engine::{Engine, Rebirth};
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::nursery::{Joined, Nursery, Teardown};
@@ -50,41 +49,45 @@ pub(crate) struct Launch {
     pub(crate) _scratch: Option<TestDir>,
 }
 /// What the launch renders prompts and boots roots from; a rebind replaces both at once.
+#[derive(Clone)]
 pub(crate) struct Recipe {
     /// The system prompt, its scratch and grant placeholders unfilled.
     pub template: Arc<str>,
     /// `None` for a wire root: this host boots no engine like it.
     pub rebirth: Option<Rebirth>,
 }
-impl Launch {
-    pub(crate) fn run_dir(&self) -> &OwnDir {
-        &self.run_dir
-    }
-    pub(crate) fn engine(&self) -> io::Result<Engine> {
-        let rebirth = self
-            .recipe
-            .lock_ignore_poison()
-            .rebirth
-            .clone()
+impl Recipe {
+    /// A fresh root engine; its prompt renders from this recipe's template.
+    pub(crate) fn boot(&self, run_dir: &OwnDir) -> io::Result<Engine> {
+        self.rebirth
+            .as_ref()
             .ok_or_else(|| {
                 io::Error::other(
                     "this host boots no further engines, so it cannot open another session",
                 )
-            })?;
-        rebirth
+            })?
             .boot()
-            .map_err(|lost| io::Error::other(EngineLost::starting(&lost, self.run_dir())))
+            .map_err(|lost| io::Error::other(EngineLost::starting(&lost, run_dir)))
     }
-    pub(crate) fn template(&self) -> Arc<str> {
-        Arc::clone(&self.recipe.lock_ignore_poison().template)
+}
+impl Launch {
+    pub(crate) fn run_dir(&self) -> &OwnDir {
+        &self.run_dir
     }
-    /// `template` rendered for the agent `name` on `terms`, with `engine`'s grant.
+    /// One reading of the recipe, so a session never boots from one rebind and renders another's.
+    pub(crate) fn recipe(&self) -> Recipe {
+        self.recipe.lock_ignore_poison().clone()
+    }
+    /// `template` rendered for the agent `name` with `engine`'s grant; its
+    /// `parent`, `returns` and `fuel` select the verbs and sections it is taught.
     pub(crate) fn prompt_for(
         &self,
         template: &str,
         engine: &Engine,
-        terms: &Terms,
         name: &str,
+        parent: Option<&AgentHandle>,
+        returns: bool,
+        fuel: u32,
     ) -> Result<String, Severed> {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
@@ -96,10 +99,10 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned: terms.parent.is_some(),
-                    returns: terms.returns,
+                    spawned: parent.is_some(),
+                    returns,
                     allow_schedule: self.allow_schedule,
-                    spawns: terms.fuel > 0,
+                    spawns: fuel > 0,
                     roles: &self.roles,
                 },
                 name,

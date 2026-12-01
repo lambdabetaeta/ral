@@ -1,7 +1,7 @@
 import { $, actionButton } from "./dom.js";
 import { openFile } from "./ipc.js";
 import { accounted } from "./folders.js";
-import { renderFileDiff } from "./card-renderer.js";
+import { renderMarkCard } from "./card-renderer.js";
 import { product } from "./product.js";
 
 /** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
@@ -48,6 +48,8 @@ function undiffedSay(diff) {
       return "It is too large to diff.";
     case "unkept":
       return "Not diffed: when sharing began, the folder held more text than " + product.name + " keeps for review.";
+    case "overflow":
+      return "Not diffed: the files listed before it changed more text than " + product.name + " reads for one report.";
     case "unreadable":
       return product.name + " could not read it, so there is no diff to show.";
     default: {
@@ -262,7 +264,8 @@ function renderCard(tenure, file, index, settled) {
   }
 
   const key = rowKey(tenure, file);
-  const fullDiff = () => renderFileDiff(file.path, diff.hunks, diff.added, diff.removed);
+  const { hunks, added, removed } = diff;
+  const fullDiff = () => renderMarkCard([{ mark: "diff", path: file.path, hunks, added, removed }]);
   const diffPanel = document.createElement("div");
   diffPanel.className = "card-diff";
   const open = expandedDiffs.has(key);

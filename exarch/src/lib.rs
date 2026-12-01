@@ -218,7 +218,6 @@ pub fn run() -> Result<(), String> {
             ));
         }
     }
-    let config_dir = app::EXARCH.xdg_dir(XdgKind::Config);
     // The boot's own reads are judged under the baseline of a runtime built here,
     // before any is made; a host that cannot resolve its baseline boots nothing.
     let boot_floor = ral_core::Runtime::bare(terminal)
@@ -231,9 +230,7 @@ pub fn run() -> Result<(), String> {
             &c.system_files,
             &invocation.stack,
             boot_floor.baseline(),
-            app::EXARCH,
             &launch_cwd,
-            config_dir.as_deref(),
             !headless,
             c.edit,
         )?
@@ -416,12 +413,11 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
     let headless = c.is_headless();
     let base = policy::parse_base(&c.base).map_err(|e| e.plain())?;
+    let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
-    let hypervisor =
-        vm_manager::detect(vm::boot_media(app::EXARCH, vm_manager::RootfsFlavor::Dev)?)
-            .map_err(|e| e.worded(shown).to_string())?;
+    vm::available(app::EXARCH, flavor)?;
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let folders = opening_folders(&c.folders, launch_cwd.as_path(), base)?;
+    let folders = opening_shares(&c.folders, launch_cwd.as_path(), base)?;
     let ceiling = policy::base_value(base).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_base(base)?;
     let state_dir = app::EXARCH
@@ -433,20 +429,16 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
         .own(XdgKind::State)
         .and_then(netgate::AuditLog::open)
         .map_err(|e| format!("network audit ledger: {e}"))?;
+    // Last of the checks: detection may inflate and hash the boot media.
+    let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
+        .map_err(|e| e.worded(shown).to_string())?;
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
     let (run, _run_lock, _) = resolve_run(launch_cwd.as_path(), None)?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
-    let system = prompt::assemble_guest(
-        &c.system_files,
-        &host_folders,
-        app::EXARCH.xdg_dir(XdgKind::Config).as_deref(),
-        !headless,
-        c.edit,
-        matches!(base, policy::Base::Confined),
-    )?;
+    let system = prompt::assemble_guest(&c.system_files, &host_folders, !headless, c.edit, base)?;
     let system_size = system.len();
     let (opened, roles) = prepared.open(c, (!headless).then_some(&run))?;
     let config = launch_config(
@@ -487,48 +479,36 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     report_and_combine(result, &port, guest.end().err().as_slice())
 }
 
-/// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, admitted
-/// and named in order, read-only where asked or where `base` confines writes.
+/// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
+/// [`vm::opening_folders`] admits them, read-only wherever `base` confines writes.
 ///
 /// # Errors
-/// Refuses more folders than a machine shares, a folder [`vm::Folder::admit`] refuses, and one
-/// that meets a folder before it.
+/// [`vm::opening_folders`]'s.
 #[cfg(feature = "vm")]
-fn opening_folders(
+fn opening_shares(
     chosen: &[(std::path::PathBuf, bool)],
     launch_cwd: &std::path::Path,
     base: policy::Base,
 ) -> Result<std::collections::BTreeMap<vm_manager::FolderName, vm_manager::Share>, String> {
-    let launch = [(launch_cwd.to_path_buf(), false)];
-    let chosen = if chosen.is_empty() {
-        &launch[..]
+    let chosen: Vec<_> = if chosen.is_empty() {
+        vec![(launch_cwd, false)]
     } else {
-        chosen
+        (chosen.iter())
+            .map(|(path, read_only)| (path.as_path(), *read_only))
+            .collect()
     };
-    if chosen.len() > vm_manager::MAX_FOLDERS {
-        return Err(format!(
-            "At most {} folders can be shared at once, and {} were given with --folder.",
-            vm_manager::MAX_FOLDERS,
-            chosen.len()
-        ));
-    }
-    let mut admitted: Vec<(vm_manager::FolderName, vm::Folder, bool)> = Vec::new();
-    for (path, read_only) in chosen {
-        let folder = vm::Folder::admit(path)?;
-        folder.clear_of(admitted.iter().map(|(name, folder, _)| (name, folder)))?;
-        let name = folder.mint(&admitted.iter().map(|(name, ..)| name).collect::<Vec<_>>());
-        admitted.push((name, folder, *read_only || base.confines_writes()));
-    }
-    Ok(admitted
-        .into_iter()
-        .map(|(name, folder, read_only)| {
-            let share = vm_manager::Share {
-                folder: folder.root().as_path().to_path_buf(),
-                read_only,
-            };
-            (name, share)
-        })
-        .collect())
+    Ok(
+        vm::opening_folders(chosen, vm::Folder::admit, base.confines_writes())?
+            .into_iter()
+            .map(|(name, folder, read_only)| {
+                let share = vm_manager::Share {
+                    folder: folder.root().as_path().to_path_buf(),
+                    read_only,
+                };
+                (name, share)
+            })
+            .collect(),
+    )
 }
 
 /// The launch's configuration under the parsed command line.
@@ -752,7 +732,7 @@ mod tests {
     #[cfg(feature = "vm")]
     #[test]
     fn opening_folders_are_admitted_named_in_order_and_kept_apart() {
-        use super::opening_folders;
+        use super::opening_shares;
         use crate::policy::Base;
         let tmp = tempfile::tempdir().unwrap();
         let alpha = tmp.path().join("alpha");
@@ -762,7 +742,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, base| {
-            opening_folders(chosen, launch, base).map(|folders| {
+            opening_shares(chosen, launch, base).map(|folders| {
                 (folders.iter())
                     .map(|(name, share)| (name.as_str().to_owned(), share.read_only))
                     .collect::<Vec<_>>()
@@ -788,7 +768,7 @@ mod tests {
             .map(|i| (tmp.path().join(format!("extra-{i}")), false))
             .collect();
         let why = named(&many, tmp.path(), Base::Reasonable).unwrap_err();
-        assert!(why.contains("At most"), "{why}");
+        assert!(why.starts_with("Nothing was shared"), "{why}");
     }
 
     fn is_locked(run: &OwnDir) -> bool {
