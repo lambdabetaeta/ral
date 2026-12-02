@@ -8,9 +8,7 @@ use super::{
     CompTy, CompTyNode, CompTyVar, Grade, GradeVar, RowNode, RowVar, Term, Ty, TyNode, TyVar, Var,
 };
 use crate::fact::OpenScheme;
-#[cfg(any(test, feature = "test-util"))]
-use std::collections::HashSet;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -108,9 +106,9 @@ impl Scheme {
     /// A weak variable is reachable beneath a thunk or handle.
     pub(crate) fn delays_weak(&self) -> bool {
         let mut pending = vec![(Term::Ty(&self.ty), false)];
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         while let Some((term, delayed)) = pending.pop() {
-            if term.is_ground() {
+            if term.is_ground() || !seen.insert((term, delayed)) {
                 continue;
             }
             let variable = match term {
@@ -128,9 +126,6 @@ impl Scheme {
                 },
             };
             if let Some(variable) = variable {
-                if !seen.insert((variable, delayed)) {
-                    continue;
-                }
                 match variable {
                     Var::Ty(v) => match self.tys.get(&v) {
                         Some(Role::Weak(_)) if delayed => return true,
@@ -162,7 +157,10 @@ impl Scheme {
     /// variables and μ-equations. Does not check the outer thunk or its arguments.
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn boundary_result_is_data(&self) -> bool {
-        fn data(ty: &Ty, scheme: &Scheme, seen: &mut HashSet<TyVar>) -> bool {
+        fn data<'a>(ty: &'a Ty, scheme: &'a Scheme, seen: &mut HashSet<Term<'a>>) -> bool {
+            if !seen.insert(Term::Ty(ty)) {
+                return true;
+            }
             match ty.node() {
                 TyNode::Unit
                 | TyNode::Bytes
@@ -175,13 +173,20 @@ impl Scheme {
                 TyNode::Thunk(_) | TyNode::Handle(..) => false,
                 TyNode::Var(v) => match scheme.tys.get(v) {
                     Some(Role::Forall(kind) | Role::Weak(kind)) => *kind <= Kind::Data,
-                    Some(Role::Mu(binding)) => !seen.insert(*v) || data(binding, scheme, seen),
+                    Some(Role::Mu(binding)) => data(binding, scheme, seen),
                     None => false,
                 },
             }
         }
 
-        fn row(fields: &super::Row, scheme: &Scheme, seen: &mut HashSet<TyVar>) -> bool {
+        fn row<'a>(
+            fields: &'a super::Row,
+            scheme: &'a Scheme,
+            seen: &mut HashSet<Term<'a>>,
+        ) -> bool {
+            if !seen.insert(Term::Row(fields)) {
+                return true;
+            }
             match fields.node() {
                 RowNode::Empty => true,
                 RowNode::Extend(_, ty, rest) => data(ty, scheme, seen) && row(rest, scheme, seen),
@@ -257,8 +262,9 @@ impl Scheme {
             .chain(self.tys.values().filter_map(Role::mu).map(Term::Ty))
             .chain(self.comps.values().filter_map(Role::mu).map(Term::Comp));
         let mut out = BTreeSet::new();
+        let mut seen = HashSet::new();
         for term in terms {
-            collect_vars(term, &mut out);
+            collect_vars_in(term, &mut seen, &mut out);
         }
         out
     }
@@ -289,8 +295,13 @@ fn picked<V: Copy, M, B>(
 }
 
 /// Every variable written in `term`, into `out`.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn collect_vars(term: Term<'_>, out: &mut BTreeSet<Var>) {
-    if term.is_ground() {
+    collect_vars_in(term, &mut HashSet::new(), out);
+}
+
+fn collect_vars_in<'a>(term: Term<'a>, seen: &mut HashSet<Term<'a>>, out: &mut BTreeSet<Var>) {
+    if term.is_ground() || !seen.insert(term) {
         return;
     }
     if let Some(Grade::Var(v)) = term.grade() {
@@ -312,7 +323,7 @@ pub(crate) fn collect_vars(term: Term<'_>, out: &mut BTreeSet<Var>) {
     };
     out.extend(var);
     for child in term.children() {
-        collect_vars(child, out);
+        collect_vars_in(child, seen, out);
     }
 }
 
@@ -595,5 +606,27 @@ mod tests {
         assert!(comp.delays_weak());
         comp.ty = Ty::int();
         assert!(!comp.delays_weak());
+    }
+
+    #[test]
+    fn shared_dag_walks_stay_linear_in_unique_handles() {
+        let d40 = (0..40).fold(Ty::var(TyVar(0)), |t, _| {
+            closed_record(&[("a", t.clone()), ("b", t)])
+        });
+
+        let mut data = Scheme::mono(d40.clone());
+        data.tys.insert(TyVar(0), Role::Weak(Kind::Data));
+        assert_eq!(data.syntactic_vars(), BTreeSet::from([Var::Ty(TyVar(0))]));
+        assert!(!data.delays_weak());
+        assert!(!data.boundary_result_is_data());
+        let closed_data = Closed::new(Arc::new(data)).expect("closed data scheme");
+        assert_eq!(closed_data.tys.len(), 1);
+
+        let mut delayed = Scheme::mono(Ty::thunk(CompTy::pure(d40)));
+        delayed.tys.insert(TyVar(0), Role::Weak(Kind::Data));
+        assert!(delayed.delays_weak());
+        assert!(delayed.boundary_result_is_data());
+        let closed_delayed = Closed::new(Arc::new(delayed)).expect("closed delayed scheme");
+        assert_eq!(closed_delayed.tys.len(), 1);
     }
 }

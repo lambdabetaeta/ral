@@ -576,22 +576,11 @@ mod tests {
     }
 
     pub(super) fn assert_solved_type(store: &Unifier, actual: &Ty, expected: &Ty) {
-        let shapes = |ty| {
-            crate::ty::Site::snapshot(store, ty, crate::ty::UnitId::fresh())
-                .nodes
-                .iter()
-                .map(|node| node.shape.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(shapes(actual), shapes(expected));
+        assert_eq!(store.apply_ty(actual), store.apply_ty(expected));
     }
 
     pub(super) fn assert_solved_comp(store: &Unifier, actual: &CompTy, expected: &CompTy) {
-        assert_solved_type(
-            store,
-            &Ty::thunk(actual.clone()),
-            &Ty::thunk(expected.clone()),
-        );
+        assert_eq!(store.apply_comp_ty(actual), store.apply_comp_ty(expected));
     }
 
     fn generator() -> Generator {

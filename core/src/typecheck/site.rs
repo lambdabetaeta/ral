@@ -30,7 +30,9 @@ impl Site {
             u,
             nodes: Vec::new(),
             tys: HashMap::new(),
+            ty_handles: HashMap::new(),
             comps: HashMap::new(),
+            comp_handles: HashMap::new(),
         };
         let root = build.ty(ty);
         Self {
@@ -51,7 +53,9 @@ struct Build<'a> {
     u: &'a Unifier,
     nodes: Vec<Node>,
     tys: HashMap<TyVar, Id>,
+    ty_handles: HashMap<Ty, Id>,
     comps: HashMap<CompTyVar, Id>,
+    comp_handles: HashMap<CompTy, Id>,
 }
 
 impl Build<'_> {
@@ -63,20 +67,27 @@ impl Build<'_> {
         self.nodes.len() - 1
     }
 
-    /// One node per variable root, allocated before its structure is walked,
-    /// so a cycle closes on it.
+    /// One node per variable root and per other handle, allocated before its
+    /// structure is walked, so a cycle closes on it.  A bound root keeps its
+    /// own node apart from its binding's, for the root's witness.
     fn ty(&mut self, ty: &Ty) -> Id {
         let u = self.u;
         let root = match ty.node() {
             TyNode::Var(v) => Some(u.ty_root(*v)),
             _ => None,
         };
-        if let Some(&id) = root.and_then(|r| self.tys.get(&r)) {
+        let known = match root {
+            Some(r) => self.tys.get(&r),
+            None => self.ty_handles.get(ty),
+        };
+        if let Some(&id) = known {
             return id;
         }
         let id = self.alloc();
         if let Some(r) = root {
             self.tys.insert(r, id);
+        } else {
+            self.ty_handles.insert(ty.clone(), id);
         }
         let (shape, witness) = match u.resolve_ty(ty).node() {
             TyNode::Var(v) => {
@@ -117,12 +128,18 @@ impl Build<'_> {
             CompTyNode::Var(v) => Some(u.comp_root(*v)),
             _ => None,
         };
-        if let Some(&id) = root.and_then(|r| self.comps.get(&r)) {
+        let known = match root {
+            Some(r) => self.comps.get(&r),
+            None => self.comp_handles.get(cty),
+        };
+        if let Some(&id) = known {
             return id;
         }
         let id = self.alloc();
         if let Some(r) = root {
             self.comps.insert(r, id);
+        } else {
+            self.comp_handles.insert(cty.clone(), id);
         }
         let shape = match u.resolve_comp_ty(cty).node() {
             CompTyNode::Var(v) => Shape::FreeComp {
@@ -383,5 +400,16 @@ mod tests {
         let witnesses: Vec<_> = site.nodes.iter().map(|n| n.witness).collect();
         assert!(witnesses.contains(&Some(narrowed)), "{witnesses:?}");
         assert!(witnesses.contains(&Some(fixed)), "{witnesses:?}");
+    }
+
+    #[test]
+    fn shared_record_dags_snapshot_linearly_whether_ground_or_open() {
+        let mut u = Unifier::new();
+        for base in [Ty::int(), u.fresh_kinded(Kind::Comparable)] {
+            let dag = (0..40).fold(base, |t, _| closed_record(&[("a", t.clone()), ("b", t)]));
+            let site = Site::snapshot(&u, &dag, UnitId::fresh());
+            assert_eq!(site.nodes.len(), 41);
+            assert!(site.check().is_ok());
+        }
     }
 }

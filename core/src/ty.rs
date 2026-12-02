@@ -96,11 +96,20 @@ macro_rules! handle {
             pub fn is_ground(&self) -> bool {
                 self.0.is_ground()
             }
+
+            /// Nesting height, with row and curried arrow spines counted as width.
+            pub(crate) fn height(&self) -> u32 {
+                self.0.height()
+            }
         }
 
         impl Internable for $node {
             fn ground(&self) -> bool {
                 Layer::ground(self)
+            }
+
+            fn height(&self) -> u32 {
+                Layer::height(self)
             }
 
             fn table() -> &'static Mutex<Table<Self>> {
@@ -398,7 +407,7 @@ impl CompTy {
 
 /// A node of the type language: the one enumeration every walk over types
 /// shares, so none repeats the match on which constructor holds what.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Term<'a> {
     Ty(&'a Ty),
     Row(&'a Row),
@@ -421,6 +430,10 @@ trait Layer {
 
     /// Whether this layer is a unification variable.
     fn is_var(&self) -> bool;
+
+    /// Nesting height, given that each child's height is already cached.
+    /// Row and curried arrow tails are width and add nothing.
+    fn height(&self) -> u32;
 
     /// Whether no variable occurs in the layer, given that each child's flag is
     /// already cached.
@@ -458,6 +471,21 @@ impl Layer for TyNode {
     fn is_var(&self) -> bool {
         matches!(self, Self::Var(_))
     }
+
+    fn height(&self) -> u32 {
+        match self {
+            Self::List(a) | Self::Map(a) | Self::Handle(_, a) => 1_u32.saturating_add(a.height()),
+            Self::Record(r) | Self::Variant(r) => 1_u32.saturating_add(r.height()),
+            Self::Thunk(b) => 1_u32.saturating_add(b.height()),
+            Self::Unit
+            | Self::Bytes
+            | Self::Bool
+            | Self::Int
+            | Self::Float
+            | Self::String
+            | Self::Var(_) => 0,
+        }
+    }
 }
 
 impl Layer for RowNode {
@@ -475,6 +503,13 @@ impl Layer for RowNode {
 
     fn is_var(&self) -> bool {
         matches!(self, Self::Var(_))
+    }
+
+    fn height(&self) -> u32 {
+        match self {
+            Self::Extend(_, ty, rest) => 1_u32.saturating_add(ty.height()).max(rest.height()),
+            Self::Empty | Self::Var(_) => 0,
+        }
     }
 }
 
@@ -497,6 +532,14 @@ impl Layer for CompTyNode {
 
     fn is_var(&self) -> bool {
         matches!(self, Self::Var(_))
+    }
+
+    fn height(&self) -> u32 {
+        match self {
+            Self::Return(_, a) => 1_u32.saturating_add(a.height()),
+            Self::Fun(a, b) => 1_u32.saturating_add(a.height()).max(b.height()),
+            Self::Var(_) => 0,
+        }
     }
 }
 
@@ -527,6 +570,33 @@ impl<'a> Term<'a> {
             Self::Comp(cty) => cty.is_ground(),
         }
     }
+
+    /// Nesting height, with row and curried arrow spines counted as width.
+    pub(crate) fn height(self) -> u32 {
+        match self {
+            Self::Ty(ty) => ty.height(),
+            Self::Row(row) => row.height(),
+            Self::Comp(cty) => cty.height(),
+        }
+    }
+
+    /// The same node, holding its handle.
+    pub(crate) fn owned(self) -> OwnedTerm {
+        match self {
+            Self::Ty(ty) => OwnedTerm::Ty(ty.clone()),
+            Self::Row(row) => OwnedTerm::Row(row.clone()),
+            Self::Comp(cty) => OwnedTerm::Comp(cty.clone()),
+        }
+    }
+}
+
+/// A [`Term`] holding its handle, for a visited set that outlives the borrows
+/// it was reached through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum OwnedTerm {
+    Ty(Ty),
+    Row(Row),
+    Comp(CompTy),
 }
 
 /// A `Return` taken apart: the grade, and the value past it.

@@ -190,8 +190,9 @@ impl FmtCtx {
     /// share gets one name.
     pub(crate) fn for_value_types(types: &[&Ty]) -> Self {
         let mut ctx = Self::default();
+        let mut seen = HashSet::new();
         for t in types {
-            ctx.absorb(Term::Ty(t));
+            ctx.absorb(Term::Ty(t), &mut seen);
         }
         ctx
     }
@@ -199,8 +200,9 @@ impl FmtCtx {
     /// [`Self::for_value_types`], for computations.
     pub(crate) fn for_comp_types(types: &[&CompTy]) -> Self {
         let mut ctx = Self::default();
+        let mut seen = HashSet::new();
         for t in types {
-            ctx.absorb(Term::Comp(t));
+            ctx.absorb(Term::Comp(t), &mut seen);
         }
         ctx
     }
@@ -234,28 +236,30 @@ impl FmtCtx {
         }
     }
 
-    /// Follow each cyclic root once when finding printed grades.
-    fn visible_grades(&self, term: Term<'_>, seen: &mut Vec<Open>, grades: &mut HashSet<GradeVar>) {
-        let rooted = match term {
+    /// The grades a printed scheme shows, a term equal to a cyclic root's
+    /// binding read as that binding.  Each handle is visited once, which also
+    /// ends every cycle.
+    fn visible_grades<'a>(
+        &'a self,
+        term: Term<'a>,
+        seen: &mut HashSet<Term<'a>>,
+        grades: &mut HashSet<GradeVar>,
+    ) {
+        if term.is_ground() || !seen.insert(term) {
+            return;
+        }
+        let binding = match term {
             Term::Ty(ty) => self
                 .cycles
                 .ty_root(ty)
-                .map(|(v, binding)| (Open::Ty(*v), Term::Ty(binding))),
+                .map(|(_, binding)| Term::Ty(binding)),
             Term::Comp(cty) => self
                 .cycles
                 .comp_root(cty)
-                .map(|(v, binding)| (Open::Comp(*v), Term::Comp(binding))),
+                .map(|(_, binding)| Term::Comp(binding)),
             Term::Row(_) => None,
         };
-        let term = if let Some((root, binding)) = rooted {
-            if seen.contains(&root) {
-                return;
-            }
-            seen.push(root);
-            binding
-        } else {
-            term
-        };
+        let term = binding.unwrap_or(term);
         if let Some(v) = self.visible_grade(term) {
             grades.insert(v);
         }
@@ -264,7 +268,10 @@ impl FmtCtx {
     }
 
     /// Name every variable under `term` not yet named, pre-order.
-    fn absorb(&mut self, term: Term<'_>) {
+    fn absorb<'a>(&mut self, term: Term<'a>, seen: &mut HashSet<Term<'a>>) {
+        if term.is_ground() || !seen.insert(term) {
+            return;
+        }
         if let Some(v) = self.visible_grade(term) {
             let idx = self.grade_names.len();
             self.grade_names
@@ -297,7 +304,7 @@ impl FmtCtx {
                 }
             }
         }
-        term.children().for_each(|child| self.absorb(child));
+        term.children().for_each(|child| self.absorb(child, seen));
     }
 }
 
@@ -487,7 +494,7 @@ fn render_scheme(scheme: &Scheme) -> String {
         cycles,
     };
     let mut visible = HashSet::new();
-    ctx.visible_grades(Term::Ty(&scheme.ty), &mut Vec::new(), &mut visible);
+    ctx.visible_grades(Term::Ty(&scheme.ty), &mut HashSet::new(), &mut visible);
     let grade_order: Vec<GradeVar> = scheme
         .grades
         .iter()
@@ -549,8 +556,8 @@ fn mus<V: Copy, M: Copy, B: Clone>(vars: &BTreeMap<V, Role<M, B>>) -> Vec<(V, B)
 
 #[cfg(test)]
 mod tests {
-    use super::super::Label;
     use super::super::kind::Kind;
+    use super::super::{Label, closed_record};
     use super::*;
 
     #[test]
@@ -592,5 +599,16 @@ mod tests {
             )))
         };
         assert_eq!(scheme.to_string(), "∀α. [a: α, b: _β]");
+    }
+
+    #[test]
+    fn absorb_preserves_preorder_on_shared_dag() {
+        let d40 = (0..40).fold(Ty::var(TyVar(0)), |t, _| {
+            closed_record(&[("a", t.clone()), ("b", t)])
+        });
+        let ty = closed_record(&[("first", d40), ("second", Ty::var(TyVar(1)))]);
+        let ctx = FmtCtx::for_value_types(&[&ty]);
+        assert_eq!(ctx.ty_names.get(&TyVar(0)).map(String::as_str), Some("α"));
+        assert_eq!(ctx.ty_names.get(&TyVar(1)).map(String::as_str), Some("β"));
     }
 }

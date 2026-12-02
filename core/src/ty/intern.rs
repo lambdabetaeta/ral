@@ -24,6 +24,9 @@ pub(super) trait Internable: Eq + Hash + Sized + 'static {
     /// are already known: [`Interned::is_ground`] on each child.
     fn ground(&self) -> bool;
 
+    /// Nesting height, given that each child's height is already cached.
+    fn height(&self) -> u32;
+
     /// The one table of this sort.
     fn table() -> &'static Mutex<Table<Self>>;
 }
@@ -35,6 +38,8 @@ struct Entry<N> {
     /// cached one.  Deterministic, so a set of handles iterates in the same
     /// order in every run.
     hash: u64,
+    /// Nesting height over the finite term DAG.
+    height: u32,
     /// The node contains no variable of any sort.
     ground: bool,
 }
@@ -59,6 +64,10 @@ impl<N> Interned<N> {
     /// that were interned before their parent.
     pub(super) fn is_ground(&self) -> bool {
         self.0.ground
+    }
+
+    pub(super) fn height(&self) -> u32 {
+        self.0.height
     }
 }
 
@@ -130,8 +139,14 @@ impl<N: Internable> Table<N> {
         {
             return Interned(hit);
         }
+        let height = node.height();
         let ground = node.ground();
-        let entry = Arc::new(Entry { node, hash, ground });
+        let entry = Arc::new(Entry {
+            node,
+            hash,
+            height,
+            ground,
+        });
         bucket.push(Arc::downgrade(&entry));
         self.entries += 1;
         if self.entries > 2 * self.live {
@@ -178,6 +193,13 @@ mod tests {
             match self {
                 Self::Leaf(n) => *n != 0,
                 Self::Pair(a, b) => a.is_ground() && b.is_ground(),
+            }
+        }
+
+        fn height(&self) -> u32 {
+            match self {
+                Self::Leaf(_) => 0,
+                Self::Pair(a, b) => 1_u32.saturating_add(a.height().max(b.height())),
             }
         }
 
@@ -263,5 +285,11 @@ mod tests {
         for (n, handle) in (1..=50).zip(&kept) {
             assert!(Arc::ptr_eq(&handle.0, &table.intern(Tree::Leaf(n)).0));
         }
+    }
+
+    #[test]
+    fn height_is_cached_across_shared_dags() {
+        let root = (0..40).fold(leaf(0), |t, _| pair(&t, &t));
+        assert_eq!(root.height(), 40);
     }
 }

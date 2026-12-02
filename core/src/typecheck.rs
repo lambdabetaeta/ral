@@ -14,6 +14,7 @@ mod readback;
 mod session_tests;
 mod site;
 mod solve;
+mod subst;
 pub mod table;
 mod unify;
 

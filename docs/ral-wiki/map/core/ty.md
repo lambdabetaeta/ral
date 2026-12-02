@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 4e46a3f03fceb135c210faf3db52d579b3bef606
-generated_at_date: 2026-11-12
+generated_at_commit: 539e5320
+generated_at_date: 2026-12-02
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---
 
@@ -13,11 +13,15 @@ sites name it, and nothing in it reads a unifier or a runtime value.
 Types are *interned handles*: `Ty`, `Row` and `CompTy` each wrap one allocation
 of a one-layer node (`TyNode`, `RowNode`, `CompTyNode`) whose children are
 handles, made by `ty/intern.rs`. **Equal structures are one allocation**, so
-`==` is pointer equality, `Hash` a structural hash cached at construction, and
-`is_ground` a flag cached per node. The table holds its entries weakly and
-sweeps the dead ones in amortized constant time per insertion. The sharing is
-the point: the checker answers "same type?" and "free of variables?" in O(1)
-and skips every walk those answers make unnecessary.
+`==` is pointer equality, `Hash` a structural hash cached at construction,
+`is_ground` a flag cached per node, and `height` the syntactic nesting height
+cached per node (row and curried arrow spines counting as width). The table
+holds its entries weakly and sweeps the dead ones in amortized constant time per
+insertion. The sharing is the point: the checker answers "same type?", "free of
+variables?" and "how deep?" in O(1), and the checker's walks over `Term`
+visit each handle once, so shared DAGs stay linear in unique handles rather
+than unrolling into trees. `OwnedTerm` is a `Term` holding its handle, for a
+visited set that outlives the borrows it was reached through.
 
 - `ty.rs`: `Ty`, `CompTy`, `Grade`, `Row`, `Label`, the unification-variable
   newtypes, `Var` (a variable of any sort) and `Term` (a term of any sort);
@@ -62,12 +66,8 @@ and skips every walk those answers make unnecessary.
   builds a `Site` (`typecheck/site.rs`), one fresh `UnitId` per unit, and the
   runtime walks it against the running session's table (`shell/runtime/admit.rs`).
   Free type/computation nodes, open row tails and free grades retain canonical
-  ids; the first three also retain rank-zero weakness. Projections share the graph
-  and unit while selecting another root. Reinstantiation freshens each identity once, preserving
-  sharing, cycles, kinds and grades; quantified `comparable` parameters do not
-  acquire session fixings. `Site::scheme` enters a scratch region before
-  instantiation, exits, then generalises and settles a closed contract for delayed
-  protection wrappers ([[map/core/evaluator|evaluator]]).
+  ids; the first three also retain rank-zero weakness, and `Site::check`
+  certifies that every node reference in a decoded site lies within its slice.
 
 `Str`, the shared immutable string a `Value::String` holds, lives in
 `core/src/data/string.rs`, exported as `data::Str`.

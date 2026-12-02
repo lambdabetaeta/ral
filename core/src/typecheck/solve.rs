@@ -1019,6 +1019,31 @@ mod tests {
     }
 
     #[test]
+    fn binary_record_sharing_by_doubling_typechecks_in_dag_size() {
+        use crate::compile::compile_and_typecheck;
+
+        let source = "\
+            let d0 = { |x| return [a: $x, b: $x] }\n\
+            let d1 = { |x| d0 !{d0 $x} }\n\
+            let d2 = { |x| d1 !{d1 $x} }\n\
+            let d3 = { |x| d2 !{d2 $x} }\n\
+            let d4 = { |x| d3 !{d3 $x} }\n\
+            let d5 = { |x| d4 !{d4 $x} }\n\
+            let out = d5 1\n\
+            return $[ $out == $out ]\n\
+        ";
+        compile_and_typecheck(
+            source,
+            crate::test_helper::core_schemes(),
+            FileId::DUMMY,
+            None,
+            crate::typecheck::Unit::Script,
+            &mut crate::compile::no_modules,
+        )
+        .expect("depth-32 binary sharing stays within the depth ceiling and walks as a DAG");
+    }
+
+    #[test]
     fn bound_and_if_command_transpose_to_capture() {
         // let y = !$f; if true { !$f } else { echo a }, in either order.
         for context_first in [false, true] {

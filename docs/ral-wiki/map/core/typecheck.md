@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c0905f5e
-generated_at_date: 2026-11-12
+generated_at_commit: 539e5320
+generated_at_date: 2026-12-02
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
 
@@ -79,14 +79,16 @@ are inspected only for cross-unit admissibility.
   independent of the name and Σ. `install_arm` owns a region.
 - `generate/data.rs`: values, records, maps, primitives, updates and indexing.
   `Key::{Label, Position, Data}` immediately requires a record slot, list or
-  string-keyed map. There is no deferred read or index-made weakness
+  string-keyed map; duplicate static keys in updates and written maps are
+  diagnosed (`DuplicateField`). There is no deferred read or index-made weakness
   ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]).
 - `generate/control.rs`: joins, `if`, `case`, `try`, `guard`, pipelines,
   redirects, capture and linked `Use`. `Use` instantiates every public scheme
   in the module's checked `Toplevel`, returning `F` of their closed record;
   an importing `let` generalises normally. The module is checked against Σ,
   never the importer's bindings. Arms meet fresh results, then equate with the join.
-  `Generator::guard` gets the resource type through `scope_body`, checks
+  `Generator::guard` checks `acquire` as a thunked binding (`Solver::binding`,
+  carrying a `BindHole` so command acquisitions capture to `String`), checks
   body against one resource argument and a producer tail, and release against
   resource plus `ExitCase::<ErrorRecord>::ty()` and a discarded producer tail.
   Only the body's producer type and grade are returned; `GuardBody` and
@@ -156,12 +158,22 @@ are inspected only for cross-unit admissibility.
   `WeakSource::Host` identifies scheme-less captured locals during closure
   re-inference, not ordinary session bindings.
   Data-guarded recursive types, `Pairs`,
-  Rémy row rewrite and kind admission remain here. `bind_row` enforces finite
+  Rémy row rewrite and kind admission remain here. The depth budget of a
+  binding or one-sided obligation reads each handle's cached syntactic `height`
+  in O(1). Every unifier walk (`apply_*`, `lower`, `remember_producers`,
+  `reach`, `data_*`, `refuse_data_free_cycle`) visits each interned handle
+  once, and `Pairs` guards resolved structure pairs as it guards roots, so
+  shared DAGs stay linear in unique handles; `apply_*` does not memoize a
+  result beneath which a root proved cyclic. `bind_row` enforces finite
   tail spines and type-rooted field payloads ([[design/row-types|row types]]).
   `unify_producers` checks grade/payload pairing for returners and handles;
   `improve_producers` entails value grades from non-unit payloads, lowers pair
   dependencies and `exit` retires young pairs before generalisation
   ([[design/capture|capture]]).
+- `subst.rs`: `Subst`, a simultaneous substitution read at variable leaves,
+  and `Memo`, which applies one substituting each distinct handle once.
+  Renamings, weak settlement and the unifier's root view (`shallow_*`) are
+  its instances.
 - `generalize.rs`: rank-based `generalize`, freshening `instantiate`,
   `settle_weak` (to `Closed`), `reseed_weak`, cyclic snapshots and syntactic
   closure over the whole scheme graph. No environment scan or cached environment free variables
@@ -178,7 +190,8 @@ are inspected only for cross-unit admissibility.
   variables and deep row variables; a decoded function or handle is a kind
   error at the use, not a runtime contract.
 - `site.rs`: `Site::snapshot` preserves free identities and
-  sharing in every sort. Module exports use their checked schemes directly,
+  sharing in every sort: one node per variable root and per other interned
+  handle; a bound root keeps a node apart from its binding's, for its witness. Module exports use their checked schemes directly,
   not boundary admission. The graph data is in [[map/core/ty|ty]]; runtime
   admission is `shell/runtime/admit.rs`. A readmission site may contain a
   decided function beside undecided data; only its head needs checking,

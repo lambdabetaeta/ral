@@ -4,10 +4,11 @@
 //! root, so a scheme snapshots that root's binding and `instantiate`
 //! re-anchors it at a fresh root instead of sharing the original slot.
 
-use super::unify::{Unifier, Visited};
+use super::subst::{Memo, Subst};
+use super::unify::Unifier;
 use crate::ty::{
-    Closed, CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Role, Row, RowNode, RowVar, Scheme,
-    Term, Ty, TyNode, TyVar, Var,
+    Closed, CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Role, Row, RowVar, Scheme, Term, Ty,
+    TyNode, TyVar, Var,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 /// The unbound roots `ty` reaches.
 fn free_vars(u: &Unifier, ty: &Ty) -> BTreeSet<Var> {
     let mut out = BTreeSet::new();
-    let _ = u.reach(Term::Ty(ty), &mut Visited::default(), &mut |var| {
+    let _ = u.reach(Term::Ty(ty), |var| {
         if u.is_unbound(var) {
             out.insert(var);
         }
@@ -146,7 +147,8 @@ pub(crate) fn settle_weak(u: &Unifier, scheme: Arc<Scheme>) -> Closed {
         return closed(scheme);
     }
     // Only residuals belong to `u`; local ∀/μ names stay opaque.
-    let images = (u, &residuals);
+    let residual_images = (u, &residuals);
+    let mut images = Memo::new(&residual_images);
     let mut settled = Scheme {
         ty: images.ty(&scheme.ty),
         tys: local(&scheme.tys, |binding| images.ty(binding)),
@@ -176,11 +178,11 @@ pub(crate) fn settle_weak(u: &Unifier, scheme: Arc<Scheme>) -> Closed {
 /// The binders of `vars`, weak residuals dropped, each μ-binding through `f`.
 fn local<V: Ord + Copy, M: Copy, B>(
     vars: &BTreeMap<V, Role<M, B>>,
-    f: impl Fn(&B) -> B,
+    mut f: impl FnMut(&B) -> B,
 ) -> BTreeMap<V, Role<M, B>> {
     vars.iter()
         .filter(|(_, role)| !role.is_weak())
-        .map(|(&v, role)| (v, role.map_mu(&f)))
+        .map(|(&v, role)| (v, role.map_mu(&mut f)))
         .collect()
 }
 
@@ -197,12 +199,11 @@ pub(crate) fn reseed_weak(u: &mut Unifier, scheme: &Closed) -> Arc<Scheme> {
         return Arc::clone(scheme.scheme());
     }
     let renaming = Renaming::fresh(u, scheme, true);
+    let mut sub = Memo::new(&renaming);
     let seeded = Scheme {
-        ty: renaming.ty(&scheme.ty),
-        tys: renamed(&scheme.tys, &renaming.tys, |binding| renaming.ty(binding)),
-        comps: renamed(&scheme.comps, &renaming.comps, |binding| {
-            renaming.comp(binding)
-        }),
+        ty: sub.ty(&scheme.ty),
+        tys: renamed(&scheme.tys, &renaming.tys, |binding| sub.ty(binding)),
+        comps: renamed(&scheme.comps, &renaming.comps, |binding| sub.comp(binding)),
         rows: renamed(&scheme.rows, &renaming.rows, |&never| match never {}),
         grades: scheme.grades.iter().map(|v| renaming.grades[v]).collect(),
     };
@@ -216,10 +217,10 @@ pub(crate) fn reseed_weak(u: &mut Unifier, scheme: &Closed) -> Arc<Scheme> {
 fn renamed<V: Ord + Copy + Hash, M: Copy, B>(
     vars: &BTreeMap<V, Role<M, B>>,
     names: &HashMap<V, V>,
-    f: impl Fn(&B) -> B,
+    mut f: impl FnMut(&B) -> B,
 ) -> BTreeMap<V, Role<M, B>> {
     vars.iter()
-        .map(|(v, role)| (names[v], role.map_mu(&f)))
+        .map(|(v, role)| (names[v], role.map_mu(&mut f)))
         .collect()
 }
 
@@ -228,18 +229,19 @@ pub(crate) fn instantiate(u: &mut Unifier, scheme: &Scheme) -> Ty {
         return scheme.ty.clone();
     }
     let renaming = Renaming::fresh(u, scheme, false);
+    let mut sub = Memo::new(&renaming);
     // Re-binding the fresh roots is what carries the cycle across instantiation.
     for (v, role) in &scheme.tys {
         if let Role::Mu(binding) = role {
-            u.bind_ty_root(renaming.tys[v], renaming.ty(binding));
+            u.bind_ty_root(renaming.tys[v], sub.ty(binding));
         }
     }
     for (v, role) in &scheme.comps {
         if let Role::Mu(binding) = role {
-            u.bind_comp_root(renaming.comps[v], renaming.comp(binding));
+            u.bind_comp_root(renaming.comps[v], sub.comp(binding));
         }
     }
-    renaming.ty(&scheme.ty)
+    sub.ty(&scheme.ty)
 }
 
 /// A renaming, each variable to a fresh one of its own sort.
@@ -279,66 +281,6 @@ impl Renaming {
                 .iter()
                 .map(|&v| (v, u.fresh_grade_var()))
                 .collect(),
-        }
-    }
-}
-
-/// A simultaneous substitution, read at each variable leaf.
-trait Subst {
-    fn ty_var(&self, v: TyVar) -> Option<Ty>;
-    fn comp_var(&self, v: CompTyVar) -> Option<CompTy>;
-    fn row_var(&self, v: RowVar) -> Option<Row>;
-    fn grade_var(&self, v: GradeVar) -> Option<Grade>;
-
-    fn ty(&self, ty: &Ty) -> Ty {
-        if ty.is_ground() {
-            return ty.clone();
-        }
-        match ty.node() {
-            TyNode::Var(v) => self.ty_var(*v).unwrap_or_else(|| ty.clone()),
-            TyNode::List(a) => Ty::list(self.ty(a)),
-            TyNode::Map(a) => Ty::map(self.ty(a)),
-            TyNode::Handle(g, a) => Ty::handle(self.grade(*g), self.ty(a)),
-            TyNode::Record(r) => Ty::record(self.row(r)),
-            TyNode::Variant(r) => Ty::variant(self.row(r)),
-            TyNode::Thunk(b) => Ty::thunk(self.comp(b)),
-            // Enumerated, not `_`: cloning a new variable-carrying `Ty`
-            // unsubstituted would be variable capture.
-            TyNode::Unit
-            | TyNode::Bytes
-            | TyNode::Bool
-            | TyNode::Int
-            | TyNode::Float
-            | TyNode::String => ty.clone(),
-        }
-    }
-
-    fn row(&self, row: &Row) -> Row {
-        if row.is_ground() {
-            return row.clone();
-        }
-        match row.node() {
-            RowNode::Empty => Row::empty(),
-            RowNode::Var(v) => self.row_var(*v).unwrap_or_else(|| row.clone()),
-            RowNode::Extend(l, ty, rest) => Row::extend(l.clone(), self.ty(ty), self.row(rest)),
-        }
-    }
-
-    fn comp(&self, cty: &CompTy) -> CompTy {
-        if cty.is_ground() {
-            return cty.clone();
-        }
-        match cty.node() {
-            CompTyNode::Var(v) => self.comp_var(*v).unwrap_or_else(|| cty.clone()),
-            CompTyNode::Return(grade, a) => CompTy::ret(self.grade(*grade), self.ty(a)),
-            CompTyNode::Fun(a, b) => CompTy::fun(self.ty(a), self.comp(b)),
-        }
-    }
-
-    fn grade(&self, grade: Grade) -> Grade {
-        match grade {
-            Grade::Var(v) => self.grade_var(v).unwrap_or(grade),
-            Grade::Value | Grade::Output => grade,
         }
     }
 }
@@ -392,7 +334,7 @@ impl Subst for (&Unifier, &BTreeSet<Var>) {
 mod tests {
     use super::super::unify::WeakSource;
     use super::*;
-    use crate::ty::{Kind, Label};
+    use crate::ty::{Kind, Label, RowNode};
 
     fn forall(scheme: &Scheme) -> Vec<Var> {
         scheme.quantified().collect()
@@ -1149,5 +1091,24 @@ mod tests {
         let settled = settle_weak(&u, scheme);
         assert_eq!(settled.ty, arrow(Ty::int(), Ty::var(open)));
         assert_eq!(settled.tys, [(open, Role::Weak(Kind::Any))].into());
+    }
+
+    #[test]
+    fn shared_dag_schemes_generalize_settle_reseed_and_instantiate_linearly() {
+        let mut first = Unifier::new();
+        first.enter();
+        let (bound, weak) = (first.fresh_tyvar(), first.fresh_tyvar());
+        first.mark_weak(&Ty::var(weak), &WeakSource::boundary("from-json"));
+        let dag = (0..40).fold(arrow(Ty::var(bound), Ty::var(weak)), |t, _| {
+            crate::ty::closed_record(&[("a", t.clone()), ("b", t)])
+        });
+        let scheme = Arc::new(generalized(&mut first, &dag));
+        let settled = settle_weak(&first, scheme);
+        let mut next = Unifier::new();
+        let seeded = reseed_weak(&mut next, &settled);
+        let instance = instantiate(&mut next, &seeded);
+        let (fields, tail) = recursive_row_parts(&next, &instance);
+        assert_eq!(tail, Row::empty());
+        assert_eq!(fields["a"], fields["b"]);
     }
 }

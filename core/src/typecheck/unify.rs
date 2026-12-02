@@ -12,10 +12,11 @@
 //! cycles through fields always meet one of those anchors.
 
 use super::error::{CycleVia, TypeErrorKind};
+use super::subst::{Memo, Subst};
 use crate::source::Span;
 use crate::ty::{
-    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Head, Kind, Label, Row, RowNode, RowVar, Term,
-    Ty, TyNode, TyVar, Var,
+    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Head, Kind, Label, OwnedTerm, Row, RowNode,
+    RowVar, Term, Ty, TyNode, TyVar, Var,
 };
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -44,20 +45,29 @@ impl WeakSource {
     }
 }
 
-/// Cycle-tracking state, threaded through `apply_*` and `reach`.  `tys`/`comps`
-/// are a stack for `apply_*` and a set for `reach`, whose visits are
-/// idempotent.  A root that proves cyclic goes
-/// into `cyclic_*` and stays visited for the rest of the call, so siblings
-/// sharing that subtree keep getting back-edges — while a non-cyclic root stays
-/// out, letting a sibling `τ → Int` root re-resolve to `Int`.
+/// Cycle-tracking and memoization state for `apply_*`.  `tys`/`comps` are the
+/// active ancestor stack.  A root that proves cyclic enters `cyclic_*` for the
+/// rest of the call, so siblings sharing that subtree keep getting back-edges
+/// while a non-cyclic root stays out and re-resolves.  A result is memoized
+/// only when no root proved cyclic beneath it, since that proof changes how
+/// later visits print the root.
 #[derive(Default)]
-pub(super) struct Visited {
-    pub(crate) tys: HashSet<TyVar>,
-    pub(crate) comps: HashSet<CompTyVar>,
+struct Visited {
+    tys: HashSet<TyVar>,
+    comps: HashSet<CompTyVar>,
     cyclic_tys: HashSet<TyVar>,
     cyclic_comps: HashSet<CompTyVar>,
     /// Leave a weak variable as itself instead of what it was fixed to.
     keep_weak: bool,
+    memo_tys: HashMap<Ty, Ty>,
+    memo_comps: HashMap<CompTy, CompTy>,
+    memo_rows: HashMap<Row, Row>,
+}
+
+impl Visited {
+    fn cycles(&self) -> usize {
+        self.cyclic_tys.len() + self.cyclic_comps.len()
+    }
 }
 
 /// The free variables a `data` obligation lands on.
@@ -67,17 +77,27 @@ struct Owed {
     rows: Vec<RowVar>,
 }
 
+/// Budget a resolved `data` subterm spent, for revisits under a deeper anchor.
+#[derive(Default)]
+struct DataMemo {
+    tys: HashMap<Ty, u32>,
+    rows: HashMap<Row, u32>,
+}
+
 /// Equality obligations already in progress; re-entering one is an immediate
 /// success, which is what makes two cyclic types terminate.  Alongside the
 /// symmetric root pairs are *one-sided* obligations — a bound root against the
 /// other side at roots (see [`Unifier::shallow_ty`]) — because a value-anchored
 /// stream (`T = Step(F T)`) meets its comp-anchored twin (`C = F Step(C)`) as
-/// `Var`-vs-structure, never as a `Var`/`Var` pair.
+/// `Var`-vs-structure, never as a `Var`/`Var` pair.  Pairs of resolved
+/// structures are guarded alike, so a shared DAG meets each distinct pair once.
 #[derive(Default)]
 struct Pairs {
     vars: HashSet<(Var, Var)>,
     tys: HashSet<(TyVar, Ty)>,
     comps: HashSet<(CompTyVar, CompTy)>,
+    ty_structures: HashSet<(Ty, Ty)>,
+    comp_structures: HashSet<(CompTy, CompTy)>,
 }
 
 /// Ceiling on *true nesting depth*: descents into a strictly deeper subterm.
@@ -467,14 +487,26 @@ impl Unifier {
         self.lower(term, rank, source.as_ref());
     }
 
-    /// The already-low root is also the cycle guard.
-    fn lower(&mut self, term: Term<'_>, rank: u32, source: Option<&WeakSource>) -> bool {
-        if term.is_ground() {
-            return false;
+    fn lower(&mut self, term: Term<'_>, rank: u32, source: Option<&WeakSource>) {
+        self.lower_in(term, rank, source, &mut HashSet::new());
+    }
+
+    /// The already-low root is also the cycle guard; `seen` skips shared
+    /// syntax, keyed on whether a source is carried so that a later weak root
+    /// still stamps provenance.  It owns its terms: bindings are walked from
+    /// clones.
+    fn lower_in(
+        &mut self,
+        term: Term<'_>,
+        rank: u32,
+        source: Option<&WeakSource>,
+        seen: &mut HashSet<(OwnedTerm, bool)>,
+    ) {
+        if term.is_ground() || !seen.insert((term.owned(), source.is_some())) {
+            return;
         }
-        let mut changed = false;
         if let Some(Grade::Var(v)) = term.grade() {
-            changed |= self.grades.lower(v, rank, None);
+            self.grades.lower(v, rank, None);
         }
         if let Some(var) = self.var_of(term) {
             let source = source
@@ -487,32 +519,31 @@ impl Unifier {
                 Var::Grade(_) => unreachable!("grades are carried by terms"),
             };
             if !lowered {
-                return changed;
+                return;
             }
             match var {
                 Var::Ty(v) => {
                     if let Some(ty) = self.tys.get_ref(v).cloned() {
-                        self.lower(Term::Ty(&ty), rank, source.as_ref());
+                        self.lower_in(Term::Ty(&ty), rank, source.as_ref(), seen);
                     }
                 }
                 Var::Comp(v) => {
                     if let Some(ty) = self.ctys.get_ref(v).cloned() {
-                        self.lower(Term::Comp(&ty), rank, source.as_ref());
+                        self.lower_in(Term::Comp(&ty), rank, source.as_ref(), seen);
                     }
                 }
                 Var::Row(v) => {
                     if let Some(row) = self.rows.get_ref(v).cloned() {
-                        self.lower(Term::Row(&row), rank, source.as_ref());
+                        self.lower_in(Term::Row(&row), rank, source.as_ref(), seen);
                     }
                 }
                 Var::Grade(_) => unreachable!("grades are carried by terms"),
             }
-            return true;
+            return;
         }
         for child in term.children() {
-            changed |= self.lower(child, rank, source);
+            self.lower_in(child, rank, source, seen);
         }
-        changed
     }
 
     /// Keep bound roots in the equation: resolving first would lose their rank.
@@ -555,7 +586,11 @@ impl Unifier {
     }
 
     pub(super) fn remember_producers(&mut self, term: Term<'_>) {
-        if term.is_ground() {
+        self.remember_producers_in(term, &mut HashSet::new());
+    }
+
+    fn remember_producers_in<'a>(&mut self, term: Term<'a>, seen: &mut HashSet<Term<'a>>) {
+        if term.is_ground() || !seen.insert(term) {
             return;
         }
         if let Some(Grade::Var(grade)) = term.grade() {
@@ -576,7 +611,7 @@ impl Unifier {
             self.improve(grade, payload);
         }
         for child in term.children() {
-            self.remember_producers(child);
+            self.remember_producers_in(child, seen);
         }
     }
 
@@ -736,7 +771,14 @@ impl Unifier {
         if kind.is_deep() {
             let mut owed = Owed::default();
             let mut seen = HashSet::from([root]);
-            self.data_ty(val, witness, &mut seen, &mut owed, depth)?;
+            self.data_ty(
+                val,
+                witness,
+                &mut seen,
+                &mut DataMemo::default(),
+                &mut owed,
+                depth,
+            )?;
             self.impose_data(owed, witness);
         }
         Ok(())
@@ -748,7 +790,14 @@ impl Unifier {
             return Ok(());
         };
         let mut owed = Owed::default();
-        self.data_row(val, witness, &mut HashSet::new(), &mut owed, depth)?;
+        self.data_row(
+            val,
+            witness,
+            &mut HashSet::new(),
+            &mut DataMemo::default(),
+            &mut owed,
+            depth,
+        )?;
         self.impose_data(owed, witness);
         Ok(())
     }
@@ -761,33 +810,50 @@ impl Unifier {
         ty: &Ty,
         witness: Option<Span>,
         seen: &mut HashSet<TyVar>,
+        memo: &mut DataMemo,
         owed: &mut Owed,
         depth: u32,
-    ) -> Result<(), TypeErrorKind> {
+    ) -> Result<u32, TypeErrorKind> {
         if let TyNode::Var(v) = ty.node()
             && !seen.insert(self.tys.root(*v))
         {
-            return Ok(());
+            return Ok(0);
         }
         let depth = deeper(depth)?;
         let head = self.resolve_ty(ty);
-        match head.node() {
-            TyNode::Var(v) => owed.tys.push(*v),
+        if let Some(&h) = memo.tys.get(&head) {
+            if depth.saturating_add(h) > MAX_UNIFY_DEPTH {
+                return Err(TypeErrorKind::TypeTooDeep);
+            }
+            return Ok(1 + h);
+        }
+        let roots = seen.len();
+        let sub = match head.node() {
+            TyNode::Var(v) => {
+                owed.tys.push(*v);
+                0
+            }
             TyNode::Unit
             | TyNode::Bool
             | TyNode::Int
             | TyNode::Float
             | TyNode::String
-            | TyNode::Bytes => {}
-            TyNode::List(a) | TyNode::Map(a) => self.data_ty(a, witness, seen, owed, depth)?,
+            | TyNode::Bytes => 0,
+            TyNode::List(a) | TyNode::Map(a) => {
+                self.data_ty(a, witness, seen, memo, owed, depth)?
+            }
             TyNode::Record(r) | TyNode::Variant(r) => {
-                self.data_row(r, witness, seen, owed, depth)?;
+                self.data_row(r, witness, seen, memo, owed, depth)?
             }
             TyNode::Thunk(_) | TyNode::Handle(..) => {
                 return Err(self.kind_error(&head, Kind::Data, witness));
             }
+        };
+        // `seen` only grows: a walk that entered no new root repeats exactly.
+        if seen.len() == roots {
+            memo.tys.insert(head, sub);
         }
-        Ok(())
+        Ok(1 + sub)
     }
 
     fn data_row(
@@ -795,20 +861,34 @@ impl Unifier {
         row: &Row,
         witness: Option<Span>,
         seen: &mut HashSet<TyVar>,
+        memo: &mut DataMemo,
         owed: &mut Owed,
         depth: u32,
-    ) -> Result<(), TypeErrorKind> {
-        match self.resolve_row(row).node() {
-            RowNode::Empty => Ok(()),
+    ) -> Result<u32, TypeErrorKind> {
+        let resolved = self.resolve_row(row);
+        if let Some(&h) = memo.rows.get(&resolved) {
+            if depth.saturating_add(h) > MAX_UNIFY_DEPTH {
+                return Err(TypeErrorKind::TypeTooDeep);
+            }
+            return Ok(h);
+        }
+        let roots = seen.len();
+        let h = match resolved.node() {
+            RowNode::Empty => 0,
             RowNode::Var(v) => {
                 owed.rows.push(*v);
-                Ok(())
+                0
             }
             RowNode::Extend(_, ty, rest) => {
-                self.data_ty(ty, witness, seen, owed, depth)?;
-                self.data_row(rest, witness, seen, owed, depth)
+                let a = self.data_ty(ty, witness, seen, memo, owed, depth)?;
+                let b = self.data_row(rest, witness, seen, memo, owed, depth)?;
+                a.max(b)
             }
+        };
+        if seen.len() == roots {
+            memo.rows.insert(resolved, h);
         }
+        Ok(h)
     }
 
     fn impose_data(&mut self, owed: Owed, witness: Option<Span>) {
@@ -834,8 +914,10 @@ impl Unifier {
             Var::Ty(v) => self.lower(Term::Ty(&Ty::var(v)), 0, source),
             Var::Comp(v) => self.lower(Term::Comp(&CompTy::var(v)), 0, source),
             Var::Row(v) => self.lower(Term::Row(&Row::var(v)), 0, source),
-            Var::Grade(v) => self.grades.lower(v, 0, None),
-        };
+            Var::Grade(v) => {
+                self.grades.lower(v, 0, None);
+            }
+        }
     }
 
     pub(crate) fn is_weak_ty(&self, v: TyVar) -> bool {
@@ -857,7 +939,7 @@ impl Unifier {
 
     /// Provenance only for weak variables the solved store still leaves open.
     pub(super) fn undecided_source_in_ty(&self, ty: &Ty) -> Option<WeakSource> {
-        self.reach(Term::Ty(ty), &mut Visited::default(), &mut |var| {
+        self.reach(Term::Ty(ty), |var| {
             if self.is_unbound(var)
                 && let Some(source) = self.weak_source_of(var)
             {
@@ -873,12 +955,11 @@ impl Unifier {
     }
 
     fn weak_source_in(&self, term: Term<'_>) -> Option<WeakSource> {
-        let mut weak = |var: Var| match self.weak_source_of(var) {
+        self.reach(term, |var| match self.weak_source_of(var) {
             Some(source) => ControlFlow::Break(source.clone()),
             None => ControlFlow::Continue(()),
-        };
-        self.reach(term, &mut Visited::default(), &mut weak)
-            .break_value()
+        })
+        .break_value()
     }
 
     fn weak_source_of(&self, var: Var) -> Option<&WeakSource> {
@@ -930,16 +1011,25 @@ impl Unifier {
         binding.into_iter().chain(term.children())
     }
 
-    /// Every variable reachable from `term`, bound ones included, at each
-    /// occurrence; `visit` may stop the walk.  Each type or computation root is
-    /// followed to its binding once, so a cycle ends at its back-edge.
-    pub(super) fn reach<'a, B>(
+    /// Every variable reachable from `term`, bound ones included; `visit` may
+    /// stop the walk.  Each interned term is followed once, a root's binding
+    /// being one handle in the store, so shared DAGs and cycles terminate in
+    /// linear steps.
+    pub(super) fn reach<B>(
+        &self,
+        term: Term<'_>,
+        mut visit: impl FnMut(Var) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.reach_in(term, &mut HashSet::new(), &mut visit)
+    }
+
+    fn reach_in<'a, B>(
         &'a self,
         term: Term<'a>,
-        seen: &mut Visited,
+        seen: &mut HashSet<Term<'a>>,
         visit: &mut impl FnMut(Var) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        if term.is_ground() {
+        if term.is_ground() || !seen.insert(term) {
             return ControlFlow::Continue(());
         }
         if let Some(grade) = term.grade()
@@ -949,17 +1039,9 @@ impl Unifier {
         }
         if let Some(var) = self.var_of(term) {
             visit(var)?;
-            let first = match var {
-                Var::Ty(v) => seen.tys.insert(v),
-                Var::Comp(v) => seen.comps.insert(v),
-                Var::Row(_) | Var::Grade(_) => true,
-            };
-            if !first {
-                return ControlFlow::Continue(());
-            }
         }
         self.successors(term)
-            .try_for_each(|next| self.reach(next, seen, visit))
+            .try_for_each(|next| self.reach_in(next, seen, visit))
     }
 
     /// Canonical comp-var root under union-find, for the cycle-aware traversals
@@ -1112,7 +1194,7 @@ impl Unifier {
         self.apply_row_inner(row, &mut visited)
     }
 
-    pub(super) fn apply_ty_inner(&self, ty: &Ty, visited: &mut Visited) -> Ty {
+    fn apply_ty_inner(&self, ty: &Ty, visited: &mut Visited) -> Ty {
         if ty.is_ground() {
             return ty.clone();
         }
@@ -1158,6 +1240,10 @@ impl Unifier {
         if matches!(resolved.node(), TyNode::Var(_)) {
             return resolved;
         }
+        if let Some(hit) = visited.memo_tys.get(&resolved) {
+            return hit.clone();
+        }
+        let cycles = visited.cycles();
         if let Some(r) = root {
             visited.tys.insert(r);
         }
@@ -1186,6 +1272,9 @@ impl Unifier {
             && !visited.cyclic_tys.contains(&r)
         {
             visited.tys.remove(&r);
+        }
+        if visited.cycles() == cycles {
+            visited.memo_tys.insert(resolved, out.clone());
         }
         out
     }
@@ -1220,6 +1309,10 @@ impl Unifier {
         if matches!(resolved.node(), CompTyNode::Var(_)) {
             return resolved;
         }
+        if let Some(hit) = visited.memo_comps.get(&resolved) {
+            return hit.clone();
+        }
+        let cycles = visited.cycles();
         if let Some(r) = root {
             visited.comps.insert(r);
         }
@@ -1240,6 +1333,9 @@ impl Unifier {
         {
             visited.comps.remove(&r);
         }
+        if visited.cycles() == cycles {
+            visited.memo_comps.insert(resolved, out.clone());
+        }
         out
     }
 
@@ -1253,15 +1349,20 @@ impl Unifier {
         {
             return Row::var(self.rows.root(*v));
         }
-        match self.resolve_row(row).node() {
-            RowNode::Empty => Row::empty(),
-            RowNode::Var(v) => Row::var(*v),
-            RowNode::Extend(l, ty, rest) => {
-                let ty2 = self.apply_ty_inner(ty, visited);
-                let rest2 = self.apply_row_inner(rest, visited);
-                Row::extend(l.clone(), ty2, rest2)
-            }
+        let resolved = self.resolve_row(row);
+        let RowNode::Extend(l, ty, rest) = resolved.node() else {
+            return resolved;
+        };
+        if let Some(hit) = visited.memo_rows.get(&resolved) {
+            return hit.clone();
         }
+        let cycles = visited.cycles();
+        let ty = self.apply_ty_inner(ty, visited);
+        let out = Row::extend(l.clone(), ty, self.apply_row_inner(rest, visited));
+        if visited.cycles() == cycles {
+            visited.memo_rows.insert(resolved, out.clone());
+        }
+        out
     }
 
     /// Only tail edges belong to the finite row spine; payloads may recur.
@@ -1293,7 +1394,7 @@ impl Unifier {
         if self.row_occurs(root, &row) {
             return Err(TypeErrorKind::RecursiveRow);
         }
-        Self::check_binding_depth(Term::Row(&row), depth)?;
+        Self::check_depth(Term::Row(&row), depth)?;
         self.admit_row(root, &row, depth)?;
 
         let mut fields = Vec::new();
@@ -1318,62 +1419,16 @@ impl Unifier {
     // their roots and grades resolve, but bindings are not expanded, so equal
     // terms mean the same obligation against the same anchor — the fixed point
     // the guard discharges — and a cyclic binding still yields a finite term.
-    // Being a structural recursion, it spends the `MAX_UNIFY_DEPTH` budget
-    // threaded in from the calling unify arm.
+    // Syntax is copied height for height, so the budget is checked once.
 
     fn shallow_ty(&self, ty: &Ty, depth: u32) -> Result<Ty, TypeErrorKind> {
-        if ty.is_ground() {
-            return Ok(ty.clone());
-        }
-        Ok(match ty.node() {
-            TyNode::Unit
-            | TyNode::Bytes
-            | TyNode::Bool
-            | TyNode::Int
-            | TyNode::Float
-            | TyNode::String => ty.clone(),
-            TyNode::List(a) => Ty::list(self.shallow_ty(a, deeper(depth)?)?),
-            TyNode::Map(a) => Ty::map(self.shallow_ty(a, deeper(depth)?)?),
-            TyNode::Record(r) => Ty::record(self.shallow_row(r, deeper(depth)?)?),
-            TyNode::Variant(r) => Ty::variant(self.shallow_row(r, deeper(depth)?)?),
-            TyNode::Thunk(c) => Ty::thunk(self.shallow_comp(c, deeper(depth)?)?),
-            TyNode::Handle(g, a) => {
-                Ty::handle(self.resolve_grade(*g), self.shallow_ty(a, deeper(depth)?)?)
-            }
-            TyNode::Var(v) => Ty::var(self.tys.root(*v)),
-        })
+        Self::check_depth(Term::Ty(ty), depth)?;
+        Ok(Memo::new(&Roots(self)).ty(ty))
     }
 
     fn shallow_comp(&self, cty: &CompTy, depth: u32) -> Result<CompTy, TypeErrorKind> {
-        if cty.is_ground() {
-            return Ok(cty.clone());
-        }
-        Ok(match cty.node() {
-            CompTyNode::Return(grade, t) => CompTy::ret(
-                self.resolve_grade(*grade),
-                self.shallow_ty(t, deeper(depth)?)?,
-            ),
-            CompTyNode::Fun(a, b) => CompTy::fun(
-                self.shallow_ty(a, deeper(depth)?)?,
-                self.shallow_comp(b, deeper(depth)?)?,
-            ),
-            CompTyNode::Var(v) => CompTy::var(self.ctys.root(*v)),
-        })
-    }
-
-    fn shallow_row(&self, row: &Row, depth: u32) -> Result<Row, TypeErrorKind> {
-        if row.is_ground() {
-            return Ok(row.clone());
-        }
-        Ok(match row.node() {
-            RowNode::Empty => Row::empty(),
-            RowNode::Var(v) => Row::var(self.rows.root(*v)),
-            RowNode::Extend(l, ty, rest) => Row::extend(
-                l.clone(),
-                self.shallow_ty(ty, deeper(depth)?)?,
-                self.shallow_row(rest, depth)?,
-            ),
-        })
+        Self::check_depth(Term::Comp(cty), depth)?;
+        Ok(Memo::new(&Roots(self)).comp(cty))
     }
 
     /// Unify value types `a` and `b`, binding variables in place.
@@ -1441,6 +1496,9 @@ impl Unifier {
         if let TyNode::Var(vi) = b.node() {
             return self.bind_ty(*vi, a, depth);
         }
+        if a == b || !pairs.ty_structures.insert((a.clone(), b.clone())) {
+            return Ok(());
+        }
         let depth = deeper(depth)?;
         match (a.node(), b.node()) {
             (TyNode::Unit, TyNode::Unit)
@@ -1500,7 +1558,7 @@ impl Unifier {
     fn bind_ty(&mut self, v: TyVar, val: Ty, depth: u32) -> Result<(), TypeErrorKind> {
         let root = self.tys.find(v);
         self.refuse_data_free_cycle(Var::Ty(root), Term::Ty(&val))?;
-        Self::check_binding_depth(Term::Ty(&val), depth)?;
+        Self::check_depth(Term::Ty(&val), depth)?;
         self.admit(root, &val, depth)?;
         self.bind_ty_at(root, val, self.at);
         Ok(())
@@ -1509,44 +1567,28 @@ impl Unifier {
     fn bind_comp_ty(&mut self, v: CompTyVar, val: CompTy, depth: u32) -> Result<(), TypeErrorKind> {
         let root = self.ctys.find(v);
         self.refuse_data_free_cycle(Var::Comp(root), Term::Comp(&val))?;
-        Self::check_binding_depth(Term::Comp(&val), depth)?;
+        Self::check_depth(Term::Comp(&val), depth)?;
         self.bind_comp_root(root, val);
         Ok(())
     }
 
-    /// Check binding syntax, stopping at variables. Curried and row tails are width.
-    fn check_binding_depth(term: Term<'_>, depth: u32) -> Result<(), TypeErrorKind> {
-        let mut pending = vec![(term, depth)];
-        while let Some((term, depth)) = pending.pop() {
-            let spine = match term {
-                Term::Comp(cty) => match cty.node() {
-                    CompTyNode::Fun(arg, rest) => Some((Term::Ty(arg), Term::Comp(rest))),
-                    _ => None,
-                },
-                Term::Row(row) => match row.node() {
-                    RowNode::Extend(_, payload, rest) => Some((Term::Ty(payload), Term::Row(rest))),
-                    _ => None,
-                },
-                Term::Ty(_) => None,
-            };
-            if let Some((payload, rest)) = spine {
-                pending.push((rest, depth));
-                pending.push((payload, deeper(depth)?));
-            } else {
-                for child in term.children() {
-                    pending.push((child, deeper(depth)?));
-                }
-            }
+    /// Check syntax against the budget, stopping at variables. Curried and row
+    /// tails are width.
+    fn check_depth(term: Term<'_>, depth: u32) -> Result<(), TypeErrorKind> {
+        if depth.saturating_add(term.height()) > MAX_UNIFY_DEPTH {
+            return Err(TypeErrorKind::TypeTooDeep);
         }
         Ok(())
     }
 
     /// A graph search, not a structural equation: term depth costs no budget.
     fn refuse_data_free_cycle(&self, anchor: Var, from: Term<'_>) -> Result<(), TypeErrorKind> {
-        let mut visited = Visited::default();
+        let (mut seen_tys, mut seen_comps) = (HashSet::new(), HashSet::new());
+        let mut seen_terms = HashSet::new();
         let mut pending = vec![(from, CycleVia::Returns)];
         while let Some((term, via)) = pending.pop() {
-            if term.is_ground() {
+            // Roots are followed once whatever the path, so a term is too.
+            if term.is_ground() || !seen_terms.insert(term) {
                 continue;
             }
             // Thunks and aliases can name the function itself; other wrappers cannot.
@@ -1568,7 +1610,7 @@ impl Unifier {
                         if anchor == Var::Ty(root) {
                             return Err(TypeErrorKind::CyclicType { via });
                         }
-                        if visited.tys.insert(root)
+                        if seen_tys.insert(root)
                             && let Some(ty) = self.tys.get_ref(root)
                         {
                             pending.push((Term::Ty(ty), via));
@@ -1593,7 +1635,7 @@ impl Unifier {
                         if anchor == Var::Comp(root) {
                             return Err(TypeErrorKind::CyclicType { via });
                         }
-                        if visited.comps.insert(root)
+                        if seen_comps.insert(root)
                             && let Some(comp) = self.ctys.get_ref(root)
                         {
                             pending.push((Term::Comp(comp), via));
@@ -1875,6 +1917,9 @@ impl Unifier {
         if let CompTyNode::Var(vi) = b.node() {
             return self.bind_comp_ty(*vi, a, depth);
         }
+        if a == b || !pairs.comp_structures.insert((a.clone(), b.clone())) {
+            return Ok(());
+        }
         let depth = deeper(depth)?;
         match (a.node(), b.node()) {
             (CompTyNode::Return(ga, ta), CompTyNode::Return(gb, tb)) => {
@@ -1924,6 +1969,28 @@ fn guard_expansion<V: Eq + std::hash::Hash, K: Eq + std::hash::Hash>(
     key: K,
 ) -> bool {
     !seen.insert((root, key))
+}
+
+/// Each variable to its root and each grade resolved: the store read without
+/// expanding a binding.
+struct Roots<'a>(&'a Unifier);
+
+impl Subst for Roots<'_> {
+    fn ty_var(&self, v: TyVar) -> Option<Ty> {
+        Some(Ty::var(self.0.tys.root(v)))
+    }
+
+    fn comp_var(&self, v: CompTyVar) -> Option<CompTy> {
+        Some(CompTy::var(self.0.ctys.root(v)))
+    }
+
+    fn row_var(&self, v: RowVar) -> Option<Row> {
+        Some(Row::var(self.0.rows.root(v)))
+    }
+
+    fn grade_var(&self, v: GradeVar) -> Option<Grade> {
+        Some(self.0.resolve_grade(Grade::Var(v)))
+    }
 }
 
 #[cfg(test)]
@@ -3257,14 +3324,10 @@ mod tests {
                 u.unify_row(&Row::var(rho), &proposed).unwrap();
                 let expected_rank = if weak { 0 } else { rank };
                 let mut reachable = Vec::new();
-                let _ = u.reach(
-                    Term::Row(&Row::var(rho)),
-                    &mut Visited::default(),
-                    &mut |var| {
-                        reachable.push(var);
-                        ControlFlow::<()>::Continue(())
-                    },
-                );
+                let _ = u.reach(Term::Row(&Row::var(rho)), |var| {
+                    reachable.push(var);
+                    ControlFlow::<()>::Continue(())
+                });
                 assert!(reachable.iter().filter(|v| matches!(v, Var::Ty(_))).count() >= 2);
                 for var in reachable {
                     assert_eq!(u.rank_of(var), expected_rank);
@@ -3415,5 +3478,95 @@ mod tests {
         u.unify_row(&Row::var(shallow), &Row::var(deep))
             .expect("two row variables unite");
         assert!(u.is_deep_row(shallow) && u.is_deep_row(deep));
+    }
+
+    #[test]
+    fn shared_dags_traverse_and_unify_in_linear_time() {
+        let d40 = |leaf: Ty| {
+            (0..40).fold(leaf, |t, _| {
+                Ty::record(record_row(&[("a", t.clone()), ("b", t)]))
+            })
+        };
+        let mut u = Unifier::new();
+        u.enter();
+        let (g1, g2) = (u.fresh_grade(), u.fresh_grade());
+        let (x1, x2) = (u.fresh_ty(), u.fresh_ty());
+        let d40_a = d40(Ty::handle(g1, x1.clone()));
+        let d40_b = d40(Ty::handle(g2, x2.clone()));
+
+        let source = WeakSource::boundary("dag");
+        u.mark_weak(&d40_a, &source);
+        let TyNode::Var(x1_var) = *x1.node() else {
+            unreachable!()
+        };
+        let Grade::Var(g1_var) = g1 else {
+            unreachable!()
+        };
+        assert_eq!(u.rank_of(Var::Ty(x1_var)), 0);
+        assert_eq!(u.rank_of(Var::Grade(g1_var)), 0);
+
+        let fresh_data_var = u.fresh_kinded(Kind::Data);
+        let data_leaf = u.fresh_ty();
+        let d40_data = d40(data_leaf.clone());
+        u.unify_ty(&fresh_data_var, &d40_data).unwrap();
+        assert_eq!(kind_of(&u, &data_leaf), Kind::Data);
+        let second_data_var = u.fresh_kinded(Kind::Data);
+        assert!(matches!(
+            u.unify_ty(&second_data_var, &d40_a),
+            Err(TypeErrorKind::KindMismatch {
+                kind: Kind::Data,
+                ..
+            })
+        ));
+
+        u.unify_ty(&d40_a, &d40_b).unwrap();
+        u.unify_ty(&x1, &Ty::int()).unwrap();
+        improve(&mut u);
+        assert_eq!(u.resolve_ty(&x2), Ty::int());
+        assert_eq!(u.resolve_grade(g1), Grade::Value);
+        assert_eq!(u.resolve_grade(g2), Grade::Value);
+        assert_eq!(u.apply_ty(&d40_a), d40(Ty::handle(Grade::Value, Ty::int())));
+
+        let mut reached = Vec::new();
+        let _ = u.reach(Term::Ty(&d40_b), |var| {
+            reached.push(var);
+            ControlFlow::<()>::Continue(())
+        });
+        assert_ne!(reached, []);
+
+        let arrow40 = (0..40).fold(Ty::int(), |t, _| {
+            Ty::thunk(CompTy::arrows([t.clone(), t], CompTy::pure(Ty::int())))
+        });
+        let arrow_var = u.fresh_ty();
+        u.unify_ty(&arrow_var, &arrow40).unwrap();
+        assert_eq!(u.apply_ty(&arrow_var), arrow40);
+    }
+
+    #[test]
+    fn one_sided_obligations_charge_syntax_without_variables() {
+        let nested = |height| (0..height).fold(Ty::int(), |t, _| Ty::list(t));
+        for (height, fits) in [(MAX_UNIFY_DEPTH, true), (MAX_UNIFY_DEPTH + 1, false)] {
+            let mut u = Unifier::new();
+            let r = u.fresh_tyvar();
+            u.bind_ty_root(r, nested(height));
+            let result = u.unify_ty(&Ty::var(r), &nested(height));
+            assert_eq!(result.is_ok(), fits, "{height}: {result:?}");
+            assert!(fits || matches!(result, Err(TypeErrorKind::TypeTooDeep)));
+        }
+    }
+
+    #[test]
+    fn apply_ty_does_not_cache_across_newly_closed_cycle_entry() {
+        let mut u = Unifier::new();
+        let r = u.fresh_tyvar();
+        let h = Ty::map(Ty::var(r));
+        u.bind_ty_root(r, Ty::list(h.clone()));
+        assert_eq!(
+            u.apply_ty(&Ty::record(record_row(&[
+                ("p", h.clone()),
+                ("q", h.clone())
+            ]))),
+            Ty::record(record_row(&[("p", Ty::map(Ty::list(h.clone()))), ("q", h)])),
+        );
     }
 }
