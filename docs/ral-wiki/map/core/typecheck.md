@@ -1,238 +1,153 @@
 ---
-generated_at_commit: 539e5320
-generated_at_date: 2026-12-02
+generated_at_commit: 25924ab9
+generated_at_date: 2026-12-06
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
 
 # Map: core / typecheck
 
-**`core/src/typecheck/` generates constraints, closes a ranked solver, then
-reads back checked CBPV IR.** The algorithm is
+**`core/src/typecheck/` runs single-pass Algorithm J over a ranked graph
+unifier (`Unifier`), building checked CBPV IR directly.** The algorithm is
 [[internals/type-inference|type inference]]; the architectural decision is
-[[decisions/261110_elaboration-is-decided-by-suspended-matches|suspended matches]].
+[[decisions/261206_single-pass-graph-hm|single-pass graph HM]].
 
 ## Entry points
 
-`core/src/typecheck.rs` owns the inference sessions and their export checks.
+`core/src/typecheck.rs` owns the inference sessions, export checks, and
+end-of-unit site sealing.
 
-- `typecheck(phrases, SessionSchemes, Unit)` generates pending phrases.
-  `Unit::{Script, Host(&'static Table), Module}` states the unit's purpose;
-  `Host` checks its tail as written options (SPEC §15.3). After successful
-  `Solver::close`, `Module` judges public definitions over `&Solution` and
-  the pending IR, before readback settles schemes. Each public type still
-  reaching a weak variable earns `UndecidedExport { name, ty, source }`,
-  naming the boundary call that left it undecided. Closure errors take
-  precedence; export errors are sorted by span and refuse readback.
-  Successful readback builds a `Toplevel` whose sites and readmissions name
-  one fresh `UnitId`. No checked tree escapes a refused unit. Re-checking
-  a checked tree accepts it and inserts no further elaboration; raw variable
-  ids are not canonical, so the two trees need not be `==`.
+- `typecheck(phrases, SessionSchemes, Unit)` seeds a `Generator`, runs
+  `phrases` in one pass, and calls `Generator::finish` to check deferred argv
+  gates and sort errors. `Unit::{Script, Host(&'static Table), Module}` states
+  the unit's purpose: `Host` checks its tail as written options inline (SPEC
+  §15.3); `Module` runs `undecided_exports` after `finish`, refusing any public
+  definition reaching a free rank-zero node (`UndecidedExport { name, scheme,
+  source }`). Only on success does `typecheck` mint one `UnitId`, snapshot
+  `Define` schemes (`snapshot_closed`), snapshot `residual_uses` into
+  `Toplevel.admits` (`snapshot_site`), and — when `pending_sites` is non-empty —
+  run `SiteSealer` over the phrases to seal every `Site::placeholder()`
+  allocation. No checked tree escapes a refused unit. Re-checking a checked tree
+  accepts it and inserts no further elaboration; raw node ids are not canonical,
+  so the two trees need not be `==`.
+- `SiteSealer` walks checked phrases only when `pending_sites` is non-empty,
+  replacing each `Site::placeholder()` matched by `Arc::ptr_eq` with
+  `Arc::new(u.snapshot_site(..))` and memoising `GroupNode`s by `Arc` identity.
 - `SessionSchemes` carries bindings, `handled: Vec<String>` for diagnostics
-  only, and the host's `Manifest`.
-  `Solver::seed` imports them at rank zero, re-seeding residuals once per unit.
-  Every session binding has a `Closed` scheme. Scheme-less captured block
-  locals receive one weak monomorphic unknown (`WeakSource::Host`) during
-  closure re-inference at hook or handler installation. `bindings` therefore
-  remains `Vec<(String, Option<Closed>)>`.
+  only, and the host's `Manifest`. `Generator::seeded` imports every binding
+  via `Unifier::import_closed`; scheme-less captured block locals during hook
+  or handler closure re-inference receive one rank-zero monomorphic node
+  (`WeakSource::Host`), so `bindings` remains `Vec<(String, Option<Closed>)>`.
 - `bake_prelude` checks against the manifest and returns the annotated prelude,
-  whose definitions carry their schemes; there is no separate scheme blob.
-- `arm_stands_in(name, comp, schemes)` enters a region to check a persistent
-  handler against `U([String] → Command)` and closes the unit before returning
-  an install verdict. `within` needs no runtime vet. It stores no scheme.
-  `binding_value_scheme` instead exports a closed lexical binding scheme;
-  `close_thunk_scheme` generalises after region exit, then settles only a
-  successful unit. Both doors retain every error from close (`Vec<TypeError>`);
-  the runtime reports refusal as one `IllTyped` fact through
-  `TypeError::diagnostic` ([[map/core/diagnostics|diagnostics]]).
+  whose definitions carry their `Closed` schemes; there is no separate scheme
+  blob.
+- `arm_stands_in(name, comp, schemes)` checks a persistent handler against
+  `U([String] → Command)` in a region and calls `finish`, returning only an
+  install verdict (`within` needs no runtime vet). `binding_value_scheme`
+  checks a hook body in a region, generalises its thunk at rank zero, calls
+  `finish`, and exports `snapshot_closed` on success. `takes` tests whether a
+  `Closed` block scheme unifies with an `n`-argument producer.
 
-## Constraint generation
+## Single-pass inference
 
-`generate.rs` and `generate/` never resolve a live solved type. Stored schemes
-are inspected only for cross-unit admissibility.
+`generate.rs` and `generate/` build checked `Comp` and `Val` directly alongside
+their `CompId`/`TyId` nodes in `Unifier`.
 
-- `generate.rs`: `Generator`, phrases, `let_`, patterns, lambdas,
-  force/return, recursive groups, `check`, `region` and lexical scopes. Input
-  is an `Explicit` tree, output an `Inferring` one. `let_` closes the
-  RHS/pattern region before `bind_pattern` generalises. `check` writes a
-  lambda's arrow equation before checking its body. `rec_group` checks a
-  group once in its own region and caches the members' generalised schemes
-  with the pending group; every projection instantiates its member's scheme.
-  `note_residual_use` refuses a stored name once per unit if its scheme's
-  `delays_weak` reaches a weak residual beneath a thunk or handle. The rule
-  includes function arguments and follows μ-equations in both data and
-  delayed contexts; a shared recursive root must be judged in both.
-  Existing residual data instead enters `Toplevel.admits` for readmission
-  before execution. A decided function beside that data is allowed
-  ([[invariants/schemes-leave-closed|scheme invariants]]).
-- `generate/call.rs`: application chains, head lookup, builtin calls,
-  boundary saturation, argv and handler arms. `head_class` follows
-  binding → value builtin → base frame → external, consulting Σ and lexical
-  bindings alone. A base-frame call has result `Command` without consulting
-  its row's scheme. `apply_args` takes
-  one `CallHole` and writes left-to-right argument matches, naming the head
-  variable when there is one; a bare binding
-  head becomes `CompKind::BindingCall`. `argv` queues single-element gates,
-  while a spread only demands a list. `arm` generates the block (literal
-  bodies use `check_arm_body`), then calls `stands_in`. That is the sole
-  rule for written scoped entries, the catch-all and persistent install
-  checks: equate the slot shape, then its fresh result with `Command`,
-  independent of the name and Σ. `install_arm` owns a region.
-- `generate/data.rs`: values, records, maps, primitives, updates and indexing.
-  `Key::{Label, Position, Data}` immediately requires a record slot, list or
-  string-keyed map; duplicate static keys in updates and written maps are
-  diagnosed (`DuplicateField`). There is no deferred read or index-made weakness
+- `generate.rs`: `Generator` owns `Unifier`, `errors`, `gates`, `unit_reads`,
+  `pending_sites`, `env: TyEnv`, `rec_groups`, `residual_uses`, and
+  `synth_counter`. `bind_rhs` inspects `CompHead` immediately at `let` (and
+  `guard` acquisition): `Fun` boxes as `U C`, `Return(Output, _)` selects
+  `captured_string` and binds `String`, `Return(Value, A)` binds `A`,
+  `Return(Free(g), A)` fixes `g := Value` and binds `A`, and `Free` unifies
+  with `F^p α`. `let_` runs inside `region`, wraps a command RHS in
+  `captured_string`, runs `collect_pattern`, exits the region, and generalises
+  each binder via `u.generalize(ty)`. `rec_group` checks a group once in its
+  own region and caches `(Box<[SchemeId]>, Arc<GroupNode>)` by source `Arc`
+  identity; every projection instantiates its member's `SchemeId`.
+  `note_residual_use` refuses a stored name once per unit if its `Closed`
+  scheme's `delays_weak` reaches a weak node beneath a thunk or handle;
+  accepted data residuals enter `residual_uses` for `Toplevel.admits`
+  ([[invariants/schemes-leave-closed|scheme invariants]]). `finish` checks
+  deferred argv `gates`, attaches `unit_reads` notes on error, and sorts errors
+  stably by span.
+- `generate/call.rs`: plain CBPV `C-App` (`apply_args` chains `head ≐ param_ty
+  → res` left-to-right with `Reason::Call { recursive_call }`, checking
+  non-block arguments before literal `Val::Thunk` blocks via `argument_order`
+  and restoring source order). `head_class` follows binding → value builtin →
+  base frame → external, consulting Σ and lexical bindings alone. A bound head
+  emits `Exec` directly (refusing spread with `SpreadHead::Applied`); a
+  base-frame call has result `Command`; boundary `Exec`s stamp
+  `Some(self.pending_site(ty))` (allocating a `Site::placeholder()` and
+  recording `(Arc<Site>, TyId)` in `pending_sites`). `argv`
+  queues single-element gates; `arm`, `stands_in`, and `install_arm` enforce
+  `U([String] → Command)` (or catch-all `U(String → [String] → Command)`).
+- `generate/data.rs`: values, records, maps, primitives, updates, and indexing.
+  `Key::{Label, Position, Data}` immediately requires a record slot, list, or
+  string-keyed map; duplicate static keys are diagnosed (`DuplicateField`)
   ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]).
 - `generate/control.rs`: joins, `if`, `case`, `try`, `guard`, pipelines,
-  redirects, capture and linked `Use`. `Use` instantiates every public scheme
-  in the module's checked `Toplevel`, returning `F` of their closed record;
-  an importing `let` generalises normally. The module is checked against Σ,
-  never the importer's bindings. Arms meet fresh results, then equate with the join.
-  `Generator::guard` checks `acquire` as a thunked binding (`Solver::binding`,
-  carrying a `BindHole` so command acquisitions capture to `String`), checks
-  body against one resource argument and a producer tail, and release against
-  resource plus `ExitCase::<ErrorRecord>::ty()` and a discarded producer tail.
-  Only the body's producer type and grade are returned; `GuardBody` and
-  `GuardRelease` explain the operand-specific argument demands. Every pipeline
-  stage demands ready-producer shape; non-final stages must write, and decoders
-  are refused there. `stage_root_stdin_feed` rejects an overridden pipe edge.
-  Stdout redirects retain the payload at a fresh result grade.
-- `generate/scope.rs`: `within`, `grant`, options, audit, spawn,
-  and gather. `file_options` follows elaborated binds and sequences
-  to a written tail; only a manifest admits a written one-parameter factory,
-  one level deep. `check_options` checks keys with `check_option`, diagnosing
-  unknown, refused, duplicate and missing keys during generation.
-  `Holds::Table` recurses on a record literal immediately; a bound or computed
-  table, map or `()` is T0079. `Holds::At` constrains field values through
-  `equate_held`. For `Holds::Handlers`, a `Val::Map` checks each entry through
-  `install_arm` in its own region, in forms and host files alike; any other
-  value uses the ordinary map equation. Only a written `within` map supplies
-  handled names to the body's diagnostics.
-  `Holds::CatchAll` checks the catch-all by the arm rule alone.
-  Rc `prompt`/`startup` and manifest `hooks`/`keybindings` remain
-  `Holds::Decoded`, with no static hook-type obligation. Installation infers
-  thunk closures and checks arity, including the host-made default prompt;
-  handler installation retains its inference check too.
+  redirects, capture, and linked `Use`. `Use` imports and instantiates every
+  public scheme in the module's checked `Toplevel`, returning `F` of their
+  closed record. Arms check against fresh results, then equate with the join.
+  `Generator::guard` runs `acquire` through `scope_body` and `bind_rhs`
+  (wrapping a command acquisition as `{ captured_string(Force(acquire)) }`),
+  checks body against `resource`, and checks release against `resource` plus
+  `ExitCase::<ErrorRecord>::ty()`. Pipelines demand ready-producer shape,
+  require non-final stages to write, and refuse decoders mid-pipeline; stdout
+  redirects retain payload at a fresh grade.
+- `generate/scope.rs`: `within`, `grant`, options, audit, spawn, and gather.
+  `file_options` follows elaborated binds and sequences to a written tail; only
+  a manifest admits a written one-parameter factory, one level deep.
+  `check_options` checks keys with `check_option` inline (`Holds::Table`
+  recurses on record literals; `Holds::At` uses `equate_held`; `Holds::Handlers`
+  checks a written map via `install_arm` in its own region and any other value
+  against `Map(U([String] → Command))`; `Holds::CatchAll` uses the catch-all
+  arm rule; rc `prompt`/`startup` and manifest `hooks`/`keybindings` stay
+  `Holds::Decoded`).
+- `env.rs`: `TyEnv` maps bound names to `(SchemeId, Option<Closed>)` (keeping
+  `Some(closed)` for imported session bindings with `has_weak()`), plus
+  handled-name sets for diagnostics only.
 
-## Solver and readback
+## Graph unifier, builtins, tables, and diagnostics
 
-**Only `solve.rs` observes the live store.**
-
-- `Solver` owns the private `Unifier`, suspended matches keyed by their
-  scrutinee's root, per-hole decisions, obligations and errors.
-  `binding(rhs, forced) -> (Ty, BindHole)`, `call() -> CallHole` and
-  `argument(call, head, callee, arg, recursive_call)` are the only ways to
-  suspend a match. `Unifier.at` is the one current span; `WithSpan for Solver` borrows it.
-- Every public constraint is one private operation followed by one
-  `propagate`, which drains `take_touched`: it improves the producer pairs on
-  touched roots and re-steps their waiters, re-keyed under each root's new
-  representative. `step` decides a match at a known head, recording a `Mode`
-  or a split, and otherwise lowers its mentions to the scrutinee's rank.
-  `close_region` chooses all young defaults together;
-  `ConflictingDefaults` (T0080) refuses a root with both a binding and an
-  argument match waiting, carrying the variable each names, if any. Refused regions retire unresolved young matches.
-- `Solver::close` closes rank zero and retires every elaboration match,
-  judges final-head argv gates and attaches unit-read notes. It yields a
-  `Solution` only for an error-free unit; otherwise the sorted errors.
-  `Solution` exposes decisions, resolution, sites and scheme settlement,
-  never constraints. Its `scratch` copy and `Unifier: Clone` are test-only;
-  production table checks all run during generation.
-- `readback.rs`: `Readback` turns an `Inferring` tree into an `Explicit` one. It
-  applies each `BindHole`'s `Mode` (run or capture/decode) and each
-  `CallHole`'s splits, turns a `BindingCall` into an `Exec`, snapshots sites,
-  settles definition schemes into `Closed`, builds `Toplevel.admits`, and
-  memoises rebuilt recursive groups.
-- `env.rs`: `TyEnv`, handled-name sets for diagnostics only, and the `Inferring` phase
-  (`Bind = BindHole`, `Call = BindingCall = CallHole`, `Boundary = Ty`)
-  ([[map/core/ir|IR]]). Accepted residual occurrences remain plain variables;
-  no runtime contract IR is generated.
-
-## Types, tables and diagnostics
-
-- `unify.rs`: four typed union-find stores (`Store<T: Sort>`, slots
-  `Parent` or a ranked `Root` whose state is free or bound), each root ranked
-  even when bound; unions keep the minimum, bindings lower reachable unknowns,
-  weakness is rank zero. A free row's meta is `Depth::{Shallow, Deep(witness)}`.
-  `take_touched` reports the roots changed since it was last called.
-  `WeakSource` records provenance; a boundary source includes its call span,
-  retained by `Solution` for export refusals and weak-mismatch notes.
-  `WeakSource::Host` identifies scheme-less captured locals during closure
-  re-inference, not ordinary session bindings.
-  Data-guarded recursive types, `Pairs`,
-  Rémy row rewrite and kind admission remain here. The depth budget of a
-  binding or one-sided obligation reads each handle's cached syntactic `height`
-  in O(1). Every unifier walk (`apply_*`, `lower`, `remember_producers`,
-  `reach`, `data_*`, `refuse_data_free_cycle`) visits each interned handle
-  once, and `Pairs` guards resolved structure pairs as it guards roots, so
-  shared DAGs stay linear in unique handles; `apply_*` does not memoize a
-  result beneath which a root proved cyclic. `bind_row` enforces finite
-  tail spines and type-rooted field payloads ([[design/row-types|row types]]).
-  `unify_producers` checks grade/payload pairing for returners and handles;
-  `improve_producers` entails value grades from non-unit payloads, lowers pair
-  dependencies and `exit` retires young pairs before generalisation
-  ([[design/capture|capture]]).
-- `subst.rs`: `Subst`, a simultaneous substitution read at variable leaves,
-  and `Memo`, which applies one substituting each distinct handle once.
-  Renamings, weak settlement and the unifier's root view (`shallow_*`) are
-  its instances.
-- `generalize.rs`: rank-based `generalize`, freshening `instantiate`,
-  `settle_weak` (to `Closed`), `reseed_weak`, cyclic snapshots and syntactic
-  closure over the whole scheme graph. No environment scan or cached environment free variables
-  ([[invariants/schemes-leave-closed|schemes leave closed]]).
+- `unify.rs`: `Unifier` is a single-arena first-order union-find (`Vec<Slot>`)
+  covering `TyId`, `CompId`, `RowId`, and `GradeId`. Every `Root` carries a
+  `rank` (`0` = weak/unit, `1..` = region depth, `GENERIC = u32::MAX`), optional
+  `WeakSource`, optional witness `Span`, and `Desc`. An `Undo` trail rolls back
+  slot writes and `grade_watchers` edits atomically on `Err` in `unify_ty`,
+  `unify_comp`, and `unify_row`. Compound constructors unify by Hopcroft–Karp /
+  Huet union-before-recurse, terminating all data-guarded equi-recursive cycles
+  in `O(α(n))`. `refuse_data_free_cycle` enforces data-guarded recursion;
+  one-pass Leijen `unify_row` (`row_spine`, `align`, `leftover`) enforces
+  finite row spines (`RecursiveRow`) and scoped-label order
+  ([[design/row-types|row types]]); `dag_height` and `MAX_UNIFY_DEPTH` (512)
+  bound depth (`TypeTooDeep`); `admit` / `admit_row` enforce the kind chain and
+  deep data; `unify_producers` and `grade_watchers` (`fire_grade_watches`)
+  enforce `F^w A ⇒ A = Unit` ([[design/capture|capture]]). `SchemeId`
+  distinguishes environment/generalised schemes from raw `TyId`s: `monomorphic`,
+  `import_closed` (rank `0` for `weak`, `GENERIC` for quantified), and
+  `generalize` (marking `rank > current_rank` nodes `GENERIC`) mint `SchemeId`s;
+  `instantiate` copies only `GENERIC` subgraphs while sharing
+  `rank <= current_rank` nodes; `undecided_source_in_scheme` checks weak
+  reachability; `GraphBuilder` backs `snapshot_scheme`, `snapshot_closed` (on
+  `SchemeId`), and `snapshot_site` (on `TyId`, preserving witnesses on sites);
+  `quote_*` renders finite `Ty`/`CompTy`/`Row` for diagnostics.
 - `builtins.rs`: `Decl`, `Manifest`, `Convention::{Value(BuiltinTypeRule), Argv}`,
-  and cached schemes/curry spines. Value rules are closed by `Binders::close`
-  without the live unifier. `Argv` has no type rule: `Decl::scheme` derives
-  `U([String] → Command)` from `Arm::Named(name).ty()`. `Arm::{Named, CatchAll}`
-  supplies `shape`, `ty` and diagnostic `standing`; the private `handler()`
-  also supplies the member type of `handlers_ty()`. No name or manifest lookup
-  selects a handler's type. `Manifest` clones share declaration rows and caches
+  and cached `Closed` schemes/curry spines closed by `Binders::close` without a
+  live unifier. `Argv` derives `U([String] → Command)` from `Arm::Named(name).ty()`.
+  Every registered boundary's declared result carries data-constrained type
+  variables and deep row variables
   ([[invariants/fixed-arity|fixed arity]], [[map/core/builtins|builtins]]).
-  Every registered boundary's declared result has data-constrained type
-  variables and deep row variables; a decoded function or handle is a kind
-  error at the use, not a runtime contract.
-- `site.rs`: `Site::snapshot` preserves free identities and
-  sharing in every sort: one node per variable root and per other interned
-  handle; a bound root keeps a node apart from its binding's, for its witness. Module exports use their checked schemes directly,
-  not boundary admission. The graph data is in [[map/core/ty|ty]]; runtime
-  admission is `shell/runtime/admit.rs`. A readmission site may contain a
-  decided function beside undecided data; only its head needs checking,
-  because no weak residual beneath it can be imported.
-- `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`
-  and enum-derived vocabulary shapes. `Key::required` is independent of
-  `Holds`; `Key::blank` supplies declared empty values for diagnostics and the
-  rc skeleton, including `` `inherit `` for nested `LIMITS` and `THEME` keys.
-  `setting_table!` derives each nested table and its parent's blank from one
-  label list. `RC` requires all twelve keys, `LIMITS` all three child-limit
-  keys, and `THEME` both display keys. `setting_row` supplies the closed
-  ``[`inherit, `set T]`` vocabulary; `Vocabulary::Setting` identifies its
-  diagnostic vocabulary. `MANIFEST` requires only `name` and admits a
-  factory; `GRANT` and its nested tables have no required keys.
-  `unify_held` and `unify_vocab` word field equations; `Reason::Handlers`
-  explains the map spelling and arm mismatches. No declared table becomes
-  a unified record type. Runtime decoders keep value-shape and domain checks;
-  grant decoding also retains shape and keyset checks for grants received
-  as data.
-- `error.rs`: `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`.
-  `Unwritten` classifies refused syntax: `OptionsNotWritten` (T0077) for a
-  file tail, `TableNotWritten` (T0079) for a nested table. `OptionsContext`
-  distinguishes a file's factory admission from a factory body's written
-  result, so advice names the right context. Variable advice uses the actual
-  variable; spread and computed results use a neutral `$value` example.
-  `OptionsMissing` (T0081) lists only missing required keys in one diagnosis
-  per table; it does not claim that optional keys are required. Its defaults
-  hint appears when every missing key declares a blank.
-  `Reason::{Binding, Call}` carry `defaulted_at`, the closing span when a
-  default chose the branch, and `Call` whether it is a recursive call; failed
-  head/coverage equations retain their source-specific diagnosis.
-  `ExecArgNotText` retains whether a head was handled where written, so final
-  gate refusal can explain why the handler does not widen the external gate.
-- `explain.rs`: the pure wording of errors and hints, including both-use
-  default conflicts. `()` notes are recorded during generation and attached
-  from the final solution. Final-head static gates do not establish uniform
-  runtime `Unit` refusal for arbitrary handlers (`docs/SPEC.md` §6.6).
-- Evidence lives in `solve.rs`, `unify.rs`, `generalize.rs`, `site.rs` and
-  `readback.rs` tests, and `core/tests/suspended_matches.rs` (whole programs'
-  verdicts, elaborations and hints). Scope and remaining gates are recorded in
-  [[internals/type-inference|type inference]].
+- `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`,
+  and enum-derived vocabularies (`RC`, `LIMITS`, `THEME`, `MANIFEST`, `GRANT`).
+  `unify_held` and `unify_vocab` check field equations inline against `&mut
+  Unifier`; no declared table becomes a unified record type.
+- `error.rs`: `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`,
+  `Unwritten`, `OptionsContext`, `OptionsMissing` (T0081), `OptionsNotWritten`
+  (T0077), `TableNotWritten` (T0079), `ExecArgNotText` (retaining whether a
+  head was handled where written). `Reason::Binding` is a unit variant;
+  `Reason::Call { recursive_call: bool }` tracks recursive calls.
+- `explain.rs`: pure rendering of errors and hints, attaching `unit_reads`
+  notes from final resolved heads at `finish`.
 
-The type language, schemes and site data live below this module in
-[[map/core/ty|ty]]. Formal rules: `docs/SPEC.md` §§17.3–17.7.
+The type language, schemes, and site data live below this module in
+[[map/core/ty|ty]]. Formal rules: `docs/SPEC.md` §§17.3–17.9.

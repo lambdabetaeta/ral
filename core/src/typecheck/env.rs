@@ -1,18 +1,12 @@
-//! Lexical bindings and the inferring phase of the IR.
+//! Lexical typing environment.
 
-use super::solve::{BindHole, CallHole};
-use crate::ir::Phase;
-use crate::ty::{Scheme, Ty};
+use super::unify::SchemeId;
+use crate::ty::Closed;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Typing environment
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Default)]
 struct NameScope {
-    bindings: HashMap<String, Arc<Scheme>>,
+    bindings: HashMap<String, (SchemeId, Option<Closed>)>,
     recursive: HashSet<String>,
     /// For a binding `let` made of what a call returned, the callee.
     called: HashMap<String, String>,
@@ -22,8 +16,8 @@ struct NameScope {
 #[derive(Clone)]
 pub(super) struct TyEnv {
     scopes: Vec<NameScope>,
-    /// The run's Σ, seeded once by `Solver::seed`.  A name resolves here after a
-    /// lexical binding; handlers do not affect typing.
+    /// The run's Σ, seeded once by `Generator::seeded`. A name resolves here
+    /// after a lexical binding; handlers do not affect typing.
     pub(crate) builtins: super::builtins::Manifest,
 }
 
@@ -41,7 +35,7 @@ impl TyEnv {
         }
     }
 
-    pub(crate) fn lookup_binding(&self, name: &str) -> Option<&Arc<Scheme>> {
+    pub(crate) fn lookup_binding(&self, name: &str) -> Option<&(SchemeId, Option<Closed>)> {
         self.scopes
             .iter()
             .rev()
@@ -87,14 +81,20 @@ impl TyEnv {
 
     /// # Panics
     /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn bind(&mut self, name: String, scheme: impl Into<Arc<Scheme>>) {
+    pub(crate) fn bind(&mut self, name: String, scheme: SchemeId) {
+        self.bind_seeded(name, scheme, None);
+    }
+
+    /// # Panics
+    /// Panics if the scope stack is empty (more `pop`s than `push`es).
+    pub(crate) fn bind_seeded(&mut self, name: String, scheme: SchemeId, residual: Option<Closed>) {
         let scope = self.scopes.last_mut().unwrap();
         scope.called.remove(&name);
         scope.recursive.remove(&name);
-        scope.bindings.insert(name, scheme.into());
+        scope.bindings.insert(name, (scheme, residual));
     }
 
-    pub(crate) fn bind_recursive(&mut self, name: String, scheme: Scheme) {
+    pub(crate) fn bind_recursive(&mut self, name: String, scheme: SchemeId) {
         self.bind(name.clone(), scheme);
         self.scopes.last_mut().unwrap().recursive.insert(name);
     }
@@ -115,39 +115,28 @@ impl TyEnv {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Inference context
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A tree while its unit is inferred: holes the solution decides, types it
-/// solves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Inferring {}
-
-impl Phase for Inferring {
-    type Bind = BindHole;
-    type Call = CallHole;
-    type BindingCall = CallHole;
-    type Boundary = Ty;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn recursive_binding_provenance_respects_shadowing_rebinding_and_scope_exit() {
+        let mut u = super::super::Unifier::new();
+        let s = |u: &mut super::super::Unifier| {
+            let t = u.fresh_ty();
+            u.monomorphic(t)
+        };
         let mut env = TyEnv::new();
-        env.bind_recursive("f".into(), Scheme::mono(Ty::unit()));
-        env.bind("g".into(), Scheme::mono(Ty::unit()));
+        env.bind_recursive("f".into(), s(&mut u));
+        env.bind("g".into(), s(&mut u));
         assert!(env.is_recursive_binding("f"));
         assert!(!env.is_recursive_binding("g"));
         env.push();
-        env.bind("f".into(), Scheme::mono(Ty::unit()));
+        env.bind("f".into(), s(&mut u));
         assert!(!env.is_recursive_binding("f"));
         env.pop();
         assert!(env.is_recursive_binding("f"));
-        env.bind("f".into(), Scheme::mono(Ty::unit()));
+        env.bind("f".into(), s(&mut u));
         assert!(!env.is_recursive_binding("f"));
     }
 }

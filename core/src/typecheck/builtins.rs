@@ -8,12 +8,13 @@
 //! independent of any inference session.
 
 use super::error::Standing;
+use super::unify::{CompId, TyId, Unifier};
 use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{ErrorRecord, Io, Observation, Receipt};
 use crate::protocol::probe::WorkerRow;
 use crate::ty::{
-    Binders, Closed, CompTy, CompTyNode, Grade, Kind, Row, Ty, TyNode, Typed, closed_record,
-    closed_variant,
+    Binders, Closed, CompTy, CompTyNode, Grade, Kind, Label, Row, Shape, Ty, TyNode, Typed,
+    closed_record, closed_variant,
 };
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
@@ -59,10 +60,27 @@ impl Arm<'_> {
     }
 
     pub(crate) fn ty(self) -> CompTy {
+        self.shape(CompTy::command())
+    }
+
+    pub(crate) fn shape_in(self, u: &mut Unifier, body: CompId) -> CompId {
         match self {
-            Self::Named(_) => handler(),
-            Self::CatchAll => self.shape(CompTy::command()),
+            Self::Named(_) => {
+                let argv = u.argv();
+                u.fun(argv, body)
+            }
+            Self::CatchAll => {
+                let string = u.string();
+                let argv = u.argv();
+                let inner = u.fun(argv, body);
+                u.fun(string, inner)
+            }
         }
+    }
+
+    pub(crate) fn ty_in(self, u: &mut Unifier) -> CompId {
+        let cmd = u.command();
+        self.shape_in(u, cmd)
     }
 
     pub(crate) fn standing(self) -> Standing {
@@ -73,12 +91,8 @@ impl Arm<'_> {
     }
 }
 
-fn handler() -> CompTy {
-    CompTy::arrows([Ty::argv()], CompTy::command())
-}
-
 pub(super) fn handlers_ty() -> Ty {
-    Ty::map(Ty::thunk(handler()))
+    Ty::map(Ty::thunk(Arm::Named("").ty()))
 }
 
 /// `true` and `false` — language-given names in every base scope, live and
@@ -96,28 +110,32 @@ struct Spine {
 
 impl Spine {
     fn of(scheme: &Closed) -> Self {
-        fn settled(ct: &CompTy) -> (usize, Option<&Ty>) {
-            match ct.node() {
-                CompTyNode::Fun(_, body) => {
-                    let (n, ty) = settled(body);
-                    (n + 1, ty)
-                }
-                CompTyNode::Return(_, ty) => (0, Some(ty)),
-                CompTyNode::Var(_) => (0, None),
-            }
-        }
-        match scheme.ty.node() {
-            TyNode::Thunk(inner) => {
-                let (arity, ty) = settled(inner);
-                Self {
-                    arity,
-                    settles_at_unit: matches!(ty.map(Ty::node), Some(TyNode::Unit)),
-                }
-            }
-            _ => Self {
+        let Shape::Thunk(mut cur) = scheme.nodes[scheme.root].shape else {
+            return Self {
                 arity: 0,
                 settles_at_unit: false,
-            },
+            };
+        };
+        let mut arity = 0;
+        let mut seen = vec![false; scheme.nodes.len()];
+        while !std::mem::replace(&mut seen[cur], true) {
+            match scheme.nodes[cur].shape {
+                Shape::Fun(_, body) => {
+                    arity += 1;
+                    cur = body;
+                }
+                Shape::Return(_, ret) => {
+                    return Self {
+                        arity,
+                        settles_at_unit: matches!(scheme.nodes[ret].shape, Shape::Unit),
+                    };
+                }
+                _ => break,
+            }
+        }
+        Self {
+            arity,
+            settles_at_unit: false,
         }
     }
 }
@@ -349,11 +367,21 @@ macro_rules! scheme {
 /// `report_value` materialises.  The body's outcome is a variant, so a failure
 /// is read by `case` rather than by comparing a status against 0; the
 /// `` `err `` payload is the very record `try` hands its handler.
-pub(super) fn audit_record(value_ty: Ty) -> Ty {
-    closed_record(&[
-        ("outcome", outcome_ty(value_ty)),
-        ("trail", Vec::<Observation>::ty()),
-    ])
+pub(super) fn audit_record(u: &mut Unifier, value_ty: TyId) -> TyId {
+    let err_ty = u.embed_ty(&ErrorRecord::ty());
+    let empty_variant = u.empty_row();
+    let err_row = u.extend_row(
+        Label::Case(crate::fact::tag::ERR.into()),
+        err_ty,
+        empty_variant,
+    );
+    let outcome_row = u.extend_row(Label::Case(crate::fact::tag::OK.into()), value_ty, err_row);
+    let outcome = u.variant(outcome_row);
+    let trail = u.embed_ty(&Vec::<Observation>::ty());
+    let empty_rec = u.empty_row();
+    let trail_row = u.extend_row(Label::Field("trail".into()), trail, empty_rec);
+    let rec_row = u.extend_row(Label::Field("outcome".into()), outcome, trail_row);
+    u.record(rec_row)
 }
 
 /// The `` `ok α | `err `` a body's outcome is read as: the failure is the
@@ -684,7 +712,7 @@ mod tests {
     fn an_argv_row_has_a_fixed_command_scheme() {
         let decl = Decl::new(Cow::Borrowed("host"), Convention::Argv, "", false);
         let expected = Ty::thunk(CompTy::arrows([Ty::argv()], CompTy::command()));
-        assert_eq!(decl.scheme().ty, expected);
+        assert_eq!(*decl.scheme(), Binders::close(|_| expected.clone()));
         assert_eq!(handlers_ty(), Ty::map(expected));
     }
 
@@ -697,14 +725,15 @@ mod tests {
             false,
         );
         let mut unifier = super::super::Unifier::new();
+        let imported = unifier.import_closed(decl.scheme());
         for grade in [Grade::Value, Grade::Output] {
-            let instance = super::super::instantiate(&mut unifier, decl.scheme());
-            let wanted = thunk(CompTy::arrows(
+            let instance = unifier.instantiate(imported);
+            let wanted = unifier.embed_ty(&thunk(CompTy::arrows(
                 [Ty::string()],
                 CompTy::ret(grade, Ty::unit()),
-            ));
+            )));
             unifier
-                .unify_ty(&instance, &wanted)
+                .unify_ty(instance, wanted)
                 .expect("independent result grade");
         }
     }

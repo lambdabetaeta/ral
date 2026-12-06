@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 25924ab9
+generated_at_date: 2026-12-06
 covers_paths: [core/src/ir.rs, core/src/ir/]
 ---
 
@@ -20,37 +20,26 @@ session environment the next phrase sees. `Toplevel::referenced_names` is
 the phrase-level analogue of the `Comp`-level walk below, for the same lease
 ledger.
 
-**One IR grammar is indexed independently by phase and representation.**
-`Val`, `CompKind`, `Prim`, `Exec`, their operand types and shared-node aliases
-take `P: Phase = Explicit` and `D: IrData = RuntimeData`. `Phase` has
-one associated type per annotated position: `Bind` (a `CompKind::Bind`'s or
-`Phrase::Define`'s right-hand side), `Call` (a `CompKind::App`),
-`BindingCall` (a `CompKind::BindingCall`) and `Boundary` (`Exec.site`, an
-`Option<P::Boundary>`). `Explicit` has `Bind = Call = ()`, an uninhabited
-`BindingCall` and `Boundary = Arc<Site>`: it holds no unknowns, so
-elaborator output, checked IR and runtime IR share it, and only checked IR
-carries sites.
-The checker's own `Inferring` phase holds holes and types there
-([[map/core/typecheck|typecheck]]); readback alone turns it into `Explicit`.
-`Serial` marks the phases whose trees serialise: the skipped annotations
-default, sites cross. `Toplevel<D>` always uses `Explicit` phrases, regardless
-of the containing tree's phase. `Prim::map_operands` converts `Prim<P, D>`
-to `Prim<Q, D>` infallibly, preserving operand spans and the representation
-axis; inference's individual sub-rules retain their own operand order.
+**One IR grammar is parameterised by representation alone (`D: IrData = RuntimeData`).**
+`Val`, `CompKind`, `Prim`, `Exec`, their operand types, and shared-node aliases
+take `<D: IrData = RuntimeData>` (with `Phrase<S = DefineSchemes, D: IrData =
+RuntimeData>` also parameterised by its `Define` scheme payload). Elaborator
+output (`Phrase<()>`), checked IR, and runtime IR share the same `Comp`/`Val`
+grammar; only checked IR carries sealed `Site`s on boundary `Exec`s and
+`Closed` schemes on `Phrase::Define` ([[map/core/typecheck|typecheck]]).
 
 `IrData` selects the byte and scheme leaves and a node's fields: `RuntimeData`
 uses `Bytes`, `Closed` and a persistent `imbl::OrdMap`, sorted and distinct by
 construction; marshal-private `RawData` uses `String`, `Arc<Scheme>` and the
 pair sequence as written, which `marshal/read/ir.rs` checks on admission.
-`Val<P, D>::Bytes` holds `D::Bytes`; `DefineSchemes<D::Scheme>` holds the
-representation's definition schemes. Serde bounds terminate at these
-associated leaves, retaining explicit `P: Serial` and `Phrase`'s separate
-scheme bounds, without requiring serde on representation markers or recursive
-whole-tree bounds. Marshalling writes runtime IR directly and structurally
-decodes the same grammar as raw IR. `marshal/read/ir.rs` admits it before
-`ValClos::closure`, checking base64 and closing every nested linked-module
-scheme while preserving metadata and JSON paths
-([[map/core/transport|transport]]).
+`Val<D>::Bytes` holds `D::Bytes`; `DefineSchemes<D::Scheme>` holds the
+representation's definition schemes. Serde bounds terminate at these associated
+leaves, retaining `Phrase`'s separate scheme bounds without requiring serde on
+representation markers or recursive whole-tree bounds. Marshalling writes
+runtime IR directly and structurally decodes the same grammar as raw IR.
+`marshal/read/ir.rs` admits it before `ValClos::closure`, checking base64 and
+validating every nested linked-module scheme via `Closed::new` (`DanglingNode`)
+while preserving metadata and JSON paths ([[map/core/transport|transport]]).
 
 The runtime value types, `ValClos`, `VClosRef`, `View`, `ListRef`, `MapRef`,
 `Env` and `Binding`, live in `core/src/ir/{value,env}.rs` and `ir/value/`
@@ -113,56 +102,54 @@ operations in `Prim`.
 `Prim::operands` and `map_operands` are the common operand traversals.
 
 - `Guard { acquire, body, release }` holds three `Val` operands.
-  `Mentions` traverses all three; readback preserves them.
+  `Mentions` traverses all three.
   Acquisition is shielded, then body receives the resource, then release
   receives resource and ending. The result type and grade are the body's.
 - `Lam` binds one `Name`; destructuring parameters use `Bind` after the
   lambda chain. `Pattern::{Wildcard, Name, List, Record}` and `FieldPattern`
   are defined in `ir/pattern.rs`.
-- `App { head, args: Box<[Spanned<Val>]>, hole }` applies a computation to
-  values, with no spread. `Bind` takes a pattern and a `hole`; `Seq` discards
-  a computation's result without generalisation. Holes are skipped by serde.
+- `App { head, args: Box<[Spanned<Val>]> }` applies a computation to values,
+  with no spread. `Bind` takes a pattern; `Seq` discards a computation's result
+  without generalisation.
 - `Exec`, `Pipeline`, `Redirect`, `Within`, `Grant`, `Spawn`, `Gather`,
-  `Audit`, `Tilde`, `Use` and `BindingCall` form the shell layer.
-  `BindingCall` and runtime `Builtin` are serde-skipped in both directions.
-  `BindingCall` is a bare head bound in scope while the checker decides its
-  splits. Readback makes it an `Exec`, and it cannot occur in a checked tree.
-  Runtime `CompKind::Builtin { builtin, args }` is δ: a cached builtin η-expansion's λs bind `args`,
-  and its environment binds `builtin` to the entry itself. `Mentions` includes
-  all these names; readback copies δ through. The elaborator writes none, and
-  `ValClos::block` keeps η residuals from the checker.
+  `Audit`, `Tilde`, and `Use` form the shell layer. Runtime-only
+  `CompKind::Builtin { builtin, args }` is δ (serde-skipped in both
+  directions): a cached builtin η-expansion's λs bind `args`, and its
+  environment binds `builtin` to the entry itself. `Mentions` includes all
+  these names; the elaborator writes none, and `ValClos::block` keeps η
+  residuals from the checker.
   Partial builtins are boxed λ residuals; marshalling writes their builtin
   name, environment row and supplied count, then rebuilds the receiver's η
   suffix through `BuiltinEntry::residual`. δ itself never crosses.
   Boundary partials remain expanded over `Exec`, retaining their per-use
   checked site
   ([[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]]).
-- `Use(Arc<Module<D>>)` holds `Toplevel<D>` and its `SourceOrigin`; module
-  phrases remain `Explicit` even inside an `Inferring` tree.
+- `Use(Arc<Module<D>>)` holds `Toplevel<D>` and its `SourceOrigin`.
   Elaboration links the one written path at check time; no path lookup remains
   for evaluation. The module is checked and run under Σ alone, and its public
   schemes contain no weak variables. Raw module schemes are admitted through
-  `Closed::new` recursively on child read. `Use` is total in every IR phase;
+  `Closed::new` recursively on child read.
   `Toplevel::exported_schemes` supplies the importer's record type and the
   evaluator's public-name projection. Marshalling carries the linked tree
   and origin, so a closure containing `use` reads no file when resumed.
 - `Within { opts, body }` and `Grant { caps, body }` carry their options as
   one spread-free `Arc<FieldsNode>`, the same node as a record literal.
   `handlers:` is an ordinary map-valued field; no handler-specific AST or IR
-  survives. Readback traverses that field through the option record. An absent
-  field and `handlers: [:]` still install different scopes.
+  survives. An absent field and `handlers: [:]` still install different scopes.
 
 See [[invariants/ir-pure-cbpv|the IR invariant]] for the classification rule.
 
-**The checker builds explicit verdicts into the IR.** Inference constructs
-nodes beside their types; readback applies the solution's decisions,
-snapshots sites and settles schemes only after the unit succeeds. Site graphs
-may retain free weak variables; they need not be ground. A stored name whose
-scheme reaches a weak residual beneath a thunk or handle is statically
-unusable in a later unit. Accepted residual occurrences are plain variables;
-`Toplevel.admits` checks their existing data before execution, not future
-arguments, results or handle payloads. Every evaluated `Toplevel` has passed
-this check ([[invariants/schemes-leave-closed|scheme invariants]]).
+**The checker builds explicit verdicts into the IR.** Single-pass inference
+constructs checked nodes directly beside their types, inserting capture/decode
+at command bindings and stamping `Site::placeholder` on boundary calls; end-of-unit
+finalisation snapshots `Define` `Closed` schemes, builds `Toplevel.admits`, and
+seals boundary sites under one fresh `UnitId`. Site graphs may retain free weak
+variables; they need not be ground. A stored name whose scheme reaches a weak
+residual beneath a thunk or handle is statically unusable in a later unit.
+Accepted residual occurrences are plain variables; `Toplevel.admits` checks
+their existing data before execution, not future arguments, results or handle
+payloads. Every evaluated `Toplevel` has passed this check
+([[invariants/schemes-leave-closed|scheme invariants]]).
 
 - `CompKind::Pipeline` is a struct variant `{ stages }`. The form's value is
   its final stage's. There is no per-stage type field, because every
@@ -183,11 +170,11 @@ this check ([[invariants/schemes-leave-closed|scheme invariants]]).
   ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]).
 - `Prim::Index { target, key }` carries one `Spanned<Key>`:
   `Label(Str)`, `Position(usize)` or `Data(Val)`. The key's form is explicit;
-  no pass infers it from a `Val`. Readback and `Mentions` traverse only
-  `Data`; the checker requires a record, list or map, respectively.
+  no pass infers it from a `Val`. `Mentions` traverses only `Data`; the checker
+  requires a record, list or map, respectively.
   An index chain is a sequence of these primitives joined by binds.
 - `Exec { head, argv, redirects, site }` is an external or builtin call;
-  `site` is the type the checker solved at a boundary call, which that door
+  `site` is the `Site` the checker sealed at a boundary call, which that door
   admits its value against, and `None` for every other head.
 - `CompKind::Capture(Arc<Comp>)` is the kernel half of the checker's one
   coercion: run the body, which is `F^w Unit`, collect what it writes, and return
@@ -195,11 +182,11 @@ this check ([[invariants/schemes-leave-closed|scheme invariants]]).
   other half: read that `Bytes` value as text, one trailing terminator dropped
   and a strict UTF-8 decode, which is the partial step — the kernel's `decode`
   takes a value, so it reads a bound variable rather than nesting a `Comp`.
-  [[map/core/typecheck|typecheck]]'s readback composes capture and decode
-  (`captured_string`) as `Capture(body) to x. Prim::Decode(x)` around each
-  command RHS a binding captures, and `Mentions`' walk descends into the `Capture`
-  and the `Bind`. The reading is a node and not a command so that its meaning
-  is fixed where the checker writes it
+  [[map/core/typecheck|typecheck]] composes capture and decode
+  (`captured_string`) as `Capture(body) to x. Prim::Decode(x)` directly around
+  each command RHS a binding captures, and `Mentions`' walk descends into the
+  `Capture` and the `Bind`. The reading is a node and not a command so that its
+  meaning is fixed where the checker writes it
   ([[design/capture|grades and capture]],
   [[decisions/260811_a-coercion-is-syntax|a-coercion-is-syntax]],
   [[design/types|types]]). Neither has surface syntax.
@@ -209,14 +196,13 @@ this check ([[invariants/schemes-leave-closed|scheme invariants]]).
   generalisation of Levy's `rec x. M`, which is a group of one. `group`'s occ
   is the union of every member's mentions, computed once when the elaborator
   builds the `GroupNode`; every `Rec` projection of one group shares that one
-  `Arc`. Inference checks a group once and memoises its member schemes and
-  pending group by source `Arc` identity; readback memoises the checked group
-  by pending `Arc` identity.
+  `Arc`. Inference checks a group once and memoises its member `TyId`s and
+  checked group by source `Arc` identity; `SiteSealer` memoises sealed groups
+  by `Arc` identity when a unit contains boundaries.
   Each rebuilt group's occ is computed from its own shape.
 
-Every verdict
-the evaluator needs from the checker is explicit: capture/decode,
-returned-thunk splits, sites and schemes. The runtime builds no contract IR.
+Every verdict the evaluator needs from the checker is explicit: capture/decode,
+sites and schemes. The runtime builds no contract IR.
 
 `CommandName` is the structured head for external dispatch (`Bare` / `Path` /
 `TildePath`); `written()` gives it back as the source spelled it, `~`
@@ -229,15 +215,14 @@ The IR owns the vocabulary it shares with the AST (`ir/pattern.rs`,
 `Redirects` with its stream-once binding. A pattern binds names, never carries
 a computation, so there is no parser syntax for elaboration to strip out
 ([[invariants/ir-pure-cbpv|ir-pure-cbpv]]).
-`Phrase<S = DefineSchemes, P = Explicit, D = RuntimeData>` keeps its scheme
-parameter independent of phase and representation: elaboration yields `Unchecked`
-(`Phrase<()>`, explicit-phase terms without schemes); inference returns
-`Phrase<LiveSchemes, Inferring>` carrying unsettled schemes. `DefineSchemes`
-defaults to `Closed` schemes. Successful readback makes runtime `Toplevel`;
-child reads reconstruct it only after raw IR admission, so the evaluator
-cannot be handed unchecked IR. `Exec::argv` is `Argv`, a newtype over list
-slots admitting spreads (`positional()`, `arity()`). Value application instead has a fixed
-slice of arguments.
+`Phrase<S = DefineSchemes, D = RuntimeData>` keeps its scheme parameter
+independent of representation: elaboration yields `Phrase<()>` (unchecked
+terms without schemes); during inference `Phrase<LiveSchemes>` holds live
+`TyId`s until `typecheck` snapshots them into `DefineSchemes` (`Closed`).
+Child reads reconstruct `Toplevel` only after raw IR admission, so the
+evaluator cannot be handed unchecked IR. `Exec::argv` is `Argv`, a newtype
+over list slots admitting spreads (`positional()`, `arity()`). Value
+application instead has a fixed slice of arguments.
 
 `Mentions` (`pub(crate)`) is the trait a `Comp`, a `Val`, and each of the four
 node shapes implement: `fn mentions(&self, out: &mut Vec<&Name>)`, one

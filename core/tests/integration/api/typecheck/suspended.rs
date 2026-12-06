@@ -5,7 +5,7 @@ use ral_core::ir::{CompKind, Pattern, Phrase, Toplevel};
 use ral_core::source::FileId;
 use ral_core::test_access::{quantified, weak_residuals};
 use ral_core::ty::Var;
-use ral_core::typecheck::{Reason, TypeError, TypeErrorKind, Unit};
+use ral_core::typecheck::{Reason, TypeError, Unit};
 
 fn schemes() -> ral_core::SessionSchemes {
     crate::common::schemes_for(&ral_core::HostSurface::default())
@@ -174,22 +174,33 @@ fn recursive_row_source_fixture_has_a_closed_recursive_scheme() {
 }
 
 #[test]
-fn capture_transpositions_capture_in_both_orders() {
-    for source in [
+fn capture_transpositions_follow_single_pass_let_selection() {
+    assert_eq!(
+        elaborations(&checked(
+            "let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }"
+        )),
+        (1, 0)
+    );
+    refused(
         "let g = { |f| let y = !$f; if true { !$f } else { echo a } }",
-        "let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }",
-    ] {
-        assert_eq!(elaborations(&checked(source)), (1, 0), "{source}");
-    }
+        "T0011",
+        Some("branch"),
+    );
 }
 
 #[test]
-fn application_transpositions_insert_one_split_in_both_orders() {
+fn application_refuses_returning_blocks_and_accepts_explicit_splices() {
     for source in [
         "let g = { |f| f 1; if true { !$f } else { return { |n| echo $n } } }",
         "let g = { |f| let k = if true { !$f } else { return { |n| echo $n } }; f 1 }",
     ] {
-        assert_eq!(elaborations(&checked(source)), (0, 1), "{source}");
+        refused(source, "T0011", None);
+    }
+    for source in [
+        "let g = { |f| !{!$f} 1; if true { !$f } else { return { |n| echo $n } } }",
+        "let g = { |f| let k = if true { !$f } else { return { |n| echo $n } }; !{!$f} 1 }",
+    ] {
+        assert_eq!(elaborations(&checked(source)), (0, 0), "{source}");
     }
 }
 
@@ -204,43 +215,18 @@ fn gate_transpositions_refuse_the_final_unit_head() {
 }
 
 #[test]
-fn default_transpositions_retain_both_conflicting_uses_and_offer_both_spellings() {
-    for (source, reading) in [
-        (
-            "let g = { |f| let a = !$f; let b = f 1; return $b }",
-            "if `f` is a function, bind it with `$f` rather than running it;",
-        ),
-        (
-            "let g = { |f| let b = f 1; let a = !$f; return $b }",
-            "if `f` is a function, bind it with `$f` rather than running it;",
-        ),
-        (
-            "let g = { |run| let a = run; let b = run 1; return $b }",
-            "if `run` is a function, bind it with `$run` rather than running it;",
-        ),
-        (
-            "let g = { |f| let a = if true { !$f } else { !$f }; let b = f 1; return $b }",
-            "if `f` is a function, bind it without running it;",
-        ),
-        (
-            "let g = { |r| let a = !$r[k]; let b = $r[k] 1; return $b }",
-            "if the computation is a function, bind it without running it;",
-        ),
+fn default_transpositions_follow_eager_let_selection() {
+    for source in [
+        "let g = { |f| let a = !$f; let b = f 1; return $b }",
+        "let g = { |run| let a = run; let b = run 1; return $b }",
+        "let g = { |f| let a = if true { !$f } else { !$f }; let b = f 1; return $b }",
+        "let g = { |r| let a = !$r[k]; let b = $r[k] 1; return $b }",
     ] {
-        refused(source, "T0080", Some(reading));
-        let errors = refusal(source);
-        let TypeErrorKind::ConflictingDefaults {
-            binding: Some(binding),
-            call: Some(call),
-            ..
-        } = &errors[0].kind
-        else {
-            panic!("both use sites must be retained: {errors:?}");
-        };
-        assert_ne!(binding, call);
-        let hint = errors[0].hint().expect("conflict offers both spellings");
-        assert!(hint.contains("call the function it binds"), "{hint}");
+        refused(source, "T0011", None);
     }
+    let tree = checked("let g = { |f| let b = f 1; let a = !$f; return $b }");
+    assert_eq!(elaborations(&tree), (0, 0));
+    assert!(scheme(&tree, "g").contains("{Integer → Returns"));
 }
 
 #[test]
@@ -253,42 +239,50 @@ fn explicit_default_spellings_remain_distinct_and_accepted() {
 }
 
 #[test]
-fn app2_sibling_regions_and_argument_transpositions_capture() {
+fn app2_sibling_regions_and_argument_order_follow_single_pass_checking() {
     for producer in [
         "{ let z = 1; return { echo hi } }",
         "{ return { echo hi } }",
     ] {
-        for source in [
-            format!(
-                "let app2 = {{ |k mk| let t = !$mk; k $t }}; app2 {{ |f| let y = !$f; return $y }} {producer}"
-            ),
-            format!(
-                "let app2 = {{ |mk k| let t = !$mk; k $t }}; app2 {producer} {{ |f| let y = !$f; return $y }}"
-            ),
-        ] {
-            assert_eq!(elaborations(&checked(&source)), (1, 0), "{source}");
-        }
+        let producer_first = format!(
+            "let app2 = {{ |mk k| let t = !$mk; k $t }}; app2 {producer} {{ |f| let y = !$f; return $y }}"
+        );
+        assert_eq!(
+            elaborations(&checked(&producer_first)),
+            (1, 0),
+            "{producer_first}"
+        );
+        let consumer_first = format!(
+            "let app2 = {{ |k mk| let t = !$mk; k $t }}; app2 {{ |f| let y = !$f; return $y }} {producer}"
+        );
+        refused(&consumer_first, "T0011", None);
     }
 }
 
 #[test]
-fn old_unit_scrutinee_is_refused_at_the_binding() {
+fn old_unit_scrutinee_is_refused_at_the_call() {
     for source in [
         "let g = { |f| if true { !$f } else { return () }; let y = !$f; y 1 }",
         "let g = { |f| let y = !$f; if true { !$f } else { return () }; y 1 }",
     ] {
         let errors = refusal(source);
-        let error = errors
-            .iter()
-            .find(|error| {
-                matches!(
-                    ral_core::test_access::type_error_reason(error),
-                    Some(Reason::Binding { .. })
-                )
-            })
-            .unwrap_or_else(|| panic!("{source}: expected refusal at the binding, got {errors:?}"));
-        let rhs = source.find("let y = ").unwrap() + "let y = ".len();
-        assert_eq!(error.pos.unwrap().range(), rhs..rhs + "!$f".len());
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| error.kind.code())
+                .collect::<Vec<_>>(),
+            ["T0072"],
+            "{source}: {errors:?}"
+        );
+        assert!(
+            matches!(
+                ral_core::test_access::type_error_reason(&errors[0]),
+                Some(Reason::Head { name: Some(name) }) if name == "y"
+            ),
+            "{source}: expected refusal at the call head, got {errors:?}"
+        );
+        let call = source.rfind("y 1").unwrap();
+        assert_eq!(errors[0].pos.unwrap().range(), call..call + "y".len());
     }
 }
 
@@ -327,7 +321,7 @@ fn late_diagnostics_are_sorted_by_source_span() {
             .iter()
             .map(|error| error.kind.code())
             .collect::<Vec<_>>(),
-        ["T0057", "T0080"]
+        ["T0057", "T0011"]
     );
     assert!(
         errors

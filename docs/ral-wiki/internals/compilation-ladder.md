@@ -1,7 +1,7 @@
 ---
-verified_at_commit: ed1b37eb
-verified_at_date: 2026-11-12
-anchors: [Solver, Solution, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Readback, Inferring, Mode, Capture, captured_string, Closed, run_phrases]
+verified_at_commit: 25924ab9
+verified_at_date: 2026-12-06
+anchors: [Unifier, Generator, SiteSealer, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Closed, run_phrases]
 ---
 
 # The compilation ladder: source to typed IR
@@ -44,43 +44,41 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
   depth and refuses cycles; no runtime module stack is involved.
   What it emits carries no parser syntax
   ([[invariants/ir-pure-cbpv|ir-pure-cbpv]]). ([[map/core/elaboration|elaboration]])
-- **IR → checked IR.** Each Hindley–Milner inference rule returns its type
-  beside the node it builds ([[design/types|types]]), in the `Inferring`
-  phase: bindings and calls carry holes, boundaries their types. Boundary
-  η-expansion is built at its rule; binding capture and
-  returned-thunk splits are decided by suspended matches and applied by
-  readback once the unit succeeds
-  ([[internals/type-inference|type-inference]]).
+- **IR → checked IR.** Single-pass Algorithm J (`Generator` over `Unifier`)
+  infers types and constructs the checked IR directly in one traversal
+  ([[design/types|types]], [[internals/type-inference|type-inference]]).
 
-  - Each `Phrase::Define` carries its harvested per-name `Scheme`s unsettled.
-    The successful unit's readback settles weak references and residual grades
-    with `settle_weak` into `Closed`, so the schemes outlive the per-run unifier
-    ([[internals/type-inference|type-inference]]).
+  - Each `Phrase::Define` collects its generalised binder `SchemeId` handles
+    during the pass; after `Generator::finish` succeeds, `typecheck` snapshots
+    each into a `Closed` `Scheme` via `snapshot_closed` so the schemes outlive
+    the per-run unifier ([[invariants/schemes-leave-closed|schemes leave closed]]).
   - A `Pipeline` carries nothing per stage: every interior edge is a byte pipe
     allocated from position, so there is nothing to write
     ([[decisions/260809_pipes-are-positional-byte-wires|pipes-are-positional-byte-wires]]).
-  - Boundary calls carry their solved type; readback snapshots it as a
-    `Site`. These graphs can retain weak variables, not just ground types;
-    every registered boundary's declared result is deep first-order data.
-  - A binding whose mode is `Mode::Capture` is read back as
+  - Boundary calls are η-expanded at their rule and stamped with
+    `Site::placeholder`; after the unit succeeds, `SiteSealer` snapshots each
+    into a sealed `Site` under one fresh `UnitId`. Sites can retain weak
+    variables, not just ground types; every registered boundary's declared
+    result is deep first-order data.
+  - At `let` (and `guard`'s acquisition), `bind_rhs` inspects the RHS's resolved
+    computation head immediately. A command (`F^w Unit`) is wrapped directly as
     `cap M to d. decode d` (`CompKind::Capture`, `Prim::Decode`, built by
     `captured_string`)
     ([[internals/output-capture-and-detachment|output-capture-and-detachment]]).
-  - An application through a returned thunk is split into explicit
-    `M to h. force h · V` segments, once per recorded split
-    ([[invariants/ir-pure-cbpv|the IR invariant]]).
+  - Application is plain CBPV `C-App` (`A → C`): no implicit returned-thunk
+    forcing is inserted ([[invariants/ir-pure-cbpv|the IR invariant]]).
 
   Generalisation happens at each `Bind`, not `Seq`, along the SCC structure the
   elaborator already found. A non-recursive group generalises at its own
-  binding point. A mutually recursive group is checked once, monomorphic
-  within itself, and generalised as its region closes.
+  binding point by marking nodes with `rank > current_rank` as `GENERIC`. A
+  mutually recursive group is checked once, monomorphic within itself, and
+  generalised as its region closes.
 
-  Every right-hand side runs. An arrow binds `U C` with `Mode::Run`;
-  the machine boxes the residual λ when it finds no argument (SPEC §17.8).
+  Every right-hand side runs. An arrow binds `U C`; the machine boxes the
+  residual λ when it finds no argument (SPEC §17.8).
 
-  Only a binding inserts a capture: its match reads the RHS's head, and
-  readback applies `Mode::Capture` to the checked RHS; arguments and joins
-  only unify
+  Only a binding inserts a capture: `bind_rhs` reads the RHS's inferred head
+  eagerly; arguments and joins only unify
   ([[internals/type-inference|type-inference]],
   [[design/capture|grades and capture]]).
 
@@ -89,8 +87,8 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
   it does not decide where capture belongs. ([[map/core/typecheck|typecheck]])
 
 `Unit::{Script, Host(&'static Table), Module}` states what a text is.
-**A host file's tail is checked as options during generation**, by the same
-`check_options` and `check_option` that check `within` and `grant`.
+**A host file's tail is checked as options inline during inference**, by the
+same `check_options` and `check_option` that check `within` and `grant`.
 `file_options` descends elaborated binds and sequences in their lexical
 environment to find the written tail (SPEC §15.3).
 
@@ -109,29 +107,30 @@ environment to find the written tail (SPEC §15.3).
   and refusal advice names the factory body.
 - Collection keys (`handlers:`, `env:`, `plugins:`) are data,
   not nested tables. A written handler map is checked arm by arm.
-- Field equations are ordinary uses during generation and reach decoder
-  admission sites before readback. Syntax establishes the host result's
-  shape and keyset; rc and manifest decoders retain value-shape, domain and
-  installation checks. Grant's decoder also validates grants received as data.
+- Field equations are ordinary uses during inference and reach decoder
+  admission sites before end-of-unit sealing. Syntax establishes the host
+  result's shape and keyset; rc and manifest decoders retain value-shape,
+  domain and installation checks. Grant's decoder also validates grants received
+  as data.
 
-After generation and `Solver::close` succeed, a module's public definitions
-are judged over `&Solution` and pending IR **before readback settles schemes**.
-A public type reaching any weak variable, data included, is refused at its
-definition, with the boundary call's provenance. Failed closure returns its
-own errors without export judgment. The importer instantiates each accepted
-public scheme into a closed record; an importing `let` generalises normally.
+After `Generator::finish` succeeds, a module's public definitions are judged by
+`undecided_exports` **before snapshotting schemes**. A public type reaching any
+weak rank-zero variable, data included, is refused at its definition, with the
+boundary call's provenance. Finish errors take precedence. The importer
+instantiates each accepted public scheme into a closed record; an importing
+`let` generalises normally.
 
-`Readback::toplevel` then maps the pending tree to the checked `Toplevel`. One
-`UnitId` identifies all site snapshots and the first-use readmissions in
-`Toplevel.admits`. A stored name whose scheme reaches a weak residual beneath
-a thunk or handle is refused at use in a later unit; accepted residual
-occurrences remain plain variables. The rule follows reachable μ-equations
-in both data and delayed contexts, so a shared recursive root cannot hide
-a delayed residual. A decided function beside undecided data is allowed.
-Inference and readback each memoise recursive groups by `Arc` identity, so
-projections share one group through both phases. An erroneous unit is refused
-whole and its pending IR discarded; one-shot inference sessions also discard
-their pending IR.
+`typecheck` then mints one `UnitId`, snapshots each `Define`'s schemes into
+`Closed`, snapshots first-use readmissions into `Toplevel.admits`, and — if the
+unit has any boundary `Exec`s — runs `SiteSealer` over the phrases. A stored
+name whose scheme reaches a weak residual beneath a thunk or handle
+(`delays_weak`) is refused at use in a later unit; accepted residual occurrences
+remain plain variables. The walk follows the scheme's node graph in both data
+and delayed contexts, so a shared cyclic node cannot hide a delayed residual. A
+decided function beside undecided data is allowed. Recursive groups are memoised
+by `Arc` identity during inference and sealing, so projections share one group.
+An erroneous unit is refused whole and its inferred IR discarded; one-shot
+inference sessions also discard their IR.
 
 Before any phrase runs, `run_phrases` readmits the whole checked `Toplevel`
 against the `Env` supplied for its execution, using the session's fixings.

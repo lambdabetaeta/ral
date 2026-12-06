@@ -4,7 +4,7 @@ use crate::fact::{
     ProtocolFailure, Reason, ResidualDefect, RowDefect, UnresolvedRow,
 };
 use crate::ir::{
-    Comp, CompKind, Explicit, Name, Node, Prim, VClosRef, Val, ValClos, View, block_over, captured,
+    Comp, CompKind, Name, Node, Prim, VClosRef, Val, ValClos, View, block_over, captured,
 };
 use crate::marshal::wire::{self, RawData, Row, Value, Wire};
 use crate::marshal::{self, Marshalled};
@@ -491,7 +491,7 @@ fn duplicate_environment_names_are_refused_at_the_duplicate() {
     );
 }
 
-type RawVal = Val<Explicit, RawData>;
+type RawVal = Val<RawData>;
 type RawPairs = Vec<(Name, Spanned<RawVal>)>;
 /// A node's constructor and the path to its fields.
 type NodeCase = (fn(RawPairs) -> RawVal, Vec<DataStep>);
@@ -523,7 +523,7 @@ fn pairs(keys: &[&str]) -> RawPairs {
         .collect()
 }
 
-fn thunk_of(comp: CompKind<Explicit, RawData>) -> RawVal {
+fn thunk_of(comp: CompKind<RawData>) -> RawVal {
     Val::thunk(Arc::new(Spanned::synthetic(comp)))
 }
 
@@ -647,12 +647,11 @@ fn open_closures_and_schemes_are_refused_at_their_binding_paths() {
         );
     }
 
-    let scheme = Arc::new(crate::ty::Scheme::mono(crate::ty::Ty::var(
-        crate::ty::TyVar(7),
-    )));
-    let open = crate::ty::Closed::new(Arc::clone(&scheme)).unwrap_err();
+    let scheme = Arc::new(crate::ty::Scheme::new(Arc::new([]), 0));
+    let mut expected = crate::ty::Closed::new(Arc::clone(&scheme)).unwrap_err();
+    assert!(matches!(*expected.cause, DecodeCause::DanglingNode(_)));
     wire.rows = vec![Row::Env(vec![(
-        "open".into(),
+        "dangling".into(),
         wire::Binding {
             value: unit(),
             scheme: Some(scheme),
@@ -660,13 +659,8 @@ fn open_closures_and_schemes_are_refused_at_their_binding_paths() {
     )])];
     let mut path = binding_path(0, 0);
     *path.last_mut().unwrap() = DataStep::Field("scheme".into());
-    assert_eq!(
-        refused(&encoded(&wire)),
-        DecodeFailure {
-            path,
-            cause: Box::new(DecodeCause::OpenScheme(open))
-        }
-    );
+    expected.path = path.into_iter().chain(expected.path).collect();
+    assert_eq!(refused(&encoded(&wire)), expected);
 }
 
 #[test]

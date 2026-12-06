@@ -283,11 +283,9 @@ pub fn workers(transport: &IdentityTransport) -> Vec<crate::shell::runtime::Work
 /// The site of a boundary call whose result the checker solved as `ty`: what a
 /// test hands a door it calls directly, bypassing the checker.
 pub fn site_of(ty: &Ty) -> Arc<crate::ty::Site> {
-    Arc::new(crate::ty::Site::snapshot(
-        &Unifier::new(),
-        ty,
-        crate::ty::UnitId::fresh(),
-    ))
+    let mut u = Unifier::new();
+    let id = u.embed_ty(ty);
+    Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
 }
 
 /// Whether a scheme quantifies a variable only its result mentions: what the
@@ -304,12 +302,12 @@ pub fn has_weak_residuals(scheme: &Scheme) -> bool {
 
 /// The variables a scheme quantifies, in order.
 pub fn quantified(scheme: &Scheme) -> Vec<Var> {
-    scheme.quantified().collect()
+    scheme.quantified()
 }
 
 /// The weak residuals a scheme records, in order.
 pub fn weak_residuals(scheme: &Scheme) -> Vec<Var> {
-    scheme.weak().collect()
+    scheme.weak()
 }
 
 /// The constraint provenance of a diagnostic, for elaboration evidence tests.

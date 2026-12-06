@@ -119,7 +119,6 @@ impl Elaborator<'_> {
                 CompKind::App {
                     head: Arc::new(head_comp),
                     args,
-                    hole: (),
                 }
             )
         };

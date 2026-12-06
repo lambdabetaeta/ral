@@ -1,10 +1,11 @@
 ---
-status: 'active; its route fingerprint is superseded by [[design/capture]] — `Return` carries no route, so the key has no route field. The one-sided obligation guard stands.'
+status: superseded
+superseded_by: decisions/261206_single-pass-graph-hm
 ---
 
 # One-sided obligations complete the co-inductive unifier
 
-> The route fingerprint discussed below is gone with the payload route ([[design/capture|capture]]); `Return` keys on its value type alone.
+> Superseded by [[decisions/261206_single-pass-graph-hm|single-pass Algorithm J over a ranked graph unifier]]: first-order graph union-find with Hopcroft–Karp / Huet union-before-recurse terminates all equi-recursive cycles (including value-anchored vs computation-anchored streams) in `O(α(n))`, retiring `Pairs` and one-sided structural keys. The route fingerprint discussed below was also retired by [[design/capture|capture]].
 
 The unifier admits cyclic value and computation types with no occurs check
 through data ([[decisions/260930_recursion-is-guarded-by-data|recursion-is-guarded-by-data]],

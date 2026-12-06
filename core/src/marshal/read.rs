@@ -171,10 +171,7 @@ impl Reader<'_> {
         let scheme = binding
             .scheme
             .as_ref()
-            .map(|scheme| {
-                Closed::new(Arc::clone(scheme))
-                    .map_err(|open| DecodeFailure::new(DecodeCause::OpenScheme(open)))
-            })
+            .map(|scheme| Closed::new(Arc::clone(scheme)))
             .transpose()
             .map_err(|error| error.field("scheme"))?;
         Ok(Binding {

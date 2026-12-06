@@ -184,7 +184,6 @@ fn operation_name(comp: &CompKind) -> Option<FrameName> {
         | CompKind::Lam { .. }
         | CompKind::Builtin { .. } => return None,
         CompKind::Prim(Prim::Binary(op, ..)) => op.symbol(),
-        &CompKind::BindingCall { hole, .. } => match hole {},
         CompKind::Prim(Prim::Negate(_)) => "-",
         CompKind::Prim(Prim::Not(_)) => "not",
         CompKind::Prim(Prim::Render(_)) => "str",
@@ -610,7 +609,6 @@ impl<'m> Stack<'m> {
 
             CompKind::Bind {
                 comp: rhs,
-                hole: (),
                 pattern: _,
                 rest: _,
             } => {
@@ -649,11 +647,7 @@ impl<'m> Stack<'m> {
                 self.step_case(scrutinee, arms, span, env, shell)?
             }
 
-            CompKind::App {
-                head,
-                args,
-                hole: (),
-            } => {
+            CompKind::App { head, args } => {
                 let name = match &head.item {
                     CompKind::Force(val) => forced_name(val),
                     _ => None,
@@ -673,8 +667,6 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Exec(exec) => self.step_exec(exec, span, &env, shell)?,
-
-            &CompKind::BindingCall { hole, .. } => match hole {},
 
             CompKind::Pipeline { stages } => Either::Right(pipeline::PipeNode::run(
                 stages, &env, STAGE_EVAL, mooring, shell,
@@ -726,7 +718,6 @@ impl<'m> Stack<'m> {
                 acquire,
                 body,
                 release,
-                ..
             } => {
                 // Acquire and Guard pop back to this depth; Cleanup and two Args need three slots.
                 self.room(3, shell)?;
@@ -1515,14 +1506,7 @@ mod tests {
             CompKind::Return(Val::Int(5)),
         ));
         let args = Box::new([Spanned::with_span(Some(span), Val::Int(1))]);
-        let app = Spanned::with_span(
-            Some(span),
-            CompKind::App {
-                head,
-                args,
-                hole: (),
-            },
-        );
+        let app = Spanned::with_span(Some(span), CompKind::App { head, args });
         let out = evaluate(
             Arc::new(app),
             shell.env.clone(),
@@ -1670,7 +1654,6 @@ mod tests {
                     CompKind::Force(Val::Variable("held".into())),
                 )),
                 args: Box::new([Spanned::with_span(Some(call_span), Val::Int(1))]),
-                hole: (),
             },
         ));
         let out = evaluate(app, shell.env.clone(), &mooring, &mut shell);

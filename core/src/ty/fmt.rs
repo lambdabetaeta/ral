@@ -1,16 +1,18 @@
 //! Rendering types as text, for error messages and `:type` output.
 //!
-//! Pure functions over the type algebra; nothing here consults the unifier.
-//! A diagnostic that prints two types must give a shared variable the same
-//! name in both, so callers first build one [`FmtCtx`] over everything they
-//! are about to render: it mints Greek letters in first-appearance order.
+//! Pure functions over the type algebra and [`Scheme`] graphs; nothing here
+//! consults the unifier.  A diagnostic that prints two types must give a shared
+//! variable the same name in both, so callers first build one [`FmtCtx`] over
+//! everything they are about to render: it mints Greek letters in
+//! first-appearance order.
 
-use super::scheme::{Role, Scheme};
+use super::scheme::Scheme;
+use super::site::{Fields, GradeShape, Id, Node, Shape, Tail};
 use super::{
-    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Head, Kind, Row, RowNode, RowVar, Term, Ty,
-    TyNode, TyVar, Var,
+    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Head, Kind, Row, RowNode, RowVar, TAG_PREFIX,
+    Ty, TyNode, TyVar, Var,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 // One alphabet per kind of unification variable, kept disjoint so a letter
@@ -28,11 +30,11 @@ fn pick(letters: &[&str], idx: usize) -> String {
     }
 }
 
-/// Display names for unification variables.
+/// Display names for unification variables in finite diagnostic types.
 ///
 /// A variable absent from the map prints as a placeholder (`_`, or `...` for
-/// a row tail) — right for `:type` on a single type, wrong for a diagnostic
-/// naming two, which must go through [`FmtCtx::for_value_types`].
+/// a row tail) — right for a single type, wrong for a diagnostic naming two,
+/// which must go through [`FmtCtx::for_value_types`].
 #[allow(clippy::struct_field_names)] // one map per variable sort; the sort is the prefix.
 #[derive(Default)]
 pub struct FmtCtx {
@@ -40,122 +42,32 @@ pub struct FmtCtx {
     pub(crate) comp_names: HashMap<CompTyVar, String>,
     pub(crate) row_names: HashMap<RowVar, String>,
     pub(crate) grade_names: HashMap<GradeVar, String>,
-    ty_kinds: HashMap<TyVar, Kind>,
-    cycles: Cycles,
 }
 
-/// Cyclic roots with their bindings: a back-edge `Var(root)` stands for its
-/// binding, so the types over them are regular trees.
+/// Pointer-keyed visited sets keep pre-order absorption linear on shared DAGs.
 #[derive(Default)]
-struct Cycles {
-    tys: Vec<(TyVar, Ty)>,
-    comps: Vec<(CompTyVar, CompTy)>,
-}
-
-/// Node pairs already assumed equal.  Bisimilarity is a greatest fixed point
-/// and every obligation is a conjunct, so an assumption is sound; the graphs
-/// are finite, so the walk ends.
-#[derive(Default)]
-struct Assumed {
-    tys: HashSet<(Ty, Ty)>,
-    comps: HashSet<(CompTy, CompTy)>,
-}
-
-impl Cycles {
-    /// The root whose binding is the same regular tree as `ty`.
-    fn ty_root(&self, ty: &Ty) -> Option<&(TyVar, Ty)> {
-        self.tys
-            .iter()
-            .find(|(_, binding)| self.ty_eq(ty, binding, &mut Assumed::default()))
-    }
-
-    fn comp_root(&self, cty: &CompTy) -> Option<&(CompTyVar, CompTy)> {
-        self.comps
-            .iter()
-            .find(|(_, binding)| self.comp_eq(cty, binding, &mut Assumed::default()))
-    }
-
-    fn ty_binding(&self, v: TyVar) -> Option<&Ty> {
-        self.tys.iter().find(|(root, _)| *root == v).map(|(_, b)| b)
-    }
-
-    fn comp_binding(&self, v: CompTyVar) -> Option<&CompTy> {
-        self.comps
-            .iter()
-            .find(|(root, _)| *root == v)
-            .map(|(_, b)| b)
-    }
-
-    fn ty_eq(&self, a: &Ty, b: &Ty, seen: &mut Assumed) -> bool {
-        if !seen.tys.insert((a.clone(), b.clone())) {
-            return true;
-        }
-        match (a.node(), b.node()) {
-            (TyNode::Var(v), _) if let Some(a) = self.ty_binding(*v) => self.ty_eq(a, b, seen),
-            (_, TyNode::Var(v)) if let Some(b) = self.ty_binding(*v) => self.ty_eq(a, b, seen),
-            (TyNode::List(x), TyNode::List(y)) | (TyNode::Map(x), TyNode::Map(y)) => {
-                self.ty_eq(x, y, seen)
-            }
-            (TyNode::Handle(g, x), TyNode::Handle(h, y)) => g == h && self.ty_eq(x, y, seen),
-            (TyNode::Record(x), TyNode::Record(y)) | (TyNode::Variant(x), TyNode::Variant(y)) => {
-                self.row_eq(x, y, seen)
-            }
-            (TyNode::Thunk(x), TyNode::Thunk(y)) => self.comp_eq(x, y, seen),
-            _ => a == b,
-        }
-    }
-
-    fn comp_eq(&self, a: &CompTy, b: &CompTy, seen: &mut Assumed) -> bool {
-        if !seen.comps.insert((a.clone(), b.clone())) {
-            return true;
-        }
-        match (a.node(), b.node()) {
-            (CompTyNode::Var(v), _) if let Some(a) = self.comp_binding(*v) => {
-                self.comp_eq(a, b, seen)
-            }
-            (_, CompTyNode::Var(v)) if let Some(b) = self.comp_binding(*v) => {
-                self.comp_eq(a, b, seen)
-            }
-            (CompTyNode::Return(g, x), CompTyNode::Return(h, y)) => {
-                g == h && self.ty_eq(x, y, seen)
-            }
-            (CompTyNode::Fun(p, x), CompTyNode::Fun(q, y)) => {
-                self.ty_eq(p, q, seen) && self.comp_eq(x, y, seen)
-            }
-            _ => a == b,
-        }
-    }
-
-    fn row_eq(&self, a: &Row, b: &Row, seen: &mut Assumed) -> bool {
-        match (a.node(), b.node()) {
-            (RowNode::Extend(l, f, x), RowNode::Extend(m, g, y)) => {
-                l == m && self.ty_eq(f, g, seen) && self.row_eq(x, y, seen)
-            }
-            _ => a == b,
-        }
-    }
-}
-
-/// A cyclic root whose `μ` encloses the node being printed.
-#[derive(Clone, Copy, PartialEq)]
-enum Open {
-    Ty(TyVar),
-    Comp(CompTyVar),
+struct SeenPtrs {
+    tys: HashSet<*const TyNode>,
+    comps: HashSet<*const CompTyNode>,
+    rows: HashSet<*const RowNode>,
 }
 
 impl FmtCtx {
     fn ty_name(&self, v: TyVar) -> String {
         self.ty_names.get(&v).cloned().unwrap_or_else(|| "_".into())
     }
+
     fn row_name(&self, v: RowVar) -> Option<String> {
         self.row_names.get(&v).cloned()
     }
+
     fn comp_name(&self, v: CompTyVar) -> String {
         self.comp_names
             .get(&v)
             .cloned()
             .unwrap_or_else(|| "_".into())
     }
+
     fn grade_name(&self, v: GradeVar) -> String {
         self.grade_names
             .get(&v)
@@ -163,36 +75,14 @@ impl FmtCtx {
             .unwrap_or_else(|| "_".into())
     }
 
-    /// A weak variable is named after the quantified ones, with a leading `_`:
-    /// it is one type for the whole unit, not a binder.
-    fn name_weak(&mut self, weak: impl Iterator<Item = Var>) {
-        for var in weak {
-            match var {
-                Var::Ty(v) => {
-                    let name = format!("_{}", pick(TY_LETTERS, self.ty_names.len()));
-                    self.ty_names.insert(v, name);
-                }
-                Var::Comp(v) => {
-                    let name = format!("_{}", pick(COMP_LETTERS, self.comp_names.len()));
-                    self.comp_names.insert(v, name);
-                }
-                Var::Row(v) => {
-                    let name = format!("_{}", pick(ROW_LETTERS, self.row_names.len()));
-                    self.row_names.insert(v, name);
-                }
-                Var::Grade(_) => {}
-            }
-        }
-    }
-
     /// Name every unification variable in `types`, in first-appearance order.
     /// Pass every type that will be rendered side by side, so a variable they
     /// share gets one name.
     pub(crate) fn for_value_types(types: &[&Ty]) -> Self {
         let mut ctx = Self::default();
-        let mut seen = HashSet::new();
+        let mut seen = SeenPtrs::default();
         for t in types {
-            ctx.absorb(Term::Ty(t), &mut seen);
+            ctx.absorb_ty(t, &mut seen);
         }
         ctx
     }
@@ -200,112 +90,95 @@ impl FmtCtx {
     /// [`Self::for_value_types`], for computations.
     pub(crate) fn for_comp_types(types: &[&CompTy]) -> Self {
         let mut ctx = Self::default();
-        let mut seen = HashSet::new();
+        let mut seen = SeenPtrs::default();
         for t in types {
-            ctx.absorb(Term::Comp(t), &mut seen);
+            ctx.absorb_comp(t, &mut seen);
         }
         ctx
     }
 
-    fn excludes_unit(&self, ty: &Ty) -> bool {
-        match ty.node() {
-            TyNode::Unit => false,
-            TyNode::Var(v) => match self.cycles.ty_binding(*v) {
-                Some(binding) => !matches!(binding.node(), TyNode::Unit | TyNode::Var(_)),
-                None => self.ty_kinds.get(v).is_some_and(|k| !k.admits(Head::Unit)),
-            },
-            _ => true,
-        }
-    }
-
-    fn visible_grade(&self, term: Term<'_>) -> Option<GradeVar> {
-        let (grade, ty) = match term {
-            Term::Ty(ty) => match ty.node() {
-                TyNode::Handle(grade, ty) => (grade, ty),
-                _ => return None,
-            },
-            Term::Comp(cty) => match cty.node() {
-                CompTyNode::Return(grade, ty) => (grade, ty),
-                _ => return None,
-            },
-            Term::Row(_) => return None,
-        };
-        match grade {
-            Grade::Var(v) if !self.excludes_unit(ty) => Some(*v),
-            _ => None,
-        }
-    }
-
-    /// The grades a printed scheme shows, a term equal to a cyclic root's
-    /// binding read as that binding.  Each handle is visited once, which also
-    /// ends every cycle.
-    fn visible_grades<'a>(
-        &'a self,
-        term: Term<'a>,
-        seen: &mut HashSet<Term<'a>>,
-        grades: &mut HashSet<GradeVar>,
-    ) {
-        if term.is_ground() || !seen.insert(term) {
-            return;
-        }
-        let binding = match term {
-            Term::Ty(ty) => self
-                .cycles
-                .ty_root(ty)
-                .map(|(_, binding)| Term::Ty(binding)),
-            Term::Comp(cty) => self
-                .cycles
-                .comp_root(cty)
-                .map(|(_, binding)| Term::Comp(binding)),
-            Term::Row(_) => None,
-        };
-        let term = binding.unwrap_or(term);
-        if let Some(v) = self.visible_grade(term) {
-            grades.insert(v);
-        }
-        term.children()
-            .for_each(|child| self.visible_grades(child, seen, grades));
-    }
-
-    /// Name every variable under `term` not yet named, pre-order.
-    fn absorb<'a>(&mut self, term: Term<'a>, seen: &mut HashSet<Term<'a>>) {
-        if term.is_ground() || !seen.insert(term) {
-            return;
-        }
-        if let Some(v) = self.visible_grade(term) {
+    fn absorb_grade(&mut self, grade: Grade, payload: &Ty) {
+        if let Grade::Var(v) = grade
+            && !ty_excludes_unit(payload)
+        {
             let idx = self.grade_names.len();
             self.grade_names
                 .entry(v)
                 .or_insert_with(|| pick(GRADE_LETTERS, idx));
         }
-        match term {
-            Term::Ty(ty) => {
-                if let TyNode::Var(v) = ty.node() {
-                    let idx = self.ty_names.len();
-                    self.ty_names
-                        .entry(*v)
-                        .or_insert_with(|| pick(TY_LETTERS, idx));
-                }
+    }
+
+    fn absorb_ty(&mut self, ty: &Ty, seen: &mut SeenPtrs) {
+        if !seen.tys.insert(std::ptr::from_ref(ty.node())) {
+            return;
+        }
+        match ty.node() {
+            TyNode::Unit
+            | TyNode::Bytes
+            | TyNode::Bool
+            | TyNode::Int
+            | TyNode::Float
+            | TyNode::String => {}
+            TyNode::Var(v) => {
+                let idx = self.ty_names.len();
+                self.ty_names
+                    .entry(*v)
+                    .or_insert_with(|| pick(TY_LETTERS, idx));
             }
-            Term::Comp(cty) => {
-                if let CompTyNode::Var(v) = cty.node() {
-                    let idx = self.comp_names.len();
-                    self.comp_names
-                        .entry(*v)
-                        .or_insert_with(|| pick(COMP_LETTERS, idx));
-                }
+            TyNode::List(a) | TyNode::Map(a) => self.absorb_ty(a, seen),
+            TyNode::Handle(g, a) => {
+                self.absorb_grade(*g, a);
+                self.absorb_ty(a, seen);
             }
-            Term::Row(row) => {
-                if let RowNode::Var(v) = row.node() {
-                    let idx = self.row_names.len();
-                    self.row_names
-                        .entry(*v)
-                        .or_insert_with(|| pick(ROW_LETTERS, idx));
-                }
+            TyNode::Record(r) | TyNode::Variant(r) => self.absorb_row(r, seen),
+            TyNode::Thunk(b) => self.absorb_comp(b, seen),
+        }
+    }
+
+    fn absorb_comp(&mut self, cty: &CompTy, seen: &mut SeenPtrs) {
+        if !seen.comps.insert(std::ptr::from_ref(cty.node())) {
+            return;
+        }
+        match cty.node() {
+            CompTyNode::Var(v) => {
+                let idx = self.comp_names.len();
+                self.comp_names
+                    .entry(*v)
+                    .or_insert_with(|| pick(COMP_LETTERS, idx));
+            }
+            CompTyNode::Return(g, a) => {
+                self.absorb_grade(*g, a);
+                self.absorb_ty(a, seen);
+            }
+            CompTyNode::Fun(a, b) => {
+                self.absorb_ty(a, seen);
+                self.absorb_comp(b, seen);
             }
         }
-        term.children().for_each(|child| self.absorb(child, seen));
     }
+
+    fn absorb_row(&mut self, row: &Row, seen: &mut SeenPtrs) {
+        if !seen.rows.insert(std::ptr::from_ref(row.node())) {
+            return;
+        }
+        match row.node() {
+            RowNode::Empty => {}
+            RowNode::Var(v) => {
+                let idx = self.row_names.len();
+                self.row_names
+                    .entry(*v)
+                    .or_insert_with(|| pick(ROW_LETTERS, idx));
+            }
+            RowNode::Extend(_, ty, rest) => {
+                self.absorb_ty(ty, seen);
+                self.absorb_row(rest, seen);
+            }
+        }
+    }
+}
+
+fn ty_excludes_unit(ty: &Ty) -> bool {
+    !matches!(ty.node(), TyNode::Unit | TyNode::Var(_))
 }
 
 impl fmt::Display for Ty {
@@ -317,26 +190,6 @@ impl fmt::Display for Ty {
 }
 
 pub fn fmt_ty_ctx(ty: &Ty, ctx: &FmtCtx) -> String {
-    fmt_ty_in(ty, ctx, &mut Vec::new())
-}
-
-/// A node equal to a cyclic root prints as the root's name inside its `μ`,
-/// and as its `μ` outside.
-fn fmt_ty_in(ty: &Ty, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
-    let Some(&(root, ref binding)) = ctx.cycles.ty_root(ty) else {
-        return fmt_ty_node(ty, ctx, open);
-    };
-    let name = ctx.ty_name(root);
-    if open.contains(&Open::Ty(root)) {
-        return name;
-    }
-    open.push(Open::Ty(root));
-    let body = fmt_ty_node(binding, ctx, open);
-    open.pop();
-    format!("μ{name}. {body}")
-}
-
-fn fmt_ty_node(ty: &Ty, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
     match ty.node() {
         TyNode::Unit => "Unit".into(),
         TyNode::Bytes => "Bytes".into(),
@@ -345,7 +198,7 @@ fn fmt_ty_node(ty: &Ty, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
         TyNode::Float => "Float".into(),
         TyNode::String => "String".into(),
         TyNode::Handle(g, a) => {
-            let producer = fmt_producer(*g, a, ctx, open);
+            let producer = fmt_producer(*g, a, ctx);
             if producer.contains(' ') {
                 format!("Handle ({producer})")
             } else {
@@ -353,36 +206,20 @@ fn fmt_ty_node(ty: &Ty, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
             }
         }
         TyNode::Var(v) => ctx.ty_name(*v),
-        TyNode::List(a) => format!("[{}]", fmt_ty_in(a, ctx, open)),
-        TyNode::Map(a) => format!("Map {}", fmt_ty_in(a, ctx, open)),
-        TyNode::Record(r) => format!("[{}]", fmt_row_in(r, ctx, open)),
-        TyNode::Variant(r) => format!("[{}]", fmt_variant_row_in(r, ctx, open)),
-        TyNode::Thunk(b) => format!("{{{}}}", fmt_comp_ty_in(b, ctx, open)),
+        TyNode::List(a) => format!("[{}]", fmt_ty_ctx(a, ctx)),
+        TyNode::Map(a) => format!("Map {}", fmt_ty_ctx(a, ctx)),
+        TyNode::Record(r) => format!("[{}]", fmt_row_with_sep(r, ctx, ", ", "")),
+        TyNode::Variant(r) => format!("[{}]", fmt_row_with_sep(r, ctx, " | ", "`")),
+        TyNode::Thunk(b) => format!("{{{}}}", fmt_comp_ty_ctx(b, ctx)),
     }
-}
-
-/// Variant rows use `|` between arms and a backtick on every tag, including an
-/// open tail. Records and variants both render inside `[…]`.
-fn fmt_variant_row_in(row: &Row, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
-    fmt_row_with_sep(row, ctx, open, " | ", "`")
-}
-
-fn fmt_row_in(row: &Row, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
-    fmt_row_with_sep(row, ctx, open, ", ", "")
 }
 
 /// Shared body for record and variant rows. `tail_sigil` marks an open tail as
 /// belonging to that row kind; a named tail appends its row variable.
-fn fmt_row_with_sep(
-    row: &Row,
-    ctx: &FmtCtx,
-    open: &mut Vec<Open>,
-    sep: &str,
-    tail_sigil: &str,
-) -> String {
+fn fmt_row_with_sep(row: &Row, ctx: &FmtCtx, sep: &str, tail_sigil: &str) -> String {
     let parts: Vec<String> = row
         .fields()
-        .map(|(l, ty)| format!("{l}: {}", fmt_ty_in(ty, ctx, open)))
+        .map(|(l, ty)| format!("{l}: {}", fmt_ty_ctx(ty, ctx)))
         .collect();
     let tail = match row.tail().node() {
         RowNode::Var(v) => Some(match ctx.row_name(*v) {
@@ -391,68 +228,37 @@ fn fmt_row_with_sep(
         }),
         _ => None,
     };
-    match (parts.is_empty(), tail) {
-        (true, None) => String::new(),
-        (true, Some(t)) => t,
-        (false, None) => parts.join(sep),
-        (false, Some(t)) => format!("{}{sep}{}", parts.join(sep), t),
-    }
+    join_row(&parts, tail, sep)
 }
 
 pub fn fmt_comp_ty_ctx(cty: &CompTy, ctx: &FmtCtx) -> String {
-    fmt_comp_ty_in(cty, ctx, &mut Vec::new())
-}
-
-/// [`fmt_ty_in`] for a computation.
-fn fmt_comp_ty_in(cty: &CompTy, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
-    let Some(&(root, ref binding)) = ctx.cycles.comp_root(cty) else {
-        return fmt_comp_ty_node(cty, ctx, open);
-    };
-    let name = ctx.comp_name(root);
-    if open.contains(&Open::Comp(root)) {
-        return name;
-    }
-    open.push(Open::Comp(root));
-    let body = fmt_comp_ty_node(binding, ctx, open);
-    open.pop();
-    format!("μ{name}. {body}")
-}
-
-fn fmt_comp_ty_node(cty: &CompTy, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
     match cty.node() {
         CompTyNode::Var(v) => ctx.comp_name(*v),
-        CompTyNode::Fun(a, b) => format!(
-            "{} → {}",
-            fmt_ty_in(a, ctx, open),
-            fmt_comp_ty_in(b, ctx, open)
-        ),
-        CompTyNode::Return(g, a) => fmt_producer(*g, a, ctx, open),
+        CompTyNode::Fun(a, b) => format!("{} → {}", fmt_ty_ctx(a, ctx), fmt_comp_ty_ctx(b, ctx)),
+        CompTyNode::Return(g, a) => fmt_producer(*g, a, ctx),
     }
 }
 
 /// An `F` under its grade: what a `Return` prints as, and what a handle holds.
-fn fmt_producer(grade: Grade, a: &Ty, ctx: &FmtCtx, open: &mut Vec<Open>) -> String {
+fn fmt_producer(grade: Grade, a: &Ty, ctx: &FmtCtx) -> String {
     match grade {
         Grade::Output => "Command".into(),
-        Grade::Value => format!("Returns {}", fmt_ty_in(a, ctx, open)),
-        Grade::Var(_) if ctx.excludes_unit(a) => format!("Returns {}", fmt_ty_in(a, ctx, open)),
-        Grade::Var(v) => format!("Command[{}] {}", ctx.grade_name(v), fmt_ty_in(a, ctx, open)),
+        Grade::Value => format!("Returns {}", fmt_ty_ctx(a, ctx)),
+        Grade::Var(_) if ty_excludes_unit(a) => format!("Returns {}", fmt_ty_ctx(a, ctx)),
+        Grade::Var(v) => format!("Command[{}] {}", ctx.grade_name(v), fmt_ty_ctx(a, ctx)),
     }
 }
 
-fn names_in_order<V: Copy + Eq + std::hash::Hash>(
-    order: &[V],
-    letters: &[&str],
-) -> HashMap<V, String> {
-    order
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (*v, pick(letters, i)))
-        .collect()
+fn join_row(parts: &[String], tail: Option<String>, sep: &str) -> String {
+    match (parts.is_empty(), tail) {
+        (true, None) => String::new(),
+        (true, Some(t)) => t,
+        (false, None) => parts.join(sep),
+        (false, Some(t)) => format!("{}{sep}{t}", parts.join(sep)),
+    }
 }
 
-/// A scheme with its ∀ prefix, naming variables by their position in the
-/// scheme's quantifier lists.
+/// A scheme with its ∀ prefix, rendered directly over its type graph.
 ///
 /// The outer `Thunk` is stripped, so a command reads `Command`, not `{Command}`.
 impl fmt::Display for Scheme {
@@ -461,64 +267,375 @@ impl fmt::Display for Scheme {
     }
 }
 
+fn is_comp_shape(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Return(..) | Shape::Fun(..) | Shape::FreeComp { .. }
+    )
+}
+
+fn shape_excludes_unit(nodes: &[Node], id: Id) -> bool {
+    match nodes[id].shape {
+        Shape::Unit => false,
+        Shape::Free { kind, .. } => !kind.admits(Head::Unit),
+        _ => true,
+    }
+}
+
+/// Coinductive bisimilarity of two nodes in a type graph, so unrolled prefixes
+/// above a cyclic binder print directly as that binder.
+fn nodes_bisim(nodes: &[Node], a: Id, b: Id, seen: &mut HashSet<(Id, Id)>) -> bool {
+    if a == b || !seen.insert((a, b)) {
+        return true;
+    }
+    match (&nodes[a].shape, &nodes[b].shape) {
+        (Shape::Unit, Shape::Unit)
+        | (Shape::Bytes, Shape::Bytes)
+        | (Shape::Bool, Shape::Bool)
+        | (Shape::Int, Shape::Int)
+        | (Shape::Float, Shape::Float)
+        | (Shape::String, Shape::String) => true,
+        (Shape::List(x), Shape::List(y))
+        | (Shape::Map(x), Shape::Map(y))
+        | (Shape::Thunk(x), Shape::Thunk(y)) => nodes_bisim(nodes, *x, *y, seen),
+        (Shape::Handle(g, x), Shape::Handle(h, y)) | (Shape::Return(g, x), Shape::Return(h, y)) => {
+            g == h && nodes_bisim(nodes, *x, *y, seen)
+        }
+        (Shape::Fun(p, x), Shape::Fun(q, y)) => {
+            nodes_bisim(nodes, *p, *q, seen) && nodes_bisim(nodes, *x, *y, seen)
+        }
+        (Shape::Record(x), Shape::Record(y)) | (Shape::Variant(x), Shape::Variant(y)) => {
+            x.tail == y.tail
+                && x.labels.len() == y.labels.len()
+                && x.labels
+                    .iter()
+                    .zip(&y.labels)
+                    .all(|((l, u), (m, v))| l == m && nodes_bisim(nodes, *u, *v, seen))
+        }
+        (
+            Shape::Free {
+                var: v1,
+                kind: k1,
+                weak: w1,
+            },
+            Shape::Free {
+                var: v2,
+                kind: k2,
+                weak: w2,
+            },
+        ) => v1 == v2 && k1 == k2 && w1 == w2,
+        (Shape::FreeComp { var: v1, weak: w1 }, Shape::FreeComp { var: v2, weak: w2 }) => {
+            v1 == v2 && w1 == w2
+        }
+        _ => false,
+    }
+}
+
+struct Scan<'a> {
+    nodes: &'a [Node],
+    visited: Vec<bool>,
+    on_stack: Vec<bool>,
+    forall_tys: BTreeMap<u32, Kind>,
+    forall_comps: BTreeSet<u32>,
+    forall_rows: BTreeMap<u32, bool>,
+    visible_grades: BTreeSet<u32>,
+    ty_mus: Vec<Id>,
+    comp_mus: Vec<Id>,
+}
+
+impl Scan<'_> {
+    fn dfs(&mut self, id: Id) {
+        if std::mem::replace(&mut self.visited[id], true) {
+            return;
+        }
+        self.on_stack[id] = true;
+        match &self.nodes[id].shape {
+            Shape::Unit
+            | Shape::Bytes
+            | Shape::Bool
+            | Shape::Int
+            | Shape::Float
+            | Shape::String
+            | Shape::Free { weak: true, .. }
+            | Shape::FreeComp { weak: true, .. } => {}
+            Shape::Free {
+                var,
+                kind,
+                weak: false,
+            } => {
+                self.forall_tys.entry(*var).or_insert(*kind);
+            }
+            Shape::FreeComp { var, weak: false } => {
+                self.forall_comps.insert(*var);
+            }
+            Shape::List(a) | Shape::Map(a) | Shape::Thunk(a) => self.edge(*a),
+            Shape::Handle(grade, a) | Shape::Return(grade, a) => {
+                if let GradeShape::Free(g) = *grade
+                    && !shape_excludes_unit(self.nodes, *a)
+                {
+                    self.visible_grades.insert(g);
+                }
+                self.edge(*a);
+            }
+            Shape::Fun(a, b) => {
+                self.edge(*a);
+                self.edge(*b);
+            }
+            Shape::Record(fields) | Shape::Variant(fields) => {
+                if let Tail::Open {
+                    var,
+                    deep,
+                    weak: false,
+                } = fields.tail
+                {
+                    self.forall_rows.entry(var).or_insert(deep);
+                }
+                for &(_, child) in &fields.labels {
+                    self.edge(child);
+                }
+            }
+        }
+        self.on_stack[id] = false;
+    }
+
+    fn edge(&mut self, target: Id) {
+        if self.on_stack[target] {
+            // A back-edge onto a `Thunk(c)` whose body `c` is already on the
+            // active stack binds `c` as a computation `μϕ`, keeping CBPV
+            // thunk cycles crisp (e.g. `μϕ. Returns [{ϕ}]`).
+            let binder = match self.nodes[target].shape {
+                Shape::Thunk(c) if self.on_stack[c] => c,
+                _ => target,
+            };
+            self.mark_mu(binder);
+        } else {
+            self.dfs(target);
+        }
+    }
+
+    fn mark_mu(&mut self, binder: Id) {
+        let list = if is_comp_shape(&self.nodes[binder].shape) {
+            &mut self.comp_mus
+        } else {
+            &mut self.ty_mus
+        };
+        if !list
+            .iter()
+            .any(|&existing| nodes_bisim(self.nodes, binder, existing, &mut HashSet::new()))
+        {
+            list.push(binder);
+        }
+    }
+}
+
+struct SchemeRenderer<'a> {
+    nodes: &'a [Node],
+    ty_names: HashMap<(u32, bool), String>,
+    comp_names: HashMap<(u32, bool), String>,
+    row_names: HashMap<(u32, bool), String>,
+    grade_names: HashMap<u32, String>,
+    mu_binders: Vec<Id>,
+    mu_names: HashMap<Id, String>,
+}
+
+impl SchemeRenderer<'_> {
+    fn fmt_node(&self, id: Id, open: &mut Vec<Id>) -> String {
+        if let Some(&binder) = self
+            .mu_binders
+            .iter()
+            .find(|&&m| nodes_bisim(self.nodes, id, m, &mut HashSet::new()))
+        {
+            let name = &self.mu_names[&binder];
+            if open.contains(&binder) {
+                return name.clone();
+            }
+            open.push(binder);
+            let body = self.fmt_shape(binder, open);
+            open.pop();
+            return format!("μ{name}. {body}");
+        }
+        self.fmt_shape(id, open)
+    }
+
+    fn fmt_shape(&self, id: Id, open: &mut Vec<Id>) -> String {
+        match &self.nodes[id].shape {
+            Shape::Unit => "Unit".into(),
+            Shape::Bytes => "Bytes".into(),
+            Shape::Bool => "Bool".into(),
+            Shape::Int => "Integer".into(),
+            Shape::Float => "Float".into(),
+            Shape::String => "String".into(),
+            Shape::List(a) => format!("[{}]", self.fmt_node(*a, open)),
+            Shape::Map(a) => format!("Map {}", self.fmt_node(*a, open)),
+            Shape::Handle(g, a) => {
+                let producer = self.fmt_producer(*g, *a, open);
+                if producer.contains(' ') {
+                    format!("Handle ({producer})")
+                } else {
+                    format!("Handle {producer}")
+                }
+            }
+            Shape::Record(fields) => format!("[{}]", self.fmt_fields(fields, false, open)),
+            Shape::Variant(fields) => format!("[{}]", self.fmt_fields(fields, true, open)),
+            Shape::Thunk(c) => format!("{{{}}}", self.fmt_node(*c, open)),
+            Shape::Free { var, weak, .. } => self
+                .ty_names
+                .get(&(*var, *weak))
+                .cloned()
+                .unwrap_or_else(|| "_".into()),
+            Shape::Return(g, a) => self.fmt_producer(*g, *a, open),
+            Shape::Fun(a, b) => {
+                format!("{} → {}", self.fmt_node(*a, open), self.fmt_node(*b, open))
+            }
+            Shape::FreeComp { var, weak } => self
+                .comp_names
+                .get(&(*var, *weak))
+                .cloned()
+                .unwrap_or_else(|| "_".into()),
+        }
+    }
+
+    fn fmt_producer(&self, grade: GradeShape, payload: Id, open: &mut Vec<Id>) -> String {
+        match grade {
+            GradeShape::Output => "Command".into(),
+            GradeShape::Value => format!("Returns {}", self.fmt_node(payload, open)),
+            GradeShape::Free(_) if shape_excludes_unit(self.nodes, payload) => {
+                format!("Returns {}", self.fmt_node(payload, open))
+            }
+            GradeShape::Free(g) => {
+                let name = self.grade_names.get(&g).map_or("_", String::as_str);
+                format!("Command[{name}] {}", self.fmt_node(payload, open))
+            }
+        }
+    }
+
+    fn fmt_fields(&self, fields: &Fields, variant: bool, open: &mut Vec<Id>) -> String {
+        let sep = if variant { " | " } else { ", " };
+        let mut sigil_buf = [0u8; 4];
+        let sigil = if variant {
+            TAG_PREFIX.encode_utf8(&mut sigil_buf)
+        } else {
+            ""
+        };
+        let mut seen = HashSet::new();
+        let parts: Vec<String> = fields
+            .labels
+            .iter()
+            .filter(|(label, _)| seen.insert(label.as_str()))
+            .map(|(label, ty)| format!("{sigil}{label}: {}", self.fmt_node(*ty, open)))
+            .collect();
+        let tail = match fields.tail {
+            Tail::Closed => None,
+            Tail::Open { var, weak, .. } => Some(match self.row_names.get(&(var, weak)) {
+                Some(name) => format!("{sigil}...{name}"),
+                None => format!("{sigil}..."),
+            }),
+        };
+        join_row(&parts, tail, sep)
+    }
+}
+
 fn render_scheme(scheme: &Scheme) -> String {
-    let forall_tys = foralls(&scheme.tys);
-    let forall_comps: Vec<CompTyVar> = foralls(&scheme.comps)
-        .into_iter()
-        .map(|(v, ())| v)
-        .collect();
-    let forall_rows = foralls(&scheme.rows);
-    let cycles = Cycles {
-        tys: mus(&scheme.tys),
-        comps: mus(&scheme.comps),
+    if scheme.root >= scheme.nodes.len() {
+        return "<invalid scheme>".into();
+    }
+    let start = match scheme.nodes[scheme.root].shape {
+        Shape::Thunk(c) => c,
+        _ => scheme.root,
     };
 
-    // Roots of cyclic bindings are named after the plain vars; they bind by `μ`, not `∀`.
-    let ty_order: Vec<TyVar> = forall_tys
-        .iter()
-        .map(|&(v, _)| v)
-        .chain(cycles.tys.iter().map(|&(v, _)| v))
-        .collect();
-    let comp_order: Vec<CompTyVar> = forall_comps
-        .iter()
-        .copied()
-        .chain(cycles.comps.iter().map(|&(v, _)| v))
-        .collect();
-    let row_order: Vec<RowVar> = forall_rows.iter().map(|&(v, _)| v).collect();
-    let mut ctx = FmtCtx {
-        ty_names: names_in_order(&ty_order, TY_LETTERS),
-        comp_names: names_in_order(&comp_order, COMP_LETTERS),
-        row_names: names_in_order(&row_order, ROW_LETTERS),
-        ty_kinds: forall_tys.iter().copied().collect(),
-        grade_names: HashMap::new(),
-        cycles,
+    let mut scan = Scan {
+        nodes: &scheme.nodes,
+        visited: vec![false; scheme.nodes.len()],
+        on_stack: vec![false; scheme.nodes.len()],
+        forall_tys: BTreeMap::new(),
+        forall_comps: BTreeSet::new(),
+        forall_rows: BTreeMap::new(),
+        visible_grades: BTreeSet::new(),
+        ty_mus: Vec::new(),
+        comp_mus: Vec::new(),
     };
-    let mut visible = HashSet::new();
-    ctx.visible_grades(Term::Ty(&scheme.ty), &mut HashSet::new(), &mut visible);
-    let grade_order: Vec<GradeVar> = scheme
-        .grades
-        .iter()
-        .copied()
-        .filter(|v| visible.contains(v))
-        .collect();
-    ctx.grade_names = names_in_order(&grade_order, GRADE_LETTERS);
-    ctx.name_weak(scheme.weak());
+    scan.dfs(start);
 
-    let quant_parts: Vec<String> = forall_tys
+    let mut ty_names = HashMap::new();
+    let mut comp_names = HashMap::new();
+    let mut row_names = HashMap::new();
+    let mut grade_names = HashMap::new();
+    let mut mu_binders = Vec::new();
+    let mut mu_names = HashMap::new();
+
+    let mut ty_idx = 0;
+    for &v in scan.forall_tys.keys() {
+        ty_names.insert((v, false), pick(TY_LETTERS, ty_idx));
+        ty_idx += 1;
+    }
+    for &id in &scan.ty_mus {
+        mu_names.insert(id, pick(TY_LETTERS, ty_idx));
+        ty_idx += 1;
+        mu_binders.push(id);
+    }
+
+    let mut comp_idx = 0;
+    for &v in &scan.forall_comps {
+        comp_names.insert((v, false), pick(COMP_LETTERS, comp_idx));
+        comp_idx += 1;
+    }
+    for &id in &scan.comp_mus {
+        mu_names.insert(id, pick(COMP_LETTERS, comp_idx));
+        comp_idx += 1;
+        mu_binders.push(id);
+    }
+
+    let mut row_idx = 0;
+    for &v in scan.forall_rows.keys() {
+        row_names.insert((v, false), pick(ROW_LETTERS, row_idx));
+        row_idx += 1;
+    }
+
+    for (idx, &v) in scan.visible_grades.iter().enumerate() {
+        grade_names.insert(v, pick(GRADE_LETTERS, idx));
+    }
+
+    // Weak variables are named after quantified and cyclic binders, prefixed
+    // with `_`: each is one type for the whole unit, not a binder.
+    for var in scheme.weak() {
+        match var {
+            Var::Ty(v) => {
+                ty_names.insert((v.0, true), format!("_{}", pick(TY_LETTERS, ty_idx)));
+                ty_idx += 1;
+            }
+            Var::Comp(v) => {
+                comp_names.insert((v.0, true), format!("_{}", pick(COMP_LETTERS, comp_idx)));
+                comp_idx += 1;
+            }
+            Var::Row(v) => {
+                row_names.insert((v.0, true), format!("_{}", pick(ROW_LETTERS, row_idx)));
+                row_idx += 1;
+            }
+            Var::Grade(_) => {}
+        }
+    }
+
+    let quant_parts: Vec<String> = scan
+        .forall_tys
         .iter()
-        .map(|(v, kind)| {
-            let name = &ctx.ty_names[v];
-            if *kind == Kind::Any {
+        .map(|(&v, &kind)| {
+            let name = &ty_names[&(v, false)];
+            if kind == Kind::Any {
                 name.clone()
             } else {
                 format!("{name}:{kind}")
             }
         })
-        .chain(forall_comps.iter().map(|v| ctx.comp_names[v].clone()))
-        .chain(grade_order.iter().map(|v| ctx.grade_names[v].clone()))
-        .chain(forall_rows.iter().map(|(v, deep)| {
-            let name = &ctx.row_names[v];
-            if *deep {
+        .chain(
+            scan.forall_comps
+                .iter()
+                .map(|&v| comp_names[&(v, false)].clone()),
+        )
+        .chain(scan.visible_grades.iter().map(|&v| grade_names[&v].clone()))
+        .chain(scan.forall_rows.iter().map(|(&v, &deep)| {
+            let name = &row_names[&(v, false)];
+            if deep {
                 format!("{name}^d")
             } else {
                 name.clone()
@@ -532,73 +649,119 @@ fn render_scheme(scheme: &Scheme) -> String {
         format!("∀{}. ", quant_parts.join(" "))
     };
 
-    let body = match scheme.ty.node() {
-        TyNode::Thunk(cty) => fmt_comp_ty_ctx(cty, &ctx),
-        _ => fmt_ty_ctx(&scheme.ty, &ctx),
+    let renderer = SchemeRenderer {
+        nodes: &scheme.nodes,
+        ty_names,
+        comp_names,
+        row_names,
+        grade_names,
+        mu_binders,
+        mu_names,
     };
+    let body = renderer.fmt_node(start, &mut Vec::new());
 
     format!("{prefix}{body}")
 }
 
-/// The `∀`-bound variables of `vars`, each with its meta.
-fn foralls<V: Copy, M: Copy, B>(vars: &BTreeMap<V, Role<M, B>>) -> Vec<(V, M)> {
-    vars.iter()
-        .filter_map(|(&v, role)| Some((v, role.forall()?)))
-        .collect()
-}
-
-/// The μ-roots of `vars`, each with its binding.
-fn mus<V: Copy, M: Copy, B: Clone>(vars: &BTreeMap<V, Role<M, B>>) -> Vec<(V, B)> {
-    vars.iter()
-        .filter_map(|(&v, role)| Some((v, role.mu()?.clone())))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::kind::Kind;
-    use super::super::{Label, closed_record};
+    use super::super::closed_record;
     use super::*;
+
+    fn scheme(shapes: Vec<Shape>, root: Id) -> Scheme {
+        Scheme::new(
+            shapes
+                .into_iter()
+                .map(|shape| Node {
+                    shape,
+                    witness: None,
+                })
+                .collect(),
+            root,
+        )
+    }
 
     #[test]
     fn fmt_scheme_binds_cyclic_comp_roots_by_mu() {
-        let root = CompTyVar(29);
-        let binding = CompTy::pure(Ty::list(Ty::thunk(CompTy::var(root))));
-        let scheme = Scheme {
-            comps: [(root, Role::Mu(binding.clone()))].into(),
-            ..Scheme::mono(Ty::thunk(binding))
-        };
-        assert_eq!(scheme.to_string(), "μϕ. Returns [{ϕ}]");
+        let s = scheme(
+            vec![
+                Shape::Thunk(1),
+                Shape::Return(GradeShape::Value, 2),
+                Shape::List(0),
+            ],
+            0,
+        );
+        assert_eq!(s.to_string(), "μϕ. Returns [{ϕ}]");
     }
 
     #[test]
     fn a_node_unrolled_below_its_root_prints_as_the_root() {
-        let root = TyVar(17);
-        let list = Ty::list(Ty::var(root));
-        let deep = (0..9).fold(list.clone(), |ty, _| Ty::list(ty));
-        let scheme = Scheme {
-            tys: [(root, Role::Mu(list))].into(),
-            ..Scheme::mono(deep)
-        };
-        assert_eq!(scheme.to_string(), "μα. [α]");
+        let mut shapes: Vec<Shape> = (1..=9).map(Shape::List).collect();
+        shapes.push(Shape::List(9));
+        let s = scheme(shapes, 0);
+        assert_eq!(s.to_string(), "μα. [α]");
     }
 
     #[test]
     fn fmt_scheme_names_a_weak_residual_after_the_binders() {
-        let (bound, weak) = (TyVar(3), TyVar(4));
-        let scheme = Scheme {
-            tys: [
-                (bound, Role::Forall(Kind::Any)),
-                (weak, Role::Weak(Kind::Any)),
-            ]
-            .into(),
-            ..Scheme::mono(Ty::record(Row::extend(
-                Label::Field("a".into()),
-                Ty::var(bound),
-                Row::extend(Label::Field("b".into()), Ty::var(weak), Row::empty()),
-            )))
-        };
-        assert_eq!(scheme.to_string(), "∀α. [a: α, b: _β]");
+        let s = scheme(
+            vec![
+                Shape::Record(Fields {
+                    labels: vec![("a".into(), 1), ("b".into(), 2)],
+                    tail: Tail::Closed,
+                }),
+                Shape::Free {
+                    var: 3,
+                    kind: Kind::Any,
+                    weak: false,
+                },
+                Shape::Free {
+                    var: 4,
+                    kind: Kind::Any,
+                    weak: true,
+                },
+            ],
+            0,
+        );
+        assert_eq!(s.to_string(), "∀α. [a: α, b: _β]");
+    }
+
+    #[test]
+    fn fmt_scheme_orders_quantifiers_hides_excluded_grades_and_prints_variants() {
+        // ∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Command[ν] β
+        // plus a hidden grade on Returns α (comparable excludes Unit).
+        let s = scheme(
+            vec![
+                Shape::Thunk(1),
+                Shape::Fun(2, 3),
+                Shape::Variant(Fields {
+                    labels: vec![("tag".into(), 4)],
+                    tail: Tail::Open {
+                        var: 0,
+                        deep: true,
+                        weak: false,
+                    },
+                }),
+                Shape::Fun(5, 6),
+                Shape::Free {
+                    var: 1,
+                    kind: Kind::Comparable,
+                    weak: false,
+                },
+                Shape::Handle(GradeShape::Free(0), 4),
+                Shape::Return(GradeShape::Free(1), 7),
+                Shape::Free {
+                    var: 2,
+                    kind: Kind::Any,
+                    weak: false,
+                },
+            ],
+            0,
+        );
+        assert_eq!(
+            s.to_string(),
+            "∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Handle (Returns α) → Command[ν] β"
+        );
     }
 
     #[test]

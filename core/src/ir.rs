@@ -30,59 +30,19 @@ use crate::source::{SourceOrigin, Span, Spanned};
 use crate::ty::Site;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-// ── Phases ──────────────────────────────────────────────────────────────
-
-/// What each annotated position of a tree holds: [`Explicit`] once nothing is
-/// left to infer, the checker's `Inferring` while it infers one.
-pub trait Phase: Debug + Clone + PartialEq {
-    /// How a [`CompKind::Bind`]'s or a `Define`'s right-hand side is bound.
-    type Bind: Debug + Clone + PartialEq;
-    /// Where a [`CompKind::App`] forces a returned block between arguments.
-    type Call: Debug + Clone + PartialEq;
-    /// A [`CompKind::BindingCall`]'s; uninhabited in an explicit tree.
-    type BindingCall: Debug + Clone + PartialEq;
-    /// The type an [`Exec`]'s door admits a value against.
-    type Boundary: Debug + Clone + PartialEq;
-}
-
-/// A phase whose trees serialise: bind and call notes read back
-/// as their defaults, while boundary sites are written out.
-pub trait Serial:
-    Phase<Bind: Default, Call: Default, Boundary: Serialize + DeserializeOwned>
-{
-}
-
-impl<P> Serial for P where
-    P: Phase<Bind: Default, Call: Default, Boundary: Serialize + DeserializeOwned>
-{
-}
-
-/// No unknowns: every elaboration decision is written in the tree. Elaborator
-/// output, checked IR and runtime IR share it; only checked IR carries sites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Explicit {}
-
-impl Phase for Explicit {
-    type Bind = ();
-    type Call = ();
-    type BindingCall = Infallible;
-    type Boundary = Arc<Site>;
-}
-
 // ── Representations ─────────────────────────────────────────────────────
 
-/// The leaves an IR tree carries, independently of its checking phase.
+/// The leaves an IR tree carries.
 pub trait IrData: Debug + Clone + PartialEq {
     type Bytes: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     type Scheme: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     /// A record or map node's fields: sorted and distinct at run time, the
     /// pairs as written on the wire, where admission checks them.
-    type Fields<P: Phase>: FieldMap<Val = Val<P, Self>>
-        + FromIterator<(Name, Spanned<Val<P, Self>>)>
+    type Fields: FieldMap<Val = Val<Self>>
+        + FromIterator<(Name, Spanned<Val<Self>>)>
         + Debug
         + Clone
         + PartialEq;
@@ -95,16 +55,16 @@ pub trait FieldMap {
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Self::Val>)>;
 }
 
-impl<P: Phase, D: IrData> FieldMap for imbl::OrdMap<Name, Spanned<Val<P, D>>> {
-    type Val = Val<P, D>;
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<P, D>>)> {
+impl<D: IrData> FieldMap for imbl::OrdMap<Name, Spanned<Val<D>>> {
+    type Val = Val<D>;
+    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
         self.iter()
     }
 }
 
-impl<P: Phase, D: IrData> FieldMap for Vec<(Name, Spanned<Val<P, D>>)> {
-    type Val = Val<P, D>;
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<P, D>>)> {
+impl<D: IrData> FieldMap for Vec<(Name, Spanned<Val<D>>)> {
+    type Val = Val<D>;
+    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
         self.iter().map(|(name, value)| (name, value))
     }
 }
@@ -116,7 +76,7 @@ pub enum RuntimeData {}
 impl IrData for RuntimeData {
     type Bytes = Bytes;
     type Scheme = crate::ty::Closed;
-    type Fields<P: Phase> = imbl::OrdMap<Name, Spanned<Val<P, Self>>>;
+    type Fields = imbl::OrdMap<Name, Spanned<Val<Self>>>;
 }
 
 // ── Values ──────────────────────────────────────────────────────────────
@@ -233,25 +193,25 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for Node<S> {
     }
 }
 
-pub type ThunkNode<P = Explicit, D = RuntimeData> = Node<Arc<Comp<P, D>>>;
-pub type GroupNode<P = Explicit, D = RuntimeData> = Node<Box<[(Name, Arc<Comp<P, D>>)]>>;
-pub type ListNode<P = Explicit, D = RuntimeData> = Node<imbl::Vector<Spanned<Val<P, D>>>>;
+pub type ThunkNode<D = RuntimeData> = Node<Arc<Comp<D>>>;
+pub type GroupNode<D = RuntimeData> = Node<Box<[(Name, Arc<Comp<D>>)]>>;
+pub type ListNode<D = RuntimeData> = Node<imbl::Vector<Spanned<Val<D>>>>;
 /// A node's fields under `D`'s representation. Derives see no projection of
 /// `D` through the alias, so none adds a bound that recurses through `Val`.
-pub type FieldsOf<P, D> = <D as IrData>::Fields<P>;
+pub type FieldsOf<D> = <D as IrData>::Fields;
 /// A run-time record or map node's fields: sorted and distinct.
-pub type Fields<P = Explicit> = FieldsOf<P, RuntimeData>;
-pub type FieldsNode<P = Explicit> = Node<Fields<P>>;
+pub type Fields = FieldsOf<RuntimeData>;
+pub type FieldsNode = Node<Fields>;
 /// A record update's entries, in written order; the checker refuses equal keys.
-pub type UpdateFields<P = Explicit, D = RuntimeData> = Box<[(Name, Spanned<Val<P, D>>)]>;
+pub type UpdateFields<D = RuntimeData> = Box<[(Name, Spanned<Val<D>>)]>;
 
-impl<P: Phase, D: IrData> Mentions for Arc<Comp<P, D>> {
+impl<D: IrData> Mentions for Arc<Comp<D>> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         self.as_ref().mentions(out);
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for Box<[(Name, Arc<Comp<P, D>>)]> {
+impl<D: IrData> Mentions for Box<[(Name, Arc<Comp<D>>)]> {
     // Every member's: the group is one unit.
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for (_name, member) in self {
@@ -260,7 +220,7 @@ impl<P: Phase, D: IrData> Mentions for Box<[(Name, Arc<Comp<P, D>>)]> {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for Box<[Spanned<Val<P, D>>]> {
+impl<D: IrData> Mentions for Box<[Spanned<Val<D>>]> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for elem in self {
             elem.item.mentions(out);
@@ -268,7 +228,7 @@ impl<P: Phase, D: IrData> Mentions for Box<[Spanned<Val<P, D>>]> {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for imbl::Vector<Spanned<Val<P, D>>> {
+impl<D: IrData> Mentions for imbl::Vector<Spanned<Val<D>>> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for elem in self {
             elem.item.mentions(out);
@@ -325,8 +285,8 @@ impl CommandName {
 /// literals exist so that `$[…]` lowers into plain `Bind` sequences rather
 /// than round-tripping through string parsing.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum Val<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub enum Val<D: IrData = RuntimeData> {
     Unit,
     String(Str),
     Int(i64),
@@ -335,13 +295,13 @@ pub enum Val<P: Phase = Explicit, D: IrData = RuntimeData> {
     Variable(Name),
     /// A suspended computation, eliminated by [`CompKind::Force`]: `⟨M,
     /// ρ|occ(M)⟩`.
-    Thunk(Arc<ThunkNode<P, D>>),
+    Thunk(Arc<ThunkNode<D>>),
     /// A plain list literal: no spread, so every element is here already.
-    List(Arc<ListNode<P, D>>),
+    List(Arc<ListNode<D>>),
     /// `[key: val, …]`: static labels, no spread.
-    Record(#[serde(with = "pairs")] Arc<Node<FieldsOf<P, D>>>),
+    Record(#[serde(with = "pairs")] Arc<Node<FieldsOf<D>>>),
     /// `[:, key: val, …]`: keys written out, no spread.
-    Map(#[serde(with = "pairs")] Arc<Node<FieldsOf<P, D>>>),
+    Map(#[serde(with = "pairs")] Arc<Node<FieldsOf<D>>>),
     /// The label has no leading backtick; a bare tag carries `Unit`.
     Variant {
         label: Name,
@@ -358,16 +318,16 @@ pub enum Val<P: Phase = Explicit, D: IrData = RuntimeData> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum Key<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub enum Key<D: IrData = RuntimeData> {
     Label(Str),
     Position(usize),
-    Data(Val<P, D>),
+    Data(Val<D>),
 }
 
-impl<P: Phase, D: IrData> Val<P, D> {
+impl<D: IrData> Val<D> {
     /// `thunk M`, from an already-built `M`.
-    pub(crate) fn thunk(comp: Arc<Comp<P, D>>) -> Self {
+    pub(crate) fn thunk(comp: Arc<Comp<D>>) -> Self {
         Self::Thunk(Node::new(comp))
     }
 
@@ -390,9 +350,9 @@ impl<P: Phase, D: IrData> Val<P, D> {
     /// without computing its occurrences.
     pub(crate) fn mentions_nothing(&self) -> bool {
         /// Queues `children`, refusing at the first variable among them.
-        fn defer<'v, P: Phase, D: IrData>(
-            children: impl Iterator<Item = &'v Val<P, D>>,
-            pending: &mut Vec<&'v Val<P, D>>,
+        fn defer<'v, D: IrData>(
+            children: impl Iterator<Item = &'v Val<D>>,
+            pending: &mut Vec<&'v Val<D>>,
         ) -> bool {
             for child in children {
                 if matches!(child.terminal(), Val::Variable(_)) {
@@ -469,7 +429,7 @@ impl<P: Phase, D: IrData> Val<P, D> {
     }
 }
 
-impl<P: Phase> Val<P, RuntimeData> {
+impl Val<RuntimeData> {
     /// `[key: val, …]`; the last of a repeated key wins.
     pub(crate) fn record(entries: impl IntoIterator<Item = (Name, Spanned<Self>)>) -> Self {
         Self::Record(Node::new(entries.into_iter().collect()))
@@ -482,7 +442,7 @@ impl<P: Phase> Val<P, RuntimeData> {
 }
 
 /// Iterative along the tag spine, which can be arbitrarily deep.
-impl<P: Phase, D: IrData> Clone for Val<P, D> {
+impl<D: IrData> Clone for Val<D> {
     fn clone(&self) -> Self {
         let mut labels = Vec::new();
         let mut val = self;
@@ -542,16 +502,16 @@ mod pairs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum ValListElem<P: Phase = Explicit, D: IrData = RuntimeData> {
-    Single(Spanned<Val<P, D>>),
+#[serde(bound = "")]
+pub enum ValListElem<D: IrData = RuntimeData> {
+    Single(Spanned<Val<D>>),
     /// `...x`, spliced into the surrounding list, its `...` included in an argument span.
-    Spread(Spanned<Val<P, D>>),
+    Spread(Spanned<Val<D>>),
 }
 
-impl<P: Phase, D: IrData> ValListElem<P, D> {
+impl<D: IrData> ValListElem<D> {
     /// The slot's value, whichever form the slot takes.
-    pub(crate) fn slot(&self) -> &Spanned<Val<P, D>> {
+    pub(crate) fn slot(&self) -> &Spanned<Val<D>> {
         match self {
             Self::Single(v) | Self::Spread(v) => v,
         }
@@ -559,29 +519,29 @@ impl<P: Phase, D: IrData> ValListElem<P, D> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum MapEntryV<P: Phase = Explicit, D: IrData = RuntimeData> {
-    Entry(Spanned<Val<P, D>>, Spanned<Val<P, D>>),
-    Spread(Spanned<Val<P, D>>),
+#[serde(bound = "")]
+pub enum MapEntryV<D: IrData = RuntimeData> {
+    Entry(Spanned<Val<D>>, Spanned<Val<D>>),
+    Spread(Spanned<Val<D>>),
 }
 
 /// A command's argv — the same slots a list literal has, a `...` splicing a
 /// list in place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
+#[serde(bound = "")]
 #[serde(transparent)]
-pub struct Argv<P: Phase = Explicit, D: IrData = RuntimeData>(Vec<ValListElem<P, D>>);
+pub struct Argv<D: IrData = RuntimeData>(Vec<ValListElem<D>>);
 
-impl<P: Phase, D: IrData> Default for Argv<P, D> {
+impl<D: IrData> Default for Argv<D> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 
-impl<P: Phase, D: IrData> Argv<P, D> {
+impl<D: IrData> Argv<D> {
     /// The slots as a literal positional list, or `None` if any is a
     /// `Spread` — dynamic arity, so callers fall back to weaker checks.
-    pub(crate) fn positional(&self) -> Option<Vec<&Spanned<Val<P, D>>>> {
+    pub(crate) fn positional(&self) -> Option<Vec<&Spanned<Val<D>>>> {
         self.0
             .iter()
             .map(|e| match e {
@@ -597,42 +557,42 @@ impl<P: Phase, D: IrData> Argv<P, D> {
     }
 }
 
-impl<P: Phase, D: IrData> std::ops::Deref for Argv<P, D> {
-    type Target = [ValListElem<P, D>];
-    fn deref(&self) -> &[ValListElem<P, D>] {
+impl<D: IrData> std::ops::Deref for Argv<D> {
+    type Target = [ValListElem<D>];
+    fn deref(&self) -> &[ValListElem<D>] {
         &self.0
     }
 }
 
-impl<P: Phase, D: IrData> From<Vec<ValListElem<P, D>>> for Argv<P, D> {
-    fn from(elems: Vec<ValListElem<P, D>>) -> Self {
+impl<D: IrData> From<Vec<ValListElem<D>>> for Argv<D> {
+    fn from(elems: Vec<ValListElem<D>>) -> Self {
         Self(elems)
     }
 }
 
-impl<P: Phase, D: IrData> FromIterator<ValListElem<P, D>> for Argv<P, D> {
-    fn from_iter<I: IntoIterator<Item = ValListElem<P, D>>>(iter: I) -> Self {
+impl<D: IrData> FromIterator<ValListElem<D>> for Argv<D> {
+    fn from_iter<I: IntoIterator<Item = ValListElem<D>>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
     }
 }
 
-impl<P: Phase, D: IrData> Extend<ValListElem<P, D>> for Argv<P, D> {
-    fn extend<I: IntoIterator<Item = ValListElem<P, D>>>(&mut self, iter: I) {
+impl<D: IrData> Extend<ValListElem<D>> for Argv<D> {
+    fn extend<I: IntoIterator<Item = ValListElem<D>>>(&mut self, iter: I) {
         self.0.extend(iter);
     }
 }
 
-impl<P: Phase, D: IrData> IntoIterator for Argv<P, D> {
-    type Item = ValListElem<P, D>;
-    type IntoIter = std::vec::IntoIter<ValListElem<P, D>>;
+impl<D: IrData> IntoIterator for Argv<D> {
+    type Item = ValListElem<D>;
+    type IntoIter = std::vec::IntoIter<ValListElem<D>>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
 }
 
-impl<'a, P: Phase, D: IrData> IntoIterator for &'a Argv<P, D> {
-    type Item = &'a ValListElem<P, D>;
-    type IntoIter = std::slice::Iter<'a, ValListElem<P, D>>;
+impl<'a, D: IrData> IntoIterator for &'a Argv<D> {
+    type Item = &'a ValListElem<D>;
+    type IntoIter = std::slice::Iter<'a, ValListElem<D>>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
@@ -640,9 +600,8 @@ impl<'a, P: Phase, D: IrData> IntoIterator for &'a Argv<P, D> {
 
 // ── Phrases ─────────────────────────────────────────────────────────────
 
-/// A phrase of an explicit unit, with its representation's stored schemes.
-pub type UnitPhrase<D = RuntimeData> =
-    Spanned<Phrase<DefineSchemes<<D as IrData>::Scheme>, Explicit, D>>;
+/// A phrase of a checked unit, with its representation's stored schemes.
+pub type UnitPhrase<D = RuntimeData> = Spanned<Phrase<DefineSchemes<<D as IrData>::Scheme>, D>>;
 
 /// A whole program (or `source`d file): the phrases run in order, each
 /// extending the environment the next one sees.
@@ -669,29 +628,24 @@ pub type DefineSchemes<S = crate::ty::Closed> = Vec<(String, S)>;
 /// One top-level statement, checked unless `S` says it is not: the schemes
 /// are the checker's, so elaboration holds none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound(
-    serialize = "S: Serialize, P: Serial",
-    deserialize = "S: Deserialize<'de>, P: Serial"
-))]
-pub enum Phrase<S = DefineSchemes, P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound(serialize = "S: Serialize", deserialize = "S: Deserialize<'de>"))]
+pub enum Phrase<S = DefineSchemes, D: IrData = RuntimeData> {
     /// `let p = M` at the top level: run M, extend the session environment.
     /// `schemes` has one entry per name `pattern` binds, closed and
     /// generalised by the checker — a destructuring `let` carries one per
     /// component.
     Define {
         pattern: Arc<Pattern>,
-        comp: Arc<Comp<P, D>>,
-        #[serde(skip)]
-        hole: P::Bind,
+        comp: Arc<Comp<D>>,
         schemes: S,
     },
     /// Any other statement.
-    Run(Arc<Comp<P, D>>),
+    Run(Arc<Comp<D>>),
 }
 
 /// Public bindings in the final environment, with their winning definition spans.
-pub(crate) fn public_exports<S, P: Phase, D: IrData>(
-    phrases: &[Spanned<Phrase<DefineSchemes<S>, P, D>>],
+pub(crate) fn public_exports<S, D: IrData>(
+    phrases: &[Spanned<Phrase<DefineSchemes<S>, D>>],
 ) -> std::collections::BTreeMap<&str, (&S, Option<Span>)> {
     phrases
         .iter()
@@ -709,18 +663,17 @@ pub(crate) fn public_exports<S, P: Phase, D: IrData>(
 }
 
 /// What elaboration yields, and the checker alone turns into a [`Toplevel`].
-pub type Unchecked<D = RuntimeData> = Vec<Spanned<Phrase<(), Explicit, D>>>;
+pub type Unchecked<D = RuntimeData> = Vec<Spanned<Phrase<(), D>>>;
 
-impl<P: Phase<Bind = ()>, D: IrData> CompKind<P, D> {
+impl<D: IrData> CompKind<D> {
     /// `comp` to `pattern`, then `rest`.
     pub(crate) fn bind(
         pattern: Pattern,
-        comp: impl Into<Arc<Comp<P, D>>>,
-        rest: impl Into<Arc<Comp<P, D>>>,
+        comp: impl Into<Arc<Comp<D>>>,
+        rest: impl Into<Arc<Comp<D>>>,
     ) -> Self {
         Self::Bind {
             comp: comp.into(),
-            hole: (),
             pattern: Arc::new(pattern),
             rest: rest.into(),
         }
@@ -776,9 +729,9 @@ impl<D: IrData> Toplevel<D> {
 
 /// A computation with the source span elaboration gave it — the type the
 /// evaluator interprets.
-pub type Comp<P = Explicit, D = RuntimeData> = Spanned<CompKind<P, D>>;
+pub type Comp<D = RuntimeData> = Spanned<CompKind<D>>;
 
-impl<P: Phase, D: IrData> Comp<P, D> {
+impl<D: IrData> Comp<D> {
     /// The λ this code opens with, through a `Rec` projection.  Syntax, not
     /// type: a block of function type need not open with one, so only a
     /// description of a value reads it.
@@ -791,13 +744,12 @@ impl<P: Phase, D: IrData> Comp<P, D> {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for Comp<P, D> {
+impl<D: IrData> Mentions for Comp<D> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match &self.item {
             CompKind::Lam { param: _, body } | CompKind::Capture(body) => body.mentions(out),
             CompKind::Bind {
                 comp,
-                hole: _,
                 pattern: _,
                 rest,
             }
@@ -805,23 +757,9 @@ impl<P: Phase, D: IrData> Mentions for Comp<P, D> {
                 comp.mentions(out);
                 rest.mentions(out);
             }
-            CompKind::App {
-                head,
-                args,
-                hole: _,
-            } => {
+            CompKind::App { head, args } => {
                 head.mentions(out);
                 args.mentions(out);
-            }
-            CompKind::BindingCall {
-                head,
-                args,
-                redirects,
-                hole: _,
-            } => {
-                out.push(head);
-                args.mentions(out);
-                redirects.mentions(out);
             }
             CompKind::Exec(exec) => {
                 exec.head.mentions(out);
@@ -868,7 +806,6 @@ impl<P: Phase, D: IrData> Mentions for Comp<P, D> {
                 acquire,
                 body,
                 release,
-                ..
             } => {
                 acquire.mentions(out);
                 body.mentions(out);
@@ -897,7 +834,7 @@ impl<P: Phase, D: IrData> Mentions for Comp<P, D> {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for Val<P, D> {
+impl<D: IrData> Mentions for Val<D> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match self {
             Self::Unit
@@ -917,7 +854,7 @@ impl<P: Phase, D: IrData> Mentions for Val<P, D> {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for [ValListElem<P, D>] {
+impl<D: IrData> Mentions for [ValListElem<D>] {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for elem in self {
             elem.slot().item.mentions(out);
@@ -936,7 +873,7 @@ impl Mentions for CommandWord {
     }
 }
 
-impl<P: Phase, D: IrData> Mentions for Redirects<Val<P, D>> {
+impl<D: IrData> Mentions for Redirects<Val<D>> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for v in self.operands() {
             v.mentions(out);
@@ -947,17 +884,17 @@ impl<P: Phase, D: IrData> Mentions for Redirects<Val<P, D>> {
 /// The CBPV computation category — the evaluator steps a program by
 /// matching on this.  Variant docs use Levy's CBPV notation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum CompKind<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub enum CompKind<D: IrData = RuntimeData> {
     // CBPV core.
     /// return V — produce a value.
-    Return(Val<P, D>),
+    Return(Val<D>),
     /// force V — run a thunk.
-    Force(Val<P, D>),
+    Force(Val<D>),
     /// λ — evaluates to a closure.
     Lam {
         param: Name,
-        body: Arc<Comp<P, D>>,
+        body: Arc<Comp<D>>,
     },
     /// `M V₁ … Vₙ`, `n ≥ 1`: the arguments are pushed, then `head` runs —
     /// taken when the head is a value (`$f x`, `{ |x| body } x`, a bound
@@ -965,164 +902,148 @@ pub enum CompKind<P: Phase = Explicit, D: IrData = RuntimeData> {
     /// property of application; trailing ones become a
     /// [`CompKind::Redirect`] around it.
     App {
-        head: Arc<Comp<P, D>>,
-        args: Box<[Spanned<Val<P, D>>]>,
-        #[serde(skip)]
-        hole: P::Call,
+        head: Arc<Comp<D>>,
+        args: Box<[Spanned<Val<D>>]>,
     },
     /// M to p. N: run `comp`, bind its result, continue with `rest`.
     Bind {
-        comp: Arc<Comp<P, D>>,
-        #[serde(skip)]
-        hole: P::Bind,
+        comp: Arc<Comp<D>>,
         pattern: Arc<Pattern>,
-        rest: Arc<Comp<P, D>>,
+        rest: Arc<Comp<D>>,
     },
     /// M ⨟ N: run `first`, discard its result, continue with `rest`.
     Seq {
-        first: Arc<Comp<P, D>>,
-        rest: Arc<Comp<P, D>>,
+        first: Arc<Comp<D>>,
+        rest: Arc<Comp<D>>,
     },
     /// The `index`-th member of a recursive group: `x⃗ : U C⃗ ⊢ Mᵢ : Cᵢ`, and the
     /// node has type `C_index`. A group of one is Levy's `rec x. M`.
     Rec {
-        group: Arc<GroupNode<P, D>>,
+        group: Arc<GroupNode<D>>,
         index: usize,
     },
     /// `if V T E` with `V : Bool` and `T, E : U C`; the chosen arm is forced.
     /// Every form that suspends a command takes a thunk, so an arm is a literal
     /// block or a thunk in hand.
     If {
-        cond: Spanned<Val<P, D>>,
-        then: Spanned<Val<P, D>>,
-        else_: Spanned<Val<P, D>>,
+        cond: Spanned<Val<D>>,
+        then: Spanned<Val<D>>,
+        else_: Spanned<Val<D>>,
     },
     /// Levy's sum eliminator: one arm per tag, each a thunk of a function of
     /// the payload.  The alternatives are a finite list fixed at parse time, so
     /// exhaustiveness is always decided statically.
     Case {
-        scrutinee: Spanned<Val<P, D>>,
-        arms: Vec<CaseArm<P, D>>,
+        scrutinee: Spanned<Val<D>>,
+        arms: Vec<CaseArm<D>>,
     },
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
     /// `handler`, a thunk of one argument.
     Try {
-        body: Val<P, D>,
-        handler: Val<P, D>,
+        body: Val<D>,
+        handler: Val<D>,
     },
     /// Shield `acquire`, then install the release before calling `body resource`.
     /// Shield `release resource exit_case`; preserve the body's outcome unless release halts.
-    /// `hole` binds the resource as a `let` does: a command acquire is captured.
     Guard {
-        acquire: Val<P, D>,
-        #[serde(skip)]
-        hole: P::Bind,
-        body: Val<P, D>,
-        release: Val<P, D>,
+        acquire: Val<D>,
+        body: Val<D>,
+        release: Val<D>,
     },
     /// Checker-inserted value boundary: run `body` with its byte channel
     /// captured and hand those bytes over exactly, as `Bytes`. Total, and
     /// lossless. No surface syntax.
-    Capture(Arc<Comp<P, D>>),
-    Prim(Prim<P, D>),
+    Capture(Arc<Comp<D>>),
+    Prim(Prim<D>),
     // Shell layer.
     /// Shell command invocation, and the effect boundary — nothing outside
     /// this variant reaches the dispatch chain or an external program.
     /// Redirects live on the call, not around it: they are installed once the
     /// head is admitted, and the capture wrap goes around them.
-    Exec(Exec<P, D>),
+    Exec(Exec<D>),
     /// Two or more concurrent stages: stdout of stage N feeds stdin of stage N+1.
     Pipeline {
-        stages: Vec<Arc<Comp<P, D>>>,
+        stages: Vec<Arc<Comp<D>>>,
     },
     /// Redirect frame for a body that cannot fuse its own redirects — a
     /// CBPV `App`, or a nested effect frame.  `body` is an `Arc<Comp>` and
     /// not a thunk-shaped `Val`, so the invoke arm needs no runtime fallback.
     Redirect {
-        body: Arc<Comp<P, D>>,
-        redirects: Redirects<Val<P, D>>,
+        body: Arc<Comp<D>>,
+        redirects: Redirects<Val<D>>,
     },
     /// `within OPTS BODY` — install option overrides for the duration of `body`.
     /// `opts` is a spread-free record node, as `grant`'s capabilities are.
     Within {
         #[serde(with = "pairs")]
-        opts: Arc<Node<FieldsOf<P, D>>>,
-        body: Val<P, D>,
+        opts: Arc<Node<FieldsOf<D>>>,
+        body: Val<D>,
     },
     /// `grant CAPS BODY` — attenuate the active capability set across `body`.
     Grant {
         #[serde(with = "pairs")]
-        caps: Arc<Node<FieldsOf<P, D>>>,
-        body: Val<P, D>,
+        caps: Arc<Node<FieldsOf<D>>>,
+        body: Val<D>,
     },
     /// `spawn [TITLE] BODY` — run `body` on a worker of its own and return its
     /// handle; the title names it to people.
     Spawn {
-        title: Option<Spanned<Val<P, D>>>,
-        body: Val<P, D>,
+        title: Option<Spanned<Val<D>>>,
+        body: Val<D>,
     },
     /// `gather BODY` — run `body`, owning the workers spawned inside it:
     /// they are joined at its return and ended at its halt.
     Gather {
-        body: Val<P, D>,
+        body: Val<D>,
     },
     /// `audit BODY` — record an audit subtree over `body` and reify it as a
     /// `[outcome: `ok v | `err e, trail]` record.
     Audit {
-        body: Val<P, D>,
+        body: Val<D>,
     },
     /// A `~` or `~/x` in value position: the home directory with the suffix
     /// appended. Never a value, since reading the store is an effect.
     Tilde(TildePath),
     /// A module linked at check time, run under the prelude alone.
     Use(Arc<Module<D>>),
-    // Both skipped variants stay last so neither shifts a wire index.
+    // Skipped variant stays last so it never shifts a wire index.
     /// δ: run the builtin bound to `builtin` on the values its η's λs bind to `args`.
     #[serde(skip)]
     Builtin {
         builtin: Name,
         args: Box<[Name]>,
     },
-    /// A bare head bound in scope, called with `args` while the checker
-    /// decides its splits; readback makes it an [`Exec`].
-    #[serde(skip)]
-    BindingCall {
-        head: Name,
-        args: Box<[Spanned<Val<P, D>>]>,
-        redirects: Redirects<Val<P, D>>,
-        hole: P::BindingCall,
-    },
 }
 
 /// A fixed operation on values: no name is looked up and nothing runs inside it;
 /// it may fail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub enum Prim<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub enum Prim<D: IrData = RuntimeData> {
     /// Arithmetic, comparison, or equality.
-    Binary(BinaryOp, Val<P, D>, Val<P, D>),
+    Binary(BinaryOp, Val<D>, Val<D>),
     /// Numeric negation, without choosing a zero's type.
-    Negate(Val<P, D>),
-    Not(Val<P, D>),
+    Negate(Val<D>),
+    Not(Val<D>),
     /// Scalar rendering for interpolation.
-    Render(Val<P, D>),
-    Concat(Box<[Val<P, D>]>),
+    Render(Val<D>),
+    Concat(Box<[Val<D>]>),
     /// Drop one trailing line terminator, then decode strict UTF-8.
-    Decode(Val<P, D>),
+    Decode(Val<D>),
     Index {
-        target: Val<P, D>,
-        key: Spanned<Key<P, D>>,
+        target: Val<D>,
+        key: Spanned<Key<D>>,
     },
     Update {
-        base: Spanned<Val<P, D>>,
-        fields: UpdateFields<P, D>,
+        base: Spanned<Val<D>>,
+        fields: UpdateFields<D>,
     },
-    List(Box<[ValListElem<P, D>]>),
-    Map(Box<[MapEntryV<P, D>]>),
+    List(Box<[ValListElem<D>]>),
+    Map(Box<[MapEntryV<D>]>),
 }
 
-impl<P: Phase, D: IrData> Prim<P, D> {
-    pub fn operands(&self) -> impl Iterator<Item = &Val<P, D>> {
+impl<D: IrData> Prim<D> {
+    pub fn operands(&self) -> impl Iterator<Item = &Val<D>> {
         let mut operands = Vec::new();
         match self {
             Self::Binary(_, lhs, rhs) => operands.extend([lhs, rhs]),
@@ -1152,60 +1073,6 @@ impl<P: Phase, D: IrData> Prim<P, D> {
         }
         operands.into_iter()
     }
-
-    pub(crate) fn map_operands<T: Phase>(
-        &self,
-        mut f: impl FnMut(&Val<P, D>, Option<Span>) -> Val<T, D>,
-    ) -> Prim<T, D> {
-        let mut spanned =
-            |value: &Spanned<Val<P, D>>| Spanned::with_span(value.span, f(&value.item, value.span));
-        match self {
-            Self::Binary(op, lhs, rhs) => Prim::Binary(*op, f(lhs, None), f(rhs, None)),
-            Self::Negate(value) => Prim::Negate(f(value, None)),
-            Self::Not(value) => Prim::Not(f(value, None)),
-            Self::Render(value) => Prim::Render(f(value, None)),
-            Self::Concat(parts) => Prim::Concat(parts.iter().map(|value| f(value, None)).collect()),
-            Self::Decode(value) => Prim::Decode(f(value, None)),
-            Self::Index { target, key } => Prim::Index {
-                target: f(target, None),
-                key: Spanned::with_span(
-                    key.span,
-                    match &key.item {
-                        Key::Data(value) => Key::Data(f(value, None)),
-                        Key::Label(label) => Key::Label(label.clone()),
-                        Key::Position(index) => Key::Position(*index),
-                    },
-                ),
-            },
-            Self::Update { base, fields } => Prim::Update {
-                base: spanned(base),
-                fields: fields
-                    .iter()
-                    .map(|(name, value)| (name.clone(), spanned(value)))
-                    .collect(),
-            },
-            Self::List(elems) => Prim::List(
-                elems
-                    .iter()
-                    .map(|elem| match elem {
-                        ValListElem::Single(value) => ValListElem::Single(spanned(value)),
-                        ValListElem::Spread(value) => ValListElem::Spread(spanned(value)),
-                    })
-                    .collect(),
-            ),
-            Self::Map(entries) => Prim::Map(
-                entries
-                    .iter()
-                    .map(|entry| match entry {
-                        MapEntryV::Entry(key, value) => {
-                            MapEntryV::Entry(spanned(key), spanned(value))
-                        }
-                        MapEntryV::Spread(value) => MapEntryV::Spread(spanned(value)),
-                    })
-                    .collect(),
-            ),
-        }
-    }
 }
 
 /// One arm of a [`CompKind::Case`]: a tag and a thunk of a function of its
@@ -1214,26 +1081,26 @@ impl<P: Phase, D: IrData> Prim<P, D> {
 /// The label is stored bare, as [`Val::Variant`] stores it, so matching is a
 /// string comparison and not a row-label round trip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub struct CaseArm<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub struct CaseArm<D: IrData = RuntimeData> {
     pub tag: Spanned<String>,
-    pub(crate) body: Spanned<Val<P, D>>,
+    pub(crate) body: Spanned<Val<D>>,
 }
 
 /// Body of a [`CompKind::Exec`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "P: Serial")]
-pub struct Exec<P: Phase = Explicit, D: IrData = RuntimeData> {
+#[serde(bound = "")]
+pub struct Exec<D: IrData = RuntimeData> {
     pub(crate) head: CommandWord,
     /// Each element crosses rendered, whichever boundary it reaches — a
     /// handler arm, a base frame, or the syscall itself.
-    pub(crate) argv: Argv<P, D>,
-    pub(crate) redirects: Redirects<Val<P, D>>,
+    pub(crate) argv: Argv<D>,
+    pub(crate) redirects: Redirects<Val<D>>,
     /// The type the checker solved at a boundary call, which its door admits
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,
     /// `None` means no boundary head, since that is decided by name resolution
     /// at run time.
-    pub(crate) site: Option<P::Boundary>,
+    pub(crate) site: Option<Arc<Site>>,
 }
 
 /// Dispatch shape of an [`Exec`] head — a variant rather than a flag on

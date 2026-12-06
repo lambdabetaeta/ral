@@ -1,82 +1,71 @@
 ---
-verified_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
-verified_at_date: 2026-11-10
-against: [design/types, design/capture, internals/type-inference, decisions/261110_elaboration-is-decided-by-suspended-matches]
+verified_at_commit: 25924ab9
+verified_at_date: 2026-12-06
+against: [design/types, design/capture, internals/type-inference, decisions/261206_single-pass-graph-hm]
 ---
 
-# Omnidirectional inference: suspended matches without partial schemes
+# Omnidirectional inference: why ral stays single-pass
 
-**ral adopts suspended matches, not the paper's full omnidirectional solver.**
-Alistair O'Brien, Didier Rémy and Gabriel Scherer, *Omnidirectional type inference
-for ML: principality any way*, [arXiv:2511.10343](https://arxiv.org/abs/2511.10343).
-This comparison reads the [paper's HTML](https://arxiv.org/html/2511.10343),
-especially §§2.4–2.5, 4.1, 5 and 6, against ral's
-[[decisions/261110_elaboration-is-decided-by-suspended-matches|decision]] and
+**ral declines omnidirectional inference and suspended matches, choosing
+single-pass Algorithm J over a ranked graph unifier instead.** Alistair
+O'Brien, Didier Rémy and Gabriel Scherer, *Omnidirectional type inference for
+ML: principality any way*,
+[arXiv:2511.10343](https://arxiv.org/abs/2511.10343). This comparison reads the
+[paper's HTML](https://arxiv.org/html/2511.10343), especially §§2.4–2.5, 4.1, 5
+and 6, against ral's
+[[decisions/261206_single-pass-graph-hm|single-pass graph HM]] decision and
 [[internals/type-inference|inference algorithm]].
 
-## The mechanism adopted
+## What the paper solves
 
-A *suspended match* waits for the known outer constructor of a type, then emits
-the uniquely selected branch's constraints (§2.4). It does not guess a branch
-from whichever complete solution would make that branch work.
+In ML with shape-dependent elaboration (such as disambiguating nominal record
+projections), a naive single-pass checker depends on statement order.
 
-- §4.1's contextual semantics requires the surrounding constraints to determine
-  the shape. Its erasure replaces suspended matches with `true`, preventing a
-  branch from manufacturing its own evidence.
-- §5's `Uni-Type` observes a non-variable type; `Uni-Var` observes a variable
-  equated by its context to a non-variable type. These are the sources of known
-  heads ral uses: unification fixes a computation head or binding grade before
-  the corresponding match is discharged.
-- ral's two matches concern CBPV elaboration, not nominal field overloading:
-  `bound` selects run/thunk/capture at `let`; `apply` selects an arrow step or
-  a returned-thunk split. The equations and eventual term come from the same
-  branch rule ([[design/capture|capture]]).
-- ral adds a pairing-specific improvement: `F^ν A` with `A` excluding `Unit`
-  entails `ν = p`. A binder's demanded result type does not select capture;
-  reverse reasoning from that branch result is excluded.
+- **Suspended matches (§2.4, §4.1).** A constraint waits for the known outer
+  constructor of a scrutinee type, then emits the selected branch's constraints
+  without letting the branch justify its own scrutinee.
+- **Contextual propagation (§5).** `Uni-Type` and `Uni-Var` wake a match when
+  surrounding equations determine a constructor; `Uni-BackProp` propagates
+  known shapes from an instance back into a regional variable in its definition.
+- **Partial schemes and region trees (§6).** To let a later call refine an
+  already-generalised definition (like `getx`), schemes stay partial across
+  sibling regions, requiring a region tree rather than integer levels and
+  incremental instantiation that revisits existing instances.
 
-## What is deliberately excluded
+## Why ral does not adopt it
 
-**A use cannot choose the elaboration of an already generalised definition.**
-This is the limit of the adoption, not an implementation of the paper with a
-few optimisations omitted.
+**Plain CBPV removes the main pressure for omnidirectional solving, and the one
+remaining coercion does not pay for a second IR phase and deferred solver.**
 
-- The paper's §2.4 example `getx` needs an instance in the let-body to reveal
-  the unresolved definition's record shape while other parameters remain
-  polymorphic. *Incremental instantiation* copies partial type schemes and
-  revisits their instances as the schemes are refined.
-- §5's `Uni-BackProp` propagates a known shape from an instance back to a
-  regional variable in its definition. ral excludes this rule, incremental
-  instantiation and partial schemes. Ordinary instantiation freshens a completed
-  quantified prefix; it is not a persistent link to the definition.
-- §6 explains why partially generalised regions require a tree rather than
-  integer levels alone: an unresolved region can remain alive across sibling
-  regions. ral closes every young match before generalisation; old matches
-  lower all their mentions. Its regions therefore remain a stack and ranks
-  suffice. This is a stronger lifetime restriction, not a criticism of the
-  paper's region representation.
-- This excluded instance-to-definition propagation is distinct from using
-  ordinary equations elsewhere in the same region to fix a match's scrutinee.
-  The latter is precisely why ral suspends matches.
+- **Application has no shape dispatch.** Application is plain CBPV `C-App`
+  (`A → C`), never splitting returned thunks implicitly. Records use structural
+  open rows ([[design/row-types|row types]]), and key form selects record, list,
+  or map indexing syntactically
+  ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]). None
+  of these requires waiting for a constructor.
+- **One local coercion (`bind_rhs`).** Only `let` (and `guard`'s acquisition)
+  inspects a computation head to decide between running and capturing output
+  ([[design/capture|capture]]). Deciding `bind_rhs` eagerly in one pass avoids
+  a pending IR phase, holes, a suspended-match queue, defaulting conflict
+  diagnostics, and a readback fold.
+- **Integer ranks suffice.** Every `let` closes and generalises cleanly at exit
+  of its region (`rank > current_rank` marked `GENERIC`). Regions form a stack,
+  schemes leave closed as complete `TypeGraph`s
+  ([[invariants/schemes-leave-closed|schemes leave closed]]), and each
+  definition has one elaborated body before execution.
+- **Producer grade entailment stays local to unification.** `grade_watchers`
+  inside `Unifier` immediately entail `Value` whenever a returner or handle
+  payload's head or kind excludes `Unit`, without a general constraint solver
+  or suspended match queue.
 
-## Defaults and claims
+## The accepted boundary
 
-**ral chooses defaults at a region boundary; the paper's formal development
-does not supply those defaults.**
-
-- §2.5 explicitly leaves default rules unformalised, while reporting optional
-  default strategies in the prototype. It would be incorrect to say the
-  implementation has no defaults.
-- ral defaults unresolved application to an arrow, and binding to a `p`
-  producer. It chooses all defaults for a closing rank together and rejects
-  incompatible binding/application defaults on one unknown. Rank zero closes
-  the whole unit.
-- These defaults select an elaboration; the paper's principality results are
-  not thereby results about ral. Order independence is the intended property
-  of ral's restricted solver, with behavioral validation and final review still
-  pending.
-
-The shared lesson is to make shape-sensitive decisions explicit constraints.
-The boundary is equally important: ral executes a unit's single elaborated
-body once closed, rather than preserving an unresolved definition for later
-instances to refine.
+- **Left-to-right sensitivity at `let` on an unconstrained parameter.** If a
+  parameter `f`'s computation head is still free at `let y = !$f`, `bind_rhs`
+  commits `f` to `Returns α` immediately rather than waiting for a later
+  `if true { !$f } else { echo a }` to reveal `Command`. Putting the
+  constraining use first establishes `Command` before `let y`.
+- **No instance-to-definition back-propagation.** Even with suspended matches,
+  ral's execution model (one closed body per definition, run eagerly in a
+  session) excludes partial schemes and incremental instantiation. Accepting
+  eager `bind_rhs` aligns the checker's simplicity with that execution boundary.

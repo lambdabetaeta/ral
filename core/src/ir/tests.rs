@@ -38,7 +38,6 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     };
     let bind = Spanned::synthetic(CompKind::Bind {
         comp: ret("r_bind_comp"),
-        hole: (),
         pattern: Arc::new(bind_pattern),
         rest: ret("r_bind_rest"),
     });
@@ -51,7 +50,6 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     let app = Spanned::synthetic(CompKind::App {
         head: Arc::new(Spanned::synthetic(CompKind::Force(var("r_app_head")))),
         args: Box::new([svar("r_app_arg_first"), svar("r_app_arg_second")]),
-        hole: (),
     });
 
     let exec_name = Spanned::synthetic(CompKind::Exec(Exec {
@@ -138,7 +136,6 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     });
     let scope_guard = Spanned::synthetic(CompKind::Guard {
         acquire: var("r_guard_acquire"),
-        hole: (),
         body: var("r_guard_body"),
         release: var("r_guard_release"),
     });
@@ -460,7 +457,6 @@ fn define(name: &str, ty: crate::ty::Ty) -> Spanned<Phrase> {
     Spanned::synthetic(Phrase::Define {
         pattern: Arc::new(Pattern::Name(name.into())),
         comp: ret("v"),
-        hole: (),
         schemes: vec![(name.into(), crate::ty::Binders::close(|_| ty))],
     })
 }

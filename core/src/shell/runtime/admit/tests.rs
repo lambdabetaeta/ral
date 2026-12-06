@@ -1,24 +1,36 @@
 use super::*;
 use crate::source::FileId;
-use crate::ty::{Ty, TyNode, UnitId};
-use crate::ty::{closed_record, closed_variant, open_record, open_variant};
-use crate::typecheck::Unifier;
+use crate::ty::{Label, Ty, UnitId, closed_record, closed_variant};
+use crate::typecheck::{RowId, TyId, Unifier, WeakSource};
 
-fn site(u: &Unifier, ty: &Ty) -> Site {
-    Site::snapshot(u, ty, UnitId::fresh())
+fn site(u: &Unifier, ty: TyId) -> Site {
+    u.snapshot_site(ty, UnitId::fresh())
 }
 
 fn ground(ty: &Ty) -> Site {
-    site(&Unifier::new(), ty)
+    let mut u = Unifier::new();
+    let id = u.embed_ty(ty);
+    site(&u, id)
 }
 
-fn weak_comparable(u: &mut Unifier) -> Ty {
+fn weak_comparable(u: &mut Unifier) -> TyId {
     let v = u.fresh_kinded(Kind::Comparable);
-    let TyNode::Var(root) = *v.node() else {
-        unreachable!()
-    };
-    u.mark_residual(crate::ty::Var::Ty(root));
+    u.mark_weak(v, &WeakSource::Residual);
     v
+}
+
+fn record_with(u: &mut Unifier, fields: &[(&str, TyId)], tail: RowId) -> TyId {
+    let row = fields.iter().rev().fold(tail, |rest, &(name, ty)| {
+        u.extend_row(Label::Field(name.into()), ty, rest)
+    });
+    u.record(row)
+}
+
+fn variant_with(u: &mut Unifier, cases: &[(&str, TyId)], tail: RowId) -> TyId {
+    let row = cases.iter().rev().fold(tail, |rest, &(name, ty)| {
+        u.extend_row(Label::Case(name.into()), ty, rest)
+    });
+    u.variant(row)
 }
 
 fn map(entries: &[(&str, ValClos)]) -> ValClos {
@@ -42,7 +54,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
     let mut u = Unifier::new();
     let data = u.fresh_kinded(Kind::Data);
     let value = ValClos::list(vec![ValClos::variant("job", Some(handle))]);
-    let mismatch = site(&u, &data)
+    let mismatch = site(&u, data)
         .admit(&value, &Fixings::default())
         .expect_err("a withheld handle is still not data");
     assert_eq!(mismatch.failure.pointer, "/0/payload");
@@ -59,7 +71,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
         .spawn(|| {
             let mut u = Unifier::new();
             let data = u.fresh_kinded(Kind::Data);
-            let s = site(&u, &data);
+            let s = site(&u, data);
             let depth = 10_000;
             let tagged = |terminal| {
                 (0..depth).fold(terminal, |payload, _| {
@@ -99,10 +111,11 @@ fn a_key_with_a_slash_or_a_tilde_is_escaped_in_its_pointer() {
 #[test]
 fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
     let mut u = Unifier::new();
-    let tail = u.fresh_row_var();
+    let tail = u.fresh_row();
+    let int = u.int();
     let value = map(&[("a", ValClos::int(1)), ("extra", ValClos::bool(true))]);
-    let open = open_record(&[("a", Ty::int())], tail);
-    assert!(site(&u, &open).admit(&value, &Fixings::default()).is_ok());
+    let open = record_with(&mut u, &[("a", int)], tail);
+    assert!(site(&u, open).admit(&value, &Fixings::default()).is_ok());
     let closed = closed_record(&[("a", Ty::int())]);
     assert!(refusal(&ground(&closed), &value).contains("has a field \"extra\""));
 
@@ -114,9 +127,11 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
             for deep in [false, true] {
                 let mut u = Unifier::new();
                 u.at = Some(at);
-                let tail = u.fresh_deep_row_var(deep);
-                let row = open_record(&[("a", Ty::int())], tail);
-                let tags = open_variant(&[("known", Ty::unit())], tail);
+                let tail = u.fresh_deep_row(deep);
+                let int = u.int();
+                let unit = u.unit();
+                let row = record_with(&mut u, &[("a", int)], tail);
+                let tags = variant_with(&mut u, &[("known", unit)], tail);
                 for terminal in [ValClos::UNIT, ValClos::withheld("hidden job")] {
                     let is_unit = matches!(terminal.view(), View::Unit);
                     let payload = (0..depth).fold(terminal, |payload, _| {
@@ -124,15 +139,15 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
                     });
                     for (ty, value, prefix) in [
                         (
-                            &row,
+                            row,
                             map(&[("a", ValClos::int(1)), ("extra/~", payload.clone())]),
                             "/extra~1~0",
                         ),
-                        (&tags, ValClos::variant("other", Some(payload)), "/payload"),
+                        (tags, ValClos::variant("other", Some(payload)), "/payload"),
                     ] {
                         let root = u.fresh_ty();
-                        u.unify_ty(&root, ty).unwrap();
-                        let result = site(&u, &root).admit(&value, &Fixings::default());
+                        u.unify_ty(root, ty).unwrap();
+                        let result = site(&u, root).admit(&value, &Fixings::default());
                         if deep && !is_unit {
                             let mismatch = result.unwrap_err();
                             assert_eq!(
@@ -163,7 +178,8 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
 fn a_kinded_variable_admits_only_its_heads() {
     let mut u = Unifier::new();
     let v = u.fresh_kinded(Kind::Number);
-    let s = site(&u, &Ty::list(v));
+    let list = u.list(v);
+    let s = site(&u, list);
     assert!(
         s.admit(
             &ValClos::list(vec![
@@ -194,7 +210,8 @@ fn a_kinded_variable_admits_only_its_heads() {
 fn a_free_variable_admits_anything_a_parametric_use_could_hold() {
     let mut u = Unifier::new();
     let v = u.fresh_ty();
-    let s = site(&u, &Ty::list(v));
+    let list = u.list(v);
+    let s = site(&u, list);
     assert!(
         s.admit(
             &ValClos::list(vec![ValClos::int(1), ValClos::string("a")]),
@@ -208,8 +225,9 @@ fn a_free_variable_admits_anything_a_parametric_use_could_hold() {
 fn a_comparable_variable_is_fixed_to_numbers_or_to_text() {
     let mut u = Unifier::new();
     let v = weak_comparable(&mut u);
-    let ty = closed_record(&[("a", v.clone()), ("c", v)]);
-    let s = site(&u, &ty);
+    let empty = u.empty_row();
+    let ty = record_with(&mut u, &[("a", v), ("c", v)], empty);
+    let s = site(&u, ty);
     assert!(
         s.admit(
             &map(&[
@@ -241,8 +259,8 @@ fn fixings_are_shared_by_every_site_of_a_unit() {
     let mut u = Unifier::new();
     let v = weak_comparable(&mut u);
     let (unit, fixings) = (UnitId::fresh(), Fixings::default());
-    let first = Site::snapshot(&u, &v, unit);
-    let second = Site::snapshot(&u, &v, unit);
+    let first = u.snapshot_site(v, unit);
+    let second = u.snapshot_site(v, unit);
     assert!(first.admit(&ValClos::int(1), &fixings).is_ok());
     let refused = second
         .admit(&ValClos::string("x"), &fixings)
@@ -254,7 +272,7 @@ fn fixings_are_shared_by_every_site_of_a_unit() {
 fn a_unit_fixes_independently_in_two_stores() {
     let mut u = Unifier::new();
     let v = weak_comparable(&mut u);
-    let s = site(&u, &v);
+    let s = site(&u, v);
     let (one, other) = (Fixings::default(), Fixings::default());
     assert!(s.admit(&ValClos::int(1), &one).is_ok());
     assert!(s.admit(&ValClos::string("x"), &other).is_ok());
@@ -263,10 +281,10 @@ fn a_unit_fixes_independently_in_two_stores() {
 #[test]
 fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
     let mut u = Unifier::new();
-    let v = u.fresh_tyvar();
-    u.unify_ty(&Ty::var(v), &Ty::map(Ty::var(v)))
-        .expect("a cycle through a map is data");
-    let s = site(&u, &Ty::var(v));
+    let v = u.fresh_ty();
+    let map_v = u.map(v);
+    u.unify_ty(v, map_v).expect("a cycle through a map is data");
+    let s = site(&u, v);
     let nested = map(&[("a", map(&[("b", map(&[]))]))]);
     assert!(s.admit(&nested, &Fixings::default()).is_ok());
     let leaf = map(&[("a", map(&[("b", ValClos::int(1))]))]);
@@ -328,12 +346,11 @@ fn a_variant_site_needs_a_tag_of_its_row() {
             let at = Span::new(FileId::DUMMY, 21, 27);
             u.at = Some(at);
             let recursive = u.fresh_ty();
-            u.unify_ty(
-                &recursive,
-                &closed_variant(&[("more", recursive.clone()), ("stop", Ty::unit())]),
-            )
-            .unwrap();
-            let s = site(&u, &recursive);
+            let unit = u.unit();
+            let empty = u.empty_row();
+            let var_ty = variant_with(&mut u, &[("more", recursive), ("stop", unit)], empty);
+            u.unify_ty(recursive, var_ty).unwrap();
+            let s = site(&u, recursive);
             let depth = 10_000;
             for (terminal, expected_failure) in [
                 (ValClos::variant("stop", None), None),
@@ -381,13 +398,14 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 let payload_ty = u.fresh_kinded(kind);
                 u.at = Some(at);
                 let root = u.fresh_ty();
-                u.unify_ty(&root, &closed_variant(&[("some", payload_ty)]))
-                    .unwrap();
+                let empty = u.empty_row();
+                let var_ty = variant_with(&mut u, &[("some", payload_ty)], empty);
+                u.unify_ty(root, var_ty).unwrap();
                 let payload = (0..depth).fold(ValClos::withheld("hidden job"), |payload, _| {
                     ValClos::variant("more", Some(payload))
                 });
                 let value = ValClos::variant("some", Some(payload));
-                let result = site(&u, &root).admit(&value, &Fixings::default());
+                let result = site(&u, root).admit(&value, &Fixings::default());
                 if kind == Kind::Any {
                     result.unwrap();
                     continue;
@@ -411,18 +429,17 @@ fn a_variant_site_needs_a_tag_of_its_row() {
 
             let comparable = weak_comparable(&mut u);
             let recursive = u.fresh_ty();
-            u.unify_ty(
-                &recursive,
-                &closed_variant(&[("more", recursive.clone()), ("value", comparable)]),
-            )
-            .unwrap();
+            let empty = u.empty_row();
+            let var_ty = variant_with(&mut u, &[("more", recursive), ("value", comparable)], empty);
+            u.unify_ty(recursive, var_ty).unwrap();
             let tagged = |terminal| {
                 (0..depth).fold(ValClos::variant("value", Some(terminal)), |payload, _| {
                     ValClos::variant("more", Some(payload))
                 })
             };
             let value = ValClos::list(vec![tagged(ValClos::int(1)), tagged(ValClos::string("x"))]);
-            let mismatch = site(&u, &Ty::list(recursive))
+            let list = u.list(recursive);
+            let mismatch = site(&u, list)
                 .admit(&value, &Fixings::default())
                 .unwrap_err();
             let payload_path = "/payload".repeat(depth + 1);
@@ -446,10 +463,10 @@ fn the_witness_is_the_use_that_fixed_the_structure() {
     let mut u = Unifier::new();
     let at = Span::new(FileId::DUMMY, 3, 9);
     u.at = Some(at);
-    let v = u.fresh_tyvar();
-    u.unify_ty(&Ty::var(v), &Ty::int())
-        .expect("a free variable meets Int");
-    let mismatch = site(&u, &Ty::var(v))
+    let v = u.fresh_ty();
+    let int = u.int();
+    u.unify_ty(v, int).expect("a free variable meets Int");
+    let mismatch = site(&u, v)
         .admit(&ValClos::string("x"), &Fixings::default())
         .expect_err("text is not an Int");
     assert_eq!(mismatch.witness(), Some(at));
@@ -473,7 +490,7 @@ fn a_site_round_trips_with_its_unit() {
     let mut u = Unifier::new();
     let v = weak_comparable(&mut u);
     let unit = UnitId::fresh();
-    let (a, b) = (Site::snapshot(&u, &v, unit), Site::snapshot(&u, &v, unit));
+    let (a, b) = (u.snapshot_site(v, unit), u.snapshot_site(v, unit));
     let wire = |site: &Site| postcard::to_allocvec(site).expect("a site serialises");
     let (a2, b2): (Site, Site) = (
         postcard::from_bytes(&wire(&a)).expect("and reads back"),

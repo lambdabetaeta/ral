@@ -34,14 +34,9 @@ pub struct UnderAppliedBuiltin {
 #[derive(Debug, Clone)]
 pub enum Reason {
     /// A right-hand side against the value its binding receives.
-    Binding {
-        /// Where closing the enclosing definition chose the default, if it did.
-        defaulted_at: Option<Span>,
-    },
+    Binding,
     /// A call's head against its next argument and result.
     Call {
-        /// Where closing the enclosing definition chose the default, if it did.
-        defaulted_at: Option<Span>,
         /// The callee names a member of the recursive group being checked.
         recursive_call: bool,
     },
@@ -225,15 +220,6 @@ pub enum TypeErrorKind {
     DelayedResidual {
         name: String,
         scheme: std::sync::Arc<crate::ty::Scheme>,
-    },
-    /// A binding runs, and a call applies, one computation nothing else decides.
-    ConflictingDefaults {
-        binding: Option<Span>,
-        call: Option<Span>,
-        /// The variable the binding forces, when it forces one.
-        forced: Option<String>,
-        /// The call's head, when it is a variable.
-        callee: Option<String>,
     },
     RecursiveRow,
     /// Nesting past the unifier's depth ceiling — a stack-overflow guard.
@@ -484,7 +470,6 @@ impl TypeErrorKind {
         match self {
             Self::UndecidedExport { .. } => "T0082",
             Self::DelayedResidual { .. } => "T0083",
-            Self::ConflictingDefaults { .. } => "T0080",
             Self::RecursiveRow => "T0002",
             Self::TypeTooDeep => "T0003",
             Self::CyclicType { .. } => "T0073",
@@ -675,9 +660,8 @@ mod tests {
                     got: 1,
                 }),
             },
-            Reason::Binding { defaulted_at: None },
+            Reason::Binding,
             Reason::Call {
-                defaulted_at: None,
                 recursive_call: false,
             },
             Reason::Argument,

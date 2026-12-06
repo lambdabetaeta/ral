@@ -1125,7 +1125,13 @@ mod vet {
     #[test]
     fn a_value_and_its_type_earn_the_same_verdict() {
         use crate::ty::{Row, Ty};
+        use crate::typecheck::Unifier;
         let of_value = |v: &ValClos| v.heads().first().copied().and_then(RefusedArg::of_head);
+        let of_ty = |ty: &Ty| {
+            let mut u = Unifier::new();
+            let id = u.embed_ty(ty);
+            u.inspect_ty_head(id).and_then(RefusedArg::of_head)
+        };
         let pairs: [(ValClos, Ty); 9] = [
             (ValClos::UNIT, Ty::unit()),
             (ValClos::bool(true), Ty::bool()),
@@ -1144,17 +1150,14 @@ mod vet {
         for (value, ty) in pairs {
             assert_eq!(
                 of_value(&value),
-                RefusedArg::of_ty(&ty),
+                of_ty(&ty),
                 "{value:?} and {ty:?} must earn the same verdict"
             );
         }
         // A record is a map at run time, so it is refused as the map it is.
-        assert_eq!(
-            RefusedArg::of_ty(&Ty::record(Row::empty())),
-            Some(RefusedArg::Map)
-        );
+        assert_eq!(of_ty(&Ty::record(Row::empty())), Some(RefusedArg::Map));
         // A variable is not a shape: the runtime keeps that question.
-        assert_eq!(RefusedArg::of_ty(&Ty::var(crate::ty::TyVar(0))), None);
+        assert_eq!(of_ty(&Ty::var(crate::ty::TyVar(0))), None);
     }
 }
 

@@ -1,7 +1,7 @@
 //! The marshalled form: environment rows first, each naming only earlier rows;
 //! a value names a row and holds no value.
 
-use crate::ir::{Explicit, IrData, Name, Phase, Val};
+use crate::ir::{IrData, Name, Val};
 use crate::shell::grant::RawSpawnGrant;
 use crate::shell::runtime::{FrameKind, RawContext, Terms};
 use crate::source::{SourceDb, Spanned};
@@ -16,7 +16,7 @@ impl IrData for RawData {
     type Bytes = String;
     type Scheme = Arc<Scheme>;
     /// Pairs as written: any order, any repeat, until admission.
-    type Fields<P: Phase> = Vec<(Name, Spanned<Val<P, Self>>)>;
+    type Fields = Vec<(Name, Spanned<Val<Self>>)>;
 }
 
 pub(super) type RowId = u32;
@@ -61,7 +61,7 @@ pub(super) enum Value<D: IrData = RawData> {
     /// ⟨`tags` val, ρ⟩: the spine flat, `val` its foot; `None` is ∅.
     Closure {
         tags: Vec<String>,
-        val: Val<Explicit, D>,
+        val: Val<D>,
         env: Option<RowId>,
     },
     Builtin(String),

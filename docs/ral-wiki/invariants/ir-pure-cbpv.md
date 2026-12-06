@@ -44,14 +44,15 @@ The evaluator is a CEK machine for [[design/cbpv|call-by-push-value]].
   A spread belongs to argv, not value application: elaboration refuses it
   for written value heads and lexically bound heads;
   checking refuses it when a bare head resolves to a builtin or session binding.
-- The checker writes returned-thunk application as `M to h. force h · V`;
-  binding capture as `Capture(M) to d. Prim::Decode(d)`.
-  No runtime rule forces implicitly or converts a value producer to a command.
+- The checker writes binding capture as `Capture(M) to d. Prim::Decode(d)`.
+  Application is plain CBPV `C-App`; no runtime rule forces implicitly or
+  converts a value producer to a command.
 - Boundary sites admit first-order data at the boundary; imported residual data
   is readmitted before the unit runs. A stored name whose scheme reaches a
   weak residual beneath a thunk or handle is statically unusable in a later
-  unit, following μ-equations in both contexts. No returned value owes a
-  delayed contract check, and the runtime builds no contract IR.
+  unit, walking the scheme's node graph in both data and delayed contexts. No
+  returned value owes a delayed contract check, and the runtime builds no
+  contract IR.
 - `Val` is the one value syntax, including runtime `Bytes`, `Builtin` and
   `Handle` constants the elaborator never writes. `ValClos` closes a
   nonvariable `Val`, binding every direct name in ρ; formation restricts and

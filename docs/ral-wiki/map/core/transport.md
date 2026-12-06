@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 25924ab9
+generated_at_date: 2026-12-06
 covers_paths: [core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs, core/src/marshal.rs, core/src/marshal/, core/src/io/frame.rs, core/src/shell/grant/spawn.rs, core/src/protocol/json.rs, core/src/carrier/json.rs, exarch/src/record/json.rs, exarch/src/record/json/, exarch/src/record/log/raw.rs]
 ---
 
@@ -116,7 +116,7 @@ wrapped once as `ProtocolFailure::Decode { kind: Parent, operation: "child" }`.
 - *IR admission* (`admit_val`, `admit_comp`, `admit_module`) rebuilds each
   node through its constructor, recursing into linked modules:
   - byte leaves pass `Bytes::from_base64`; `Define` and binding schemes pass
-    `Closed::new` (`OpenScheme`);
+    `Closed::new` (`check_graph`, `DanglingNode`);
   - a `Rec` index lies in its group (`RecIndex`);
   - record and map literal fields, `within` options and `grant` capabilities
     are strictly ascending on the wire's pair sequence, since they become the

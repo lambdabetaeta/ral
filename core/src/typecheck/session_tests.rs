@@ -2,22 +2,18 @@
 
 use std::sync::Arc;
 
-use super::{SessionSchemes, Unit};
+use super::{SessionSchemes, Unit, WeakSource};
 use crate::compile::{CompileError, compile_and_typecheck};
 use crate::source::FileId;
-use crate::ty::{Closed, Kind, Role, Scheme, Ty, TyVar};
-
-/// `scheme` closed as a session would store it; its weak variables are residuals.
-fn stored(scheme: Scheme) -> Closed {
-    Closed::new(Arc::new(scheme)).unwrap()
-}
+use crate::ty::{Scheme, Ty, Var};
 
 fn check_with_stored(names: &[&str], src: &str) -> Vec<super::TypeError> {
-    let elem = TyVar(0);
-    let stored = stored(Scheme {
-        tys: [(elem, Role::Weak(Kind::Any))].into(),
-        ..Scheme::mono(Ty::list(Ty::var(elem)))
-    });
+    let mut u = super::Unifier::new();
+    let elem = u.fresh_ty();
+    u.mark_weak(elem, &WeakSource::Residual);
+    let list = u.list(elem);
+    let list_scheme = u.monomorphic(list);
+    let stored = u.snapshot_closed(list_scheme);
     let schemes = SessionSchemes {
         bindings: names
             .iter()
@@ -74,9 +70,9 @@ fn a_stored_residual_has_one_type_per_unit() {
 
 fn quantified_tys(scheme: &Scheme) -> usize {
     scheme
-        .tys
-        .values()
-        .filter(|role| role.forall().is_some())
+        .quantified()
+        .into_iter()
+        .filter(|var| matches!(var, Var::Ty(_)))
         .count()
 }
 
@@ -105,9 +101,11 @@ fn binding_value_scheme_quantifies_its_identity_parameter() {
     assert_eq!(quantified_tys(&scheme), 1);
     assert!(!scheme.has_weak());
     let mut u = super::Unifier::new();
+    let imported = u.import_closed(&scheme);
     for param in [Ty::int(), Ty::bool()] {
-        let instance = super::instantiate(&mut u, &scheme);
-        u.unify_ty(&instance, &identity_ty(param)).unwrap();
+        let instance = u.instantiate(imported);
+        let expected = u.embed_ty(&identity_ty(param));
+        u.unify_ty(instance, expected).unwrap();
     }
 }
 
@@ -167,7 +165,6 @@ fn closure_only_gate_refusal_exports_no_one_shot_scheme_or_checked_tree() {
         &[Spanned::synthetic(Phrase::Define {
             pattern: Arc::new(Pattern::Name("f".into())),
             comp: body,
-            hole: (),
             schemes: (),
         })],
         crate::test_helper::core_schemes(),
@@ -180,18 +177,17 @@ fn closure_only_gate_refusal_exports_no_one_shot_scheme_or_checked_tree() {
 
 #[test]
 fn takes_reseeds_a_stored_schemes_weak_payload_before_instantiation() {
-    use crate::ty::{CompTy, Grade, GradeVar};
-
-    let residual = TyVar(500);
-    let grade = GradeVar(700);
-    let scheme = stored(Scheme {
-        tys: [(residual, Role::Weak(Kind::Any))].into(),
-        grades: [grade].into(),
-        ..Scheme::mono(Ty::thunk(CompTy::arrows(
-            [Ty::int()],
-            CompTy::ret(Grade::Var(grade), Ty::list(Ty::var(residual))),
-        )))
-    });
+    let mut u = super::Unifier::new();
+    let residual = u.fresh_ty();
+    u.mark_weak(residual, &WeakSource::Residual);
+    let list = u.list(residual);
+    let grade = u.fresh_grade();
+    let int = u.int();
+    let body = u.ret(grade, list);
+    let fun = u.fun(int, body);
+    let thunk = u.thunk(fun);
+    let thunk_scheme = u.monomorphic(thunk);
+    let scheme = u.snapshot_closed(thunk_scheme);
     assert!(super::takes(&scheme, 1));
     assert!(!super::takes(&scheme, 0));
     assert!(!super::takes(&scheme, 2));

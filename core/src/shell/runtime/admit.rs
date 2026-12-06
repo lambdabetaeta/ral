@@ -1,7 +1,7 @@
 //! Checked boundaries: a door admits a value against the type the checker
 //! solved at its call.
 //!
-//! The checker builds the [`Site`] (`typecheck::site`); this is the runtime
+//! The checker snapshots the [`Site`] (`ty::site`); this is the runtime
 //! walk over it.  A door that admits never converts: the value is what its
 //! source says, and admission only says whether the program may have it.
 
@@ -15,6 +15,7 @@ use crate::shell::runtime::{Break, Settled, Shell};
 use crate::source::Span;
 use crate::sync::LockExt as _;
 use crate::ty::{Fields, Fixed, Fixings, Head, Id, Kind, Shape, Side, Site, Tail, UnitId};
+use std::collections::HashSet;
 use std::fmt;
 
 // ── Fixings ─────────────────────────────────────────────────────────────
@@ -124,6 +125,10 @@ impl Site {
     /// # Errors
     /// The first place the value and the type disagree.
     pub fn admit(&self, value: &ValClos, fixings: &Fixings) -> Result<(), Mismatch> {
+        debug_assert!(
+            !self.nodes.is_empty(),
+            "unsealed placeholder site reached admission"
+        );
         self.walk(self.root, value.into(), fixings)
     }
 
@@ -217,13 +222,7 @@ impl Walk<'_> {
                             Tail::Closed => {
                                 return Err(self.uses_found(
                                     Found::Variant(label.to_string()),
-                                    Expected::Tags(
-                                        fields
-                                            .labels
-                                            .iter()
-                                            .map(|(name, _)| name.clone())
-                                            .collect(),
-                                    ),
+                                    Expected::Tags(fields.unique_names()),
                                     at,
                                 ));
                             }
@@ -293,14 +292,18 @@ impl Walk<'_> {
         entries: MapRef<'_>,
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
+        let mut seen = HashSet::with_capacity(fields.labels.len());
         for (name, id) in &fields.labels {
+            if !seen.insert(name.as_str()) {
+                continue;
+            }
             let Some(item) = entries.get(name) else {
                 return Err(self.mismatch(at, AdmissionCause::NoField(name.clone())));
             };
             self.below(Step::Key(name.clone()), |w| w.run(*id, item, at))?;
         }
         for (key, item) in entries.iter() {
-            if fields.labels.iter().any(|(name, _)| name == key) {
+            if seen.contains(key) {
                 continue;
             }
             match fields.tail {
@@ -309,7 +312,7 @@ impl Walk<'_> {
                         at,
                         AdmissionCause::ExtraField(AdmissionExtraField {
                             field: key.to_string(),
-                            fields: fields.labels.iter().map(|(name, _)| name.clone()).collect(),
+                            fields: fields.unique_names(),
                         }),
                     ));
                 }
@@ -403,9 +406,7 @@ fn expected(shape: &Shape) -> Expected {
         Shape::Bytes => Expected::Shape(ValueShape::Bytes),
         Shape::List(_) => Expected::Shape(ValueShape::List),
         Shape::Map(_) => Expected::Shape(ValueShape::Map),
-        Shape::Record(fields) => {
-            Expected::Record(fields.labels.iter().map(|(name, _)| name.clone()).collect())
-        }
+        Shape::Record(fields) => Expected::Record(fields.unique_names()),
         Shape::Variant(_) => Expected::Shape(ValueShape::Variant),
         Shape::Thunk(_) => Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
         Shape::Handle(..) => Expected::Shape(ValueShape::Handle),

@@ -86,17 +86,17 @@ together with the one value type it is paired with, so output appears only at
 `Unifier::unify_producers` (`core/src/typecheck/unify.rs`) refuses an output pair
 against a type whose kind excludes `Unit`; returners and handles share this check.
 `every_scheme_pairs_a_grade_with_one_value_type` in `core/src/shell/builtins/tests.rs`
-checks builtin schemes. Global producer improvement entails `p` whenever a
-returner or handle payload's head or kind excludes `Unit`, even without a
-binding match; this is not a default. An unresolved grade lowers its payload
-dependency to its rank, not conversely: a weak, Unit-capable payload leaves a
-fresh grade generalisable. Structural lowering still reaches grades inside
-weak roots. Young dependencies retire before generalisation so later
-improvement affects instances, not quantified definitions
-([[internals/type-inference|type inference]]). Pairing is an inference invariant,
-not a restriction on declarative type formation. Grades are atomic — a grade
-variable binds only to `p` or `w` — so there is no occurs check or kind. Grades
-have ranks but are not weak scheme entries.
+checks builtin schemes. Grade watchers in `Unifier` entail `p` immediately
+whenever a returner or handle payload's head or kind excludes `Unit`; this is
+entailment, not a default. An unresolved grade lowers its payload to its rank,
+not conversely: a weak, Unit-capable payload leaves a fresh grade generalisable.
+Structural lowering still reaches grades inside weak roots, and instantiation
+registers fresh watchers on copied producers so improvement never mutates
+generalised definitions ([[internals/type-inference|type inference]]). Pairing
+is an inference invariant, not a restriction on declarative type formation.
+Grades are atomic — a grade variable binds only to `p` or `w` — so there is no
+occurs check or kind. Grades carry ranks in the unifier and are always
+quantified in snapshotted schemes.
 
 Every external command is `F^w Unit`. **A head's type and argument gate depend
 only on Σ and lexical bindings.** The checker classifies a head as a binding,
@@ -113,18 +113,18 @@ without wrappers ([[design/capture|grades and capture]]).
 
 - Every right-hand side runs. A function binds its residual block at `U C`
   when it finds no argument.
-- `F^w Unit` is captured and binds `String`; `F^p A` binds `A`.
-- An unknown computation head or a grade not decided by producer improvement
-  suspends `bound τ C`; the binder's demanded type never selects the branch.
-  A match on an enclosing parameter survives inner lets, with all its mentions
-  lowered to the scrutinee's rank.
-- Closing the owning region defaults its unresolved binding matches together:
-  `F^ν A` fixes `ν := p`; a computation variable unifies with `F^p α`.
-  No value type is defaulted. An unresolved application defaults to an arrow;
-  conflicting defaults on one unknown are refused with both uses.
-- Only after successful unit closure does readback insert capture/decode.
-  Generation emits equations and pending holes, not adaptations
-  ([[decisions/261110_elaboration-is-decided-by-suspended-matches|suspended matches]]).
+- `F^w Unit` is wrapped directly in `capture M to d. decode d` and binds
+  `String`; `F^p A` binds `A`.
+- An unresolved grade `F^ν A` fixes `ν := p` and binds `A` (any payload
+  excluding `Unit` already entailed `p` through grade watchers); an
+  unconstrained computation variable unifies with `F^p α` and binds `α`.
+  The binder's demanded type never selects capture.
+- Application is plain CBPV `C-App` (`A → C`): calling a computation that
+  returns a block forces or binds it explicitly (`!{make 1} 2` or
+  `let h = make 1; h 2`).
+- Single-pass inference inserts capture/decode directly as it builds the
+  checked IR
+  ([[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 Commands introduce `w`; builtin parameters demanding values and boundary
 results introduce `p`. Other term producers and ordinary builtin results have
@@ -191,12 +191,11 @@ inference at scoped handler installation (SPEC §10.3).
 
 ## A host file's options are uses
 
-**A host file writes its options**, checked key by key during generation as
-`within` and `grant` options are, with nested tables written too (SPEC §15.3).
-Each field is an ordinary use: its equations may constrain binding and
-application matches and reach decoder admission sites before freezing.
-Generation is followed by unit closure and readback, with no inferred-row
-ascription, queued table check or scratch judgement
+**A host file writes its options**, checked key by key during single-pass
+inference as `within` and `grant` options are, with nested tables written too
+(SPEC §15.3). Each field is an ordinary use whose equations reach decoder
+admission sites before end-of-unit sealing, with no inferred-row ascription,
+queued table check or scratch judgement
 ([[internals/type-inference|type inference]]).
 
 ## Branching is HM over thunks, joined by grade
@@ -229,11 +228,10 @@ accepts any grade ([[related/cbpve|cbpve]]).
 
 The capture rule is stable through abstraction and application:
 `let f = { hostname }; let x = f` binds the host name, like
-`let x = hostname`. Only a bind defaults a free grade; arguments and joins
-impose ordinary equalities. Capture placement is local to the resolved
-right-hand side; unresolved choices wait for the owning region's closure, and
-readback inserts adaptations only after successful unit closure
-([[design/capture|grades and capture]]).
+`let x = hostname`. Only a bind fixes a free grade to `p`; arguments and joins
+impose ordinary equalities. Capture placement is local and immediate at `let`
+(and `guard`'s acquisition), decided directly from the right-hand side's
+inferred head ([[design/capture|grades and capture]]).
 
 **Kinds form a chain, so inference is principal outright.**
 number ⊂ comparable ⊂ scalar ⊂ data ⊂ any, by the heads each admits: every

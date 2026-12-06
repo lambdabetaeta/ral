@@ -2,9 +2,9 @@
 status: active
 generated_at_commit: 9290eb03
 generated_at_date: 2026-11-13
-verified_at_commit: 9290eb03
-verified_at_date: 2026-11-13
-anchors: [CompKind, CompKind::Builtin, CompKind::Use, Prim, Val, ValClos, BuiltinEntry::eta, Stack::settle, Frame, Solver::binding, Solver::argument, Readback::toplevel, captured_string]
+verified_at_commit: 25924ab9
+verified_at_date: 2026-12-06
+anchors: [CompKind, CompKind::Builtin, CompKind::Use, Prim, Val, ValClos, BuiltinEntry::eta, Stack::settle, Frame, Generator::bind_rhs, Generator::apply_args, SiteSealer, captured_string]
 ---
 
 # The checked IR is the calculus
@@ -47,9 +47,10 @@ Elaboration and the checker write what would otherwise be evaluator
 mechanism: [[invariants/ir-pure-cbpv|the IR invariant]] states the resulting
 rules. Hoisting makes collection assembly pure: a repeated computed map key
 fails only after all operands have run. Interpolation is render binds then one
-concatenation. The checker writes returned-thunk forces and binding captures
-(`Capture(M) to d. Prim::Decode(d)`) explicitly
-([[260811_a-coercion-is-syntax|a coercion is syntax]]).
+concatenation. The checker writes binding captures
+(`Capture(M) to d. Prim::Decode(d)`) explicitly during single-pass inference
+([[260811_a-coercion-is-syntax|a coercion is syntax]],
+[[261206_single-pass-graph-hm|single-pass graph HM]]).
 
 - A bare tag carries `()`: `` `t `` and `` `t () `` are one value, in grant
   decoding too.
@@ -63,8 +64,8 @@ concatenation. The checker writes returned-thunk forces and binding captures
 - A runtime destructuring-parameter mismatch points at the parameter, not the
   call site.
 - Host-file and nested-table options are checked key by written key during
-  generation (SPEC §15.3). Readback freezes sites and settles schemes after
-  `Solver::close` succeeds (SPEC §17.5).
+  generation (SPEC §15.3). After `Generator::finish` succeeds, `typecheck`
+  snapshots schemes and seals boundary sites (SPEC §17.5).
 
 ## Runtime boundaries
 
@@ -83,12 +84,11 @@ concatenation. The checker writes returned-thunk forces and binding captures
 ## Where
 
 - `core/src/ir.rs`: `CompKind`, `CompKind::Builtin`, `CompKind::Use`, `Prim`,
-  `Val`; `core/src/typecheck/env.rs`: `Inferring` excludes δ.
-- `core/src/typecheck/solve.rs`: `Solver::binding` and `Solver::argument`
-  suspend the matches that decide binding modes and returned-thunk splits.
-- `core/src/typecheck/readback.rs`: `Readback::toplevel` applies those
-  decisions and settles schemes after successful unit closure;
-  `captured_string` builds capture/decode
+  `Val`.
+- `core/src/typecheck/generate.rs` and `generate/call.rs`: `Generator::bind_rhs`
+  and `Generator::apply_args` decide binding captures and CBPV calls inline;
+  `captured_string` builds capture/decode, and `SiteSealer` in
+  `core/src/typecheck.rs` seals boundary sites after `Generator::finish`
   ([[internals/type-inference|type inference]]).
 - `core/src/shell/evaluator/machine.rs`: `Stack::settle`, `Frame`,
   `CompClosure`, `Next`; `core/src/ir/value.rs`: `ValClos`;

@@ -5,7 +5,6 @@
 //! kinds meet at the smaller. Binding a kinded variable checks the head, and
 //! `data` imposes itself on every component (see `typecheck::unify`).
 
-use super::{Ty, TyNode};
 use std::fmt;
 
 /// The outermost constructor of a non-variable value type.
@@ -40,25 +39,6 @@ impl Head {
         Self::Thunk,
         Self::Handle,
     ];
-
-    /// `None` for a variable, which is not yet a head.
-    pub(crate) fn of(ty: &Ty) -> Option<Self> {
-        Some(match ty.node() {
-            TyNode::Var(_) => return None,
-            TyNode::Unit => Self::Unit,
-            TyNode::Bool => Self::Bool,
-            TyNode::Int => Self::Int,
-            TyNode::Float => Self::Float,
-            TyNode::String => Self::String,
-            TyNode::Bytes => Self::Bytes,
-            TyNode::List(_) => Self::List,
-            TyNode::Map(_) => Self::Map,
-            TyNode::Record(_) => Self::Record,
-            TyNode::Variant(_) => Self::Variant,
-            TyNode::Thunk(_) => Self::Thunk,
-            TyNode::Handle(..) => Self::Handle,
-        })
-    }
 
     /// The least kind that admits this head.
     const fn least(self) -> Kind {

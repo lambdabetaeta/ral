@@ -190,14 +190,15 @@ fn the_whole_image_and_each_unfrozen_spawn_grant_round_trip() {
             .collect::<Vec<_>>(),
         [FrameKind::Within, FrameKind::Handler]
     );
-    assert!(
+    assert_ne!(
         sent.env
             .binding("id")
             .unwrap()
             .scheme
             .as_ref()
             .unwrap()
-            .is_poly()
+            .quantified(),
+        []
     );
     for grant in [
         SpawnGrant::Inherit,

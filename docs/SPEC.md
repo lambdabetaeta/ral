@@ -1392,9 +1392,10 @@ Its body runs only at saturation.
 Boundary builtins are η-expanded during inference into blocks carrying the
 call's checked site (§17.9).
 
-If the callee's type returns a block before all arguments are used, the checker
-splits the call: the returned block is forced and given the rest. This is
-decided before the program runs; a value is never applied at run time.
+Application always passes arguments directly to a function (`A -> C`). A
+computation that returns a block (`Returns {A -> C}`) is never forced
+implicitly at a call site; bind or force it first (for example
+`let h = make 1; h 2` or `!{make 1} 2`). A value is never applied at run time.
 
 ral checks known arity and argument-type errors before execution. An
 application's arity is always known, so the arguments written at a call site are
@@ -5005,9 +5006,8 @@ missing required keys, without claiming that optional keys are required:
 for `()` and an empty file. When every missing key has an empty value, its
 hint supplies those values for pasting. This includes missing `limits:` and
 `theme:` keys, whose empty value is `` `inherit ``. All these checks precede
-execution. Field types are ordinary uses during generation: they may
-constrain a `let` mode or call split and reach decoder admission sites before
-readback freezes them (§17.5). The rc and manifest decoders retain value-shape
+execution. Field types are ordinary uses during inference: they may reach decoder
+admission sites before end-of-unit sealing freezes them (§17.5). The rc and manifest decoders retain value-shape
 and domain checks, not redundant checks of the host result's shape or keyset.
 Grant's decoder also handles grants received as data and keeps its runtime
 shape and keyset checks.
@@ -5414,7 +5414,7 @@ Script arguments are returned by `args`. Arguments are text: one that is not UTF
 
 ### 16.2. Batch processing
 
-A batch run parses, elaborates, typechecks, and only then evaluates. Typechecking is always performed: inference builds the checked IR beside its types, inserting capture/decode at bindings and explicit forces for returned-thunk application. After inference succeeds, the unit's sites are frozen and its binding schemes settled. A pipeline carries no per-stage type annotations.
+A batch run parses, elaborates, typechecks, and only then evaluates. Typechecking is always performed: single-pass inference builds the checked IR beside its types, inserting capture/decode at command bindings. After inference succeeds, the unit's `Define` schemes are snapshotted and its boundary sites sealed. A pipeline carries no per-stage type annotations.
 
 The batch-only checking and reporting flags are:
 
@@ -5871,9 +5871,10 @@ atomic and never weak.
 **Only commands, boundaries and value demands fix a grade.**
 
 - Commands introduce `w`.
-- A binding defaults an undecided grade to `p` only at the close of its
-  owning region (§17.5). A non-unit payload can entail `p` before then.
-  A builtin parameter demanding a value, such as `filter`'s block, requires `p`.
+- A binding fixes an undecided grade to `p` as soon as its right-hand side
+  finishes (§17.5). A non-unit payload entails `p` immediately through grade
+  watchers on its value variable. A builtin parameter demanding a value, such
+  as `filter`'s block, requires `p`.
 - Boundary results are `p`: checked-boundary JSON/CSV decoders and
   other checked doors supply data. A free boundary grade would let a command
   join type that data `Unit` and admit a program whose supplied value then
@@ -5905,28 +5906,27 @@ computation types, rows and grades. Let-bound names are generalized by rank
 (§17.5) and their quantified variables are instantiated freshly at use sites.
 There is no value restriction.
 
-**Ranks express ownership.** The unit has rank zero. Entering a region raises
-the rank in force by one; a fresh unknown takes that rank. Every root, bound
-or free, retains a rank. Unification keeps the lower rank, and binding an
-unknown to a structure lowers all reachable unknowns to at most its rank.
-A suspended match likewise lowers everything it mentions to the rank of its
-scrutinee. In a region of rank r, an unknown of rank r is *young*; one of
-lower rank is *old*. A `let` right-hand side and its pattern form a region;
-so do a `within` arm and a recursive group. A lambda's lexical
-scope alone is not a region.
+**Ranks express ownership.** Every node in the graph unifier — variables and
+constructors across all four sorts — carries a rank. The unit has rank zero;
+entering a region raises the rank in force by one, and fresh nodes take that
+rank; generalized subgraphs carry the sentinel rank `GENERIC`. Unification
+keeps the lower rank and lowers all reachable nodes to at most that rank. In a
+region of rank r, a node with rank > r is *young*; one with rank ≤ r is *old*.
+A `let` right-hand side and its pattern form a region; so do a `within` arm
+and a recursive group. A lambda's lexical scope alone is not a region.
 
 **Weak means rank zero, not a propagated mark.** A *boundary* — a place where
 a value of a shape the program did not decide enters typed code: the checked
-JSON/CSV decoders, `env`, the exarch host's answers, `_ed-state` — puts
-its result's unknowns at rank zero and records the result type on the call.
+JSON/CSV decoders, `env`, the exarch host's answers, `_ed-state` — lowers
+its result's nodes to rank zero and stamps a pending boundary site on the call.
 No `let` generalizes rank zero, and unification lowers whatever meets it to
 zero. The result therefore has **one type per unit**. `WeakSource` retains
-provenance for mismatch notes; a scheme's weak roles list the value-,
-computation- and row-level rank-zero residuals it carries into another unit.
-Grades also have ranks, but a scheme has no weak grade: residual grades are
-settled before export, and what remains of them is quantified.
+provenance for mismatch notes; in a serialized type graph (`Scheme` or `Site`),
+each free type, computation, or open-row node carries an inline `weak` bit
+(`rank == 0`). Grades also have ranks, but free grades are never marked weak:
+any free grade remaining in a snapshotted scheme is quantified.
 
-Once the unit is solved, the boundary's type is frozen as a *site* on the
+Once the unit checks cleanly, each boundary's type is sealed as a *site* on the
 call, which admits the value against each position's head, each free
 variable's kind, and, for one `comparable` variable, number or text agreed
 across the unit. A session data binding with weak residuals is admitted once
@@ -5935,19 +5935,19 @@ shares that type. A loaded file is a unit too, whether loaded by `use` or a
 host. Admission checks the environment supplied to that unit, not necessarily
 the session environment. A refusal runs no phrase and names the use that
 imposed the type, in the loaded file when that is where it was written.
-Residuals are re-seeded at rank zero in the next unit, preserving
-their kinds and sharing. **A stored name cannot be used in a later unit if its
+Importing a stored scheme into the next unit allocates its `weak` nodes at
+rank zero and its quantified subgraph at `GENERIC`, preserving kinds, deep bits
+and sharing directly. **A stored name cannot be used in a later unit if its
 scheme reaches a weak residual beneath a thunk or a handle.** This includes
 a function's argument and result types, a handle's payload, and weak type,
 computation or row variables. The refusal is static, even if that unit would
 decide the shape. Define and use a decoder helper in one unit, or return text
 and decode it where its shape is used.
 
-The rule follows recursive μ-equations from the scheme's body, retaining
-whether the path has entered a thunk or handle. A shared recursive type must
-be considered in both data and delayed contexts: `[data: α, later: U(F α)]`
-is refused if α reaches a weak residual, even though `[data: α]` alone can be
-readmitted. Unreachable μ-equations impose no delayed-use restriction.
+The rule walks the scheme's node graph from its root, retaining whether the
+path has entered a thunk or handle. A shared cyclic node must be considered in
+both data and delayed contexts: `[data: α, later: U(F α)]` is refused if α
+reaches a weak residual, even though `[data: α]` alone can be readmitted.
 A decided function beside undecided data is allowed: `[x: _α, f: U(F Int)]`
 can be readmitted because its only weak residual is in existing data.
 Universally quantified parameters are not weak residuals and remain fresh at
@@ -5988,18 +5988,16 @@ There is no deferred read constraint, shape default or index-made weak
 variable. `nth : ∀α ν. Integer → [α] → Command[ν] α` reads a computed list position without
 sacrificing polymorphism.
 
-A stored scheme is closed over its whole graph: body and recursive equations.
-All variables are quantified, recursive roots, or listed weak residuals. A
-scheme leaves its unit only as `Closed`, constructed only by settlement, a
-builtin's own binder supply, or checked deserialization. Each sort has its
-own roles: a row has no recursive equation, since every cycle is rooted at a
-value or computation type, and a grade is only ever quantified.
-Cross-unit reseeding alpha-renames local binders and weak residuals
-simultaneously, without capture; settlement substitutes live weak-variable
-images and resolves residual grades through the whole graph, even with no weak
-variables, without interpreting local ∀/μ binder names as unifier slots.
-It quantifies remaining free grades. No environment free-variable scan or
-cached environment free-variable set participates in generalization.
+A stored `Scheme` and a boundary `Site` share one flat graph representation
+(`TypeGraph`: `Arc<[Node]>` and `root: Id`). Free value, computation, and
+open-row nodes carry their `kind`, `deep`, and `weak` metadata inline; cycles
+are direct `Id` back-edges rather than separate μ-equation tables, and open
+schemes are unrepresentable. A `Scheme` leaves its unit only as `Closed`,
+constructed by snapshotting the unifier (`snapshot_closed`), a builtin's own
+binder supply (`Binders::close`), or checked deserialization (`Closed::new`,
+which validates every node index via `TypeGraph::check`). No environment
+free-variable scan or cached environment free-variable set participates in
+generalization.
 
 The principal judgments are:
 
@@ -6007,47 +6005,36 @@ The principal judgments are:
 Γ ⊢v v : A                         value inference
 Γ ⊢c M : C                         computation inference
 Γ ⊢p p : A ⇒ Γ'                    pattern binding
-Γ ⊢ M ⇝ C ; K                      inference with constraints K
-K ⊢ C1 ~ C2                        unification
+Γ ⊢ M ⇝ M' : C                     single-pass inference and elaboration
+K ⊢ C1 ~ C2                        graph unification
 ```
 
-**Generation, solving and readback are separate.** Generation writes equations,
-instantiations, regions, the suspended matches of §17.5, `weak τ` (rank-zero
-lowering), and `gate τ` obligations. It builds a pending tree without resolving
-an unknown. Instantiation and the two matches return unknowns, not their
-solved heads; only syntax and declarations supply known structure. Stored
-schemes are inspected for cross-unit admissibility, not to select elaboration.
-An equation may report whether it held, solely to suppress a second complaint
-after the unit has already been refused.
+**Inference is single-pass Algorithm J over a ranked graph unifier.** One
+syntax-directed pass walks the elaborated IR, mutates one union-find graph
+unifier (`Unifier`), and constructs the checked `Comp` directly — inserting
+capture/decode immediately at command bindings and checking host-file options
+inline.
 
-The solver settles equations and matches while the unit is open. Holes are
-annotations of the IR's inferring phase: every `let` RHS carries a binding
-hole, and every application, a bare binding call included, a call hole. In
-the checked phase these annotations are empty, and a bare binding call cannot
-occur, so no hole survives in a checked tree. Discharging or defaulting a
-match records its decision on its hole (§17.5). Closure produces a read-only
-solution only when the unit has no errors and every hole is decided; readback
-applies those decisions, freezes sites and settles schemes. A refused unit
-exports neither a checked tree nor a stored scheme.
+Every type node in `Unifier` — both variables and constructors across value
+types, computation types, rows and grades — is a ranked slot in one union-find
+arena with an atomic undo trail rolled back on unification failure. Compound
+constructors unify by Hopcroft–Karp / Huet union-before-recurse, terminating
+all data-guarded equi-recursive cycles in `O(α(n))` without a separate
+co-inductive obligation table. Types are regular trees, and every cycle must
+cross a data edge: a list element, a map element, a record field, or a variant
+payload. The edges `U`, `->`, `F` and `Handle` are not data, so binding a
+variable to a structure that reaches it along those edges alone is refused, as
+in `w $w`, or a function that returns itself. A cyclic type prints as
+`μβ. Map β`. Row spines stay inductive and unify in one pass.
 
-Types are regular trees, and every cycle crosses a data edge: a list element, a
-map element, a record field, or a variant payload. The edges `U`, `->`, `F` and
-`Handle` are not data, so binding a variable to a structure that reaches it
-along those edges alone is refused, as in `w $w`, or a function that returns
-itself. A cyclic type prints as `μβ. Map β`.
-
-A failed constraint records both the source span at which it was introduced
+A failed equation records both the source span at which it was introduced
 and a provenance reason, such as argument application, pipeline stage shape,
 conditional branches, fallback branches, `try` arms, scope body, handler
-shape, or the handler a `case` arm names. Diagnostics
-render the structural mismatch together with that provenance; provenance does
-not change the unification relation. A match's branch failure is blamed at its
-binding or application, under `Reason::Binding` or `Reason::Call`. A default
-also retains the span at which it was chosen (`defaulted_at`) and explains
-which head nothing in the enclosing definition established. Errors are stably
-sorted by source span at unit closure; their discovery order is not their
-report order. Diagnostic wording and blame
-need not be independent of constraint order.
+shape, or the handler a `case` arm names. Diagnostics render the structural
+mismatch together with that provenance; provenance does not change the
+unification relation. Deferred argv gates and `()`-binding notes are resolved
+at unit finish, and errors are stably sorted by source span; a refused unit
+exports neither a checked tree nor a stored scheme.
 
 Representative rules are:
 
@@ -6069,13 +6056,15 @@ Representative rules are:
 Γ ⊢c M v : C
 ```
 
-`App` is the rule for an explicit core application. Source application also
-allows returned thunks; generation uses `apply C A D` (§17.5), and readback
-inserts the explicit forces and binds needed to reach this rule. Checking a
-lambda against an expected computation writes `expected ≐ A -> D` with fresh
-A and D before checking its body under the monomorphic parameter A. Other
-computations are generated, then equated with the expectation; no rule reads
-a solved head to decide how to check.
+`App` is the one rule for application (`C-App`): an n-argument call equates its
+head left-to-right with `A1 -> ... -> An -> D` directly. A computation
+returning a thunk (`F_p (U (A -> C))`) is never split or forced implicitly at a
+call site; bind or force it explicitly (`let h = !$f; h 1` or `!{!$f} 1`).
+Non-block arguments are checked before literal `{ ... }` block arguments so
+sibling arguments can guide block parameters, while the arrow chain stays
+left-to-right. Checking a lambda against an expected computation equates
+`expected ≐ A -> D` with fresh A and D before checking its body under the
+monomorphic parameter A.
 
 Pattern inference recursively constrains list elements to one element type,
 record fields to their labelled types, and a list rest name to `List A`. A
@@ -6126,11 +6115,11 @@ class(c) = row(σ)    σ ⊑ A1 -> ... -> An -> C    Γ ⊢v ai : Ai
 
 `Γ ⊢ ā : argv` and `Γ ⊢ ā : argv_in-shell` require text rendering and
 list-valued spreads, with the external and in-shell gates of §6.6 respectively.
-For a single argv argument, generation records `gate τ` rather than deciding
-from the head known at that visit. After rank-zero defaults at unit closure,
-the gate judges the final head: `Unit` is refused for all argv calls; bytes,
-lists, records, maps, thunks and handles are additionally refused at the OS
-boundary. A head still free leaves the question to the runtime check (§6.6).
+For a single argv argument, inference records a deferred `gate` obligation
+rather than deciding from the head known at that visit. At unit finish, the
+gate judges the final resolved head: `Unit` is refused for all argv calls;
+bytes, lists, records, maps, thunks and handles are additionally refused at the
+OS boundary. A head still free leaves the question to the runtime check (§6.6).
 The gate imposes no kind and does not constrain a parameter at every later
 instantiation. Thus `{ |x| echo $x; return [$x, ()] }` is refused statically,
 as is its statement transposition: both solve x to `Unit` before the gate.
@@ -6138,10 +6127,10 @@ as is its statement transposition: both solve x to `Unit` before the gate.
 Every nonempty redirect list requires `Γ ⊢c M : F_ε A` at the outermost
 computation: a function still awaiting arguments is refused, rather than
 redirecting its eventual result. Redirect operands are checked in both fused
-calls and redirect scopes. Generation writes `C ≐ F_ε A` with fresh ε and A
-rather than inspecting C's current head. A redirect of standard output has type `F_ν A` for a fresh ν:
-its bytes go to the file, and the payload type is preserved. This does not
-constrain ε; other uses of `M` retain its original grade. Stdin and stderr redirects, and `2>&1`, leave the grade alone.
+calls and redirect scopes. A redirect of standard output has type `F_ν A` for a
+fresh ν: its bytes go to the file, and the payload type is preserved. This does
+not constrain ε; other uses of `M` retain its original grade. Stdin and stderr
+redirects, and `2>&1`, leave the grade alone.
 
 ### 17.4. Pipe composition and sequences
 
@@ -6166,10 +6155,8 @@ fail at the decode. `'3' | cat` and `[1, 2, 3] | f` are refused because a value
 in stage position writes nothing to the pipe; `each { |x| echo $x } $xs | cat`
 is accepted, since `each` streams what its body writes. A stage whose type is
 `A -> C` is still waiting for an argument and is rejected as well, and the
-diagnostic says to apply it rather than pipe into it. Generation requires each
-stage C to satisfy `C ≐ F_ε A` with fresh ε and A; the non-final payload
-additionally satisfies `A ≐ Unit`. These are equations, not decisions made
-from a partially solved type.
+diagnostic says to apply it rather than pipe into it. Each stage C satisfies `C ≐ F_ε A` with fresh ε and A; a non-final stage's
+payload additionally satisfies `A ≐ Unit`.
 A stage whose root carries `< f` or `<< value` is rejected: the feed answers that
 stage's reads for its whole run, so the producer before it writes for nobody
 (§7.4). Each premise reads one stage, never a pair.
@@ -6218,26 +6205,18 @@ catch (§8.8).
 
 ### 17.5. Capture at a binding boundary
 
-**Only a binding implicitly turns output into a value.** Binding and
-application are suspended matches: they wait for the head of a computation
-type, then add the equations of that branch. Generation cannot choose from a
-partially solved type. Here τ ranges over value types, β is a computation
-unknown, ν a grade, and `≐` is an equation in the appropriate sort.
+**Only a binding implicitly turns output into a value.** At the end of a `let`
+right-hand side `M : C` (or a `guard` acquisition), single-pass inference
+decides the binding's mode immediately by inspecting the resolved head of `C`
+(`bind_rhs`):
 
-```text
-bound τ C = match C {
-    A -> D  => τ ≐ U (A -> D)                     -- to-box: run
-  | F_ν A   => match ν {
-                   p => τ ≐ A                    -- run
-                 | w => τ ≐ String               -- capture
-               }
-}
-
-apply C A D = match C {
-    A' -> D' => A ≐ A', D ≐ D'                    -- no split
-  | F_ν B    => B ≐ U β; apply β A D              -- one split, β fresh
-}
-```
+| resolved head of `C` | binder type `τ` | action / elaboration |
+| --- | --- | --- |
+| `A -> D` | `U (A -> D)` | run `M` (`to-box`) |
+| `F_w Unit` | `String` | wrap `M` in `⌈M⌉` (capture + decode) |
+| `F_p A` | `A` | run `M` (`to`) |
+| `F_ν A` (`ν` free) | `A` | bind `ν := p`; run `M` (`to`) |
+| `β` (free) | `α` (fresh) | unify `β ≐ F_p α`; run `M` (`to`) |
 
 The value-producing binding rules are CBPV's `to` and its boxing case:
 
@@ -6252,147 +6231,76 @@ The value-producing binding rules are CBPV's `to` and its boxing case:
 ```
 
 Both run `M`; `to-box` binds the residual function as a block. Output-producing
-bindings use capture below. A `guard`'s acquisition is the one other binding
-boundary: its resource is `bound τ C` without the `to-box` branch, so the
-checked `Guard` rule (§17.7) only ever sees `F_p R`.
+bindings wrap `M` directly in `⌈M⌉` below. A `guard`'s acquisition passes its
+forced body through the same `bind_rhs` rule: if capture is chosen, the
+acquisition thunk is wrapped as `{ ⌈force acquire⌉ }`, so the checked `Guard`
+rule (§17.7) always sees `F_p R`.
 
-`bound τ C` relates the type C of a right-hand side to the type τ of its
-bound value. It never reads τ to decide a branch. For `F_ν A` with ν free,
-there is one entailed *improvement*: if A excludes `Unit`, set `ν ≐ p` and
-run for A. A excludes `Unit` when it has another head, or is an unknown whose
-kind does not admit `Unit`. This follows from `F_w A ⇒ A = Unit`, not from a
-default. Otherwise the match waits for ν. In particular, `τ ≐ String` beside
-`bound τ (F_ν Unit)` does not select capture: the branch may not justify its
-own scrutinee.
+`bind_rhs` reads only `C`, never the binder's later uses. For `F_ν A` with a
+non-unit payload `A`, grade watchers already bound `ν := p` before `bind_rhs`
+ran (by `F_w A ⇒ A = Unit`). If `C` is still `F_ν Unit` with `ν` free, or an
+unconstrained computation variable `β`, `bind_rhs` commits eagerly to running a
+value producer (`p`). Demanding a `String` from the bound name afterwards never
+selects capture.
 
-`apply C A D` relates a head C, an argument A and a result D. An arrow
-consumes the argument directly. A producer cannot consume it: its payload
-must be a thunk `U β`, and application continues at β. If the payload is not
-a thunk, that equation fails. Readback inserts `M to h. force h v` before
-this argument, a *split*; several returned thunks can require several splits
-before one argument. Peeling terminates because cycles through `F` and `U`
-alone are refused (§17.3). An n-argument call generates n matches in a
-left-to-right chain, each result becoming the next head. Builtins within
-their declared arity have a known arrow spine and need only equations.
-
-A match discharges at a known head only when its scrutinee has that head in
-every solution of its owning region's constraints, with suspended matches set
-aside. There is no backward reading of a branch and no propagation from an
-instance back into its definition. The solver repeatedly discharges known
-heads and lowers everything mentioned by each remaining match to its
-scrutinee's rank. At rest, every suspended scrutinee is an unknown: β, or the
-grade ν of a binding. A binding mentions its right-hand side and binder; an
-application mentions its head, argument and result.
-
-**Defaults are simultaneous at region closure.** First settle the region.
-Collect all still-suspended matches on young scrutinees (rank r in a closing
-region of rank r), identifying scrutinees by their canonical roots. Compute
-the following defaults before adding any of their equations:
-
-| suspended match | default equations | elaboration |
-| --- | --- | --- |
-| `apply β A D` | `β ≐ A -> D` | no split |
-| `bound τ β` | `β ≐ F_p α`, `τ ≐ α`, with α fresh | run |
-| `bound τ (F_ν A)` | `ν ≐ p`, `τ ≐ A` | run |
-
-Add that one set of equations together, then settle again. No default creates
-a new match; any match awakened into further suspension has an old
-scrutinee, so one round suffices. A successful region leaves no young match
-suspended. A match on an old scrutinee remains for the region of that
-scrutinee's rank, even if its binding is inside a region that has already
-closed. Lowering its binder, argument and result prevents premature
-generalization. Nothing outside a successfully closed region can later choose
-an elaboration for one of its quantified unknowns: instantiation copies them.
-
-If a canonical scrutinee has both `bound` and `apply` waiting on it, their
-defaults disagree. Neither is prioritized: the region is refused with
-`ConflictingDefaults` (`T0080`), citing both uses and both explicit readings,
-named by the variable the binding forces or the call applies when there is one.
-For example, this is refused in either statement order:
+Application has no split or defaulting rule: `apply_args` applies plain CBPV
+`C-App` (`A1 -> ... -> An -> D`). A computation that returns a block must be
+forced or bound explicitly:
 
 ```ral
-{ |f| let a = !$f; let b = f 1; return $b }
+{ |f| let a = $f; let b = f 1; return $b }   # f : {Integer -> Returns α}
+{ |f| let h = !$f; let b = h 1; return $b }  # f : {Returns {Integer -> Returns α}}
+{ |f| let b = !{!$f} 1; return $b }          # inline force of the returned block
 ```
 
-Choose the intended reading explicitly:
-
-```ral
-{ |f| let a = $f; let b = f 1; return $b }  # f : {Integer -> Returns α}
-{ |f| let h = !$f; let b = h 1; return $b } # f : {Returns {Integer -> Returns α}}
-```
-
-Those type comments show the defaulted readings. A failed default equation is
-also an error. Recovery retires rejected or otherwise unresolved young matches
-without selecting branches and restores the enclosing rank; this supplies no
-typing or elaboration result, and a refused unit is never read back.
-
-**Generalization is by rank.** At an enclosing rank r, `let q = M; N` first
-opens rank r+1 around inference of `M : C`, `bound τ C` with τ fresh, and
-the pattern q at τ, collecting the pattern's binder types. It closes that
-region before generalizing any binder. Schematically, the first line is
-generated inside that region; the rest follows its successful closure:
+**Generalization is by rank.** At an enclosing rank r, `let q = M; N` enters
+rank r+1, infers `M : C`, runs `bind_rhs` (wrapping `M` in `⌈M⌉` if capture is
+chosen), constrains the pattern `q` against `τ` (collecting each pattern
+binder's node), and exits back to rank r. It then generalizes every collected
+binder `A` by marking every reachable node with `rank > r` as `GENERIC`:
 
 ```text
-Γ ⊢c M : C    bound τ C    Γ ⊢p q : τ ⇒ Δ
-σx = Gen_Γ(Δ(x))  (x ∈ names(q))    Γ, {x:σx | x ∈ names(q)} ⊢c N : D
--------------------------------------------------------------------- Let
-Γ ⊢c let q = M ; N : D
+Γ ⊢c M ⇝ M' : C    bind_rhs(C) = (τ, mode)    Γ ⊢p q : τ ⇒ Δ
+σx = Gen_r(Δ(x))  (x ∈ names(q))    Γ, {x:σx | x ∈ names(q)} ⊢c N ⇝ N' : D
+---------------------------------------------------------------------------- Let
+Γ ⊢c let q = M ; N ⇝ (let q = mode(M') ; N') : D
 ```
 
-For each collected type A, `Gen_Γ(A)` means:
+Here `Gen_r(A)` traverses the graph reachable from `A` and rewrites every node
+whose rank exceeds `r` to `GENERIC`; nodes of rank ≤ r (including rank-zero
+weak nodes and enclosing-lambda parameters) stay shared at their existing ranks.
+At each use site, `instantiate` copies the `GENERIC` subgraph at the current
+rank (registering fresh grade watchers on copied producers) while sharing every
+node with `rank ≤ r` directly. No environment free-variable scan is needed.
 
-```text
-Gen_Γ(A) = ∀ { a ∈ FV(A) | rank(a) > r }. A
-```
-
-Here `FV` follows the solved type graph, in all four sorts; kinds and recursive
-equations are retained in the scheme (§17.3). This is not subtraction of
-`FV(Γ)`: the subscript records the enclosing context at rank r, not an
-environment scan. The quantified unknowns are those still owned by the just-closed region. Rank-zero
-unknowns and unknowns lowered to an enclosing region are not quantified. All
-pattern types are constrained before any binder is generalized. N is then
-inferred with those schemes, freshly instantiated at each use.
-
-For example, `let k = { |g| g 1 }` defaults g's unknown computation head to
-an arrow without choosing the result computation's head or grade.
-`let v = g 1` also creates a binding match on the result: it waits for the
-owning region and, if still undecided there, defaults to a value producer.
-A grade disagreement elsewhere remains a mismatch of `Command` against
-`Returns A`.
-
-**A unit closes rank zero.** A unit is one `typecheck` session, or one of the
-one-shot sessions `arm_stands_in` and
-`binding_value_scheme`. A top-level `Run` opens no region: its unknowns are
-rank zero, all its remaining matches default at unit closure, and its report
-is never captured. A REPL phrase is a unit whose predecessors are closed
-schemes; a script can therefore refuse shared boundary uses that separate
-REPL units admit (§17.3).
+**Unit finish.** A unit is one `typecheck` session, or one of the one-shot
+sessions `arm_stands_in` and `binding_value_scheme`. A top-level `Run` opens no
+region: its unknowns stay at rank zero, and its result is never captured. A
+REPL phrase is a unit whose predecessors are imported as `Closed` schemes; a
+script can therefore refuse shared boundary uses that separate REPL units
+admit (§17.3).
 
 A one-shot session seeds its environment at rank zero and enters a region
-before inferring or checking its body. It exits that region, generalizes any
-scheme to be stored at enclosing rank zero, then closes the unit. Only success
-settles and exports the scheme; `arm_stands_in` stores none.
-Opening a region around an already inferred type is too late.
-The unit's phases have this order:
+before inferring or checking its body. `binding_value_scheme` exits that
+region, generalizes the thunk at rank zero, finishes the unit, and snapshots a
+`Closed` scheme only on success; `arm_stands_in` checks the arm and returns
+only a verdict. A `typecheck` unit runs in two steps:
 
-1. Generate equations and the pending tree on `Solver`, checking any
-   host-file options as ordinary uses (§15.3).
-2. Close the unit (`Solver → Solution`): close rank zero, deciding every
-   remaining binding mode and call split, then check gates (§17.3) and errors,
-   attaching `()` notes. No suspended elaboration match remains, and only an
-   error-free unit yields a solution.
-3. Freeze sites, schemes and readmissions by readback from that solution.
+1. Walk all phrases in a single pass, inferring types, checking any host-file
+   options inline (§15.3), inserting capture/decode at command bindings, and
+   stamping pending site placeholders on boundary `Exec`s.
+2. Call `finish`: check deferred argv gates (§17.3), attach `()` notes on
+   error, and (for `Unit::Module`) refuse any public export reaching a weak
+   rank-zero variable. Only if the unit is error-free: snapshot each `Define`'s
+   `Closed` schemes, snapshot `Toplevel.admits` sites for imported residual
+   data, and (if the unit contains any boundary `Exec`) seal every pending site
+   under one fresh `UnitId`.
 
-Table checks finish during generation, not in a deferred or scratch walk.
-The declared table itself is never unified as a record type.
+Table checks finish during the pass, not in a deferred or scratch walk. The
+declared table itself is never unified as a record type.
 
-**Readback makes the chosen branch explicit.** A match records its decision
-on its hole when it is discharged or defaulted: a binding its mode (run,
-capture), an argument each split it performs. Readback elaborates from
-these decisions alone; it never re-reads a head. The binding modes elaborate
-M respectively to M (Let) or ⌈M⌉ (Let-cap). The arrow branch of `bound` is a
-typing case only; no hole chooses thunking. The checker inserts these terms,
-which no program can name:
+The checker inserts capture/decode directly as these terms, which no program
+can name:
 
 ```text
 Γ ⊢c M : F_w Unit                      Γ ⊢v v : Bytes
@@ -6409,20 +6317,21 @@ which no program can name:
 keep binary data. These internal producer grades are fresh; they do not
 choose the binding branch.
 
-This is the sole coercion: `let x = M` captures the whole RHS exactly when it
-resolves to `F_w Unit`. Arguments, control-flow arms and handler arms only
-unify with their demands. They are not wrapped or implicitly captured.
-A value-position `!{…}` is a hoisted `let`, so it follows the binding rule too.
-The user-facing rule is §6.8's: **a command's value is its output; a `let`
-binds it.** The elaborator's hoists are ordinary binds, so
+This is the sole coercion: `let x = M` captures the whole RHS exactly when
+`M`'s inferred head is `F_w Unit`. Arguments, control-flow arms and handler
+arms only unify with their demands. They are not wrapped or implicitly
+captured. A value-position `!{…}` is a hoisted `let`, so it follows the binding
+rule too. The user-facing rule is §6.8's: **a command's value is its output; a
+`let` binds it.** The elaborator's hoists are ordinary binds, so
 `let x = cat f | grep "a$p"` captures the pipeline, and
 `"today: !{date +%F}"` interpolates the date. `let _ = cmd` captures and drops:
 a surface `_` is a fresh name, not a discard.
 
-The intended independence property is that constraint traversal or solving
-order does not change acceptance or a successful checked tree. Defaults are
-choices, so no principal-elaboration claim follows. This account is not a
-mechanized soundness or independence proof.
+Because `bind_rhs` decides eagerly at each `let`, committing an unconstrained
+computation variable to `F_p α` is a left-to-right choice: a later statement
+that equates the same variable with `Command` disagrees with the earlier `let`.
+Place constraints that establish a parameter as a command before binding it, or
+bind its captured output at the call site.
 
 With `let add = { |a b| return $[$a + $b] }`, the binding
 `let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }` prints
@@ -6475,13 +6384,8 @@ with the closed row of arm labels at fresh payload types. Those equations
 supply the payloads to the arms before their bodies are checked; they do not
 require a read of the scrutinee's current type.
 
-Ordinary generation checks and joins arms in source order for diagnostic
-blame; a failed join blames the later arm. That traversal order does not
-select a coercion or a verdict. An unresolved binding or application inside an
-arm follows §17.5: a match on an old scrutinee can remain pending across an
-inner `let` and be decided by equations elsewhere in the owning region.
-
-`if $c { hostname } else { echo b }` is one `Command`, captured once by an
+Inference checks and joins arms in source order; a failed join blames the later
+arm. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
 enclosing `let`. A command and a returned value do not join, even if that
 value is text: `try { fetch } { |e| return 'none' }` is refused. Write
 `try { return !{fetch} } { |e| return 'none' }` to return text in both outcomes.
@@ -6490,21 +6394,20 @@ value, or write values out with `echo` so all arms are commands.
 
 A fresh unit producer can join either grade. Thus
 `if $c { echo hi } else { return () }` is a command. A unit producer whose
-grade has already been fixed to `p` in a closed definition cannot join the
-command: `let twice = { |f| let _ = !$f; !$f }` defaults its callback to `p`
-when twice's right-hand-side region closes, so
+grade has already been fixed to `p` by a `let` cannot join the command:
+`let twice = { |f| let _ = !$f; !$f }` fixes its callback to `p` at `let _`, so
 `if $c { twice { return () } } else { echo a }` is refused. End the first
 arm with `return ()` to give it a fresh unit producer.
 
-That is distinct from an inner binding waiting on an enclosing parameter:
+Because `bind_rhs` decides eagerly when the `let` right-hand side finishes:
 
 ```ral
-let g = { |f| let y = !$f; if true { !$f } else { echo a } }
+let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }
 ```
 
-The match for y is old at the inner binding's close. The join establishes f's
-computation as a command in g's region, so y captures. Moving that join before
-the binding does not change the choice. Uses of y do not choose its branch:
+here the `if` fixes `f` as a command first, so `y` captures. Reversing the two
+statements causes `let y = !$f` to commit `f` to `Returns α`, after which the
+`if` join against `echo a` is refused. Uses of `y` never select capture:
 `{ |f| if true { !$f } else { return () }; let y = !$f; upper $y }` is
 refused, not made into a capture by `upper`'s demand for text.
 
@@ -6574,15 +6477,13 @@ value of any type `B`. The release runs for its effects and halts alone: its
 value is discarded, what it writes goes to the current output, and its type
 and grade are not joined with the body's. The scope-body, handler-shape, and
 arm-result constraints are equations against fresh shape unknowns and retain ordinary
-diagnostic provenance and source spans. Scope bodies preserve types without
-reading a partial solution.
+diagnostic provenance and source spans.
 
 `within` checks its options as one spread-free record node, as `grant` does.
 Option names must be written; their values are ordinary computed values.
 Unknown, repeated, spread, or dynamic option keys are refused before execution.
 `handlers:` is a map: a written map is checked entry by entry, each arm inside
-its own region, closed without generalizing or storing a scheme. A match on
-an old scrutinee still belongs to the enclosing region (§17.5). Written map
+its own region, without generalizing or storing a scheme. Written map
 labels are imported while checking the body for diagnostics alone; a computed
 map imports none. The catch-all is likewise checked in a region. Other
 `handlers:` values take one equation against `Map(U([String] → Command))`.
@@ -6616,16 +6517,16 @@ must be a command, not return a receipt, and is never reached because the
 value binding wins. Stub `detach` by binding its name (§11.5). A call through
 an arm types as its head does. The catch-all has the same command result,
 so `{ |name args| cd $name }` is valid. A host-installed persistent arm is
-checked by the same rule when it is installed. Generation first equates the
+checked by the same rule when it is installed. Inference first equates the
 arm with a thunk taking the slot's parameters and producing a fresh result,
 then equates that result with `Command`. The name affects diagnostics only.
-Generation does not coerce the arm or inspect a partial solution. An equation's
+Handler arms are never coerced. An equation's
 success flag only suppresses a second complaint when the slot shape has already
 failed. The constraint is on the arm's type, never its spelling:
 `{ forward 'git' }` is an arm when `forward 'git'` is a function of the argv,
 and `{ echo hi }`, whose type takes
 no parameter, is not. For persistent handlers only (rc, manifest), the
-install-time one-shot check must close successfully before installation
+install-time one-shot check must succeed before installation
 (§17.5); it returns only a verdict, never a stored handler scheme. `within`'s
 static check is total and needs no install-time re-vet. Session checking
 imports handled names for diagnostics alone.
@@ -6666,8 +6567,8 @@ v ⇓ κ, Σ                          (a value handed to its frame within the tr
 - A lambda is a computation, not a value (§17.2). An `Arg` consumes it by β.
   Restoring frames preserve its computation closure; a value-demanding frame
   or the empty stack boxes it as ⟨thunk (λx.M), Γ|occ(λx.M)⟩. No rule applies
-  a returned value or forces implicitly; the checker writes application
-  through a returned thunk as `M to h. force h v`.
+  a returned value or forces implicitly; application applies a function
+  directly (`C-App`).
 - `X` is `error e` or `escape q`, where `q` is `exit n` or a stop (§8.10).
   A break climbs κ past frames whose rules do not catch it, each closing what
   it opened. `try` and `?` catch ordinary errors; escapes reach their owning
@@ -6821,31 +6722,29 @@ children are torn down and reaped before their cancelled computation returns.
 
 ### 17.9. Grounding and execution
 
-Each inference rule builds its pending node beside its type. A binding or
-call node carries its hole (§17.3); boundary calls are saturated or η-expanded
-at their inference rule and carry their result type. A stored name whose
-scheme delays a weak residual is refused at its use in a later unit (§17.3).
-An admitted residual occurrence remains a plain variable.
+Each inference rule builds its checked IR node directly beside its type.
+Command bindings wrap their RHS in capture/decode immediately (§17.5);
+boundary calls are saturated or η-expanded at their inference rule and carry a
+pending site placeholder (`Site::pending`). A stored name whose scheme delays a
+weak residual is refused at its use in a later unit (§17.3). An admitted
+residual occurrence remains a plain variable.
 
-Once generation and closure (including gates) succeed, one fold reads the
-tree back in the checked phase. A binding hole becomes Let or capture/decode
-(§17.5); a call hole becomes returned-thunk bind/force segments before the recorded
-arguments. Boundary types become site snapshots. Frozen sites may retain
-free weak variables; they need not be ground. A readmission site may also
-contain a decided function beside undecided data. One unit identity serves
-all site snapshots and the first-use readmissions in `Toplevel.admits`.
-Re-checking a checked tree accepts it and inserts no further elaboration;
-raw variable ids are not canonical, so the re-checked tree need not be equal
-to it. Readmissions precede execution and are distinct from diagnostics for
-names bound to unit-valued calls. The runtime builds no IR for a contract.
+Once the single pass and unit finish (deferred argv gates, `()` notes, and
+module export checks) succeed, `typecheck` snapshots each `Phrase::Define`'s
+live type IDs into `Closed` schemes (`snapshot_closed`), snapshots first-use
+readmissions into `Toplevel.admits` (`snapshot_site`), and — when the unit
+contains any boundary `Exec` — seals pending sites in place under one fresh
+`UnitId` (`SiteSealer`). Frozen sites may retain free weak variables; they need
+not be ground. A readmission site may also contain a decided function beside
+undecided data. Re-checking a checked tree accepts it and inserts no further
+elaboration; raw node IDs are not canonical, so the re-checked tree need not be
+equal to it. Readmissions precede execution and are distinct from diagnostics
+for names bound to unit-valued calls. The runtime builds no IR for a contract.
 
-Readback applies `settle_weak` to the schemes carried by each
-`Phrase::Define`, producing closed schemes. It makes no capture or
-type-inference decisions of its own. Inference and readback each memoise
-recursive groups by `Arc` identity, so their projections share one group. A
-unit with errors is refused whole and its pending IR discarded; one-shot
-inference sessions also discard their pending IR. Pipelines carry no
-per-stage type annotations.
+Recursive groups are memoised by `Arc` identity during inference and (when
+sealing boundaries) in `SiteSealer`, so projections share one group. A unit
+with errors is refused whole and its inferred IR discarded; one-shot inference
+sessions also discard their IR. Pipelines carry no per-stage type annotations.
 
 The machine decides nothing about capture: it runs the `capture` the checker
 wrote. The capture frame has three rules, with `buf` a fresh buffer and `prev`

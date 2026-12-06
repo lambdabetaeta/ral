@@ -401,18 +401,6 @@ record!(DurationOverflow {
     nanos: "nanos"
 });
 
-/// A scheme that writes a variable it neither quantifies, anchors by μ, nor
-/// records as weak; both as the type printer shows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenScheme {
-    pub scheme: String,
-    pub variable: String,
-}
-record!(OpenScheme {
-    scheme: "scheme",
-    variable: "variable"
-});
-
 /// Why a named row cannot be used where it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowDefect {
@@ -542,7 +530,6 @@ pub enum DecodeCause {
     Via(ViaFailure),
     DurationOverflow(DurationOverflow),
     Timestamp(TimestampParseFailure),
-    OpenScheme(OpenScheme),
     UnresolvedRow(UnresolvedRow),
     UnknownBuiltin(String),
     InvalidResidual(InvalidResidual),
@@ -569,7 +556,7 @@ variant!(DecodeCause {
     OsStringPlatform(OsStringPlatformFailure): "os-string-platform", Path(PathDecodeFailure): "path",
     Trace(TraceDecodeFailure): "trace", SealSpelling(SealSpellingFailure): "seal-spelling",
     ReservedEnvironment(ReservedEnvironmentFailure): "reserved-environment", Via(ViaFailure): "via",
-    DurationOverflow(DurationOverflow): "duration-overflow", Timestamp(TimestampParseFailure): "timestamp", OpenScheme(OpenScheme): "open-scheme",
+    DurationOverflow(DurationOverflow): "duration-overflow", Timestamp(TimestampParseFailure): "timestamp",
     UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
     InvalidResidual(InvalidResidual): "invalid-residual", OpenClosure(String): "open-closure",
     TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
@@ -685,7 +672,6 @@ impl DecodeCause {
                 c.seconds, c.nanos
             ),
             Self::Timestamp(c) => format!("invalid timestamp {:?}: {}", c.text, c.detail),
-            Self::OpenScheme(c) => c.describe(),
             Self::UnresolvedRow(c) => c.describe(),
             Self::UnknownBuiltin(name) => {
                 format!("the receiving runtime has no builtin `{name}`; a builtin crosses by name")
@@ -794,16 +780,6 @@ impl SchemeNames {
             "a definition's pattern binds {} but its schemes name {}; it carries exactly one scheme per bound name",
             list(&self.bound),
             list(&self.schemed)
-        )
-    }
-}
-
-impl OpenScheme {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        format!(
-            "scheme `{}` is not closed: it writes {}, which it neither quantifies, anchors by μ, nor records as weak",
-            self.scheme, self.variable
         )
     }
 }

@@ -1,57 +1,330 @@
-//! Generate constraints and a pending tree, without observing solved types.
+//! Single-pass Algorithm J inference and IR elaboration over [`Unifier`].
 
 pub(super) mod call;
 mod control;
 mod data;
 mod scope;
 
-use super::env::{Inferring, TyEnv};
-use super::error::{Reason, UnderAppliedBuiltin, Unwritten};
-use super::solve::{BindHole, Solver};
-use super::table::Table;
+use super::SessionSchemes;
+use super::env::TyEnv;
+use super::error::{
+    Clash, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
+};
+use super::table::{self, Key, Table};
+use super::unify::{
+    CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TyId, Unifier, WeakSource,
+};
 use crate::ir::{
-    CommandName, CommandWord, Comp, CompKind, Fields, FieldsNode, GroupNode, Name, Pattern, Phrase,
-    Val, is_synthetic,
+    Argv, CommandName, CommandWord, Comp, CompKind, Exec, Fields, FieldsNode, GroupNode, Name,
+    Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{CompTy, Label, Producer, Row, Scheme, Ty};
+use crate::ty::{Closed, Head, Label, RefusedArg, Site};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// A `Define`'s schemes before closure: live in the unit's unifier.
-pub(super) type LiveSchemes = Vec<(String, Arc<Scheme>)>;
+/// A `Define`'s bindings before snapshotting: live schemes in the unit's unifier.
+pub(super) type LiveSchemes = Vec<(String, SchemeId)>;
 
-/// A recursive group checked once: its members' schemes and its rebuilt node.
-type RecGroup = (Box<[Arc<Scheme>]>, Arc<GroupNode<Inferring>>);
+/// A recursive group checked once: its members' generalized schemes and its checked node.
+type RecGroup = (Box<[SchemeId]>, Arc<GroupNode>);
+
+/// Owned because an argv obligation is checked when the unit finishes.
+#[derive(Clone)]
+pub(super) enum ArgvBoundary {
+    InShell(String),
+    Exec { command: String, handled: bool },
+}
+
+pub(super) fn sort_errors(errors: &mut [TypeError]) {
+    errors.sort_by_key(|error| error.pos.map(|span| (span.file, span.start, span.end)));
+}
+
+// ── Shared CBPV node builders ───────────────────────────────────────────
+
+fn fresh_name(counter: &mut usize, purpose: &str) -> Name {
+    *counter += 1;
+    synthetic(purpose, *counter)
+}
+
+pub(super) fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
+    let span = body.span;
+    let name = fresh_name(counter, "decode");
+    CompKind::bind(
+        Pattern::Name(name.clone()),
+        Spanned::with_span(span, CompKind::Capture(Arc::new(body))),
+        Spanned::with_span(span, CompKind::Prim(Prim::Decode(Val::Variable(name)))),
+    )
+}
+
+pub(super) fn eta(counter: &mut usize, n: usize) -> (Vec<Name>, Vec<Spanned<Val>>) {
+    let params: Vec<Name> = (0..n).map(|_| fresh_name(counter, "eta")).collect();
+    let args = params
+        .iter()
+        .map(|param| Spanned::synthetic(Val::Variable(param.clone())))
+        .collect();
+    (params, args)
+}
+
+pub(super) fn exec_node(
+    head: &CommandWord,
+    argv: Argv,
+    redirects: Redirects<Val>,
+    site: Option<Arc<Site>>,
+) -> CompKind {
+    CompKind::Exec(Exec {
+        head: head.clone(),
+        argv,
+        redirects,
+        site,
+    })
+}
+
+fn lambda(span: Option<Span>, params: Vec<Name>, body: CompKind) -> Val {
+    Val::thunk(Arc::new(lambda_comp(span, params, body)))
+}
+
+pub(super) fn lambda_comp(span: Option<Span>, params: Vec<Name>, body: CompKind) -> Comp {
+    params
+        .into_iter()
+        .rev()
+        .fold(Spanned::with_span(span, body), |body, param| {
+            Spanned::with_span(
+                span,
+                CompKind::Lam {
+                    param,
+                    body: Arc::new(body),
+                },
+            )
+        })
+}
+
+pub(super) fn boundary_block(
+    name: &str,
+    arity: usize,
+    site: Arc<Site>,
+    span: Option<Span>,
+    counter: &mut usize,
+) -> Val {
+    let (params, args) = eta(counter, arity);
+    let call = exec_node(
+        &CommandWord::Name(CommandName::Bare(name.into())),
+        args.into_iter().map(ValListElem::Single).collect(),
+        Redirects::default(),
+        Some(site),
+    );
+    lambda(span, params, call)
+}
+
+// ── Single-pass inferencer ──────────────────────────────────────────────
 
 pub(super) struct Generator {
-    pub(super) solver: Solver,
+    pub(super) u: Unifier,
     pub(super) env: TyEnv,
+    errors: Vec<TypeError>,
+    gates: Vec<(Option<Span>, TyId, ArgvBoundary)>,
+    unit_reads: Vec<(Option<Span>, TyId, UnitCall)>,
+    pub(super) pending_sites: Vec<(Arc<Site>, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
-    residuals: Vec<(String, Arc<Scheme>)>,
-    pub(super) residual_uses: Vec<(String, Ty)>,
+    pub(super) residual_uses: Vec<(String, TyId)>,
     pub(super) synth_counter: usize,
 }
 
 impl WithSpan for Generator {
     fn span_slot(&mut self) -> &mut Option<Span> {
-        self.solver.span_slot()
+        &mut self.u.at
     }
 }
 
 impl Generator {
-    pub(super) fn new(solver: Solver, env: TyEnv, residuals: Vec<(String, Arc<Scheme>)>) -> Self {
+    /// Seed at rank zero; imported residuals retain one type throughout this unit.
+    pub(super) fn seeded(schemes: SessionSchemes) -> Self {
+        let mut u = Unifier::new();
+        assert_eq!(u.rank(), 0, "environment seeded inside a region");
+        let mut env = TyEnv::new();
+        env.builtins = schemes.builtins;
+        for (name, scheme) in schemes.bindings {
+            if let Some(closed) = scheme {
+                let scheme = u.import_closed(&closed);
+                let residual = closed.has_weak().then_some(closed);
+                env.bind_seeded(name, scheme, residual);
+            } else {
+                let ty = u.fresh_ty();
+                u.mark_weak(ty, &WeakSource::Host(name.as_str().into()));
+                let scheme = u.monomorphic(ty);
+                env.bind(name, scheme);
+            }
+        }
+        for name in schemes.handled {
+            env.bind_handler(name);
+        }
         Self {
-            solver,
+            u,
             env,
+            errors: Vec::new(),
+            gates: Vec::new(),
+            unit_reads: Vec::new(),
+            pending_sites: Vec::new(),
             rec_groups: HashMap::new(),
-            residuals,
             residual_uses: Vec::new(),
             synth_counter: 0,
         }
     }
 
-    pub(super) fn comp(&mut self, comp: &Comp) -> (CompTy, Comp<Inferring>) {
+    pub(super) fn bind_mono(&mut self, name: String, ty: TyId) {
+        let scheme = self.u.monomorphic(ty);
+        self.env.bind(name, scheme);
+    }
+
+    pub(super) fn in_region_generalize(&mut self, f: impl FnOnce(&mut Self) -> TyId) -> SchemeId {
+        let root = self.region(f);
+        self.u.generalize(root)
+    }
+
+    pub(super) fn pending_site(&mut self, ty: TyId) -> Arc<Site> {
+        let placeholder = Site::placeholder();
+        self.pending_sites.push((Arc::clone(&placeholder), ty));
+        placeholder
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_site_ty(&self, site: &Arc<Site>) -> Option<TyId> {
+        self.pending_sites
+            .iter()
+            .find_map(|(placeholder, ty)| Arc::ptr_eq(placeholder, site).then_some(*ty))
+    }
+
+    // ── Constraints & diagnostics ───────────────────────────────────────
+
+    pub(super) fn equate(&mut self, a: TyId, b: TyId, why: Reason) -> bool {
+        let outcome = self.u.unify_ty(a, b);
+        self.held(outcome.map_err(|kind| Box::new((kind, why))), |u| {
+            u.weak_source_in_ty(a).or_else(|| u.weak_source_in_ty(b))
+        })
+    }
+
+    pub(super) fn equate_comp(&mut self, a: CompId, b: CompId, why: Reason) -> bool {
+        let outcome = self.u.unify_comp(a, b);
+        self.held(outcome.map_err(|kind| Box::new((kind, why))), |u| {
+            u.weak_source_in_comp(a)
+                .or_else(|| u.weak_source_in_comp(b))
+        })
+    }
+
+    pub(super) fn equate_row(
+        &mut self,
+        a: RowId,
+        b: RowId,
+        why: impl FnOnce(&Unifier) -> Reason,
+    ) -> bool {
+        let outcome = self.u.unify_row(a, b);
+        self.held(
+            outcome.map_err(|kind| Box::new((kind, why(&self.u)))),
+            |u| u.weak_source_in_row(a).or_else(|| u.weak_source_in_row(b)),
+        )
+    }
+
+    pub(super) fn equate_held(
+        &mut self,
+        declared: TyId,
+        found: TyId,
+        table: &'static Table,
+        key: &'static Key,
+    ) -> bool {
+        let outcome = table::unify_held(&mut self.u, table, key, declared, found);
+        self.held(outcome, |u| {
+            u.weak_source_in_ty(declared)
+                .or_else(|| u.weak_source_in_ty(found))
+        })
+    }
+
+    fn held(
+        &mut self,
+        outcome: Result<(), Clash>,
+        weak: impl FnOnce(&Unifier) -> Option<WeakSource>,
+    ) -> bool {
+        let Err(clash) = outcome else {
+            return true;
+        };
+        let (kind, why) = *clash;
+        let weak = weak(&self.u);
+        self.raise(TypeError {
+            pos: self.u.at,
+            kind: kind.reported(&why),
+            reason: Some(why),
+            weak,
+            unit: None,
+        });
+        false
+    }
+
+    pub(super) fn gate(&mut self, ty: TyId, boundary: ArgvBoundary) {
+        self.gates.push((self.u.at, ty, boundary));
+    }
+
+    pub(super) fn unit_read(&mut self, call: UnitCall, ty: TyId) {
+        self.unit_reads.push((self.u.at, ty, call));
+    }
+
+    pub(super) fn diagnose(&mut self, kind: TypeErrorKind) {
+        self.raise(TypeError {
+            pos: self.u.at,
+            kind,
+            reason: None,
+            weak: None,
+            unit: None,
+        });
+    }
+
+    fn raise(&mut self, error: TypeError) {
+        let said = self.errors.iter().any(|previous| {
+            previous.pos == error.pos
+                && previous.kind.render_message() == error.kind.render_message()
+        });
+        if !said {
+            self.errors.push(error);
+        }
+    }
+
+    /// Check deferred argv gates and return any collected errors sorted by span.
+    pub(super) fn finish(&mut self) -> Result<(), Vec<TypeError>> {
+        assert_eq!(self.u.rank(), 0, "unit closed inside a region");
+        for (pos, ty, boundary) in std::mem::take(&mut self.gates) {
+            let Some(refused) = self.u.inspect_ty_head(ty).and_then(RefusedArg::of_head) else {
+                continue;
+            };
+            let (command, handled) = match boundary {
+                ArgvBoundary::Exec { command, handled } => (command, handled),
+                ArgvBoundary::InShell(command) if refused == RefusedArg::Unit => (command, false),
+                ArgvBoundary::InShell(_) => continue,
+            };
+            self.u.at = pos;
+            let quoted = self.u.quote_ty(ty);
+            self.diagnose(TypeErrorKind::ExecArgNotText {
+                command,
+                ty: quoted,
+                refused,
+                handled,
+            });
+        }
+        if !self.errors.is_empty() {
+            for error in &mut self.errors {
+                error.unit = self.unit_reads.iter().find_map(|(pos, ty, call)| {
+                    (pos.is_some()
+                        && *pos == error.pos
+                        && self.u.inspect_ty_head(*ty) == Some(Head::Unit))
+                    .then(|| call.clone())
+                });
+            }
+            sort_errors(&mut self.errors);
+            return Err(std::mem::take(&mut self.errors));
+        }
+        Ok(())
+    }
+
+    // ── Computations & bindings ─────────────────────────────────────────
+
+    pub(super) fn comp(&mut self, comp: &Comp) -> (CompId, Comp) {
         if let Some(span) = comp.span {
             *self.span_slot() = Some(span);
         }
@@ -62,29 +335,23 @@ impl Generator {
             }
             CompKind::Lam { param, body } => {
                 let (param_ty, body_ty, item) = self.lam(param, |this| this.comp(body));
-                (CompTy::fun(param_ty, body_ty), item)
+                (self.u.fun(param_ty, body_ty), item)
             }
             CompKind::Force(value) => {
                 let (ty, node) = self.val(value, None);
                 (
-                    self.forced(value, &ty, Reason::ForceOperand),
+                    self.forced(value, ty, Reason::ForceOperand),
                     CompKind::Force(node),
                 )
             }
             CompKind::Bind {
                 comp: rhs,
-                hole: (),
                 pattern,
                 rest,
             } => self.bind(pattern, rhs, |this| this.comp(rest)),
             CompKind::Seq { first, rest } => self.seq(first, |this| this.comp(rest)),
-            CompKind::App {
-                head,
-                args,
-                hole: (),
-            } => self.app(head, args),
+            CompKind::App { head, args } => self.app(head, args),
             CompKind::Exec(exec) => self.exec(comp, exec),
-            &CompKind::BindingCall { hole, .. } => match hole {},
             CompKind::Pipeline { stages } => self.pipeline(stages),
             CompKind::Prim(prim) => {
                 let (ty, prim) = self.prim(prim);
@@ -94,22 +361,22 @@ impl Generator {
             CompKind::Builtin { .. } => unreachable!(
                 "δ never reaches the checker: the elaborator writes none, and the doors that check a runtime body take it through `ValClos::block`, which excludes η residuals"
             ),
-            CompKind::Tilde(path) => (self.produces(Ty::string()), CompKind::Tilde(path.clone())),
+            CompKind::Tilde(path) => {
+                let string = self.u.string();
+                (self.produces(string), CompKind::Tilde(path.clone()))
+            }
             CompKind::Use(module) => {
-                let row = crate::ir::public_exports(&module.top.phrases)
+                let mut row = self.u.empty_row();
+                for (name, (scheme, _)) in crate::ir::public_exports(&module.top.phrases)
                     .into_iter()
                     .rev()
-                    .fold(Row::empty(), |row, (name, (scheme, _))| {
-                        Row::extend(
-                            Label::Field(name.into()),
-                            self.solver.instantiate(scheme),
-                            row,
-                        )
-                    });
-                (
-                    self.produces(Ty::record(row)),
-                    CompKind::Use(Arc::clone(module)),
-                )
+                {
+                    let imported = self.u.import_closed(scheme);
+                    let ty = self.u.instantiate(imported);
+                    row = self.u.extend_row(Label::Field(name.into()), ty, row);
+                }
+                let rec = self.u.record(row);
+                (self.produces(rec), CompKind::Use(Arc::clone(module)))
             }
             CompKind::If { cond, then, else_ } => self.if_(cond, then, else_),
             CompKind::Case { scrutinee, arms } => self.case(scrutinee, arms),
@@ -120,8 +387,7 @@ impl Generator {
                 acquire,
                 body,
                 release,
-                ..
-            } => self.guard(acquire, body, release),
+            } => self.guard(comp.span, acquire, body, release),
             CompKind::Audit { body } => self.audit(body),
             CompKind::Spawn { title, body } => self.spawn(title.as_ref(), body),
             CompKind::Gather { body } => self.gather(body),
@@ -134,12 +400,11 @@ impl Generator {
     fn lam<T>(
         &mut self,
         param: &Name,
-        body: impl FnOnce(&mut Self) -> (T, Comp<Inferring>),
-    ) -> (Ty, T, CompKind<Inferring>) {
-        let param_ty = self.solver.fresh_ty();
+        body: impl FnOnce(&mut Self) -> (T, Comp),
+    ) -> (TyId, T, CompKind) {
+        let param_ty = self.u.fresh_ty();
         let (metadata, body) = self.scope(|this| {
-            this.env
-                .bind(param.to_string(), Scheme::mono(param_ty.clone()));
+            this.bind_mono(param.to_string(), param_ty);
             body(this)
         });
         (
@@ -156,26 +421,21 @@ impl Generator {
         &mut self,
         pattern: &Arc<Pattern>,
         rhs: &Comp,
-        rest: impl FnOnce(&mut Self) -> (T, Comp<Inferring>),
-    ) -> (T, CompKind<Inferring>) {
-        let (rhs, hole) = self.let_(pattern, rhs);
+        rest: impl FnOnce(&mut Self) -> (T, Comp),
+    ) -> (T, CompKind) {
+        let rhs = self.let_(pattern, rhs);
         let (metadata, rest) = rest(self);
         (
             metadata,
             CompKind::Bind {
                 comp: rhs,
-                hole,
                 pattern: Arc::clone(pattern),
                 rest: Arc::new(rest),
             },
         )
     }
 
-    fn seq<T>(
-        &mut self,
-        first: &Comp,
-        rest: impl FnOnce(&mut Self) -> (T, Comp<Inferring>),
-    ) -> (T, CompKind<Inferring>) {
+    fn seq<T>(&mut self, first: &Comp, rest: impl FnOnce(&mut Self) -> (T, Comp)) -> (T, CompKind) {
         let (_, first) = self.statement(first);
         let (metadata, rest) = rest(self);
         (
@@ -187,16 +447,16 @@ impl Generator {
         )
     }
 
-    pub(super) fn check(&mut self, comp: &Comp, expected: &CompTy, why: Reason) -> Comp<Inferring> {
+    pub(super) fn check(&mut self, comp: &Comp, expected: CompId, why: Reason) -> Comp {
         self.with_span(comp.span, |this| {
             if let CompKind::Lam { param, body } = &comp.item {
-                let param_ty = this.solver.fresh_ty();
-                let result = this.solver.fresh_comp();
-                let shape = CompTy::fun(param_ty.clone(), result.clone());
-                this.solver.equate_comp(expected, &shape, why.clone());
+                let param_ty = this.u.fresh_ty();
+                let result = this.u.fresh_comp();
+                let shape = this.u.fun(param_ty, result);
+                this.equate_comp(expected, shape, why.clone());
                 let body = this.scope(|this| {
-                    this.env.bind(param.to_string(), Scheme::mono(param_ty));
-                    this.check(body, &result, why)
+                    this.bind_mono(param.to_string(), param_ty);
+                    this.check(body, result, why)
                 });
                 Spanned::with_span(
                     comp.span,
@@ -207,7 +467,9 @@ impl Generator {
                 )
             } else {
                 let (found, node) = this.comp(comp);
-                this.solver.equate_comp(expected, &found, why);
+                this.with_span(Self::result_span(comp), |this| {
+                    this.equate_comp(expected, found, why);
+                });
                 node
             }
         })
@@ -217,7 +479,7 @@ impl Generator {
         &mut self,
         phrases: &[Spanned<Phrase<()>>],
         options: Option<&'static Table>,
-    ) -> Vec<Spanned<Phrase<LiveSchemes, Inferring>>> {
+    ) -> Vec<Spanned<Phrase<LiveSchemes>>> {
         let Some((last, prefix)) = phrases.split_last() else {
             if let Some(table) = options {
                 self.check_options(&FieldsNode::new(Fields::new()), table);
@@ -245,10 +507,10 @@ impl Generator {
             .collect()
     }
 
-    fn phrase(&mut self, phrase: &Phrase<()>) -> Phrase<LiveSchemes, Inferring> {
+    fn phrase(&mut self, phrase: &Phrase<()>) -> Phrase<LiveSchemes> {
         match phrase {
             Phrase::Define { pattern, comp, .. } => {
-                let (comp, hole) = self.let_(pattern, comp);
+                let comp = self.let_(pattern, comp);
                 let schemes = pattern
                     .names()
                     .into_iter()
@@ -256,15 +518,14 @@ impl Generator {
                         let scheme = self
                             .env
                             .lookup_binding(name)
-                            .cloned()
-                            .expect("bind_pattern just bound every collected name");
+                            .expect("bind_pattern just bound every collected name")
+                            .0;
                         (name.to_string(), scheme)
                     })
                     .collect();
                 Phrase::Define {
                     pattern: Arc::clone(pattern),
                     comp,
-                    hole,
                     schemes,
                 }
             }
@@ -275,89 +536,113 @@ impl Generator {
         }
     }
 
-    fn let_(&mut self, pattern: &Pattern, rhs: &Comp) -> (Arc<Comp<Inferring>>, BindHole) {
-        let forced = Self::forced_variable(rhs);
-        let (node, hole, bindings) = self.with_span(rhs.span, |this| {
+    /// Decide what value a `let` or `guard` binder receives from `cty`, and
+    /// whether the rhs output must be captured into a `String`.
+    pub(super) fn bind_rhs(&mut self, cty: CompId) -> (TyId, bool) {
+        match self.u.inspect_comp(cty) {
+            CompHead::Fun(..) => (self.u.thunk(cty), false),
+            CompHead::Return(GradeHead::Output, _) => (self.u.string(), true),
+            CompHead::Return(GradeHead::Value, ty) => (ty, false),
+            CompHead::Return(GradeHead::Free(g), ty) => {
+                self.u.bind_grade_value(g);
+                (ty, false)
+            }
+            CompHead::Free => {
+                let ty = self.u.fresh_ty();
+                let pure = self.u.pure(ty);
+                self.equate_comp(cty, pure, Reason::Binding);
+                (ty, false)
+            }
+        }
+    }
+
+    fn let_(&mut self, pattern: &Pattern, rhs: &Comp) -> Arc<Comp> {
+        let (node, bindings) = self.with_span(rhs.span, |this| {
             this.region(|this| {
                 let (cty, node) = this.comp(rhs);
-                let (hole, bindings) = this.with_span(rhs.span, |this| {
-                    let (ty, hole) = this.solver.binding(&cty, forced);
+                let (capture, bindings) = this.with_span(rhs.span, |this| {
+                    let (bound_ty, capture) = this.bind_rhs(cty);
                     let mut bindings = Vec::new();
-                    this.collect_pattern(pattern, &ty, &mut bindings);
-                    (hole, bindings)
+                    this.collect_pattern(pattern, bound_ty, &mut bindings);
+                    (capture, bindings)
                 });
-                (node, hole, bindings)
+                let node = if capture {
+                    Spanned::with_span(node.span, captured_string(node, &mut this.synth_counter))
+                } else {
+                    node
+                };
+                (node, bindings)
             })
         });
         self.bind_pattern(bindings);
         self.note_called(pattern, rhs);
-        (Arc::new(node), hole)
+        Arc::new(node)
     }
 
-    pub(super) fn statement(&mut self, comp: &Comp) -> (CompTy, Comp<Inferring>) {
+    pub(super) fn statement(&mut self, comp: &Comp) -> (CompId, Comp) {
         let (cty, node) = self.comp(comp);
-        self.force_discarded_shape(comp, &cty);
+        self.force_discarded_shape(comp, cty);
         (cty, node)
     }
 
-    fn bind_pattern(&mut self, bindings: Vec<(&Name, Ty)>) {
-        let schemes: Vec<_> = bindings
-            .into_iter()
-            .map(|(name, ty)| (name, self.solver.generalise(&ty)))
-            .collect();
-        for (name, scheme) in schemes {
-            self.env.bind(name.to_string(), scheme);
+    fn bind_pattern(&mut self, bindings: Vec<(&Name, TyId)>) {
+        for (name, ty) in bindings {
+            let generalized = self.u.generalize(ty);
+            self.env.bind(name.to_string(), generalized);
         }
     }
 
     fn collect_pattern<'p>(
         &mut self,
         pattern: &'p Pattern,
-        ty: &Ty,
-        bindings: &mut Vec<(&'p Name, Ty)>,
+        ty: TyId,
+        bindings: &mut Vec<(&'p Name, TyId)>,
     ) {
         match pattern {
             Pattern::Wildcard => {}
-            Pattern::Name(name) => bindings.push((name, ty.clone())),
+            Pattern::Name(name) => bindings.push((name, ty)),
             Pattern::List { elems, rest } => {
-                let elem = self.solver.fresh_ty();
-                self.solver
-                    .equate(ty, &Ty::list(elem.clone()), Reason::ListPattern);
+                let elem = self.u.fresh_ty();
+                let list = self.u.list(elem);
+                self.equate(ty, list, Reason::ListPattern);
                 for pattern in elems {
-                    self.collect_pattern(pattern, &elem, bindings);
+                    self.collect_pattern(pattern, elem, bindings);
                 }
                 if let Some(name) = rest {
-                    bindings.push((name, Ty::list(elem)));
+                    let rest_list = self.u.list(elem);
+                    bindings.push((name, rest_list));
                 }
             }
             Pattern::Record(entries) => {
-                let tail = self.solver.fresh_row();
-                let fields: Vec<_> = entries.iter().map(|_| self.solver.fresh_ty()).collect();
-                let row = entries
-                    .iter()
-                    .zip(&fields)
-                    .rev()
-                    .fold(tail, |row, (entry, ty)| {
-                        Row::extend(Label::Field(entry.key.clone()), ty.clone(), row)
-                    });
-                self.solver
-                    .equate(ty, &Ty::record(row), Reason::RecordPattern);
-                for (entry, ty) in entries.iter().zip(&fields) {
-                    self.collect_pattern(&entry.pattern, ty, bindings);
+                let tail = self.u.fresh_row();
+                let fields: Vec<_> = entries.iter().map(|_| self.u.fresh_ty()).collect();
+                let row =
+                    entries
+                        .iter()
+                        .zip(&fields)
+                        .rev()
+                        .fold(tail, |row, (entry, &field_ty)| {
+                            self.u
+                                .extend_row(Label::Field(entry.key.clone()), field_ty, row)
+                        });
+                let record = self.u.record(row);
+                self.equate(ty, record, Reason::RecordPattern);
+                for (entry, &field_ty) in entries.iter().zip(&fields) {
+                    self.collect_pattern(&entry.pattern, field_ty, bindings);
                 }
             }
         }
     }
 
-    fn rec(&mut self, group: &Arc<GroupNode>, index: usize) -> (CompTy, CompKind<Inferring>) {
+    fn rec(&mut self, group: &Arc<GroupNode>, index: usize) -> (CompId, CompKind) {
         let key = Arc::as_ptr(group);
         if !self.rec_groups.contains_key(&key) {
             let checked = self.rec_group(group);
             self.rec_groups.insert(key, checked);
         }
         let (schemes, node) = &self.rec_groups[&key];
-        let (scheme, node) = (Arc::clone(&schemes[index]), Arc::clone(node));
-        let cty = self.instantiate_comp(&group.shape()[index].0, &scheme);
+        let (scheme, node) = (schemes[index], Arc::clone(node));
+        let cty = self.instantiate_comp(&group.shape()[index].0, scheme);
         (cty, CompKind::Rec { group: node, index })
     }
 
@@ -365,62 +650,68 @@ impl Generator {
     /// variables never reach a sibling region.
     fn rec_group(&mut self, group: &GroupNode) -> RecGroup {
         let members = group.shape();
-        let (types, nodes) = self.region(|this| {
-            let types: Vec<_> = members.iter().map(|_| this.solver.fresh_comp()).collect();
+        let (thunks, nodes) = self.region(|this| {
+            let types: Vec<_> = members.iter().map(|_| this.u.fresh_comp()).collect();
+            let thunks: Vec<_> = types.iter().map(|&ty| this.u.thunk(ty)).collect();
             let nodes = this.scope(|this| {
-                for ((name, _), ty) in members.iter().zip(&types) {
-                    this.env
-                        .bind_recursive(name.to_string(), Scheme::mono(Ty::thunk(ty.clone())));
+                for ((name, _), &thunk) in members.iter().zip(&thunks) {
+                    let mono = this.u.monomorphic(thunk);
+                    this.env.bind_recursive(name.to_string(), mono);
                 }
                 members
                     .iter()
                     .zip(&types)
-                    .map(|((name, member), ty)| {
-                        let (found, node) = this.comp(member);
-                        this.solver.equate_comp(&found, ty, Reason::LetRecSelf);
+                    .map(|((name, member), &ty)| {
+                        let node = this.check(member, ty, Reason::LetRecSelf);
                         (name.clone(), Arc::new(node))
                     })
                     .collect::<Vec<_>>()
             });
-            (types, nodes)
+            (thunks, nodes)
         });
-        let schemes = types
+        let schemes = thunks
             .into_iter()
-            .map(|ty| Arc::new(self.solver.generalise(&Ty::thunk(ty))))
+            .map(|thunk| self.u.generalize(thunk))
             .collect();
         (schemes, GroupNode::new(nodes.into()))
     }
 
-    pub(super) fn produces(&mut self, ty: Ty) -> CompTy {
-        CompTy::ret(self.solver.fresh_grade(), ty)
+    pub(super) fn produces(&mut self, ty: TyId) -> CompId {
+        let grade = self.u.fresh_grade();
+        self.u.ret(grade, ty)
     }
 
-    pub(super) fn forced(&mut self, value: &Val, ty: &Ty, why: Reason) -> CompTy {
+    pub(super) fn forced(&mut self, value: &Val, ty: TyId, why: Reason) -> CompId {
         let why = match value {
             Val::Variable(name) if !is_synthetic(name) => Reason::Head {
                 name: Some(name.to_string()),
             },
             _ => why,
         };
-        let body = self.solver.fresh_comp();
-        self.solver.equate(ty, &Ty::thunk(body.clone()), why);
+        let body = self.u.fresh_comp();
+        let thunk = self.u.thunk(body);
+        self.equate(ty, thunk, why);
         body
     }
 
-    pub(super) fn extract_return(&mut self, cty: &CompTy) -> Ty {
-        self.force_return_shape(cty, Reason::ReturnShape).ty
+    pub(super) fn extract_return(&mut self, cty: CompId) -> TyId {
+        self.force_return_shape(cty, Reason::ReturnShape).1
     }
 
-    pub(super) fn force_return_shape(&mut self, cty: &CompTy, why: Reason) -> Producer {
-        let producer = Producer {
-            grade: self.solver.fresh_grade(),
-            ty: self.solver.fresh_ty(),
-        };
-        self.solver.equate_comp(cty, &producer.clone().into(), why);
-        producer
+    pub(super) fn force_return_shape(&mut self, cty: CompId, why: Reason) -> (GradeId, TyId) {
+        let grade = self.u.fresh_grade();
+        let ty = self.u.fresh_ty();
+        let ret = self.u.ret(grade, ty);
+        self.equate_comp(cty, ret, why);
+        (grade, ty)
     }
 
-    pub(super) fn force_ready_shape(&mut self, comp: &Comp, cty: &CompTy, why: Reason) -> Producer {
+    pub(super) fn force_ready_shape(
+        &mut self,
+        comp: &Comp,
+        cty: CompId,
+        why: Reason,
+    ) -> (GradeId, TyId) {
         let tail = Self::discard_tail(comp);
         let builtin = self.discarded_builtin_arity(tail);
         let why = match why {
@@ -431,7 +722,7 @@ impl Generator {
         self.with_span(tail.span, |this| this.force_return_shape(cty, why))
     }
 
-    pub(super) fn force_discarded_shape(&mut self, comp: &Comp, cty: &CompTy) {
+    pub(super) fn force_discarded_shape(&mut self, comp: &Comp, cty: CompId) {
         self.force_ready_shape(comp, cty, Reason::DiscardedValueShape { builtin: None });
     }
 
@@ -498,11 +789,9 @@ impl Generator {
     }
 
     pub(super) fn region<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let at = *self.span_slot();
-        self.solver.enter();
+        self.u.enter();
         let result = f(self);
-        // Defaults belong to the region, not its last visited child.
-        self.with_span(at, |this| this.solver.exit());
+        self.u.exit();
         result
     }
 
@@ -515,17 +804,16 @@ impl Generator {
         result
     }
 
-    fn note_residual_use(&mut self, name: &str, scheme: &Arc<Scheme>, ty: &Ty) {
-        let residual = self
-            .residuals
-            .iter()
-            .any(|(n, stored)| n == name && Arc::ptr_eq(stored, scheme));
-        if residual && !self.residual_uses.iter().any(|(n, _)| n == name) {
-            self.residual_uses.push((name.to_owned(), ty.clone()));
-            if scheme.delays_weak() {
-                self.solver.diagnose(super::TypeErrorKind::DelayedResidual {
+    pub(super) fn note_residual_use(&mut self, name: &str, residual: Option<&Closed>, ty: TyId) {
+        let Some(closed) = residual else {
+            return;
+        };
+        if !self.residual_uses.iter().any(|(n, _)| n == name) {
+            self.residual_uses.push((name.to_owned(), ty));
+            if closed.delays_weak() {
+                self.diagnose(TypeErrorKind::DelayedResidual {
                     name: name.to_owned(),
-                    scheme: Arc::clone(scheme),
+                    scheme: Arc::clone(closed.scheme()),
                 });
             }
         }
@@ -534,8 +822,14 @@ impl Generator {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::ir::FieldPattern;
+    use crate::path::TildePath;
+    use crate::source::FileId;
     use crate::syntax::parser::parse;
-    use crate::{SessionSchemes, elaborator::elaborate, typecheck};
+    use crate::ty::{CompTy, Grade, Ty};
+    use crate::typecheck::Manifest;
+    use crate::{elaborator::elaborate, typecheck};
 
     pub(super) fn error_codes(src: &str) -> Vec<&'static str> {
         error_codes_seeded(src, Vec::new())
@@ -546,7 +840,7 @@ mod tests {
     /// an `Exec`.
     pub(super) fn error_codes_seeded(
         src: &str,
-        bindings: Vec<(String, Option<crate::ty::Closed>)>,
+        bindings: Vec<(String, Option<Closed>)>,
     ) -> Vec<&'static str> {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let comp = elaborate(&ast, [], None, &mut crate::compile::no_modules)
@@ -563,28 +857,30 @@ mod tests {
             .collect()
     }
 
-    use super::*;
-    use crate::ir::FieldPattern;
-    use crate::path::TildePath;
-    use crate::source::FileId;
-    use crate::ty::Grade;
-    use crate::typecheck::Unifier;
-    use crate::typecheck::solve::{Mode, Solution};
-
-    pub(super) fn solved(solver: Solver) -> Solution {
-        solver.close().unwrap_or_else(|errors| panic!("{errors:?}"))
+    pub(super) fn solved(mut generator: Generator) -> Unifier {
+        generator
+            .finish()
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        generator.u
     }
 
-    pub(super) fn assert_solved_type(store: &Unifier, actual: &Ty, expected: &Ty) {
-        assert_eq!(store.apply_ty(actual), store.apply_ty(expected));
+    pub(super) fn refused(mut generator: Generator) -> (Unifier, Vec<TypeError>) {
+        let Err(errors) = generator.finish() else {
+            panic!("the unit must be refused")
+        };
+        (generator.u, errors)
     }
 
-    pub(super) fn assert_solved_comp(store: &Unifier, actual: &CompTy, expected: &CompTy) {
-        assert_eq!(store.apply_comp_ty(actual), store.apply_comp_ty(expected));
+    pub(super) fn assert_solved_type(u: &Unifier, actual: TyId, expected: &Ty) {
+        assert_eq!(u.quote_ty(actual), *expected);
     }
 
-    fn generator() -> Generator {
-        Generator::new(Solver::new(), TyEnv::new(), Vec::new())
+    pub(super) fn assert_solved_comp(u: &Unifier, actual: CompId, expected: &CompTy) {
+        assert_eq!(u.quote_comp(actual), *expected);
+    }
+
+    pub(super) fn generator() -> Generator {
+        Generator::seeded(SessionSchemes::new(Manifest::default()))
     }
 
     fn at(start: u32) -> Span {
@@ -595,45 +891,36 @@ mod tests {
         Spanned::new(at(start), CompKind::Tilde(TildePath { suffix: None }))
     }
 
-    fn binding(generator: &mut Generator, name: &str) -> Ty {
-        let scheme = Arc::clone(generator.env.lookup_binding(name).expect("bound name"));
-        generator.solver.instantiate(&scheme)
+    fn binding(generator: &mut Generator, name: &str) -> TyId {
+        let scheme = generator.env.lookup_binding(name).expect("bound name").0;
+        generator.u.instantiate(scheme)
     }
 
     #[test]
-    fn define_rhs_carries_its_binding_hole_and_exports_the_environment_token() {
+    fn define_rhs_resolves_directly_and_exports_the_environment_type() {
         let mut generator = generator();
         let source = Spanned::new(
             at(0),
             Phrase::Define {
                 pattern: Arc::new(Pattern::Name("home".into())),
                 comp: Arc::new(tilde(1)),
-                hole: (),
                 schemes: (),
             },
         );
         let phrases = generator.phrases(&[source], None);
         assert_eq!(phrases[0].span, Some(at(0)));
-        let Phrase::Define {
-            comp,
-            hole,
-            schemes,
-            ..
-        } = &phrases[0].item
-        else {
+        let Phrase::Define { comp, schemes, .. } = &phrases[0].item else {
             panic!("definition preserved")
         };
-        assert!(Arc::ptr_eq(
-            &schemes[0].1,
-            generator.env.lookup_binding("home").unwrap()
-        ));
+        assert_eq!(
+            schemes[0].1,
+            generator.env.lookup_binding("home").unwrap().0
+        );
         assert!(matches!(comp.item, CompKind::Tilde(_)));
         assert_eq!(comp.span, Some(at(1)));
-        let hole = *hole;
         let home = binding(&mut generator, "home");
-        let solution = solved(generator.solver);
-        assert_eq!(solution.mode(hole), Mode::Run);
-        assert_eq!(solution.resolve_ty(&home), Ty::string());
+        let u = solved(generator);
+        assert_eq!(u.quote_ty(home), Ty::string());
     }
 
     #[test]
@@ -646,10 +933,14 @@ mod tests {
                 body: Arc::new(tilde(2)),
             },
         );
-        let node = generator.check(&source, &CompTy::pure(Ty::string()), Reason::Argument);
+        let expected = {
+            let s = generator.u.string();
+            generator.u.pure(s)
+        };
+        let node = generator.check(&source, expected, Reason::Argument);
         assert_eq!(node.span, Some(at(1)));
         assert!(generator.env.lookup_binding("arg").is_none());
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].pos, Some(at(1)));
         assert!(matches!(errors[0].reason, Some(Reason::Argument)));
@@ -666,61 +957,53 @@ mod tests {
             },
         }]);
         let bindings = generator.region(|this| {
-            let ty = this.solver.fresh_ty();
+            let ty = this.u.fresh_ty();
             let mut bindings = Vec::new();
-            this.collect_pattern(&pattern, &ty, &mut bindings);
+            this.collect_pattern(&pattern, ty, &mut bindings);
             bindings
         });
         generator.bind_pattern(bindings);
         let first = binding(&mut generator, "first");
         let rest = binding(&mut generator, "rest");
-        assert!(
-            generator
-                .solver
-                .equate(&first, &Ty::int(), Reason::ListPattern)
-        );
-        assert!(
-            generator
-                .solver
-                .equate(&rest, &Ty::list(Ty::bool()), Reason::ListPattern)
-        );
-        solved(generator.solver);
+        let int = generator.u.int();
+        let bool_list = {
+            let b = generator.u.bool();
+            generator.u.list(b)
+        };
+        assert!(generator.equate(first, int, Reason::ListPattern));
+        assert!(generator.equate(rest, bool_list, Reason::ListPattern));
+        solved(generator);
     }
 
     #[test]
     fn pattern_reachable_from_an_older_unknown_stays_monomorphic() {
         let mut generator = generator();
-        let older = generator.solver.fresh_ty();
+        let older = generator.u.fresh_ty();
         let pattern = Pattern::List {
             elems: vec![Pattern::Name("item".into())],
             rest: None,
         };
         let bindings = generator.region(|this| {
             let mut bindings = Vec::new();
-            this.collect_pattern(&pattern, &older, &mut bindings);
+            this.collect_pattern(&pattern, older, &mut bindings);
             bindings
         });
         generator.bind_pattern(bindings);
         let first = binding(&mut generator, "item");
         let second = binding(&mut generator, "item");
-        assert!(
-            generator
-                .solver
-                .equate(&first, &Ty::int(), Reason::ListPattern)
-        );
-        assert!(
-            !generator
-                .solver
-                .equate(&second, &Ty::bool(), Reason::ListPattern)
-        );
-        assert_eq!(generator.solver.refused().1.len(), 1);
+        let int = generator.u.int();
+        let bool_ = generator.u.bool();
+        assert!(generator.equate(first, int, Reason::ListPattern));
+        assert!(!generator.equate(second, bool_, Reason::ListPattern));
+        assert_eq!(refused(generator).1.len(), 1);
     }
 
     #[test]
     fn rec_sibling_lets_share_one_group_and_restore_shadowed_bindings() {
         let mut generator = generator();
-        let original = Arc::new(Scheme::mono(Ty::string()));
-        generator.env.bind("self".into(), Arc::clone(&original));
+        let original_ty = generator.u.string();
+        let original = generator.u.monomorphic(original_ty);
+        generator.env.bind("self".into(), original);
         let group = GroupNode::new(
             vec![(
                 "self".into(),
@@ -735,31 +1018,27 @@ mod tests {
             .into(),
         );
         let source = Spanned::new(at(0), CompKind::Rec { group, index: 0 });
-        let (first, _) = generator.let_(&Pattern::Name("first".into()), &source);
-        let (second, _) = generator.let_(&Pattern::Name("second".into()), &source);
-        let group_of = |node: &Comp<Inferring>| {
+        let first = generator.let_(&Pattern::Name("first".into()), &source);
+        let second = generator.let_(&Pattern::Name("second".into()), &source);
+        let group_of = |node: &Comp| {
             let CompKind::Rec { group, .. } = &node.item else {
                 panic!("rec projection")
             };
             Arc::clone(group)
         };
         assert!(Arc::ptr_eq(&group_of(&first), &group_of(&second)));
-        assert!(Arc::ptr_eq(
-            generator.env.lookup_binding("self").unwrap(),
-            &original
-        ));
+        assert_eq!(generator.env.lookup_binding("self").unwrap().0, original);
         for name in ["first", "second"] {
             for param in [Ty::int(), Ty::bool()] {
                 let instance = binding(&mut generator, name);
-                let expected = Ty::thunk(CompTy::arrows([param], CompTy::pure(Ty::string())));
-                assert!(
-                    generator
-                        .solver
-                        .equate(&instance, &expected, Reason::LetRecSelf)
-                );
+                let expected = generator.u.embed_ty(&Ty::thunk(CompTy::arrows(
+                    [param],
+                    CompTy::pure(Ty::string()),
+                )));
+                assert!(generator.equate(instance, expected, Reason::LetRecSelf));
             }
         }
-        solved(generator.solver);
+        solved(generator);
     }
 
     #[test]
@@ -784,51 +1063,42 @@ mod tests {
             CompKind::App {
                 head: Arc::clone(&projection),
                 args: [Spanned::new(at(4), Val::Int(1))].into(),
-                hole: (),
             },
         );
         generator.let_(&Pattern::Name("applied".into()), &applied);
         generator.let_(&Pattern::Name("other".into()), &projection);
         let other = binding(&mut generator, "other");
-        let expected = Ty::thunk(CompTy::arrows([Ty::bool()], CompTy::pure(Ty::string())));
-        assert!(
-            generator
-                .solver
-                .equate(&other, &expected, Reason::LetRecSelf)
-        );
-        solved(generator.solver);
+        let expected = generator.u.embed_ty(&Ty::thunk(CompTy::arrows(
+            [Ty::bool()],
+            CompTy::pure(Ty::string()),
+        )));
+        assert!(generator.equate(other, expected, Reason::LetRecSelf));
+        solved(generator);
     }
 
     #[test]
     fn forced_and_producer_shapes_are_equations_with_fresh_parts() {
         let mut generator = generator();
-        let ty = generator.solver.fresh_ty();
-        let body = generator.forced(&Val::Variable("f".into()), &ty, Reason::ForceOperand);
-        generator
-            .solver
-            .equate_comp(&body, &CompTy::command(), Reason::Argument);
-        let producer = generator.force_return_shape(&body, Reason::ReturnShape);
-        let solution = solved(generator.solver);
-        assert_solved_type(&solution.scratch(), &ty, &Ty::thunk(CompTy::command()));
-        assert_eq!(solution.resolve_ty(&producer.ty), Ty::unit());
-        assert_solved_comp(
-            &solution.scratch(),
-            &producer.into(),
-            &CompTy::ret(Grade::Output, Ty::unit()),
-        );
+        let ty = generator.u.fresh_ty();
+        let body = generator.forced(&Val::Variable("f".into()), ty, Reason::ForceOperand);
+        let cmd = generator.u.command();
+        generator.equate_comp(body, cmd, Reason::Argument);
+        let (grade, ret_ty) = generator.force_return_shape(body, Reason::ReturnShape);
+        let producer = generator.u.ret(grade, ret_ty);
+        let u = solved(generator);
+        assert_solved_type(&u, ty, &Ty::thunk(CompTy::command()));
+        assert_eq!(u.quote_ty(ret_ty), Ty::unit());
+        assert_solved_comp(&u, producer, &CompTy::ret(Grade::Output, Ty::unit()));
     }
 
     #[test]
     fn forced_named_non_thunk_is_reported_at_the_written_use() {
         let mut generator = generator();
         generator.with_span(Some(at(3)), |this| {
-            this.forced(
-                &Val::Variable("f".into()),
-                &Ty::string(),
-                Reason::ForceOperand,
-            );
+            let s = this.u.string();
+            this.forced(&Val::Variable("f".into()), s, Reason::ForceOperand);
         });
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].pos, Some(at(3)));
         assert_eq!(errors[0].kind.code(), "T0072");
@@ -836,31 +1106,32 @@ mod tests {
 
     #[test]
     fn scope_preserves_span_scheme_identity_and_name_supply() {
-        let stored = Arc::new(Scheme::mono(Ty::int()));
-        let mut generator = Generator::new(
-            Solver::new(),
-            TyEnv::new(),
-            vec![("imported".into(), Arc::clone(&stored))],
-        );
-        generator.env.bind("imported".into(), Arc::clone(&stored));
+        let mut scratch = Unifier::new();
+        let weak_var = scratch.fresh_ty();
+        scratch.mark_weak(weak_var, &WeakSource::Residual);
+        let weak_scheme = scratch.monomorphic(weak_var);
+        let stored = scratch.snapshot_closed(weak_scheme);
+        let mut generator = Generator::seeded(SessionSchemes {
+            bindings: vec![("imported".into(), Some(stored.clone()))],
+            ..SessionSchemes::new(Manifest::default())
+        });
+        let imported_scheme = generator.env.lookup_binding("imported").unwrap().0;
         *generator.span_slot() = Some(at(1));
-        let first = crate::typecheck::readback::fresh_name(&mut generator.synth_counter, "eta");
+        let first = fresh_name(&mut generator.synth_counter, "eta");
         generator.scope(|this| {
-            this.env.bind("imported".into(), Scheme::mono(Ty::string()));
+            let s = this.u.string();
+            this.bind_mono("imported".into(), s);
             *this.span_slot() = Some(at(2));
-            assert_ne!(
-                crate::typecheck::readback::fresh_name(&mut this.synth_counter, "eta"),
-                first
-            );
+            assert_ne!(fresh_name(&mut this.synth_counter, "eta"), first);
         });
         assert_eq!(*generator.span_slot(), Some(at(1)));
-        assert!(Arc::ptr_eq(
-            generator.env.lookup_binding("imported").unwrap(),
-            &stored
-        ));
-        let ty = generator.solver.instantiate(&stored);
-        generator.note_residual_use("imported", &stored, &ty);
-        generator.note_residual_use("imported", &stored, &ty);
+        let (restored_scheme, restored_residual) =
+            generator.env.lookup_binding("imported").unwrap().clone();
+        assert_eq!(restored_scheme, imported_scheme);
+        assert_eq!(restored_residual.as_ref(), Some(&stored));
+        let ty = generator.u.instantiate(restored_scheme);
+        generator.note_residual_use("imported", restored_residual.as_ref(), ty);
+        generator.note_residual_use("imported", restored_residual.as_ref(), ty);
         assert_eq!(generator.residual_uses.len(), 1);
         assert_eq!(generator.synth_counter, 2);
     }

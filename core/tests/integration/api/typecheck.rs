@@ -1964,7 +1964,7 @@ fn rejected_producer_equations_do_not_poison_later_command_joins() {
 }
 
 #[test]
-fn record_command_default_conflict_is_reported_once_before_a_later_let() {
+fn rejected_data_payload_equation_does_not_poison_a_later_let() {
     let src = "let broken = { |f g| \
                to-json !{map $f []}; \
                if true { g () } else { return [fn: { return () }] }; \
@@ -1972,20 +1972,15 @@ fn record_command_default_conflict_is_reported_once_before_a_later_let() {
                if true { f () } else { echo hi }; \
                let x = g (); return $x }";
     let errs = raw_errors(src);
-    assert_eq!(codes_of(&errs), ["T0011"], "{errs:?}");
-    let span = errs[0].pos.expect("the conflicting application has a span");
-    assert_eq!((span.start, span.end), (123, 125));
-    assert_eq!(&src[span.start as usize..span.end as usize], "()");
-    let TypeErrorKind::CompTyMismatch { expected, actual } = &errs[0].kind else {
-        panic!("expected a record-versus-command mismatch: {errs:?}");
-    };
-    assert!(
-        matches!((expected.node(), actual.node()),
-            (CompTyNode::Return(Grade::Value, record), CompTyNode::Return(Grade::Output, unit))
-            | (CompTyNode::Return(Grade::Output, unit), CompTyNode::Return(Grade::Value, record))
-            if matches!(record.node(), TyNode::Record(_)) && *unit == Ty::unit()),
-        "the default conflict, not the later let, must be reported: {errs:?}"
-    );
+    assert_eq!(codes_of(&errs), ["T0074"], "{errs:?}");
+    assert!(matches!(
+        &errs[0].kind,
+        TypeErrorKind::KindMismatch {
+            found,
+            kind: ral_core::ty::Kind::Data,
+            ..
+        } if matches!(found.node(), TyNode::Thunk(_))
+    ));
 }
 
 #[test]
@@ -2173,19 +2168,19 @@ fn recursive_calls_keep_monomorphic_advice_at_the_narrower_argument_spans() {
         (
             include_str!("../../../../tests/reject/inner-bind-keeps-the-enclosing-groups-join.ral"),
             "T0011",
-            "0",
+            "$[$n + 1]",
         ),
         (
             include_str!("../../../../tests/reject/sibling-arms-grounding-apart.ral"),
             "T0011",
-            "0",
+            "5",
         ),
         (
             include_str!(
                 "../../../../tests/reject/late-byte-arm-beside-value-payload-arm-under-try.ral"
             ),
             "T0011",
-            "$v",
+            "echo x",
         ),
         (
             include_str!("../../../../tests/reject/recursive-definition-single-self-type.ral"),

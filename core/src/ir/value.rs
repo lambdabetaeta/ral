@@ -627,7 +627,6 @@ fn fmt_lambda(param: &Name, body: &Comp) -> String {
         .collect();
     while let CompKind::Bind {
         comp: rhs,
-        hole: (),
         pattern,
         rest,
     } = &comp.item

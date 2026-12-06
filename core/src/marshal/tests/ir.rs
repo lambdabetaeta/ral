@@ -8,7 +8,7 @@ use crate::ir::{
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
-use crate::ty::{Closed, Scheme, Site, Ty, TyVar, UnitId};
+use crate::ty::{Binders, Closed, Scheme, Site, Ty, UnitId};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -56,14 +56,13 @@ fn module(phrases: Vec<Spanned<Phrase>>) -> Arc<Module> {
 }
 
 fn closed() -> Closed {
-    Closed::new(Arc::new(Scheme::mono(Ty::bytes()))).unwrap()
+    Binders::close(|_| Ty::bytes())
 }
 
 fn definition() -> Spanned<Phrase> {
     Spanned::synthetic(Phrase::Define {
         pattern: Arc::new(Pattern::Name("bytes".into())),
         comp: ret(bytes()),
-        hole: (),
         schemes: vec![("bytes".into(), closed())],
     })
 }
@@ -201,7 +200,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Bind {
                 comp: ret(bytes()),
-                hole: (),
                 pattern: Arc::new(Pattern::Name("x".into())),
                 rest: unit(),
             },
@@ -215,7 +213,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Bind {
                 comp: unit(),
-                hole: (),
                 pattern: Arc::new(Pattern::Name("x".into())),
                 rest: ret(bytes()),
             },
@@ -254,7 +251,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
             CompKind::App {
                 head: ret(bytes()),
                 args: Box::new([]),
-                hole: (),
             },
             vec![
                 payload("App"),
@@ -267,7 +263,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
             CompKind::App {
                 head: unit(),
                 args: Box::new([b()]),
-                hole: (),
             },
             vec![payload("App"), field("args"), index(0), field("item")],
         ),
@@ -367,7 +362,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Guard {
                 acquire: bytes(),
-                hole: (),
                 body: Val::Unit,
                 release: Val::Unit,
             },
@@ -376,7 +370,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Guard {
                 acquire: Val::Unit,
-                hole: (),
                 body: bytes(),
                 release: Val::Unit,
             },
@@ -385,7 +378,6 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Guard {
                 acquire: Val::Unit,
-                hole: (),
                 body: Val::Unit,
                 release: bytes(),
             },
@@ -656,9 +648,10 @@ fn use_path() -> Vec<DataStep> {
 }
 
 #[test]
-fn open_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals() {
-    let scheme = Arc::new(Scheme::mono(Ty::var(TyVar(7))));
-    let cause = DecodeCause::OpenScheme(Closed::new(Arc::clone(&scheme)).unwrap_err());
+fn dangling_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals() {
+    let scheme = Arc::new(Scheme::new(Arc::new([]), 0));
+    let expected = Closed::new(Arc::clone(&scheme)).unwrap_err();
+    assert!(matches!(*expected.cause, DecodeCause::DanglingNode(_)));
     for nested in [false, true] {
         let linked = comp(CompKind::Use(module(vec![definition()])));
         let value = if nested {
@@ -684,13 +677,9 @@ fn open_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals() {
         path.extend([payload("Define"), field("schemes"), index(0), index(1)]);
         let mut document = envelope(&value);
         replace(&mut document, &path, serde_json::to_value(&scheme).unwrap());
-        assert_eq!(
-            refused(&document),
-            DecodeFailure {
-                path,
-                cause: Box::new(cause.clone())
-            }
-        );
+        let mut expected = expected.clone();
+        expected.path = path.into_iter().chain(expected.path).collect();
+        assert_eq!(refused(&document), expected);
     }
 }
 
@@ -811,7 +800,6 @@ fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
                                 Spanned::new(span, bytes()),
                             )])),
                         )),
-                        hole: (),
                         schemes: vec![("bytes".into(), closed())],
                     },
                 ),

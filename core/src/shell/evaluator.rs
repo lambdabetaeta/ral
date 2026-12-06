@@ -81,7 +81,6 @@ pub(crate) fn run_phrases(
                 Phrase::Define {
                     pattern,
                     comp,
-                    hole: (),
                     schemes,
                 } => ran
                     .define(pattern, comp, schemes, mode, mooring, shell)

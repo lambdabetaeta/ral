@@ -15,7 +15,7 @@
 //! wildcard-free on purpose: a new head has to be given a verdict, so the
 //! static gate and its runtime backstop cannot disagree about one argument.
 
-use super::{Head, Ty};
+use super::Head;
 
 /// A shape the exec boundary refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,13 +48,6 @@ impl RefusedArg {
             Head::Bytes => Some(Self::Bytes),
             Head::Bool | Head::Int | Head::Float | Head::String | Head::Variant => None,
         }
-    }
-
-    /// The same refusal read off a type, so the checker can raise it before the
-    /// spawn.  `ty` must be resolved: a variable is not yet a shape, and says
-    /// nothing rather than guessing at one.
-    pub(crate) fn of_ty(ty: &Ty) -> Option<Self> {
-        Head::of(ty).and_then(Self::of_head)
     }
 
     /// The refusal of an argument, `shown` as its type, passed to `cmd`.

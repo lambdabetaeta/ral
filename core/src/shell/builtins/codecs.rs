@@ -586,11 +586,9 @@ mod tests {
     }
 
     fn site(ty: &crate::ty::Ty) -> Arc<Site> {
-        Arc::new(Site::snapshot(
-            &crate::typecheck::Unifier::new(),
-            ty,
-            crate::ty::UnitId::fresh(),
-        ))
+        let mut u = crate::typecheck::Unifier::new();
+        let id = u.embed_ty(ty);
+        Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
     }
 
     fn failure(result: Settled<ValClos>) -> InvalidFailure {

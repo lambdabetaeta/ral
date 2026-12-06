@@ -33,13 +33,12 @@ Only `let` captures; `!{…}` in a value position is hoisted into a `let`. Elsew
 
 In `explain`, `Returns a` returns a value, `Command` produces output, and `Command[ν] a` is either, as `ν` is chosen.
 
-Inference may wait for context: an inner `let` need not decide an enclosing parameter's type immediately. When the owning `let` right-hand side or script/tool call has been checked, an unresolved binding defaults to running a value producer, not capturing. An unresolved call defaults to a function, without first running a producer to obtain one. Later calls cannot change an already-defined helper's choice; demanding a `String` from a bound name does not itself request capture.
+Inference is single-pass and eager: at a `let`, the right-hand side's mode is decided immediately from its inferred type. If the right-hand side's type is still unresolved there, `let` runs it as a value producer rather than capturing; demanding a `String` from the bound name later does not request capture.
 
-If binding and application still need conflicting defaults for the same unknown computation, the program is refused in either statement order. Spell out which you mean:
+Application always calls a function directly and never implicitly forces a computation that returns a block. To call a returned block, bind or force it explicitly:
 
-    let g = { |f| let a = !$f; let b = f 1; return $b }  # ambiguous: refused
-    let g = { |f| let a = $f; let b = f 1; return $b }   # f is a function block
-    let g = { |f| let h = !$f; let b = h 1; return $b }  # f returns a function block
+    let h = !$f; h 1        # bind the returned block, then call it
+    !{!$f} 1                # or force it inline
 
 Use forcing to put a computation in a value position:
 

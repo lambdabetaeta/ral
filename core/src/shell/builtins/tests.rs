@@ -26,7 +26,7 @@ use crate::Break;
 use crate::ir::{VClosRef, ValClos, View};
 use crate::shell::runtime::Mooring;
 use crate::test_helper::fresh_shell;
-use crate::ty::{CompTyNode, Grade, RowNode, Ty, TyNode};
+use crate::ty::{GradeShape, Id, Scheme, Shape};
 
 /// Builtins whose reducer reaches a resource a bare in-test call cannot
 /// satisfy, so the registry sweep cannot run them.  Each is exercised by
@@ -55,19 +55,21 @@ const RESOURCE_BACKED: &[(&str, &str)] = &[
 
 /// A representative inhabitant of a concrete first-order type, or `None`
 /// for a type the generator does not synthesise (the whole builtin is then
-/// skipped).  `Ty::Var` is a polymorphic position — any value inhabits it,
-/// so a scalar stands in.
-fn inhabitant(ty: &Ty) -> Option<ValClos> {
-    Some(match ty.node() {
-        TyNode::Unit => ValClos::UNIT,
-        TyNode::Bool => ValClos::bool(true),
-        TyNode::Int | TyNode::Var(_) => ValClos::int(1),
-        TyNode::Float => ValClos::float(crate::data::Finite::new(1.5).expect("finite")),
-        TyNode::String => ValClos::string("ab"),
-        TyNode::Bytes => ValClos::bytes(vec![1, 2]),
-        TyNode::List(elem) => ValClos::list(vec![inhabitant(elem)?, inhabitant(elem)?]),
-        TyNode::Map(val) => {
-            let pairs: Vec<(String, ValClos)> = vec![("k".into(), inhabitant(val)?)];
+/// skipped).  `Shape::Free` is a polymorphic position — any value inhabits it,
+/// so an integer stands in (every kind admits `Int`).
+fn inhabitant(scheme: &Scheme, id: Id) -> Option<ValClos> {
+    Some(match &scheme.nodes[id].shape {
+        Shape::Unit => ValClos::UNIT,
+        Shape::Bool => ValClos::bool(true),
+        Shape::Int | Shape::Free { .. } => ValClos::int(1),
+        Shape::Float => ValClos::float(crate::data::Finite::new(1.5).expect("finite")),
+        Shape::String => ValClos::string("ab"),
+        Shape::Bytes => ValClos::bytes(vec![1, 2]),
+        Shape::List(elem) => {
+            ValClos::list(vec![inhabitant(scheme, *elem)?, inhabitant(scheme, *elem)?])
+        }
+        Shape::Map(val) => {
+            let pairs: Vec<(String, ValClos)> = vec![("k".into(), inhabitant(scheme, *val)?)];
             ValClos::map(pairs)
         }
         // Thunk / Handle / Record / Variant arguments need a constructed
@@ -76,27 +78,27 @@ fn inhabitant(ty: &Ty) -> Option<ValClos> {
     })
 }
 
-/// Does `value` inhabit the (resolved) declared return type?  A `Ty::Var`
-/// return is polymorphic — any value inhabits it.
-fn inhabits(value: VClosRef<'_>, ty: &Ty) -> bool {
-    match (ty.node(), value.view()) {
-        (TyNode::List(elem), View::List(items)) => items.iter().all(|v| inhabits(v, elem)),
-        (TyNode::Map(val), View::Map(m)) => m.iter().all(|(_, v)| inhabits(v, val)),
-        (TyNode::Var(_), _)
-        | (TyNode::Unit, View::Unit)
-        | (TyNode::Bool, View::Bool(_))
-        | (TyNode::Int, View::Int(_))
+/// Does `value` inhabit the declared return type?  A `Shape::Free` return is
+/// polymorphic — any value inhabits it.
+fn inhabits(value: VClosRef<'_>, scheme: &Scheme, id: Id) -> bool {
+    match (&scheme.nodes[id].shape, value.view()) {
+        (Shape::List(elem), View::List(items)) => items.iter().all(|v| inhabits(v, scheme, *elem)),
+        (Shape::Map(val), View::Map(m)) => m.iter().all(|(_, v)| inhabits(v, scheme, *val)),
+        (Shape::Free { .. }, _)
+        | (Shape::Unit, View::Unit)
+        | (Shape::Bool, View::Bool(_))
+        | (Shape::Int, View::Int(_))
         // The checker promotes Int to Float at use sites; an Int result for
         // a Float position still inhabits it.
-        | (TyNode::Float, View::Float(_) | View::Int(_))
-        | (TyNode::String, View::String(_))
-        | (TyNode::Bytes, View::Bytes(_))
-        | (TyNode::Handle(..), View::Handle(_))
+        | (Shape::Float, View::Float(_) | View::Int(_))
+        | (Shape::String, View::String(_))
+        | (Shape::Bytes, View::Bytes(_))
+        | (Shape::Handle(..), View::Handle(_))
         // Record/Variant returns carry a row; a Map/Variant runtime value is
         // the honest first-order witness and the dedicated builtin tests
         // check the field shapes.
-        | (TyNode::Record(_), View::Map(_))
-        | (TyNode::Variant(_), View::Variant { .. }) => true,
+        | (Shape::Record(_), View::Map(_))
+        | (Shape::Variant(_), View::Variant { .. }) => true,
         _ => false,
     }
 }
@@ -104,22 +106,19 @@ fn inhabits(value: VClosRef<'_>, ty: &Ty) -> bool {
 /// Walk `Thunk(Fun(A₁, … Fun(Aₙ, Return(_, R))))` into `(args, ret)`.
 /// Returns `None` for a scheme that is not a thunked function (e.g. a
 /// `pure` value scheme), which the sweep ignores.
-fn arg_and_return_types(ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
-    let TyNode::Thunk(cty) = ty.node() else {
+fn arg_and_return_types(scheme: &Scheme) -> Option<(Vec<Id>, Id)> {
+    let Shape::Thunk(mut cur) = scheme.nodes[scheme.root].shape else {
         return None;
     };
     let mut args = Vec::new();
-    let mut cur = cty;
     loop {
-        match cur.node() {
-            CompTyNode::Fun(param, body) => {
-                args.push(param.clone());
+        match scheme.nodes[cur].shape {
+            Shape::Fun(param, body) => {
+                args.push(param);
                 cur = body;
             }
-            CompTyNode::Return(_, ret) => {
-                return Some((args, ret.clone()));
-            }
-            CompTyNode::Var(_) => return None,
+            Shape::Return(_, ret) => return Some((args, ret)),
+            _ => return None,
         }
     }
 }
@@ -134,19 +133,24 @@ fn every_scheme_reducer_inhabits_its_return_type() {
 
         // Quantified positions are treated as polymorphic (any-value).
         let scheme = entry.decl.scheme();
-        let Some((arg_tys, ret_ty)) = arg_and_return_types(&scheme.ty) else {
+        let Some((arg_tys, ret_ty)) = arg_and_return_types(scheme) else {
             continue;
         };
-        let Some(args) = arg_tys.iter().map(inhabitant).collect::<Option<Vec<_>>>() else {
+        let Some(args) = arg_tys
+            .iter()
+            .map(|&ty| inhabitant(scheme, ty))
+            .collect::<Option<Vec<_>>>()
+        else {
             continue;
         };
 
         let mut shell = fresh_shell();
         match entry.run(&args, &Mooring::adrift(), &mut shell) {
             Ok(result) => assert!(
-                inhabits(VClosRef::from(&result), &ret_ty),
+                inhabits(VClosRef::from(&result), scheme, ret_ty),
                 "builtin `{name}` returned {result:?}, which does not inhabit its \
-                 declared return type {ret_ty:?} (args: {args:?})"
+                 declared return type {:?} (args: {args:?})",
+                scheme.nodes[ret_ty].shape
             ),
             // A reducer is free to reject a particular inhabitant (e.g. a
             // regex builtin handed a non-pattern); a typed error is not a
@@ -158,39 +162,50 @@ fn every_scheme_reducer_inhabits_its_return_type() {
     }
 }
 
-/// Every producer reachable in `ty`, a `Return` or a handle, as `(grade, value)`.
-fn producers(ty: &Ty, out: &mut Vec<(Grade, Ty)>) {
-    match ty.node() {
-        TyNode::Thunk(cty) => {
-            let mut cur = cty;
-            while let CompTyNode::Fun(param, body) = cur.node() {
-                producers(param, out);
-                cur = body;
-            }
-            if let CompTyNode::Return(grade, value) = cur.node() {
-                out.push((*grade, value.clone()));
-                producers(value, out);
-            }
+fn same_shape(scheme: &Scheme, a: Id, b: Id) -> bool {
+    if a == b {
+        return true;
+    }
+    match (&scheme.nodes[a].shape, &scheme.nodes[b].shape) {
+        (Shape::Unit, Shape::Unit)
+        | (Shape::Bytes, Shape::Bytes)
+        | (Shape::Bool, Shape::Bool)
+        | (Shape::Int, Shape::Int)
+        | (Shape::Float, Shape::Float)
+        | (Shape::String, Shape::String) => true,
+        (Shape::List(x), Shape::List(y))
+        | (Shape::Map(x), Shape::Map(y))
+        | (Shape::Thunk(x), Shape::Thunk(y)) => same_shape(scheme, *x, *y),
+        (Shape::Handle(g1, x), Shape::Handle(g2, y))
+        | (Shape::Return(g1, x), Shape::Return(g2, y)) => g1 == g2 && same_shape(scheme, *x, *y),
+        (Shape::Fun(a1, b1), Shape::Fun(a2, b2)) => {
+            same_shape(scheme, *a1, *a2) && same_shape(scheme, *b1, *b2)
         }
-        TyNode::Handle(grade, value) => {
-            out.push((*grade, value.clone()));
-            producers(value, out);
+        (Shape::Record(f1), Shape::Record(f2)) | (Shape::Variant(f1), Shape::Variant(f2)) => {
+            f1.tail == f2.tail
+                && f1.labels.len() == f2.labels.len()
+                && f1
+                    .labels
+                    .iter()
+                    .zip(&f2.labels)
+                    .all(|((l1, x), (l2, y))| l1 == l2 && same_shape(scheme, *x, *y))
         }
-        TyNode::List(a) | TyNode::Map(a) => producers(a, out),
-        TyNode::Record(row) | TyNode::Variant(row) => {
-            let mut cur = row;
-            while let RowNode::Extend(_, field, rest) = cur.node() {
-                producers(field, out);
-                cur = rest;
-            }
+        (
+            Shape::Free {
+                var: v1,
+                kind: k1,
+                weak: w1,
+            },
+            Shape::Free {
+                var: v2,
+                kind: k2,
+                weak: w2,
+            },
+        ) => v1 == v2 && k1 == k2 && w1 == w2,
+        (Shape::FreeComp { var: v1, weak: w1 }, Shape::FreeComp { var: v2, weak: w2 }) => {
+            v1 == v2 && w1 == w2
         }
-        TyNode::Unit
-        | TyNode::Bytes
-        | TyNode::Bool
-        | TyNode::Int
-        | TyNode::Float
-        | TyNode::String
-        | TyNode::Var(_) => {}
+        _ => false,
     }
 }
 
@@ -208,16 +223,24 @@ fn every_scheme_pairs_a_grade_with_one_value_type() {
     for entry in rows {
         let name = entry.decl.name.as_ref();
         let scheme = entry.decl.scheme();
-        let mut found = Vec::new();
-        producers(&scheme.ty, &mut found);
-        let mut paired: std::collections::HashMap<Grade, Ty> = std::collections::HashMap::new();
-        for (grade, value) in found {
+        let mut paired: std::collections::HashMap<u32, Id> = std::collections::HashMap::new();
+        for node in scheme.nodes.iter() {
+            let (Shape::Return(grade, value) | Shape::Handle(grade, value)) = node.shape else {
+                continue;
+            };
             match grade {
-                Grade::Output => assert_eq!(value, Ty::unit(), "{name}: a command produces `()`"),
-                Grade::Value => {}
-                Grade::Var(_) => {
-                    let first = paired.entry(grade).or_insert_with(|| value.clone());
-                    assert_eq!(*first, value, "{name}: one grade variable, two value types");
+                GradeShape::Output => assert_eq!(
+                    scheme.nodes[value].shape,
+                    Shape::Unit,
+                    "{name}: a command produces `()`"
+                ),
+                GradeShape::Value => {}
+                GradeShape::Free(g) => {
+                    let first = *paired.entry(g).or_insert(value);
+                    assert!(
+                        same_shape(scheme, first, value),
+                        "{name}: one grade variable, two value types"
+                    );
                 }
             }
         }

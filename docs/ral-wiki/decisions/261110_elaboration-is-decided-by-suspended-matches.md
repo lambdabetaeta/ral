@@ -1,5 +1,6 @@
 ---
-status: active
+status: superseded
+superseded_by: decisions/261206_single-pass-graph-hm
 generated_at_commit: c0905f5e
 verified_at_commit: c0905f5e
 verified_at_date: 2026-11-12
@@ -7,6 +8,8 @@ anchors: [Generator, Solver, Solution, Readback, Phase, Inferring, BindHole, Cal
 ---
 
 # Elaboration is decided by suspended matches
+
+> Superseded by [[decisions/261206_single-pass-graph-hm|single-pass Algorithm J over a ranked graph unifier]]: ral retired suspended matches, returned-thunk call splitting, the `Inferring` IR phase, `Solver`, and `Readback` in favour of single-pass inference with plain CBPV `C-App` and eager `bind_rhs`. The rank-based generalisation model (weakness as rank zero) carries forward directly in `Unifier`.
 
 **Generation cannot observe a solution; elaboration waits for a known head.**
 Capture and returned-thunk application change the checked program, so neither

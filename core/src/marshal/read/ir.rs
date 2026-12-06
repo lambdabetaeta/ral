@@ -5,9 +5,9 @@ use crate::data::Bytes;
 use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure, RecIndex, SchemeNames};
 use crate::ir::{
-    Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Explicit, Fields, Key, MapEntryV, Module,
-    Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel,
-    UpdateFields, Val, ValListElem,
+    Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, Key, MapEntryV, Module, Name, Node,
+    Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel, UpdateFields, Val,
+    ValListElem,
 };
 use crate::source::Spanned;
 use crate::ty::{Closed, Scheme, Site};
@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub(super) fn admit_val(value: &Val<Explicit, RawData>) -> Result<Val, DecodeFailure> {
+pub(super) fn admit_val(value: &Val<RawData>) -> Result<Val, DecodeFailure> {
     on_json_stack(|| match value {
         Val::Unit => Ok(Val::Unit),
         Val::String(value) => Ok(Val::String(value.clone())),
@@ -56,9 +56,7 @@ pub(super) fn admit_val(value: &Val<Explicit, RawData>) -> Result<Val, DecodeFai
     })
 }
 
-fn admit_spanned_val(
-    value: &Spanned<Val<Explicit, RawData>>,
-) -> Result<Spanned<Val>, DecodeFailure> {
+fn admit_spanned_val(value: &Spanned<Val<RawData>>) -> Result<Spanned<Val>, DecodeFailure> {
     on_json_stack(|| {
         admit_val(&value.item)
             .map(|item| Spanned::with_span(value.span, item))
@@ -66,7 +64,7 @@ fn admit_spanned_val(
     })
 }
 
-type RawFields = [(Name, Spanned<Val<Explicit, RawData>>)];
+type RawFields = [(Name, Spanned<Val<RawData>>)];
 
 /// The fields of a record, map, `within` or `grant`: strictly ascending, as
 /// the persistent map they become is searched by key.
@@ -116,7 +114,7 @@ fn admit_entries<C: FromIterator<(Name, Spanned<Val>)>>(
     })
 }
 
-fn admit_comp(comp: &Comp<Explicit, RawData>) -> Result<Comp, DecodeFailure> {
+fn admit_comp(comp: &Comp<RawData>) -> Result<Comp, DecodeFailure> {
     on_json_stack(|| {
         admit_kind(&comp.item)
             .map(|item| Spanned::with_span(comp.span, item))
@@ -124,7 +122,7 @@ fn admit_comp(comp: &Comp<Explicit, RawData>) -> Result<Comp, DecodeFailure> {
     })
 }
 
-fn admit_kind(kind: &CompKind<Explicit, RawData>) -> Result<CompKind, DecodeFailure> {
+fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
     on_json_stack(|| match kind {
         CompKind::Return(value) => admit_val(value)
             .map(CompKind::Return)
@@ -136,11 +134,7 @@ fn admit_kind(kind: &CompKind<Explicit, RawData>) -> Result<CompKind, DecodeFail
             param: param.clone(),
             body: Arc::new(admit_comp(body).map_err(|error| error.field("body").payload("Lam"))?),
         }),
-        CompKind::App {
-            head,
-            args,
-            hole: (),
-        } => Ok(CompKind::App {
+        CompKind::App { head, args } => Ok(CompKind::App {
             head: Arc::new(admit_comp(head).map_err(|error| error.field("head").payload("App"))?),
             args: args
                 .iter()
@@ -150,16 +144,13 @@ fn admit_kind(kind: &CompKind<Explicit, RawData>) -> Result<CompKind, DecodeFail
                 })
                 .collect::<Result<_, _>>()
                 .map_err(|error| error.field("args").payload("App"))?,
-            hole: (),
         }),
         CompKind::Bind {
             comp,
-            hole: (),
             pattern,
             rest,
         } => Ok(CompKind::Bind {
             comp: Arc::new(admit_comp(comp).map_err(|error| error.field("comp").payload("Bind"))?),
-            hole: (),
             pattern: Arc::clone(pattern),
             rest: Arc::new(admit_comp(rest).map_err(|error| error.field("rest").payload("Bind"))?),
         }),
@@ -216,12 +207,10 @@ fn admit_kind(kind: &CompKind<Explicit, RawData>) -> Result<CompKind, DecodeFail
         }),
         CompKind::Guard {
             acquire,
-            hole: (),
             body,
             release,
         } => Ok(CompKind::Guard {
             acquire: admit_val(acquire).map_err(|error| error.field("acquire").payload("Guard"))?,
-            hole: (),
             body: admit_val(body).map_err(|error| error.field("body").payload("Guard"))?,
             release: admit_val(release).map_err(|error| error.field("release").payload("Guard"))?,
         }),
@@ -289,11 +278,10 @@ fn admit_kind(kind: &CompKind<Explicit, RawData>) -> Result<CompKind, DecodeFail
             builtin: builtin.clone(),
             args: args.clone(),
         }),
-        &CompKind::BindingCall { hole, .. } => match hole {},
     })
 }
 
-fn admit_arm(arm: &CaseArm<Explicit, RawData>) -> Result<CaseArm, DecodeFailure> {
+fn admit_arm(arm: &CaseArm<RawData>) -> Result<CaseArm, DecodeFailure> {
     on_json_stack(|| {
         let CaseArm { tag, body } = arm;
         Ok(CaseArm {
@@ -303,7 +291,7 @@ fn admit_arm(arm: &CaseArm<Explicit, RawData>) -> Result<CaseArm, DecodeFailure>
     })
 }
 
-fn admit_exec(exec: &Exec<Explicit, RawData>) -> Result<Exec, DecodeFailure> {
+fn admit_exec(exec: &Exec<RawData>) -> Result<Exec, DecodeFailure> {
     on_json_stack(|| {
         let Exec {
             head,
@@ -329,7 +317,7 @@ fn admit_site(site: &Arc<Site>) -> Result<Arc<Site>, DecodeFailure> {
     site.check().map(|()| Arc::clone(site))
 }
 
-fn admit_argv(argv: &Argv<Explicit, RawData>) -> Result<Argv, DecodeFailure> {
+fn admit_argv(argv: &Argv<RawData>) -> Result<Argv, DecodeFailure> {
     on_json_stack(|| {
         argv.iter()
             .enumerate()
@@ -338,7 +326,7 @@ fn admit_argv(argv: &Argv<Explicit, RawData>) -> Result<Argv, DecodeFailure> {
     })
 }
 
-fn admit_prim(prim: &Prim<Explicit, RawData>) -> Result<Prim, DecodeFailure> {
+fn admit_prim(prim: &Prim<RawData>) -> Result<Prim, DecodeFailure> {
     on_json_stack(|| match prim {
         Prim::Binary(op, lhs, rhs) => Ok(Prim::Binary(
             *op,
@@ -392,7 +380,7 @@ fn admit_prim(prim: &Prim<Explicit, RawData>) -> Result<Prim, DecodeFailure> {
     })
 }
 
-fn admit_key(key: &Key<Explicit, RawData>) -> Result<Key, DecodeFailure> {
+fn admit_key(key: &Key<RawData>) -> Result<Key, DecodeFailure> {
     on_json_stack(|| match key {
         Key::Label(label) => Ok(Key::Label(label.clone())),
         Key::Position(index) => Ok(Key::Position(*index)),
@@ -402,7 +390,7 @@ fn admit_key(key: &Key<Explicit, RawData>) -> Result<Key, DecodeFailure> {
     })
 }
 
-fn admit_list_elem(elem: &ValListElem<Explicit, RawData>) -> Result<ValListElem, DecodeFailure> {
+fn admit_list_elem(elem: &ValListElem<RawData>) -> Result<ValListElem, DecodeFailure> {
     on_json_stack(|| match elem {
         ValListElem::Single(value) => admit_spanned_val(value)
             .map(ValListElem::Single)
@@ -413,7 +401,7 @@ fn admit_list_elem(elem: &ValListElem<Explicit, RawData>) -> Result<ValListElem,
     })
 }
 
-fn admit_map_entry(entry: &MapEntryV<Explicit, RawData>) -> Result<MapEntryV, DecodeFailure> {
+fn admit_map_entry(entry: &MapEntryV<RawData>) -> Result<MapEntryV, DecodeFailure> {
     on_json_stack(|| match entry {
         MapEntryV::Entry(key, value) => Ok(MapEntryV::Entry(
             admit_spanned_val(key).map_err(|error| error.index(0usize.into()).payload("Entry"))?,
@@ -426,9 +414,7 @@ fn admit_map_entry(entry: &MapEntryV<Explicit, RawData>) -> Result<MapEntryV, De
     })
 }
 
-fn admit_redirects(
-    redirects: &Redirects<Val<Explicit, RawData>>,
-) -> Result<Redirects<Val>, DecodeFailure> {
+fn admit_redirects(redirects: &Redirects<Val<RawData>>) -> Result<Redirects<Val>, DecodeFailure> {
     on_json_stack(|| {
         let Redirects {
             stdin,
@@ -505,13 +491,12 @@ fn admit_top(top: &Toplevel<RawData>) -> Result<Toplevel, DecodeFailure> {
 }
 
 fn admit_phrase(
-    phrase: &Phrase<DefineSchemes<Arc<Scheme>>, Explicit, RawData>,
+    phrase: &Phrase<DefineSchemes<Arc<Scheme>>, RawData>,
 ) -> Result<Phrase, DecodeFailure> {
     on_json_stack(|| match phrase {
         Phrase::Define {
             pattern,
             comp,
-            hole: (),
             schemes,
         } => {
             bind_exactly(pattern, schemes)
@@ -521,18 +506,13 @@ fn admit_phrase(
                 comp: Arc::new(
                     admit_comp(comp).map_err(|error| error.field("comp").payload("Define"))?,
                 ),
-                hole: (),
                 schemes: schemes
                     .iter()
                     .enumerate()
                     .map(|(index, (name, scheme))| {
                         Closed::new(Arc::clone(scheme))
                             .map(|scheme| (name.clone(), scheme))
-                            .map_err(|open| {
-                                DecodeFailure::new(DecodeCause::OpenScheme(open))
-                                    .index(1usize.into())
-                                    .index(index.into())
-                            })
+                            .map_err(|error| error.index(1usize.into()).index(index.into()))
                     })
                     .collect::<Result<_, _>>()
                     .map_err(|error| error.field("schemes").payload("Define"))?,

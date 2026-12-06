@@ -3,11 +3,10 @@
 use super::Generator;
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{CompTy, Ty};
 use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
-use crate::typecheck::env::Inferring;
 use crate::typecheck::error::{OptionsContext, Reason, TypeErrorKind, Unwritten};
 use crate::typecheck::table::{Form, Holds, Key, Table, declared};
+use crate::typecheck::unify::CompId;
 use std::sync::Arc;
 
 impl Unwritten {
@@ -38,7 +37,6 @@ fn hoisted_tail(comp: &Comp) -> Option<&Comp> {
         pattern,
         comp: rhs,
         rest,
-        ..
     } = &comp.item
     else {
         return None;
@@ -69,7 +67,7 @@ impl Generator {
         factory: bool,
         found: Unwritten,
     ) {
-        self.solver.diagnose(TypeErrorKind::OptionsNotWritten {
+        self.diagnose(TypeErrorKind::OptionsNotWritten {
             form: table.form,
             found,
             offered: table.offered(),
@@ -87,7 +85,7 @@ impl Generator {
         comp: &Comp,
         table: &'static Table,
         factory: bool,
-    ) -> Comp<Inferring> {
+    ) -> Comp {
         self.with_span(comp.span, |this| {
             let hoisted = hoisted_tail(comp);
             let item = match &comp.item {
@@ -95,7 +93,6 @@ impl Generator {
                     pattern,
                     comp: rhs,
                     rest,
-                    ..
                 } if hoisted.is_none() => {
                     this.bind(pattern, rhs, |this| {
                         ((), this.file_options(rest, table, factory))
@@ -152,7 +149,7 @@ impl Generator {
         &mut self,
         opts: &FieldsNode,
         table: &'static Table,
-    ) -> Arc<FieldsNode<Inferring>> {
+    ) -> Arc<FieldsNode> {
         let mut written: Vec<_> = opts.shape().iter().collect();
         written.sort_by_key(|(_, value)| value.span.map(|span| span.start));
         let nodes = written
@@ -170,7 +167,7 @@ impl Generator {
             .filter(|key| key.required && !opts.shape().contains_key(key.label))
             .collect();
         if !missing.is_empty() {
-            self.solver.diagnose(TypeErrorKind::OptionsMissing {
+            self.diagnose(TypeErrorKind::OptionsMissing {
                 form: table.form,
                 missing: missing.iter().map(|key| key.label).collect(),
                 blanks: missing.iter().map(|key| key.blank).collect(),
@@ -185,7 +182,7 @@ impl Generator {
         value: &Val,
         at: Option<Span>,
         table: &'static Table,
-    ) -> Val<Inferring> {
+    ) -> Val {
         let key = table.keys.iter().find(|key| key.label == label);
         if let (
             Some(Key {
@@ -209,7 +206,7 @@ impl Generator {
         }
         let Some(key) = key else {
             let (_, node) = self.val(value, at);
-            self.solver.diagnose(TypeErrorKind::UnknownKey {
+            self.diagnose(TypeErrorKind::UnknownKey {
                 form: table.form,
                 key: label.to_string(),
                 offered: table.offered(),
@@ -223,19 +220,21 @@ impl Generator {
             }
             Holds::At(mint) => {
                 let (found, node) = self.val(value, at);
-                self.solver.equate_held(&mint(), &found, table, key);
+                let declared = self.u.embed_ty(&mint());
+                self.equate_held(declared, found, table, key);
                 node
             }
             Holds::Handlers => {
                 let (found, node) = self.val(value, at);
-                self.solver.equate_held(&handlers_ty(), &found, table, key);
+                let declared = self.u.embed_ty(&handlers_ty());
+                self.equate_held(declared, found, table, key);
                 node
             }
             Holds::Table(sub) => {
                 if let Val::Record(fields) = value {
                     Val::Record(self.check_options(fields, sub))
                 } else {
-                    self.solver.diagnose(TypeErrorKind::TableNotWritten {
+                    self.diagnose(TypeErrorKind::TableNotWritten {
                         key: key.label,
                         first: sub.offered().first().copied(),
                         found: Unwritten::of(value),
@@ -245,7 +244,7 @@ impl Generator {
             }
             Holds::Refused(cause) => {
                 let (_, node) = self.val(value, at);
-                self.solver.diagnose(TypeErrorKind::RefusedKey {
+                self.diagnose(TypeErrorKind::RefusedKey {
                     form: table.form,
                     key: key.label,
                     advice: cause.advice(),
@@ -260,7 +259,7 @@ impl Generator {
         &mut self,
         opts: &FieldsNode,
         body: &Val,
-    ) -> (CompTy, CompKind<Inferring>) {
+    ) -> (CompId, CompKind) {
         let opts = self.check_options(opts, declared(Form::Within));
         let (cty, body) = self.scope(|this| {
             for (label, value) in opts.shape() {
@@ -281,49 +280,49 @@ impl Generator {
         &mut self,
         caps: &FieldsNode,
         body: &Val,
-    ) -> (CompTy, CompKind<Inferring>) {
+    ) -> (CompId, CompKind) {
         let caps = self.check_options(caps, declared(Form::Grant));
         let (cty, body) = self.scope_body(body);
         (cty, CompKind::Grant { caps, body })
     }
 
-    pub(in crate::typecheck) fn audit(&mut self, body: &Val) -> (CompTy, CompKind<Inferring>) {
+    pub(in crate::typecheck) fn audit(&mut self, body: &Val) -> (CompId, CompKind) {
         let (cty, body) = self.scope_body(body);
-        let alpha = self.extract_return(&cty);
-        (self.produces(audit_record(alpha)), CompKind::Audit { body })
+        let alpha = self.extract_return(cty);
+        let record = audit_record(&mut self.u, alpha);
+        (self.produces(record), CompKind::Audit { body })
     }
 
     pub(in crate::typecheck) fn spawn(
         &mut self,
         title: Option<&Spanned<Val>>,
         body: &Val,
-    ) -> (CompTy, CompKind<Inferring>) {
+    ) -> (CompId, CompKind) {
         let title = title.map(|title| {
             self.with_span(title.span, |this| {
                 let (ty, node) = this.val(&title.item, title.span);
-                this.solver.equate(&ty, &Ty::string(), Reason::SpawnTitle);
+                let string = this.u.string();
+                this.equate(ty, string, Reason::SpawnTitle);
                 Spanned::with_span(title.span, node)
             })
         });
         let (cty, body) = self.scope_body(body);
-        let producer = self.force_return_shape(&cty, Reason::ReturnShape);
-        (
-            self.produces(Ty::handle(producer.grade, producer.ty)),
-            CompKind::Spawn { title, body },
-        )
+        let (grade, ty) = self.force_return_shape(cty, Reason::ReturnShape);
+        let handle = self.u.handle(grade, ty);
+        (self.produces(handle), CompKind::Spawn { title, body })
     }
 
-    pub(in crate::typecheck) fn gather(&mut self, body: &Val) -> (CompTy, CompKind<Inferring>) {
+    pub(in crate::typecheck) fn gather(&mut self, body: &Val) -> (CompId, CompKind) {
         let (cty, body) = self.scope_body(body);
         (cty, CompKind::Gather { body })
     }
 
-    pub(super) fn scope_body(&mut self, body: &Val) -> (CompTy, Val<Inferring>) {
-        let cty = self.solver.fresh_comp();
+    pub(super) fn scope_body(&mut self, body: &Val) -> (CompId, Val) {
+        let cty = self.u.fresh_comp();
         let (ty, node) = self.val(body, None);
-        self.solver
-            .equate(&ty, &Ty::thunk(cty.clone()), Reason::ScopeBody);
-        self.extract_return(&cty);
+        let thunk = self.u.thunk(cty);
+        self.equate(ty, thunk, Reason::ScopeBody);
+        self.extract_return(cty);
         (cty, node)
     }
 }
@@ -331,14 +330,11 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord, Name, Pattern, Redirects};
+    use crate::ir::{Argv, CommandName, CommandWord, Name, Redirects};
     use crate::source::FileId;
-    use crate::ty::{CompTyNode, Grade, Scheme, UnitId};
-    use crate::typecheck::env::TyEnv;
-    use crate::typecheck::error::Unwritten;
-    use crate::typecheck::generate::tests::{assert_solved_type, solved};
-    use crate::typecheck::readback::{Readback, exec_node, lambda_comp};
-    use crate::typecheck::solve::Solver;
+    use crate::ty::{CompTy, CompTyNode, Grade, Ty};
+    use crate::typecheck::generate::tests::{generator, refused, solved};
+    use crate::typecheck::generate::{exec_node, lambda_comp};
 
     static OPTIONAL: Table = Table {
         form: "custom",
@@ -400,10 +396,6 @@ mod tests {
         )
     }
 
-    fn generator() -> Generator {
-        Generator::new(Solver::new(), TyEnv::new(), Vec::new())
-    }
-
     fn at(start: u32) -> Span {
         Span::new(FileId::DUMMY, start, start + 1)
     }
@@ -449,26 +441,26 @@ mod tests {
                 let guard_body = arm(&["resource"], comp.clone());
                 let body = block(comp);
                 let opts = FieldsNode::new(Fields::new());
-                let (cty, item) = match form {
+                let (cty, _) = match form {
                     0 => generator.within(&opts, &body),
                     1 => generator.grant(&opts, &body),
                     2 => generator.guard(
+                        Some(at(0)),
                         &block(node(0, CompKind::Return(Val::Unit))),
                         &guard_body,
                         &arm(&["resource", "end"], command(2, "release")),
                     ),
                     _ => generator.gather(&body),
                 };
-                let solution = solved(generator.solver);
+                let u = solved(generator);
                 assert_eq!(
-                    solution.resolve_comp(&cty),
+                    u.quote_comp(cty),
                     if output {
                         CompTy::command()
                     } else {
                         CompTy::pure(Ty::int())
                     }
                 );
-                Readback::new(&solution, UnitId::fresh(), 0).comp(&Spanned::new(at(0), item));
             }
         }
     }
@@ -478,11 +470,12 @@ mod tests {
         let mut generator = generator();
         generator.gather(&Val::Int(1));
         generator.guard(
+            None,
             &block(node(1, CompKind::Return(Val::Int(1)))),
             &arm(&["resource"], node(2, CompKind::Return(Val::Int(1)))),
             &arm(&["resource"], node(3, CompKind::Return(Val::Unit))),
         );
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(matches!(errors[0].reason, Some(Reason::ScopeBody)));
         assert!(matches!(errors[1].reason, Some(Reason::GuardRelease)));
@@ -493,13 +486,15 @@ mod tests {
         let mut generator = generator();
         let (cty, item) = generator.audit(&block(command(1, "emit")));
         assert!(matches!(item, CompKind::Audit { .. }));
-        let solution = solved(generator.solver);
-        let resolved = solution.resolve_comp(&cty);
+        let mut u = solved(generator);
+        let resolved = u.quote_comp(cty);
         let CompTyNode::Return(grade, result) = resolved.node() else {
             panic!("audit producer")
         };
-        assert!(matches!(grade, Grade::Var(_)));
-        assert_solved_type(&solution.scratch(), result, &audit_record(Ty::unit()));
+        assert_eq!(*grade, Grade::Value);
+        let unit = u.unit();
+        let expected = audit_record(&mut u, unit);
+        assert_eq!(*result, u.quote_ty(expected));
     }
 
     #[test]
@@ -516,24 +511,20 @@ mod tests {
             panic!("spawn title preserved")
         };
         assert_eq!(title.span, Some(at(1)));
-        let solution = solved(generator.solver);
-        let resolved = solution.resolve_comp(&cty);
+        let u = solved(generator);
+        let resolved = u.quote_comp(cty);
         let CompTyNode::Return(grade, result) = resolved.node() else {
             panic!("spawn producer")
         };
-        assert!(matches!(grade, Grade::Var(_)));
-        assert_solved_type(
-            &solution.scratch(),
-            result,
-            &Ty::handle(Grade::Output, Ty::unit()),
-        );
+        assert_eq!(*grade, Grade::Value);
+        assert_eq!(*result, Ty::handle(Grade::Output, Ty::unit()));
 
         let mut generator = self::generator();
         generator.spawn(
             Some(&Spanned::new(at(4), Val::Int(1))),
             &block(command(5, "emit")),
         );
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].pos, Some(at(4)));
         assert!(matches!(errors[0].reason, Some(Reason::SpawnTitle)));
@@ -576,7 +567,7 @@ mod tests {
         let nodes = generator.check_options(&opts, &TABLE);
         assert_eq!(nodes.shape()["later"].span, Some(at(5)));
         assert_eq!(nodes.shape()["early"].span, Some(at(2)));
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors.iter().any(|error| matches!(
             &error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["required"]
@@ -594,7 +585,7 @@ mod tests {
             ("net", Spanned::new(at(3), Val::Int(1))),
         ]);
         generator.grant(&caps, &block(command(4, "emit")));
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(matches!(errors[0].kind, TypeErrorKind::UnknownKey { .. }));
         assert!(matches!(
@@ -608,10 +599,8 @@ mod tests {
     #[test]
     fn written_nested_tables_constrain_their_values_at_the_form() {
         let mut generator = generator();
-        let unknown = generator.solver.fresh_ty();
-        generator
-            .env
-            .bind("targets".into(), Scheme::mono(unknown.clone()));
+        let unknown = generator.u.fresh_ty();
+        generator.bind_mono("targets".into(), unknown);
         let caps = fields(vec![(
             "exec",
             Spanned::new(
@@ -623,18 +612,15 @@ mod tests {
             ),
         )]);
         generator.grant(&caps, &block(command(3, "emit")));
-        assert!(
-            !generator
-                .solver
-                .equate(&unknown, &Ty::string(), Reason::Argument)
-        );
-        let (store, errors) = generator.solver.refused();
+        let string = generator.u.string();
+        assert!(!generator.equate(unknown, string, Reason::Argument));
+        let (store, errors) = refused(generator);
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
         assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
         assert_eq!(
-            store.resolve_ty(&unknown),
+            store.quote_ty(unknown),
             Ty::list(crate::typecheck::table::EXEC_TARGET.ty())
         );
     }
@@ -642,21 +628,16 @@ mod tests {
     #[test]
     fn bound_nested_tables_are_refused_without_guessing_their_contents() {
         let mut generator = generator();
-        let unknown = generator.solver.fresh_ty();
-        generator
-            .env
-            .bind("caps".into(), Scheme::mono(unknown.clone()));
+        let unknown = generator.u.fresh_ty();
+        generator.bind_mono("caps".into(), unknown);
         let caps = fields(vec![(
             "exec",
             Spanned::new(at(2), Val::Variable("caps".into())),
         )]);
         generator.grant(&caps, &block(command(3, "emit")));
-        assert!(
-            generator
-                .solver
-                .equate(&unknown, &Ty::string(), Reason::Argument)
-        );
-        let (store, errors) = generator.solver.refused();
+        let string = generator.u.string();
+        assert!(generator.equate(unknown, string, Reason::Argument));
+        let (store, errors) = refused(generator);
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
@@ -664,7 +645,7 @@ mod tests {
             key: "exec", found: Unwritten::Variable(name), ..
         } if name == "caps"));
         assert_eq!(error.pos, Some(at(2)));
-        assert_eq!(store.resolve_ty(&unknown), Ty::string());
+        assert_eq!(store.quote_ty(unknown), Ty::string());
     }
 
     #[test]
@@ -696,8 +677,8 @@ mod tests {
         assert!(generator.env.is_handled("outer"));
         assert!(!generator.env.is_handled("tool"));
         assert!(generator.env.lookup_binding("args").is_none());
-        let solution = solved(generator.solver);
-        assert_eq!(solution.resolve_comp(&cty), CompTy::command());
+        let u = solved(generator);
+        assert_eq!(u.quote_comp(cty), CompTy::command());
     }
 
     #[test]
@@ -759,7 +740,7 @@ mod tests {
             Some(at(0)),
             declared(Form::Within),
         );
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         assert_eq!(errors.len(), 2, "{errors:?}");
         for (error, name, pos) in [(&errors[0], "first", at(1)), (&errors[1], "second", at(3))] {
             assert!(matches!(
@@ -902,7 +883,7 @@ mod tests {
         ] {
             let mut generator = generator();
             generator.file_options(&comp, table, table.factory);
-            let errors = generator.solver.refused().1;
+            let errors = refused(generator).1;
             assert_eq!(errors.len(), 2, "{errors:?}");
             assert!(matches!(
                 errors[0].kind,
@@ -954,10 +935,8 @@ mod tests {
                 assert_eq!(fields.shape()["flag"].span, Some(at(2)));
                 assert!(matches!(fields.shape()["flag"].item, Val::Bool(true)));
             }
-            let solution = solved(generator.solver);
-            let checked = Readback::new(&solution, UnitId::fresh(), 0).comp(&comp);
-            assert_eq!(checked.span, Some(at(1)));
-            assert_eq!(checked.item, CompKind::Return(value));
+            solved(generator);
+            assert_eq!(comp.item, CompKind::Return(value));
         }
         let mut generator = generator();
         let body = node(
@@ -977,7 +956,7 @@ mod tests {
             panic!("factory lambda")
         };
         assert_eq!(body.span, Some(at(9)));
-        let _ = solved(generator.solver);
+        let _ = solved(generator);
     }
 
     #[test]
@@ -1095,7 +1074,7 @@ mod tests {
         };
         assert_eq!(rhs.span, Some(at(3)));
         assert_eq!(rest.span, Some(at(9)));
-        let errors = generator.solver.refused().1;
+        let errors = refused(generator).1;
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
@@ -1254,7 +1233,8 @@ mod tests {
     fn file_options_preserve_exact_tail_spans_through_bind_seq_and_factory() {
         for prefix in 0..3 {
             let mut generator = generator();
-            generator.env.bind("cfg".into(), Scheme::mono(Ty::unit()));
+            let unit = generator.u.unit();
+            generator.bind_mono("cfg".into(), unit);
             let tail = node(9, CompKind::Return(Val::Variable("cfg".into())));
             let comp = match prefix {
                 0 => node(
@@ -1275,7 +1255,7 @@ mod tests {
                 _ => node(0, CompKind::Return(arm(&["options"], tail))),
             };
             generator.file_options(&comp, &FACTORY, true);
-            let errors = generator.solver.refused().1;
+            let errors = refused(generator).1;
             let [error] = &errors[..] else {
                 panic!("{errors:?}")
             };

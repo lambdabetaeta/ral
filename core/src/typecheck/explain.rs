@@ -26,19 +26,23 @@ impl TypeErrorKind {
     /// an accident of the call site, so no message may claim one side is right.
     pub fn render_message(&self) -> String {
         match self {
-            Self::UndecidedExport { name, scheme, source } => {
+            Self::UndecidedExport {
+                name,
+                scheme,
+                source,
+            } => {
                 let origin = match source {
                     WeakSource::Boundary { name, .. } => format!("`{name}`"),
                     WeakSource::Host(name) => format!("the host binding `${name}`"),
                     WeakSource::Residual => "an earlier unit".into(),
                 };
-                format!("`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this module decides it")
+                format!(
+                    "`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this module decides it"
+                )
             }
             Self::DelayedResidual { name, scheme } => format!(
                 "`{name} : {scheme}` comes from an earlier unit, and its type still holds a shape that unit never decided, beneath a function or handle"
             ),
-            Self::ConflictingDefaults { .. } =>
-                "the same computation is run for its value by a binding and called as a function by an application".into(),
             Self::RecursiveRow => {
                 "infinite row: a record's field list would refer back to itself".into()
             }
@@ -61,7 +65,11 @@ impl TypeErrorKind {
                 )
             }
             Self::KindMismatch { found, kind, .. } => {
-                format!("this is {}, but {} is needed", describe(found), needs(*kind))
+                format!(
+                    "this is {}, but {} is needed",
+                    describe(found),
+                    needs(*kind)
+                )
             }
             Self::CompTyMismatch { expected, actual } => fmt_comp_mismatch(expected, actual),
             Self::RowExtraField { label, .. } => match label {
@@ -80,22 +88,29 @@ impl TypeErrorKind {
                 format!("`{form}` does not take '{key}'")
             }
             Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
-            Self::OptionsNotWritten { form, offered, context, .. } => format!(
+            Self::OptionsNotWritten {
+                form,
+                offered,
+                context,
+                ..
+            } => format!(
                 "this {} is read as `{form}`'s options, so it must end in them written out, {}",
                 match context {
                     OptionsContext::File { .. } => "file",
                     OptionsContext::FactoryBody => "factory body",
                 },
-                code(&format!("return {}", written_record(offered.first().copied(), "…")))
+                code(&format!(
+                    "return {}",
+                    written_record(offered.first().copied(), "…")
+                ))
             ),
             Self::TableNotWritten { key, first, .. } => format!(
                 "`{key}` is a table: its keys are written where it is, `{key}: {}`",
                 written_record(*first, "…")
             ),
-            Self::OptionsMissing { form, missing, .. } => format!(
-                "`{form}` is missing required keys: {}",
-                missing.join(", ")
-            ),
+            Self::OptionsMissing { form, missing, .. } => {
+                format!("`{form}` is missing required keys: {}", missing.join(", "))
+            }
             Self::CommandNotFunction { ty } => {
                 let ctx = FmtCtx::for_value_types(&[ty]);
                 format!(
@@ -181,7 +196,6 @@ impl TypeErrorKind {
             Self::DelayedResidual { .. } => {
                 "this delayed shape was not decided in its defining unit".into()
             }
-            Self::ConflictingDefaults { .. } => "both run and called as a function".into(),
             Self::RecursiveRow => "the type loops back into itself here".into(),
             Self::TypeTooDeep => "the type nests too deeply here".into(),
             Self::CyclicType { .. } => "a type that contains itself".into(),
@@ -250,13 +264,6 @@ impl TypeErrorKind {
     pub(crate) fn witness(&self, at: Option<Span>) -> Option<(Span, String)> {
         if let Self::UndecidedExport { source, .. } = self {
             return weak_witness(source, at);
-        }
-        if let Self::ConflictingDefaults { binding, call, .. } = self {
-            return conflicting_uses(*binding, *call)
-                .into_iter()
-                .find_map(|(span, text)| {
-                    Some((span.filter(|&span| Some(span) != at)?, text.into()))
-                });
         }
         let Self::KindMismatch { kind, witness, .. } = self else {
             return None;
@@ -679,7 +686,7 @@ impl TypeError {
     }
 }
 
-/// Guidance, then default, weak-variable and `()` notes when applicable.
+/// Guidance, then weak-variable and `()` notes when applicable.
 pub(super) fn hint(
     kind: &TypeErrorKind,
     reason: Option<&Reason>,
@@ -688,54 +695,10 @@ pub(super) fn hint(
 ) -> Option<String> {
     let lines: Vec<String> = guidance(kind, reason)
         .into_iter()
-        .chain(default_note(reason))
         .chain(weak.map(weak_note))
         .chain(unit.filter(|_| concerns_unit(kind)).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
-}
-
-/// A default is chosen only because the enclosing definition left the head undecided.
-fn default_note(reason: Option<&Reason>) -> Option<String> {
-    match reason? {
-        Reason::Binding { defaulted_at: Some(_) } => Some(
-            "nothing in the enclosing definition makes the right-hand side a command or a function, so the binding runs it for its value".into(),
-        ),
-        Reason::Call { defaulted_at: Some(_), .. } => Some(
-            "nothing in the enclosing definition makes the head a computation returning a block, so the application calls it as a function".into(),
-        ),
-        _ => None,
-    }
-}
-
-/// The two uses a conflicting default cites, each with what it needs.
-fn conflicting_uses(
-    binding: Option<Span>,
-    call: Option<Span>,
-) -> [(Option<Span>, &'static str); 2] {
-    [
-        (binding, "binding needs a value-producing computation here"),
-        (call, "application needs a function here"),
-    ]
-}
-
-/// Both readings of a computation that is run and called, named as the
-/// program names it.  Elaboration writes `!$x` and a bare `x` alike, so
-/// neither spelling is quoted back.
-fn conflicting_defaults_hint(forced: Option<&str>, callee: Option<&str>) -> String {
-    let returns =
-        "if it returns a function, keep the binding and call the function it binds instead";
-    match (forced, callee) {
-        (Some(name), _) => format!(
-            "if `{name}` is a function, bind it with `${name}` rather than running it; {returns}"
-        ),
-        (None, Some(name)) => {
-            format!("if `{name}` is a function, bind it without running it; {returns}")
-        }
-        (None, None) => {
-            format!("if the computation is a function, bind it without running it; {returns}")
-        }
-    }
 }
 
 /// Whether an error is about `()` being used as something.
@@ -799,9 +762,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         ),
         TypeErrorKind::TypeTooDeep => Some(
             "reduce the type's nesting; composing functions that repeatedly wrap their input can exceed the supported depth".into(),
-        ),
-        TypeErrorKind::ConflictingDefaults { forced, callee, .. } => Some(
-            conflicting_defaults_hint(forced.as_deref(), callee.as_deref()),
         ),
         TypeErrorKind::CommandNotFunction { .. } => Some(
             "a command head must be a function or a thunk; \
@@ -981,11 +941,11 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
 
     match reason? {
-        Reason::Binding { .. } => Some(
+        Reason::Binding => Some(
             "a binding runs a value producer, captures a command's output, or keeps a function as a block; the bound value must agree with that choice".into(),
         ),
-        Reason::Call { recursive_call: false, .. } => Some(
-            "an application needs a function, or a computation returning a block to call; its argument and result must agree with that function".into(),
+        Reason::Call { recursive_call: false } => Some(
+            "an application needs a function, and its argument and result must agree with that function".into(),
         ),
         Reason::Head { .. } => Some(
             "a call's head must be a block, not data: pass the value as an argument instead".into(),
@@ -1145,7 +1105,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              write `$name` if you meant to hand over the function itself"
                 .to_string(),
         ),
-        Reason::LetRecSelf | Reason::Call { recursive_call: true, .. } => Some(
+        Reason::LetRecSelf | Reason::Call { recursive_call: true } => Some(
             "a definition that calls itself is checked at one single type throughout \
              its own body, so every call it makes to itself must use the same argument \
              and result types as the rest of the definition"
@@ -1634,15 +1594,8 @@ impl TypeError {
         .unwrap_or_else(|| self.kind.render_message())
     }
 
-    /// The caret label, specialised for a redirect or a conflicting use.
+    /// The caret label, specialised for a redirect.
     fn label(&self) -> String {
-        if let TypeErrorKind::ConflictingDefaults { binding, call, .. } = &self.kind
-            && let Some((_, text)) = conflicting_uses(*binding, *call)
-                .into_iter()
-                .find(|&(span, _)| span.is_some() && span == self.pos)
-        {
-            return text.into();
-        }
         if self.is_redirect_shape() {
             return "this still needs arguments".into();
         }
@@ -2064,48 +2017,6 @@ mod tests {
         }
     }
 
-    fn conflicting_defaults(binding: Span, call: Span, pos: Option<Span>) -> TypeError {
-        TypeError {
-            pos,
-            kind: TypeErrorKind::ConflictingDefaults {
-                binding: Some(binding),
-                call: Some(call),
-                forced: Some("f".into()),
-                callee: Some("f".into()),
-            },
-            reason: None,
-            weak: None,
-            unit: None,
-        }
-    }
-
-    #[test]
-    fn conflicting_defaults_without_same_file_locations_still_explains_both_readings() {
-        let binding = Span::new(crate::source::FileId(0), 10, 20);
-        let call = Span::new(crate::source::FileId(1), 30, 40);
-        for pos in [Some(binding), Some(call), None] {
-            let report = conflicting_defaults(binding, call, pos).report();
-            assert!(report.also.is_none());
-            assert!(report.hint.is_some());
-        }
-        let error = TypeError {
-            pos: None,
-            kind: TypeErrorKind::ConflictingDefaults {
-                binding: None,
-                call: None,
-                forced: None,
-                callee: None,
-            },
-            reason: None,
-            weak: None,
-            unit: None,
-        };
-        assert!(error.report().also.is_none());
-        let hint = error.hint().unwrap();
-        assert!(hint.contains("if the computation is a function"), "{hint}");
-        assert!(!hint.contains('$'), "{hint}");
-    }
-
     #[test]
     fn type_too_deep_guidance_takes_priority_over_shape_reasons() {
         for reason in [
@@ -2115,59 +2026,12 @@ mod tests {
             Reason::Argument,
             Reason::LetRecSelf,
             Reason::Call {
-                defaulted_at: None,
                 recursive_call: true,
             },
         ] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
             assert!(hint.contains("reduce the type's nesting"), "{hint}");
             assert!(!hint.contains("head must be a block"), "{hint}");
-        }
-    }
-
-    #[test]
-    fn default_reasons_explain_the_head_their_definition_left_undecided() {
-        let closing = Span::new(crate::source::FileId(0), 0, 50);
-        for (reason, fragment) in [
-            (
-                Reason::Binding {
-                    defaulted_at: Some(closing),
-                },
-                "right-hand side a command or a function",
-            ),
-            (
-                Reason::Call {
-                    defaulted_at: Some(closing),
-                    recursive_call: false,
-                },
-                "head a computation returning a block",
-            ),
-        ] {
-            let hint = hint(
-                &mismatch(Ty::int(), Ty::string()),
-                Some(&reason),
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(hint.contains("nothing in the enclosing definition makes"));
-            assert!(hint.contains(fragment));
-        }
-        for reason in [
-            Reason::Binding { defaulted_at: None },
-            Reason::Call {
-                defaulted_at: None,
-                recursive_call: false,
-            },
-        ] {
-            let hint = hint(
-                &mismatch(Ty::int(), Ty::string()),
-                Some(&reason),
-                None,
-                None,
-            )
-            .unwrap();
-            assert!(!hint.contains("nothing in the enclosing definition makes"));
         }
     }
 

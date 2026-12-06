@@ -1,7 +1,8 @@
-//! A checked boundary's type, frozen as data: the graph a [`Site`] is.
+//! Frozen type graphs: the shared node language of [`Site`] and
+//! [`crate::ty::Scheme`].
 //!
-//! The walk that builds it and the door that admits against it are in
-//! `shell::runtime::site`; this is the vocabulary, with no `ValClos` or unifier in it.
+//! No `ValClos` or unifier lives here; runtime admission walks [`Site`] in
+//! `shell::runtime::admit`.
 
 use crate::fact::{DanglingNode, DecodeCause, DecodeFailure};
 use crate::source::Span;
@@ -11,18 +12,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) type Id = usize;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Node {
     pub(crate) shape: Shape,
     /// The use that imposed this structure, or this kind.
     pub(crate) witness: Option<Span>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Shape {
     Unit,
     Bytes,
@@ -49,17 +50,52 @@ pub(crate) enum GradeShape {
     Free(u32),
 }
 
-/// A row's labels in first-appearance order, and how it ends.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A row's labels in spine order, and how it ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Fields {
     pub(crate) labels: Vec<(String, Id)>,
     pub(crate) tail: Tail,
+}
+
+impl Fields {
+    /// Distinct label names in spine order.
+    pub(crate) fn unique_names(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::with_capacity(self.labels.len());
+        self.labels
+            .iter()
+            .filter(|(name, _)| seen.insert(name.as_str()))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Tail {
     Closed,
     Open { var: u32, deep: bool, weak: bool },
+}
+
+/// Certify that `root` and every child edge in `nodes` name an in-bounds node,
+/// so walkers and doors may index `nodes` unchecked.
+pub(crate) fn check_graph(nodes: &[Node], root: Id) -> Result<(), DecodeFailure> {
+    let dangling = |id: Id| {
+        DecodeFailure::new(DecodeCause::DanglingNode(DanglingNode {
+            id: id.into(),
+            nodes: nodes.len().into(),
+        }))
+    };
+    if root >= nodes.len() {
+        return Err(dangling(root).field("root"));
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        if let Some(id) = node.shape.ids().into_iter().find(|&id| id >= nodes.len()) {
+            return Err(dangling(id)
+                .field("shape")
+                .index(index.into())
+                .field("nodes"));
+        }
+    }
+    Ok(())
 }
 
 /// What a `comparable` variable was fixed to: the one run-time operation that
@@ -143,14 +179,30 @@ impl<'de> Deserialize<'de> for Fixings {
 
 /// The type a boundary's result was solved at, and what a door needs to admit
 /// a value against it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
-    pub(crate) nodes: std::sync::Arc<[Node]>,
+    pub(crate) nodes: Arc<[Node]>,
     pub(crate) root: Id,
     pub(crate) unit: UnitId,
 }
 
 impl Shape {
+    pub(crate) const fn has_weak_here(&self) -> bool {
+        matches!(
+            self,
+            Self::Free { weak: true, .. }
+                | Self::FreeComp { weak: true, .. }
+                | Self::Record(Fields {
+                    tail: Tail::Open { weak: true, .. },
+                    ..
+                })
+                | Self::Variant(Fields {
+                    tail: Tail::Open { weak: true, .. },
+                    ..
+                })
+        )
+    }
+
     /// The nodes this one names.
     fn ids(&self) -> Vec<Id> {
         let labelled = |fields: &Fields| fields.labels.iter().map(|&(_, id)| id).collect();
@@ -180,28 +232,23 @@ impl Site {
     /// # Errors
     /// The first node id, root or within a node, with no node.
     pub(crate) fn check(&self) -> Result<(), DecodeFailure> {
-        let dangling = |id: Id| {
-            DecodeFailure::new(DecodeCause::DanglingNode(DanglingNode {
-                id: id.into(),
-                nodes: self.nodes.len().into(),
-            }))
-        };
-        if self.root >= self.nodes.len() {
-            return Err(dangling(self.root).field("root"));
-        }
-        for (index, node) in self.nodes.iter().enumerate() {
-            if let Some(id) = node
-                .shape
-                .ids()
-                .into_iter()
-                .find(|&id| id >= self.nodes.len())
-            {
-                return Err(dangling(id)
-                    .field("shape")
-                    .index(index.into())
-                    .field("nodes"));
-            }
-        }
-        Ok(())
+        check_graph(&self.nodes, self.root)
+    }
+
+    /// Unsealed placeholder allocated for a boundary `Exec` during generation
+    /// and replaced by `SiteSealer` at unit exit; empty `nodes` makes both
+    /// `Site::check` (`DanglingNode`) and `Site::admit` reject it.
+    pub(crate) fn placeholder() -> Arc<Self> {
+        Arc::new(Self {
+            nodes: Arc::new([]),
+            root: 0,
+            unit: UnitId::fresh(),
+        })
+    }
+
+    /// Whether both sites belong to one unit.
+    #[cfg(test)]
+    pub(crate) fn same_unit(&self, other: &Self) -> bool {
+        self.unit == other.unit
     }
 }

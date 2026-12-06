@@ -12,12 +12,12 @@ use std::fmt;
 pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 
 use super::error::{Clash, Reason, Standing};
-use super::unify::Unifier;
+use super::unify::{TyId, Unifier};
 use crate::fact::{
     GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
 };
 pub(crate) use crate::text::code;
-use crate::ty::{Label, Row, RowNode, TAG_PREFIX, Ty, TyNode};
+use crate::ty::{Label, Row, TAG_PREFIX, Ty};
 
 /// Which declared table.  An enum rather than a name, so a lookup cannot miss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,10 +421,13 @@ pub(super) fn field_reason(table: &Table, key: &Key) -> Reason {
 /// the vocabulary it met: those nested in the value first, so a clash inside
 /// a `dir` payload is the payload's and not the list's.
 pub(super) fn unify_held(
+    u: &mut Unifier,
     table: &'static Table,
     key: &'static Key,
-) -> impl FnOnce(&mut Unifier, &Ty, &Ty) -> Result<(), Clash> {
-    move |u, declared, found| match &key.reason {
+    declared: TyId,
+    found: TyId,
+) -> Result<(), Clash> {
+    match &key.reason {
         Some(Reason::Vocabulary(vocab)) => unify_vocab(u, vocab, declared, found),
         _ => u
             .unify_ty(declared, found)
@@ -435,35 +438,17 @@ pub(super) fn unify_held(
 fn unify_vocab(
     u: &mut Unifier,
     vocab: &'static Vocab,
-    declared: &Ty,
-    found: &Ty,
+    declared: TyId,
+    found: TyId,
 ) -> Result<(), Clash> {
     for &(tag, inner) in vocab.within {
-        if let Some(payload) = payload_at(u, found, tag) {
-            unify_vocab(u, inner, &inner.ty(), &payload)?;
+        if let Some(payload) = u.variant_payload_under_lists(found, tag) {
+            let inner_ty = u.embed_ty(&inner.ty());
+            unify_vocab(u, inner, inner_ty, payload)?;
         }
     }
     u.unify_ty(declared, found)
         .map_err(|kind| Box::new((kind, Reason::Vocabulary(vocab))))
-}
-
-/// The payload `tag` carries in the variant `ty` offers, under any lists.
-fn payload_at(u: &Unifier, ty: &Ty, tag: &str) -> Option<Ty> {
-    let resolved = u.resolve_ty(ty);
-    match resolved.node() {
-        TyNode::List(elem) => payload_at(u, elem, tag),
-        TyNode::Variant(row) => {
-            let mut rest = u.resolve_row(row);
-            while let RowNode::Extend(label, payload, tail) = rest.node() {
-                if *label == Label::Case(tag.to_string()) {
-                    return Some(payload.clone());
-                }
-                rest = u.resolve_row(tail);
-            }
-            None
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

@@ -5,9 +5,9 @@ generated_at_commit: 4e46a3f03fceb135c210faf3db52d579b3bef606
 # Grades and capture: values at `let`
 
 **Only a binding — a `let`, or a `guard`'s acquisition — implicitly turns a
-command's output into a value.** A suspended
-match waits for the right-hand side's computation head and producer grade;
-successful unit readback inserts the chosen adaptation. It works through blocks, calls and names:
+command's output into a value.** Single-pass inference inspects the right-hand
+side's resolved computation head immediately and inserts capture/decode when it
+is `F^w Unit`. It works through blocks, calls and names:
 `let f = { hostname }; let host = f` binds the host name.
 
 ## Grades classify producers, not effects
@@ -30,12 +30,12 @@ A *grade* says how a computation produces its result, not whether it writes.
 
 - **`w`: commands.** Externals, base frames such as `echo`, and builtin
   results declared `Command`.
-- **`p`: value demands and boundaries.** A `let` defaults an undecided grade
-  when its owning region closes; builtin
-  parameters such as `filter`'s predicate demand a value. Checked-boundary
-  decoders (JSON/CSV), `use` and other checked boundaries supply data, so
-  their result grade is `p`: joining with a command must not turn that
-  supplied data into `()`.
+- **`p`: value demands and boundaries.** A `let` fixes an undecided grade to
+  `p` as soon as its right-hand side finishes; a non-unit payload already
+  entails `p` through grade watchers. Builtin parameters such as `filter`'s
+  predicate demand a value. Checked-boundary decoders (JSON/CSV), `use` and
+  other checked boundaries supply data, so their result grade is `p`: joining
+  with a command must not turn that supplied data into `()`.
 - **Fresh grades: other producers.** `return`, primitives, `~`, `capture`,
   `spawn` and `audit`; ordinary builtin
   results, except commands, boundaries and already graded results such as
@@ -48,8 +48,9 @@ A *grade* says how a computation produces its result, not whether it writes.
   producer type and grade; acquisition and release contribute neither.
   `let x = guard { () } { |_| echo hi } { |_ _| () }` captures `hi`.
 - A `guard`'s acquisition binds its resource as a `let` does, through the same
-  suspended match minus boxing: `guard { mktemp -d } { |d| … } …` gives `d`
-  the path, and the checked core's acquire is always `F^p R`.
+  `bind_rhs` rule: `guard { mktemp -d } { |d| … } …` wraps a command
+  acquisition as `{ capture (force acquire) to d. decode d }`, giving `d` the
+  path so the checked core's acquire is always `F^p R`.
 
 A free unit producer can therefore stand as a command by unification, with no
 runtime conversion. A `let`-fixed `p` producer cannot. The rule reads types:
@@ -61,19 +62,20 @@ The same rule governs local binds, top-level definitions and hoisted `!{…}`.
 
 - **Function:** run `M`; bind its residual block at `U C` when it finds no
   argument. Every `let` runs its right-hand side.
-- **`F^w Unit`:** insert `capture M to d. decode d`; bind a `String`.
-- **`F^p A`:** bind `A`.
-- **Free grade or computation:** suspend. A payload excluding `Unit` entails
-  grade `p`; otherwise wait for the scrutinee's region to close, then default
-  `F^ν A` to `F^p A`, or the computation variable to `F^p α`, and bind its value.
+- **`F^w Unit`:** wrap `M` directly in `capture M to d. decode d`; bind a `String`.
+- **`F^p A`:** run `M`; bind `A`.
+- **Free grade or computation:** decide eagerly. For `F^ν A`, fix `ν := p` and
+  bind `A` (any payload excluding `Unit` already fixed `ν := p` via grade
+  watchers); for an unconstrained computation variable `β`, unify `β ≐ F^p α`
+  and bind `α`.
 
-**The binder's demanded type does not select capture.** `bound τ C` reads `C`,
-not `τ`; a use demanding `String` cannot solve the grade backwards. A match on
-an enclosing parameter remains suspended across inner lets: everything it
-mentions is lowered to that parameter's rank. Defaults at one rank are chosen
-together. An unresolved `apply` defaults to an arrow without a split; a shared
-unknown with both binding and application defaults is refused, not prioritised
-([[decisions/261110_elaboration-is-decided-by-suspended-matches|suspended matches]]).
+**The binder's demanded type never selects capture.** `bind_rhs` reads only the
+RHS's inferred head `C`, never later uses of the bound name; demanding `String`
+cannot retroactively select capture. Because `let` commits eagerly, constraints
+that establish an unconstrained parameter as a command must precede a `let`
+that forces it. Application is plain CBPV `C-App` (`A → C`) with no implicit
+forcing of returned blocks
+([[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 Nothing else coerces: arguments and handler arms unify with their demands;
 `if`, `case`, `try` and `?` arms each meet a fresh result, then those results
@@ -134,9 +136,9 @@ short spellings.
 | `sort-list-by { \|f\| echo $f } $xs`; `group-by`, `median-by` with a command key | refused, argument hint |
 | `let g = { \|f\| let y = !$f; return $y }; g { echo hi }` | refused, argument hint |
 | `let twice = { \|f\| let _ = !$f; !$f }`; `if $c { twice { return () } } else { echo a }` | refused, join hint |
-| `let g = { \|f\| let y = !$f; if true { !$f } else { echo a } }` | `y` captures; transposing the statements selects the same adaptation |
-| `let g = { \|f\| f 1; if true { !$f } else { return { \|n\| echo $n } } }` | one returned-thunk split; likewise with the conditional bound before the call |
-| `let g = { \|f\| let a = !$f; let b = f 1; return $b }` | refused, conflicting defaults in either order |
+| `let g = { \|f\| if true { !$f } else { echo a }; let y = !$f; return $y }` | `y` captures (`if` establishes `f` as a command before `let y`) |
+| `let g = { \|f\| let y = !$f; if true { !$f } else { echo a } }` | refused, join mismatch (`let y` commits `f` to `Returns α` before `if`) |
+| `let g = { \|f\| let h = !$f; h 1 }` or `{ \|f\| !{!$f} 1 }` | explicitly forces a returned block, then applies `1` |
 
 For a command where a value is required, return an explicit capture
 (`{ return !{…} }`) or bind it first. Use `succeeds { … }` for a yes/no answer,
@@ -154,8 +156,8 @@ the enclosing sink. `let x = !{ echo a; echo b }` binds `"a\nb"`, while
 - `CompKind::Capture` returns `Bytes`; `Prim::Decode` drops one trailing LF
   or CRLF and strictly decodes UTF-8. Invalid text fails; use `from-bytes`
   to keep binary data. Neither term has surface syntax.
-- The solver records a binding's `Mode::{Run, Capture}` from the RHS
-  head; readback applies it at the binding hole only after unit closure.
+- `bind_rhs` decides directly from the RHS head during the single inference
+  pass and wraps a command RHS in `Capture + Decode` (`captured_string`).
 - A stand-in runs whole under its caller's capture. A fresh unit-returning
   stub for an external is a command and captures `""`.
 - A capture reaching the 16 MiB buffer cap fails rather than bind a prefix.

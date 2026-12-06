@@ -1,350 +1,269 @@
-//! Type schemes (`forall alpha. A`): a type under universal quantifiers.
+//! Type schemes: closed or weak-residual type graphs, shared with
+//! [`super::Site`].
 //!
-//! `generalize.rs` builds these at `let` bindings and instantiates them with
-//! fresh unification variables at each use site, giving let-polymorphism.
+//! A `Scheme` carries no unifier-local slots or explicit `μ` tables: cycles are
+//! direct back-edges in `nodes`, and every free variable records its own kind
+//! (or row depth) and whether it is universally quantified (`weak == false`) or
+//! a unit-scoped weak residual (`weak == true`).
 
 use super::kind::Kind;
+use super::site::{Fields, GradeShape, Id, Node, Shape, Tail, check_graph};
 use super::{
-    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, RowNode, RowVar, Term, Ty, TyNode, TyVar, Var,
+    CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Row, RowNode, RowVar, Ty, TyNode, TyVar, Var,
 };
-use crate::fact::OpenScheme;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::fact::DecodeFailure;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
-/// What a scheme's variable is: `M` is what minting a fresh one of its sort
-/// needs, `B` its sort's μ-binding.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Role<M, B> {
-    /// `∀`: minted fresh at each instantiation.
-    Forall(M),
-    /// One type for the whole unit that made the scheme, never quantified; a
-    /// later unit reseeds it as a fresh weak variable
-    /// (`generalize::reseed_weak`) instead of reading a foreign id.
-    Weak(M),
-    /// The root of a cycle, which cannot be a plain quantifier: instantiation
-    /// mints a fresh root and binds it to this, so two instantiations never
-    /// share the cycle's union-find slot.
-    Mu(B),
-}
-
-impl<M: Copy, B> Role<M, B> {
-    pub(crate) const fn is_weak(&self) -> bool {
-        matches!(self, Self::Weak(_))
-    }
-
-    pub(crate) fn forall(&self) -> Option<M> {
-        match *self {
-            Self::Forall(meta) => Some(meta),
-            Self::Weak(_) | Self::Mu(_) => None,
-        }
-    }
-
-    pub(crate) const fn mu(&self) -> Option<&B> {
-        match self {
-            Self::Mu(binding) => Some(binding),
-            Self::Forall(_) | Self::Weak(_) => None,
-        }
-    }
-
-    /// This role with its μ-binding through `f`.
-    pub(crate) fn map_mu<C>(&self, f: impl FnOnce(&B) -> C) -> Role<M, C> {
-        match self {
-            Self::Forall(meta) => Role::Forall(*meta),
-            Self::Weak(meta) => Role::Weak(*meta),
-            Self::Mu(binding) => Role::Mu(f(binding)),
-        }
-    }
-}
-
-/// Uninhabited: a cycle through a row is rooted at a type or a computation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum NoMu {}
-
-/// A polymorphic type scheme: `ty` under the roles of its variables.
-///
-/// One map per sort, so a role is always of its variable's sort.  A grade is
-/// only ever quantified: settlement quantifies what is left of it.  Ordered,
-/// so a scheme — and the letters it prints under — is a function of the type.
-/// Keyed by bare ids, which JSON writes as string keys.
+/// A polymorphic or weak-residual type scheme, stored as a self-contained
+/// (possibly cyclic) type graph.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Scheme {
-    pub(crate) ty: Ty,
-    pub(crate) tys: BTreeMap<TyVar, Role<Kind, Ty>>,
-    pub(crate) comps: BTreeMap<CompTyVar, Role<(), CompTy>>,
-    /// A deep row's every field is `data`.
-    pub(crate) rows: BTreeMap<RowVar, Role<bool, NoMu>>,
-    pub(crate) grades: BTreeSet<GradeVar>,
+    pub(crate) nodes: Arc<[Node]>,
+    pub(crate) root: Id,
 }
 
 impl Scheme {
-    /// A scheme with nothing quantified.
-    pub(crate) const fn mono(ty: Ty) -> Self {
-        Self {
-            ty,
-            tys: BTreeMap::new(),
-            comps: BTreeMap::new(),
-            rows: BTreeMap::new(),
-            grades: BTreeSet::new(),
+    pub(crate) fn new(nodes: Arc<[Node]>, root: Id) -> Self {
+        Self { nodes, root }
+    }
+
+    /// How many parameters a block of this scheme takes, read off its outer
+    /// thunk's arrow spine.  Stops on a cyclic arrow spine.
+    pub(crate) fn arity(&self) -> usize {
+        let Shape::Thunk(mut c) = self.nodes[self.root].shape else {
+            return 0;
+        };
+        let mut seen = vec![false; self.nodes.len()];
+        let mut count = 0;
+        while !std::mem::replace(&mut seen[c], true) {
+            let Shape::Fun(_, next) = self.nodes[c].shape else {
+                break;
+            };
+            count += 1;
+            c = next;
+        }
+        count
+    }
+
+    /// Collect reachable free variables matching `want_weak` from `start`.
+    fn collect_vars(
+        &self,
+        start: Id,
+        want_weak: bool,
+        include_comp_and_grade: bool,
+        out: &mut BTreeSet<Var>,
+    ) {
+        let mut pending = vec![start];
+        let mut seen = vec![false; self.nodes.len()];
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut seen[id], true) {
+                continue;
+            }
+            match &self.nodes[id].shape {
+                Shape::Unit
+                | Shape::Bytes
+                | Shape::Bool
+                | Shape::Int
+                | Shape::Float
+                | Shape::String => {}
+                Shape::Free { var, weak, .. } => {
+                    if *weak == want_weak {
+                        out.insert(Var::Ty(TyVar(*var)));
+                    }
+                }
+                Shape::FreeComp { var, weak } => {
+                    if include_comp_and_grade && *weak == want_weak {
+                        out.insert(Var::Comp(CompTyVar(*var)));
+                    }
+                }
+                Shape::List(a) | Shape::Map(a) | Shape::Thunk(a) => pending.push(*a),
+                Shape::Handle(grade, a) | Shape::Return(grade, a) => {
+                    if include_comp_and_grade
+                        && !want_weak
+                        && let GradeShape::Free(g) = *grade
+                    {
+                        out.insert(Var::Grade(GradeVar(g)));
+                    }
+                    pending.push(*a);
+                }
+                Shape::Fun(a, b) => {
+                    pending.push(*a);
+                    pending.push(*b);
+                }
+                Shape::Record(fields) | Shape::Variant(fields) => {
+                    if let Tail::Open { var, weak, .. } = fields.tail
+                        && weak == want_weak
+                    {
+                        out.insert(Var::Row(RowVar(var)));
+                    }
+                    pending.extend(fields.labels.iter().map(|&(_, child)| child));
+                }
+            }
         }
     }
 
-    /// True when instantiation has work to do.  A μ-equation counts: a scheme
-    /// with no quantifiers but a captured cycle still needs fresh roots.
-    pub(crate) fn is_poly(&self) -> bool {
-        !self.grades.is_empty()
-            || self.tys.values().any(|role| !role.is_weak())
-            || self.comps.values().any(|role| !role.is_weak())
-            || self.rows.values().any(|role| !role.is_weak())
+    /// The weak residuals reachable from `self.root`, in sort order (`Ty`,
+    /// `Comp`, `Row`, each ascending by id).
+    pub(crate) fn weak(&self) -> Vec<Var> {
+        if !self.nodes.iter().any(|n| n.shape.has_weak_here()) {
+            return Vec::new();
+        }
+        let mut out = BTreeSet::new();
+        self.collect_vars(self.root, true, true, &mut out);
+        out.into_iter().collect()
     }
 
     pub(crate) fn has_weak(&self) -> bool {
-        self.weak().next().is_some()
+        !self.weak().is_empty()
     }
 
-    /// A weak variable is reachable beneath a thunk or handle.
+    /// Whether a weak variable is reachable beneath a thunk or handle.
     pub(crate) fn delays_weak(&self) -> bool {
-        let mut pending = vec![(Term::Ty(&self.ty), false)];
-        let mut seen = HashSet::new();
-        while let Some((term, delayed)) = pending.pop() {
-            if term.is_ground() || !seen.insert((term, delayed)) {
+        if !self.nodes.iter().any(|n| n.shape.has_weak_here()) {
+            return false;
+        }
+        let mut pending = vec![(self.root, false)];
+        let mut seen = vec![[false; 2]; self.nodes.len()];
+        while let Some((id, delayed)) = pending.pop() {
+            if std::mem::replace(&mut seen[id][usize::from(delayed)], true) {
                 continue;
             }
-            let variable = match term {
-                Term::Ty(ty) => match ty.node() {
-                    TyNode::Var(v) => Some(Var::Ty(*v)),
-                    _ => None,
-                },
-                Term::Comp(comp) => match comp.node() {
-                    CompTyNode::Var(v) => Some(Var::Comp(*v)),
-                    _ => None,
-                },
-                Term::Row(row) => match row.node() {
-                    RowNode::Var(v) => Some(Var::Row(*v)),
-                    _ => None,
-                },
-            };
-            if let Some(variable) = variable {
-                match variable {
-                    Var::Ty(v) => match self.tys.get(&v) {
-                        Some(Role::Weak(_)) if delayed => return true,
-                        Some(Role::Mu(body)) => pending.push((Term::Ty(body), delayed)),
-                        _ => {}
-                    },
-                    Var::Comp(v) => match self.comps.get(&v) {
-                        Some(Role::Weak(())) if delayed => return true,
-                        Some(Role::Mu(body)) => pending.push((Term::Comp(body), delayed)),
-                        _ => {}
-                    },
-                    Var::Row(v) => {
-                        if delayed && matches!(self.rows.get(&v), Some(Role::Weak(_))) {
-                            return true;
-                        }
-                    }
-                    Var::Grade(_) => {}
+            match &self.nodes[id].shape {
+                Shape::List(a) | Shape::Map(a) | Shape::Return(_, a) => {
+                    pending.push((*a, delayed));
                 }
-                continue;
+                Shape::Thunk(a) | Shape::Handle(_, a) => {
+                    pending.push((*a, true));
+                }
+                Shape::Fun(a, b) => {
+                    pending.push((*a, delayed));
+                    pending.push((*b, delayed));
+                }
+                Shape::Record(fields) | Shape::Variant(fields) => {
+                    if delayed && matches!(fields.tail, Tail::Open { weak: true, .. }) {
+                        return true;
+                    }
+                    pending.extend(fields.labels.iter().map(|&(_, child)| (child, delayed)));
+                }
+                Shape::Free { weak: true, .. } | Shape::FreeComp { weak: true, .. } if delayed => {
+                    return true;
+                }
+                Shape::Unit
+                | Shape::Bytes
+                | Shape::Bool
+                | Shape::Int
+                | Shape::Float
+                | Shape::String
+                | Shape::Free { .. }
+                | Shape::FreeComp { .. } => {}
             }
-            let delayed = delayed
-                || matches!(term, Term::Ty(ty) if matches!(ty.node(), TyNode::Thunk(_) | TyNode::Handle(..)));
-            pending.extend(term.children().map(|child| (child, delayed)));
         }
         false
     }
 
-    /// Whether the declared final result is first-order data, including its open
-    /// variables and μ-equations. Does not check the outer thunk or its arguments.
+    /// The `∀`-bound variables reachable from `self.root`, in sort order
+    /// (`Ty`, `Comp`, `Row`, `Grade`, each ascending by id).
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn quantified(&self) -> Vec<Var> {
+        let mut out = BTreeSet::new();
+        self.collect_vars(self.root, false, true, &mut out);
+        out.into_iter().collect()
+    }
+
+    /// Whether the declared final result is first-order data, including open
+    /// variables and cycles. Does not check the outer thunk or its arguments.
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn boundary_result_is_data(&self) -> bool {
-        fn data<'a>(ty: &'a Ty, scheme: &'a Scheme, seen: &mut HashSet<Term<'a>>) -> bool {
-            if !seen.insert(Term::Ty(ty)) {
+        fn is_data(nodes: &[Node], id: Id, seen: &mut [bool]) -> bool {
+            if std::mem::replace(&mut seen[id], true) {
                 return true;
             }
-            match ty.node() {
-                TyNode::Unit
-                | TyNode::Bytes
-                | TyNode::Bool
-                | TyNode::Int
-                | TyNode::Float
-                | TyNode::String => true,
-                TyNode::List(elem) | TyNode::Map(elem) => data(elem, scheme, seen),
-                TyNode::Record(fields) | TyNode::Variant(fields) => row(fields, scheme, seen),
-                TyNode::Thunk(_) | TyNode::Handle(..) => false,
-                TyNode::Var(v) => match scheme.tys.get(v) {
-                    Some(Role::Forall(kind) | Role::Weak(kind)) => *kind <= Kind::Data,
-                    Some(Role::Mu(binding)) => data(binding, scheme, seen),
-                    None => false,
-                },
+            match &nodes[id].shape {
+                Shape::Unit
+                | Shape::Bytes
+                | Shape::Bool
+                | Shape::Int
+                | Shape::Float
+                | Shape::String => true,
+                Shape::List(elem) | Shape::Map(elem) => is_data(nodes, *elem, seen),
+                Shape::Record(fields) | Shape::Variant(fields) => {
+                    matches!(fields.tail, Tail::Closed | Tail::Open { deep: true, .. })
+                        && fields
+                            .labels
+                            .iter()
+                            .all(|&(_, field)| is_data(nodes, field, seen))
+                }
+                Shape::Free { kind, .. } => *kind <= Kind::Data,
+                Shape::Thunk(_)
+                | Shape::Handle(..)
+                | Shape::Return(..)
+                | Shape::Fun(..)
+                | Shape::FreeComp { .. } => false,
             }
         }
 
-        fn row<'a>(
-            fields: &'a super::Row,
-            scheme: &'a Scheme,
-            seen: &mut HashSet<Term<'a>>,
-        ) -> bool {
-            if !seen.insert(Term::Row(fields)) {
-                return true;
-            }
-            match fields.node() {
-                RowNode::Empty => true,
-                RowNode::Extend(_, ty, rest) => data(ty, scheme, seen) && row(rest, scheme, seen),
-                RowNode::Var(v) => matches!(
-                    scheme.rows.get(v),
-                    Some(Role::Forall(true) | Role::Weak(true))
-                ),
-            }
-        }
-
-        let TyNode::Thunk(body) = self.ty.node() else {
+        let Shape::Thunk(mut c) = self.nodes[self.root].shape else {
             return false;
         };
-        let mut body = body;
-        let mut seen = HashSet::new();
-        loop {
-            match body.node() {
-                CompTyNode::Fun(_, rest) => body = rest,
-                CompTyNode::Return(_, ty) => return data(ty, self, &mut HashSet::new()),
-                CompTyNode::Var(v) => {
-                    if !seen.insert(*v) {
-                        return false;
-                    }
-                    let Some(Role::Mu(binding)) = self.comps.get(v) else {
-                        return false;
-                    };
-                    body = binding;
+        let mut seen = vec![false; self.nodes.len()];
+        while !std::mem::replace(&mut seen[c], true) {
+            match self.nodes[c].shape {
+                Shape::Fun(_, rest) => c = rest,
+                Shape::Return(_, ret) => {
+                    return is_data(&self.nodes, ret, &mut vec![false; self.nodes.len()]);
                 }
+                _ => return false,
             }
         }
+        false
     }
 
-    /// The weak residuals, in sort order.
-    pub(crate) fn weak(&self) -> impl Iterator<Item = Var> + '_ {
-        picked(&self.tys, Var::Ty, Role::is_weak)
-            .chain(picked(&self.comps, Var::Comp, Role::is_weak))
-            .chain(picked(&self.rows, Var::Row, Role::is_weak))
-    }
-
-    /// The `∀`-bound variables, in sort order.
+    /// Whether the declared result quantifies a `TyVar` or `RowVar` not
+    /// mentioned in any parameter.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn quantified(&self) -> impl Iterator<Item = Var> + '_ {
-        picked(&self.tys, Var::Ty, |role| role.forall().is_some())
-            .chain(picked(&self.comps, Var::Comp, |role| {
-                role.forall().is_some()
-            }))
-            .chain(picked(&self.rows, Var::Row, |role| role.forall().is_some()))
-            .chain(self.grades.iter().copied().map(Var::Grade))
-    }
-
-    /// Whether `var` has a role here.
-    pub(crate) fn binds(&self, var: Var) -> bool {
-        match var {
-            Var::Ty(v) => self.tys.contains_key(&v),
-            Var::Comp(v) => self.comps.contains_key(&v),
-            Var::Row(v) => self.rows.contains_key(&v),
-            Var::Grade(v) => self.grades.contains(&v),
-        }
-    }
-
-    /// How many parameters a block of this scheme takes, read off its type.
-    pub(crate) fn arity(&self) -> usize {
-        match self.ty.node() {
-            TyNode::Thunk(body) => body.arity(),
-            _ => 0,
-        }
-    }
-
-    /// Every variable written in the body and the μ-equations — syntactically,
-    /// so no live slot can hide a dangling id by resolving it.
-    pub(crate) fn syntactic_vars(&self) -> BTreeSet<Var> {
-        let terms = std::iter::once(Term::Ty(&self.ty))
-            .chain(self.tys.values().filter_map(Role::mu).map(Term::Ty))
-            .chain(self.comps.values().filter_map(Role::mu).map(Term::Comp));
-        let mut out = BTreeSet::new();
-        let mut seen = HashSet::new();
-        for term in terms {
-            collect_vars_in(term, &mut seen, &mut out);
-        }
-        out
-    }
-
-    /// The variables written here that have no role here: ones a unifier owns.
-    pub(crate) fn foreign(&self) -> impl Iterator<Item = Var> + '_ {
-        self.syntactic_vars()
-            .into_iter()
-            .filter(|&var| !self.binds(var))
-    }
-
-    /// What [`Closed::new`] checks.
-    #[cfg(test)]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.foreign().next().is_none()
+    pub(crate) fn has_result_only_var(&self) -> bool {
+        let Shape::Thunk(mut c) = self.nodes[self.root].shape else {
+            return false;
+        };
+        let mut args = BTreeSet::new();
+        let mut seen = vec![false; self.nodes.len()];
+        let ret = loop {
+            if std::mem::replace(&mut seen[c], true) {
+                return false;
+            }
+            match self.nodes[c].shape {
+                Shape::Fun(param, rest) => {
+                    self.collect_vars(param, false, false, &mut args);
+                    c = rest;
+                }
+                Shape::Return(_, ret) => break ret,
+                _ => return false,
+            }
+        };
+        let mut results = BTreeSet::new();
+        self.collect_vars(ret, false, false, &mut results);
+        !results.is_subset(&args)
     }
 }
 
-/// The variables of `vars` whose role `pick` admits, in order.
-fn picked<V: Copy, M, B>(
-    vars: &BTreeMap<V, Role<M, B>>,
-    var: fn(V) -> Var,
-    pick: fn(&Role<M, B>) -> bool,
-) -> impl Iterator<Item = Var> + '_ {
-    vars.iter()
-        .filter(move |(_, role)| pick(role))
-        .map(move |(&v, _)| var(v))
-}
-
-/// Every variable written in `term`, into `out`.
-#[cfg(any(test, feature = "test-util"))]
-pub(crate) fn collect_vars(term: Term<'_>, out: &mut BTreeSet<Var>) {
-    collect_vars_in(term, &mut HashSet::new(), out);
-}
-
-fn collect_vars_in<'a>(term: Term<'a>, seen: &mut HashSet<Term<'a>>, out: &mut BTreeSet<Var>) {
-    if term.is_ground() || !seen.insert(term) {
-        return;
-    }
-    if let Some(Grade::Var(v)) = term.grade() {
-        out.insert(Var::Grade(v));
-    }
-    let var = match term {
-        Term::Ty(ty) => match ty.node() {
-            TyNode::Var(v) => Some(Var::Ty(*v)),
-            _ => None,
-        },
-        Term::Comp(cty) => match cty.node() {
-            CompTyNode::Var(v) => Some(Var::Comp(*v)),
-            _ => None,
-        },
-        Term::Row(row) => match row.node() {
-            RowNode::Var(v) => Some(Var::Row(*v)),
-            _ => None,
-        },
-    };
-    out.extend(var);
-    for child in term.children() {
-        collect_vars_in(child, seen, out);
-    }
-}
-
-/// A scheme no unifier owns any part of: every variable it writes is one of
-/// its own.  Only such a scheme leaves the unit that made it, since the next
-/// unit's ids restart at zero.
+/// A validated [`Scheme`] whose node indices all lie within `nodes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closed(Arc<Scheme>);
 
 impl Closed {
     /// # Errors
-    /// `scheme` writes a variable it gives no role.
-    pub(crate) fn new(scheme: Arc<Scheme>) -> Result<Self, OpenScheme> {
-        let foreign = scheme.foreign().next().map(|var| format!("{var:?}"));
-        match foreign {
-            Some(variable) => Err(OpenScheme {
-                scheme: scheme.to_string(),
-                variable,
-            }),
-            None => Ok(Self(scheme)),
-        }
+    /// `scheme` has a dangling root or child node index.
+    pub(crate) fn new(scheme: Arc<Scheme>) -> Result<Self, DecodeFailure> {
+        check_graph(&scheme.nodes, scheme.root)?;
+        Ok(Self(scheme))
+    }
+
+    /// Wrap a scheme built internally; panics if its graph is malformed.
+    pub(crate) fn from_checked(scheme: Scheme) -> Self {
+        Self::new(Arc::new(scheme)).expect("valid closed scheme")
     }
 
     /// The scheme as a unit's environment holds it.
@@ -376,53 +295,200 @@ impl serde::Serialize for Closed {
 impl<'de> serde::Deserialize<'de> for Closed {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::new(Arc::new(Scheme::deserialize(deserializer)?))
-            .map_err(|open| serde::de::Error::custom(open.describe()))
+            .map_err(|err| serde::de::Error::custom(err.describe()))
     }
 }
 
 /// A builtin scheme's own binder supply, borrowing no inference session:
-/// each binder distinct within its sort, and quantified.  Its body is the
-/// rule's, set by [`Binders::close`].
-#[derive(Debug)]
-pub struct Binders(Scheme);
+/// each binder distinct within its sort, and universally quantified.
+#[derive(Debug, Default)]
+pub struct Binders {
+    tys: BTreeMap<TyVar, Kind>,
+    comps: BTreeSet<CompTyVar>,
+    rows: BTreeMap<RowVar, bool>,
+    grades: BTreeSet<GradeVar>,
+}
 
 impl Binders {
-    /// The scheme `rule`'s type is under the binders it drew.
+    /// Lower `rule`'s finite `Ty` under the binders it drew into a [`Closed`]
+    /// scheme.
     ///
     /// # Panics
     /// If the type writes a variable `rule` did not draw here.
     pub(crate) fn close(rule: impl FnOnce(&mut Self) -> Ty) -> Closed {
-        let mut binders = Self(Scheme::mono(Ty::unit()));
+        let mut binders = Self::default();
         let ty = rule(&mut binders);
-        Closed::new(Arc::new(Scheme { ty, ..binders.0 }))
-            .unwrap_or_else(|open| panic!("builtin scheme: {}", open.describe()))
+        let mut lower = Lower {
+            binders: &binders,
+            nodes: Vec::new(),
+            ty_vars: HashMap::new(),
+            comp_vars: HashMap::new(),
+            ty_ptrs: HashMap::new(),
+            comp_ptrs: HashMap::new(),
+        };
+        let root = lower.ty(&ty);
+        Closed::from_checked(Scheme::new(lower.nodes.into(), root))
     }
 
     pub fn ty(&mut self, kind: Kind) -> TyVar {
-        draw(&mut self.0.tys, TyVar, Role::Forall(kind))
+        let v = TyVar(next_id(self.tys.len()));
+        self.tys.insert(v, kind);
+        v
     }
 
     pub fn comp(&mut self) -> CompTyVar {
-        draw(&mut self.0.comps, CompTyVar, Role::Forall(()))
+        let v = CompTyVar(next_id(self.comps.len()));
+        self.comps.insert(v);
+        v
     }
 
     /// A deep row's every field is `data`.
     pub fn row(&mut self, deep: bool) -> RowVar {
-        draw(&mut self.0.rows, RowVar, Role::Forall(deep))
+        let v = RowVar(next_id(self.rows.len()));
+        self.rows.insert(v, deep);
+        v
     }
 
     pub fn grade(&mut self) -> GradeVar {
-        let v = GradeVar(next_id(self.0.grades.len()));
-        self.0.grades.insert(v);
+        let v = GradeVar(next_id(self.grades.len()));
+        self.grades.insert(v);
         v
     }
 }
 
-/// A fresh binder of `vars`' sort, given `role`.
-fn draw<V: Ord + Copy, R>(vars: &mut BTreeMap<V, R>, id: fn(u32) -> V, role: R) -> V {
-    let v = id(next_id(vars.len()));
-    vars.insert(v, role);
-    v
+struct Lower<'a> {
+    binders: &'a Binders,
+    nodes: Vec<Node>,
+    ty_vars: HashMap<TyVar, Id>,
+    comp_vars: HashMap<CompTyVar, Id>,
+    // Pointer identity stays valid for the whole walk because the root `Ty`
+    // lives until `Binders::close` finishes, keeping DAG lowering linear.
+    ty_ptrs: HashMap<*const TyNode, Id>,
+    comp_ptrs: HashMap<*const CompTyNode, Id>,
+}
+
+impl Lower<'_> {
+    fn push(&mut self, shape: Shape) -> Id {
+        let id = self.nodes.len();
+        self.nodes.push(Node {
+            shape,
+            witness: None,
+        });
+        id
+    }
+
+    fn ty(&mut self, ty: &Ty) -> Id {
+        if let TyNode::Var(v) = ty.node() {
+            if let Some(&id) = self.ty_vars.get(v) {
+                return id;
+            }
+            let &kind = self
+                .binders
+                .tys
+                .get(v)
+                .unwrap_or_else(|| panic!("builtin scheme: undrawn type variable {v:?}"));
+            let id = self.push(Shape::Free {
+                var: v.0,
+                kind,
+                weak: false,
+            });
+            self.ty_vars.insert(*v, id);
+            return id;
+        }
+        let ptr = std::ptr::from_ref(ty.node());
+        if let Some(&id) = self.ty_ptrs.get(&ptr) {
+            return id;
+        }
+        let id = self.push(Shape::Unit);
+        self.ty_ptrs.insert(ptr, id);
+        let shape = match ty.node() {
+            TyNode::Unit => Shape::Unit,
+            TyNode::Bytes => Shape::Bytes,
+            TyNode::Bool => Shape::Bool,
+            TyNode::Int => Shape::Int,
+            TyNode::Float => Shape::Float,
+            TyNode::String => Shape::String,
+            TyNode::List(a) => Shape::List(self.ty(a)),
+            TyNode::Map(a) => Shape::Map(self.ty(a)),
+            TyNode::Handle(g, a) => Shape::Handle(self.grade(*g), self.ty(a)),
+            TyNode::Record(r) => Shape::Record(self.fields(r)),
+            TyNode::Variant(r) => Shape::Variant(self.fields(r)),
+            TyNode::Thunk(c) => Shape::Thunk(self.comp(c)),
+            TyNode::Var(_) => unreachable!(),
+        };
+        self.nodes[id].shape = shape;
+        id
+    }
+
+    fn comp(&mut self, cty: &CompTy) -> Id {
+        if let CompTyNode::Var(v) = cty.node() {
+            if let Some(&id) = self.comp_vars.get(v) {
+                return id;
+            }
+            assert!(
+                self.binders.comps.contains(v),
+                "builtin scheme: undrawn computation variable {v:?}"
+            );
+            let id = self.push(Shape::FreeComp {
+                var: v.0,
+                weak: false,
+            });
+            self.comp_vars.insert(*v, id);
+            return id;
+        }
+        let ptr = std::ptr::from_ref(cty.node());
+        if let Some(&id) = self.comp_ptrs.get(&ptr) {
+            return id;
+        }
+        let id = self.push(Shape::Unit);
+        self.comp_ptrs.insert(ptr, id);
+        let shape = match cty.node() {
+            CompTyNode::Return(g, a) => Shape::Return(self.grade(*g), self.ty(a)),
+            CompTyNode::Fun(a, b) => Shape::Fun(self.ty(a), self.comp(b)),
+            CompTyNode::Var(_) => unreachable!(),
+        };
+        self.nodes[id].shape = shape;
+        id
+    }
+
+    fn fields(&mut self, mut row: &Row) -> Fields {
+        let mut labels = Vec::new();
+        let tail = loop {
+            match row.node() {
+                RowNode::Empty => break Tail::Closed,
+                RowNode::Extend(label, ty, rest) => {
+                    labels.push((label.name().to_string(), self.ty(ty)));
+                    row = rest;
+                }
+                RowNode::Var(v) => {
+                    let &deep =
+                        self.binders.rows.get(v).unwrap_or_else(|| {
+                            panic!("builtin scheme: undrawn row variable {v:?}")
+                        });
+                    break Tail::Open {
+                        var: v.0,
+                        deep,
+                        weak: false,
+                    };
+                }
+            }
+        };
+        Fields { labels, tail }
+    }
+
+    fn grade(&self, grade: Grade) -> GradeShape {
+        match grade {
+            Grade::Value => GradeShape::Value,
+            Grade::Output => GradeShape::Output,
+            Grade::Var(v) => {
+                assert!(
+                    self.binders.grades.contains(&v),
+                    "builtin scheme: undrawn grade variable {v:?}"
+                );
+                GradeShape::Free(v.0)
+            }
+        }
+    }
 }
 
 /// Binders are drawn in order from zero, so their count is the next id.
@@ -433,10 +499,26 @@ fn next_id(drawn: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::DecodeCause;
     use crate::ty::{Label, Row, closed_record};
 
-    fn result(ty: Ty) -> Scheme {
-        Scheme::mono(Ty::thunk(CompTy::pure(ty)))
+    fn node(shape: Shape) -> Node {
+        Node {
+            shape,
+            witness: None,
+        }
+    }
+
+    fn scheme(nodes: Vec<Shape>, root: Id) -> Scheme {
+        Scheme::new(nodes.into_iter().map(node).collect(), root)
+    }
+
+    fn result_scheme(mut nodes: Vec<Shape>, result_id: Id) -> Scheme {
+        let ret = nodes.len();
+        nodes.push(Shape::Return(GradeShape::Value, result_id));
+        let thunk = nodes.len();
+        nodes.push(Shape::Thunk(ret));
+        scheme(nodes, thunk)
     }
 
     #[test]
@@ -456,7 +538,6 @@ mod tests {
 
     #[test]
     fn boundary_data_check_requires_data_kinds_for_all_result_variables() {
-        let v = TyVar(0);
         for (kind, expected) in [
             (Kind::Data, true),
             (Kind::Scalar, true),
@@ -464,24 +545,31 @@ mod tests {
             (Kind::Comparable, true),
             (Kind::Any, false),
         ] {
-            for role in [Role::Forall(kind), Role::Weak(kind)] {
-                let mut scheme = result(Ty::map(Ty::list(Ty::var(v))));
-                scheme.tys.insert(v, role);
-                assert_eq!(scheme.boundary_result_is_data(), expected, "{scheme:?}");
+            for weak in [false, true] {
+                let s = result_scheme(
+                    vec![
+                        Shape::Free { var: 0, kind, weak },
+                        Shape::List(0),
+                        Shape::Map(1),
+                    ],
+                    2,
+                );
+                assert_eq!(s.boundary_result_is_data(), expected, "{s:?}");
             }
         }
-        assert!(!result(Ty::var(v)).boundary_result_is_data());
     }
 
     #[test]
     fn boundary_data_check_requires_deep_rows_and_checks_their_fields() {
-        let v = RowVar(0);
         for deep in [false, true] {
-            for role in [Role::Forall(deep), Role::Weak(deep)] {
-                for ty in [Ty::record(Row::var(v)), Ty::variant(Row::var(v))] {
-                    let mut scheme = result(ty);
-                    scheme.rows.insert(v, role.clone());
-                    assert_eq!(scheme.boundary_result_is_data(), deep, "{scheme:?}");
+            for weak in [false, true] {
+                let fields = || Fields {
+                    labels: Vec::new(),
+                    tail: Tail::Open { var: 0, deep, weak },
+                };
+                for shape in [Shape::Record(fields()), Shape::Variant(fields())] {
+                    let s = result_scheme(vec![shape], 0);
+                    assert_eq!(s.boundary_result_is_data(), deep, "{s:?}");
                 }
             }
         }
@@ -506,127 +594,255 @@ mod tests {
                 record,
                 variant,
             ] {
-                assert!(!result(ty).boundary_result_is_data());
+                let closed = Binders::close(|_| Ty::thunk(CompTy::pure(ty)));
+                assert!(!closed.boundary_result_is_data());
             }
         }
-        assert!(!result(Ty::record(Row::var(v))).boundary_result_is_data());
     }
 
     #[test]
     fn boundary_data_check_follows_recursive_results_without_looping() {
-        let v = TyVar(0);
-        let mut scheme = result(Ty::var(v));
-        scheme.tys.insert(v, Role::Mu(Ty::list(Ty::var(v))));
-        assert!(scheme.boundary_result_is_data());
-        scheme
-            .tys
-            .insert(v, Role::Mu(Ty::handle(Grade::Value, Ty::var(v))));
-        assert!(!scheme.boundary_result_is_data());
+        let data_cycle = result_scheme(vec![Shape::List(0)], 0);
+        assert!(data_cycle.boundary_result_is_data());
+
+        let handle_cycle = result_scheme(vec![Shape::Handle(GradeShape::Value, 0)], 0);
+        assert!(!handle_cycle.boundary_result_is_data());
     }
 
     #[test]
     fn boundary_data_check_follows_computation_equations_to_a_final_result() {
-        let v = CompTyVar(0);
-        let mut scheme = Scheme::mono(Ty::thunk(CompTy::var(v)));
-        scheme.comps.insert(
-            v,
-            Role::Mu(CompTy::fun(Ty::int(), CompTy::pure(Ty::string()))),
+        let finite = scheme(
+            vec![
+                Shape::Thunk(1),
+                Shape::Fun(2, 3),
+                Shape::Int,
+                Shape::Return(GradeShape::Value, 4),
+                Shape::String,
+            ],
+            0,
         );
-        assert!(scheme.boundary_result_is_data());
-        scheme
-            .comps
-            .insert(v, Role::Mu(CompTy::fun(Ty::int(), CompTy::var(v))));
-        assert!(!scheme.boundary_result_is_data());
-    }
+        assert!(finite.boundary_result_is_data());
 
-    fn recursive(ty: Ty) -> Scheme {
-        let mut scheme = Scheme::mono(ty);
-        scheme.tys.insert(
-            TyVar(0),
-            Role::Mu(closed_record(&[
-                ("item", Ty::var(TyVar(1))),
-                ("next", Ty::var(TyVar(0))),
-            ])),
-        );
-        scheme.tys.insert(TyVar(1), Role::Weak(Kind::Data));
-        scheme
+        let cyclic_fun = scheme(vec![Shape::Thunk(1), Shape::Fun(2, 1), Shape::Int], 0);
+        assert!(!cyclic_fun.boundary_result_is_data());
     }
 
     #[test]
     fn delays_weak_follows_mu_equations_in_each_context() {
-        let a = Ty::var(TyVar(0));
-        let delayed = Ty::thunk(CompTy::pure(a.clone()));
-        for (ty, expected) in [
-            (delayed.clone(), true),
-            (
-                closed_record(&[("d", a.clone()), ("f", delayed.clone())]),
-                true,
-            ),
-            (closed_record(&[("f", delayed), ("d", a.clone())]), true),
-            (closed_record(&[("d", a)]), false),
-            (Ty::int(), false),
-        ] {
-            let scheme = recursive(ty);
-            assert_eq!(scheme.delays_weak(), expected, "{scheme}");
+        // 0: weak Data var, 1: rec = [item: 0, next: 1], 2: Return(Value, 1), 3: Thunk(2)
+        let base = || {
+            vec![
+                Shape::Free {
+                    var: 1,
+                    kind: Kind::Data,
+                    weak: true,
+                },
+                Shape::Record(Fields {
+                    labels: vec![("item".into(), 0), ("next".into(), 1)],
+                    tail: Tail::Closed,
+                }),
+                Shape::Return(GradeShape::Value, 1),
+                Shape::Thunk(2),
+            ]
+        };
+        let mut d_then_f = base();
+        d_then_f.push(Shape::Record(Fields {
+            labels: vec![("d".into(), 1), ("f".into(), 3)],
+            tail: Tail::Closed,
+        }));
+
+        let mut f_then_d = base();
+        f_then_d.push(Shape::Record(Fields {
+            labels: vec![("f".into(), 3), ("d".into(), 1)],
+            tail: Tail::Closed,
+        }));
+
+        let mut d_only = base();
+        d_only.push(Shape::Record(Fields {
+            labels: vec![("d".into(), 1)],
+            tail: Tail::Closed,
+        }));
+
+        let cases = [
+            (scheme(base(), 3), true),
+            (scheme(d_then_f, 4), true),
+            (scheme(f_then_d, 4), true),
+            (scheme(d_only, 4), false),
+            (scheme(vec![Shape::Int], 0), false),
+        ];
+
+        for (s, expected) in cases {
+            assert_eq!(s.delays_weak(), expected, "{s}");
         }
     }
 
     #[test]
     fn delays_weak_checks_arguments_and_payloads_but_not_adjacent_data() {
-        let weak = Ty::var(TyVar(1));
-        for (ty, expected) in [
-            (
-                Ty::thunk(CompTy::fun(weak.clone(), CompTy::pure(Ty::unit()))),
-                true,
-            ),
-            (Ty::handle(Grade::Value, weak.clone()), true),
-            (
-                closed_record(&[("x", weak), ("f", Ty::thunk(CompTy::pure(Ty::int())))]),
-                false,
-            ),
-        ] {
-            let mut scheme = Scheme::mono(ty);
-            scheme.tys.insert(TyVar(1), Role::Weak(Kind::Data));
-            assert_eq!(scheme.delays_weak(), expected, "{scheme}");
-        }
+        let weak_arg = scheme(
+            vec![
+                Shape::Free {
+                    var: 1,
+                    kind: Kind::Data,
+                    weak: true,
+                },
+                Shape::Unit,
+                Shape::Return(GradeShape::Value, 1),
+                Shape::Fun(0, 2),
+                Shape::Thunk(3),
+            ],
+            4,
+        );
+        assert!(weak_arg.delays_weak());
+
+        let weak_handle = scheme(
+            vec![
+                Shape::Free {
+                    var: 1,
+                    kind: Kind::Data,
+                    weak: true,
+                },
+                Shape::Handle(GradeShape::Value, 0),
+            ],
+            1,
+        );
+        assert!(weak_handle.delays_weak());
+
+        let adjacent = scheme(
+            vec![
+                Shape::Free {
+                    var: 1,
+                    kind: Kind::Data,
+                    weak: true,
+                },
+                Shape::Int,
+                Shape::Return(GradeShape::Value, 1),
+                Shape::Thunk(2),
+                Shape::Record(Fields {
+                    labels: vec![("x".into(), 0), ("f".into(), 3)],
+                    tail: Tail::Closed,
+                }),
+            ],
+            4,
+        );
+        assert!(!adjacent.delays_weak());
     }
 
     #[test]
     fn delays_weak_includes_row_and_computation_residuals() {
-        let mut row = Scheme::mono(Ty::thunk(CompTy::pure(Ty::record(Row::var(RowVar(0))))));
-        row.rows.insert(RowVar(0), Role::Weak(true));
-        assert!(row.delays_weak());
-        row.ty = Ty::record(Row::var(RowVar(0)));
-        assert!(!row.delays_weak());
+        let row_delayed = result_scheme(
+            vec![Shape::Record(Fields {
+                labels: Vec::new(),
+                tail: Tail::Open {
+                    var: 0,
+                    deep: true,
+                    weak: true,
+                },
+            })],
+            0,
+        );
+        assert!(row_delayed.delays_weak());
 
-        let mut comp = Scheme::mono(Ty::thunk(CompTy::var(CompTyVar(0))));
-        comp.comps
-            .insert(CompTyVar(0), Role::Mu(CompTy::var(CompTyVar(1))));
-        comp.comps.insert(CompTyVar(1), Role::Weak(()));
-        assert!(comp.delays_weak());
-        comp.ty = Ty::int();
-        assert!(!comp.delays_weak());
+        let row_bare = scheme(
+            vec![Shape::Record(Fields {
+                labels: Vec::new(),
+                tail: Tail::Open {
+                    var: 0,
+                    deep: true,
+                    weak: true,
+                },
+            })],
+            0,
+        );
+        assert!(!row_bare.delays_weak());
+
+        let comp_delayed = scheme(
+            vec![Shape::Thunk(1), Shape::FreeComp { var: 1, weak: true }],
+            0,
+        );
+        assert!(comp_delayed.delays_weak());
+
+        assert!(!scheme(vec![Shape::Int], 0).delays_weak());
     }
 
     #[test]
     fn shared_dag_walks_stay_linear_in_unique_handles() {
-        let d40 = (0..40).fold(Ty::var(TyVar(0)), |t, _| {
-            closed_record(&[("a", t.clone()), ("b", t)])
+        let closed_dag = Binders::close(|binders| {
+            let v = Ty::var(binders.ty(Kind::Data));
+            (0..40).fold(v, |t, _| closed_record(&[("a", t.clone()), ("b", t)]))
         });
+        assert!(closed_dag.nodes.len() <= 42);
+        assert_eq!(closed_dag.quantified(), vec![Var::Ty(TyVar(0))]);
 
-        let mut data = Scheme::mono(d40.clone());
-        data.tys.insert(TyVar(0), Role::Weak(Kind::Data));
-        assert_eq!(data.syntactic_vars(), BTreeSet::from([Var::Ty(TyVar(0))]));
+        let mut nodes = vec![Shape::Free {
+            var: 0,
+            kind: Kind::Data,
+            weak: true,
+        }];
+        for _ in 0..40 {
+            let prev = nodes.len() - 1;
+            nodes.push(Shape::Record(Fields {
+                labels: vec![("a".into(), prev), ("b".into(), prev)],
+                tail: Tail::Closed,
+            }));
+        }
+        let d40 = nodes.len() - 1;
+
+        let data = scheme(nodes.clone(), d40);
+        assert_eq!(data.weak(), vec![Var::Ty(TyVar(0))]);
         assert!(!data.delays_weak());
         assert!(!data.boundary_result_is_data());
         let closed_data = Closed::new(Arc::new(data)).expect("closed data scheme");
-        assert_eq!(closed_data.tys.len(), 1);
+        assert_eq!(closed_data.weak().len(), 1);
 
-        let mut delayed = Scheme::mono(Ty::thunk(CompTy::pure(d40)));
-        delayed.tys.insert(TyVar(0), Role::Weak(Kind::Data));
+        let delayed = result_scheme(nodes, d40);
         assert!(delayed.delays_weak());
         assert!(delayed.boundary_result_is_data());
         let closed_delayed = Closed::new(Arc::new(delayed)).expect("closed delayed scheme");
-        assert_eq!(closed_delayed.tys.len(), 1);
+        assert_eq!(closed_delayed.weak().len(), 1);
+    }
+
+    #[test]
+    fn binders_close_preserves_duplicate_spine_labels_and_rejects_dangling_graphs() {
+        let dup = Binders::close(|_| {
+            Ty::record(Row::extend(
+                Label::Field("x".into()),
+                Ty::int(),
+                Row::extend(Label::Field("x".into()), Ty::string(), Row::empty()),
+            ))
+        });
+        let Shape::Record(fields) = &dup.nodes[dup.root].shape else {
+            panic!("expected record");
+        };
+        assert_eq!(fields.labels.len(), 2);
+        assert_eq!(fields.labels[0].0, "x");
+        assert_eq!(fields.labels[1].0, "x");
+        assert_eq!(dup.nodes[fields.labels[0].1].shape, Shape::Int);
+        assert_eq!(dup.nodes[fields.labels[1].1].shape, Shape::String);
+
+        let empty = Arc::new(Scheme::new(Arc::new([]), 0));
+        let err = Closed::new(empty).unwrap_err();
+        assert!(matches!(*err.cause, DecodeCause::DanglingNode(_)));
+    }
+
+    #[test]
+    fn arity_and_result_only_var_handle_finite_and_cyclic_schemes() {
+        let two_arg = Binders::close(|b| {
+            let a = Ty::var(b.ty(Kind::Any));
+            let r = Ty::var(b.ty(Kind::Any));
+            Ty::thunk(CompTy::arrows([a, Ty::int()], CompTy::pure(r)))
+        });
+        assert_eq!(two_arg.arity(), 2);
+        assert!(two_arg.has_result_only_var());
+
+        let id_fn = Binders::close(|b| {
+            let a = Ty::var(b.ty(Kind::Any));
+            Ty::thunk(CompTy::fun(a.clone(), CompTy::pure(a)))
+        });
+        assert_eq!(id_fn.arity(), 1);
+        assert!(!id_fn.has_result_only_var());
+
+        let cyclic_fun = scheme(vec![Shape::Thunk(1), Shape::Fun(2, 1), Shape::Int], 0);
+        assert_eq!(cyclic_fun.arity(), 1);
+        assert!(!cyclic_fun.has_result_only_var());
     }
 }

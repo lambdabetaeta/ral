@@ -7,8 +7,9 @@ label and a type, nothing else. `[host: String, port: Int]` has type
 further fields:
 
 - **Field selection** unifies the target with `[label: α | ρ]` and returns `α`.
-- **Label mismatch** permutes labels past each other into a shared fresh tail
-  (the Rémy 1989 rewrite).
+- **Label order is free.** Unification pairs labels wherever they sit and
+  hands each open tail the other side's leftovers over one shared fresh tail:
+  the Rémy 1989 rewrite, computed in one pass.
 - **Open rows compose.** A block `{ |opts| ... }` accepts
   `[host: String, port: Int | ρ]` and replaces fields without knowing the
   tail, so record-passing composes.
@@ -66,9 +67,10 @@ tail bindings ends at `Empty` or a free tail. A cycle through a field's type is
 not a cycle in that spine: `ρ = x: Record(ρ)` denotes the finite row `x: T`,
 where `T = μT. Record(x: T)`. A tail cycle such as `ρ = x: A | ρ` is refused.
 The [[decisions/260930_recursion-is-guarded-by-data|data guard]] governs recursive
-types; it does not prohibit a productive record in its own field. Stored field
-payloads have type roots so schemes and sites can represent these cycles without
-row μ-binders ([[internals/type-inference|type inference]]).
+types; it does not prohibit a productive record in its own field. Because every
+node in the graph unifier is a union-find root and schemes and sites are flat
+node graphs, field-type cycles are direct node edges without row μ-binders
+([[internals/type-inference|type inference]]).
 
 **Variants share the machinery.** The same finite-spine rule and recursion
 guards apply to variants; a variant's payload may itself be a record.

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8d868e18
-verified_at_date: 2026-09-30
+verified_at_commit: 25924ab9
+verified_at_date: 2026-12-06
 against: [design/row-types, internals/type-inference, design/scoping, decisions/260913_an-open-spread-must-come-last, decisions/260930_a-table-never-enters-the-unifier]
 ---
 
@@ -40,12 +40,13 @@ divergence below traces to that cut.
 - **The equality and the unification, unchanged.** Rows are equal up to
   permutation of *distinct* labels (*eq-swap* demands `l ≠ l′`), so same-label
   order is preserved and shadowing is coherent. ral's `unify_row` is Leijen's
-  *(uni-row)*: rewrite the row to expose the sought label, minting a fresh
-  shared tail when the tail is a variable; the row-spine occurs check on the
-  tail variable ([[internals/type-inference|type-inference]]) is Leijen's
-  termination side condition `tail(r) ∉ dom(θ₁)` — the one TREX got wrong.
-  The implementation calls the procedure the Rémy rewrite; this permutation is
-  Leijen's Figure 3.
+  *(uni-row)* — this permutation is his Figure 3 — computed in one pass:
+  iterating the rewrite pairs the i-th occurrence of a label on one side with
+  the i-th on the other, so the implementation aligns the spines directly and
+  hands each open tail the other side's leftovers over at most one fresh tail,
+  where the rewrite mints one per swap. Refusing leftovers over one shared tail
+  ([[internals/type-inference|type-inference]]) is Leijen's termination side
+  condition `tail(r) ∉ dom(θ₁)` — the one TREX got wrong.
 - **No type-system tax.** The selling point ral bought: no *lacks* predicates
   (Gaster–Jones), no flags (Rémy) — a new mono-type equality plus the extended
   unifier, orthogonal to the rest of the type system. This is what lets
