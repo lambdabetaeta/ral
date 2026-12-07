@@ -847,9 +847,10 @@ mod tests {
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::TyMismatch { expected, actual }
-            if *expected == Ty::string() && *actual == Ty::bool())
+        assert!(matches!(&error.kind, TypeErrorKind::TyMismatch { .. }));
+        assert_eq!(
+            error.kind.render_message(),
+            "couldn't match type String with type Bool"
         );
         let pos = error.pos.expect("second use");
         assert_eq!(pos.start as usize, src.rfind("$x").unwrap());

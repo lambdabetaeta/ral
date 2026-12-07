@@ -1467,8 +1467,8 @@ tagged values, but refuses bytes, lists, maps,
 records, blocks, functions, builtins and handles as single arguments. Spread a
 list, and send bytes through a byte pipe or decode them first.
 
-The checker judges a single argument's final type head after the unit has
-solved and defaulted (§17.3), not the head known when visiting the call. If
+The checker judges a single argument's final type head once the whole unit
+is checked (§17.3), not the head known when visiting the call. If
 that head is refused at the relevant boundary, the unit is rejected before
 execution, so nothing is started:
 
@@ -1627,19 +1627,16 @@ become a pipeline's: every earlier stage feeds the next by writing (§7.1).
 
 In statement position, byte output goes to standard output unless a redirect sends it elsewhere.
 
-What `let` binds is decided by type (§6.8), not by what the checker knows
-when it first visits the binding. A command — an external, a builtin declared
+What `let` binds is decided by type (§6.8). A command — an external, a builtin declared
 to write, or a handler arm standing in for one — has type `Command`. Only
 when it is a `let`'s whole right-hand side does the checker wrap it in a
 **capture frame**. A right-hand side that runs out of arguments binds the
 block it returns; a value producer is run for its value.
 
-If the right-hand side's type is unresolved, that choice waits for constraints
-in the region that owns the unknown. Only when that region closes does an
-undecided binding default to running for a value (§17.5). Thus a later
-constraint in the same region can establish that an earlier binding captures.
-Incompatible binding and application defaults are refused, not prioritized.
-A `!{…}` in a value position is hoisted into an ordinary `let` and follows
+The choice is made when the right-hand side has been checked, from what the
+program has said by then: a right-hand side whose type is still undecided is
+run for its value, and a later use never turns the binding into a capture
+(§17.5). A `!{…}` in a value position is hoisted into an ordinary `let` and follows
 the same rule. Arguments and control-flow arms are never implicitly captured.
 
 The capture frame has three rules:
@@ -1681,9 +1678,8 @@ let answer = !{ echo first; echo second }
 ```
 
 A stdout redirect gives the result a fresh grade at the same value type:
-`M > f : F_ν A` for `M : F_ε A`. It does not constrain ε. If no other
-constraint decides ν in its owning region, a binding defaults it to `p`, so
-`let saved = to-json 1 > f` binds `()`.
+`M > f : F_ν A` for `M : F_ε A`. It does not constrain ε. A binding fixes a
+still-undecided ν to `p`, so `let saved = to-json 1 > f` binds `()`.
 
 Captures nest. Output goes to the nearest enclosing sink, which inside a
 capture is that capture's buffer. A `let` inside a captured block captures its
@@ -1837,7 +1833,9 @@ A redirected stage must be ready to run, not a partial application waiting for
 arguments. This holds for every redirect, including stdin, stderr and `2>&1`:
 `to-json > f` is refused; `to-json $value > f` is ready. Redirect operands are
 checked whether the redirects are fused into a command call or scope another
-computation.
+computation. An operand is a path, or after `<<` the text fed to standard
+input, rendered as an interpolation part is: a string, a number or a Bool.
+Bytes, a list, record, map, block or `()` is refused before anything runs.
 
 A stdout redirect has a fresh result grade at the body's value type (§17.3).
 Stdin/stderr redirects and `2>&1` preserve the body's grade. This affects
@@ -2004,9 +2002,9 @@ runs exactly what `` `ok: { |p| $handle $p } `` runs. As for `if`, an arm is a
 block or a name; any other atom is a parse error.
 
 Arm result types and grades must agree, exactly as for `if` branches and
-`?` alternatives. Each arm is checked against a fresh result, then the
-results unify with the join in source order. No arm is captured or reordered;
-a disagreement blames the later arm. A fresh unit producer can join a command.
+`?` alternatives. Each arm is checked against the join in source order
+(§17.6). No arm is captured or reordered; a disagreement blames the later
+arm. A fresh unit producer can join a command.
 
 Because the alternatives are syntax, exhaustiveness is decided statically and
 always. The typechecker closes the scrutinee's variant row to exactly the arms'
@@ -2562,9 +2560,8 @@ Persistent handlers (rc, manifest) retain an install-time check: a refusal is
 one failure naming the block's role and every checker diagnostic with its code
 (``the `git` handler does not typecheck: T0057 …``).
 
-A written `handlers:` map in `within` is checked entry by entry, each arm in
-its own region, so a diagnostic names the command and points at that handler.
-Any other value, including a bound map or a map with a spread or computed key,
+A written `handlers:` map in `within` is checked entry by entry, so a
+diagnostic names the command and points at that handler. Any other value, including a bound map or a map with a spread or computed key,
 is checked by one equation against `Map(U([String] → Command))`. Written map
 labels inform diagnostics in the body; computed maps contribute no such names.
 Neither changes a head's type.
@@ -2765,10 +2762,10 @@ per public binding, so a computed field key has no type to give.
 be used at different types in the importer.
 
 A module cannot export an undecided shape, even as data or nested inside a
-function or collection. After the module's constraints have been solved,
-every public definition is checked for remaining weak variables before its
-scheme is settled. A refusal names the definition and the boundary call
-that left its shape undecided. Use the decoded value at the intended type
+function or collection. Once the module checks, every public definition is
+checked for remaining weak variables before its scheme is stored. A refusal
+names the definition and the boundary call that left its shape undecided, or
+says the shape was made at the module's top level, outside every `let`. Use the decoded value at the intended type
 inside the module, or export text and decode it where it is used. Private
 bindings need not have decided shapes.
 
@@ -5065,9 +5062,9 @@ return [
 ]
 ```
 
-A written `handlers:` map is checked arm by arm, each in its own region,
-with duplicates refused, in the rc, manifest, and `within` alike. A bound or
-computed map is constrained as a whole to `Map(U([String] → Command))`.
+A written `handlers:` map is checked arm by arm, with duplicates refused, in
+the rc, manifest, and `within` alike. A bound or computed map is constrained
+as a whole to `Map(U([String] → Command))`.
 Write `[:, ll: { |args| ls -lh ...$args }]`, or `[:]` for none; a record such
 as `[ll: …]` is refused with the map spelling. These uses reach decoder
 admission sites inside locally checked handlers. Persistent handlers are
@@ -5861,12 +5858,10 @@ value type `Unit`. A command is `F_w Unit`: an external, a base frame such as
 is at unit, and every copied grade keeps its paired value type. When meeting
 two returners or two handles, if either grade resolves to `w`, the other
 value type must resolve to unit or a variable whose kind admits unit.
-Otherwise unification fails before binding either grade. After this guard,
-when neither grade is `p` and either a value-type variable admits unit or the
-two value types differ in unit capability, it validates the fallible payload
-equation before joining grades. Other pairs unify grades before value types.
-Thus a failed payload equation leaves no hazardous grade alias. Grades are
-atomic and never weak.
+Otherwise unification fails before binding either grade. After this guard it
+unifies the value types, checks the guard again, and only then joins the
+grades, so a failed payload equation leaves no hazardous grade alias. Grades
+are atomic, and a free grade is quantified in every stored scheme.
 
 **Only commands, boundaries and value demands fix a grade.**
 
@@ -5876,7 +5871,7 @@ atomic and never weak.
   watchers on its value variable. A builtin parameter demanding a value, such
   as `filter`'s block, requires `p`.
 - Boundary results are `p`: checked-boundary JSON/CSV decoders and
-  other checked doors supply data. A free boundary grade would let a command
+  other checked boundaries supply data. A free boundary grade would let a command
   join type that data `Unit` and admit a program whose supplied value then
   fails admission.
 - Other producers get fresh grades: `return`, primitives, `~`, `capture`,
@@ -5912,8 +5907,8 @@ entering a region raises the rank in force by one, and fresh nodes take that
 rank; generalized subgraphs carry the sentinel rank `GENERIC`. Unification
 keeps the lower rank and lowers all reachable nodes to at most that rank. In a
 region of rank r, a node with rank > r is *young*; one with rank ≤ r is *old*.
-A `let` right-hand side and its pattern form a region; so do a `within` arm
-and a recursive group. A lambda's lexical scope alone is not a region.
+A `let` right-hand side and its pattern form a region; so does a recursive
+group. A lambda's lexical scope alone is not a region.
 
 **Weak means rank zero, not a propagated mark.** A *boundary* — a place where
 a value of a shape the program did not decide enters typed code: the checked
@@ -5923,8 +5918,9 @@ No `let` generalizes rank zero, and unification lowers whatever meets it to
 zero. The result therefore has **one type per unit**. `WeakSource` retains
 provenance for mismatch notes; in a serialized type graph (`Scheme` or `Site`),
 each free type, computation, or open-row node carries an inline `weak` bit
-(`rank == 0`). Grades also have ranks, but free grades are never marked weak:
-any free grade remaining in a snapshotted scheme is quantified.
+(`rank == 0`). Grades also have ranks, but a free grade in a snapshotted
+scheme is always quantified, weak or not: it sits over a payload that admits
+`Unit`, where either grade is sound, so each use may choose its own.
 
 Once the unit checks cleanly, each boundary's type is sealed as a *site* on the
 call, which admits the value against each position's head, each free
@@ -5988,14 +5984,25 @@ There is no deferred read constraint, shape default or index-made weak
 variable. `nth : ∀α ν. Integer → [α] → Command[ν] α` reads a computed list position without
 sacrificing polymorphism.
 
-A stored `Scheme` and a boundary `Site` share one flat graph representation
-(`TypeGraph`: `Arc<[Node]>` and `root: Id`). Free value, computation, and
-open-row nodes carry their `kind`, `deep`, and `weak` metadata inline; cycles
-are direct `Id` back-edges rather than separate μ-equation tables, and open
-schemes are unrepresentable. A `Scheme` leaves its unit only as `Closed`,
-constructed by snapshotting the unifier (`snapshot_closed`), a builtin's own
-binder supply (`Binders::close`), or checked deserialization (`Closed::new`,
-which validates every node index via `TypeGraph::check`). No environment
+A stored `Scheme`, a boundary `Site` and the types a diagnostic shows are one
+checked type graph (`Graph`): value nodes and computation nodes in two arrays
+under distinct index types, so no edge names a node of the wrong sort, entered
+at one root or, for a diagnostic, at each type it shows side by side. Free
+value, computation, and open-row nodes carry their `kind`, `deep`, and `weak`
+metadata inline; cycles are direct back-edges, and open schemes are
+unrepresentable. `Graph::new` is the only constructor, and refuses a graph
+unless
+
+- every index lies in bounds (`DanglingNode`);
+- each variable is described once, with one kind, depth and weakness
+  (`VariableConflict`);
+- every cycle crosses a data constructor (`UnguardedCycle`).
+
+A graph's height is unbounded; every walker over it loops or grows its stack.
+
+A scheme leaves its unit only as such a graph, built by snapshotting the
+unifier (`snapshot_scheme`), by a builtin's own binder supply
+(`Binders::close`), or by checked deserialization. No environment
 free-variable scan or cached environment free-variable set participates in
 generalization.
 
@@ -6017,22 +6024,31 @@ inline.
 
 Every type node in `Unifier` — both variables and constructors across value
 types, computation types, rows and grades — is a ranked slot in one union-find
-arena with an atomic undo trail rolled back on unification failure. Compound
-constructors unify by Hopcroft–Karp / Huet union-before-recurse, terminating
-all data-guarded equi-recursive cycles in `O(α(n))` without a separate
-co-inductive obligation table. Types are regular trees, and every cycle must
-cross a data edge: a list element, a map element, a record field, or a variant
-payload. The edges `U`, `->`, `F` and `Handle` are not data, so binding a
-variable to a structure that reaches it along those edges alone is refused, as
-in `w $w`, or a function that returns itself. A cyclic type prints as
-`μβ. Map β`. Row spines stay inductive and unify in one pass.
+arena with an atomic undo trail rolled back on unification failure; classes
+unite by size under a path-compressing `find`. Compound constructors unify by
+Hopcroft–Karp / Huet union-before-recurse, so equi-recursive cycles terminate
+without a co-inductive obligation table: each union removes a class. Every
+bind and constructor merge also walks the structure it touches for the cycle,
+depth and kind checks, so a step costs time linear in that structure. Types
+are regular trees, and every cycle must cross a data edge: a list element, a
+map element, a record field, or a variant payload. The edges `U`, `->`, `F`
+and `Handle` are not data, so binding a variable to a structure that reaches
+it along those edges alone is refused, as in `w $w`, or a function that
+returns itself; so is merging two non-data constructors either of which
+reaches the other along such edges, whichever of them survives the merge. A
+cyclic type prints as `μβ. Map β`, bracketed as an arrow's domain:
+`(μβ. [β]) → Command`. Row spines stay inductive and unify in one pass.
 
 A failed equation records both the source span at which it was introduced
 and a provenance reason, such as argument application, pipeline stage shape,
 conditional branches, fallback branches, `try` arms, scope body, handler
 shape, or the handler a `case` arm names. Diagnostics render the structural
 mismatch together with that provenance; provenance does not change the
-unification relation. Deferred argv gates and `()`-binding notes are resolved
+unification relation. The types a diagnostic shows are snapshotted together
+into one graph, so a variable they share is one node and prints with one name;
+names are given in order of appearance. A clash with a computation that a
+binding decided by default (§17.5) cites that binding, and a call whose head
+returns a block names both explicit spellings (`!{f x} y`, `let h = f x; h y`). Deferred argv gates and `()`-binding notes are resolved
 at unit finish, and errors are stably sorted by source span; a refused unit
 exports neither a checked tree nor a stored scheme.
 
@@ -6065,6 +6081,12 @@ sibling arguments can guide block parameters, while the arrow chain stays
 left-to-right. Checking a lambda against an expected computation equates
 `expected ≐ A -> D` with fresh A and D before checking its body under the
 monomorphic parameter A.
+
+**Checking is bidirectional through tail positions.** A computation checked
+against an expected type hands it on, as a lambda does: a `let` or sequence
+passes it to its rest, and `if`, `case`, `try`, `guard`, `within`, `grant` and
+`gather` to their arms (§17.6). Any other computation is inferred, and its
+type then meets the expected one.
 
 Pattern inference recursively constrains list elements to one element type,
 record fields to their labelled types, and a list rest name to `List A`. A
@@ -6127,7 +6149,7 @@ as is its statement transposition: both solve x to `Unit` before the gate.
 Every nonempty redirect list requires `Γ ⊢c M : F_ε A` at the outermost
 computation: a function still awaiting arguments is refused, rather than
 redirecting its eventual result. Redirect operands are checked in both fused
-calls and redirect scopes. A redirect of standard output has type `F_ν A` for a
+calls and redirect scopes, each at kind `scalar` (§7.4). A redirect of standard output has type `F_ν A` for a
 fresh ν: its bytes go to the file, and the payload type is preserved. This does
 not constrain ε; other uses of `M` retain its original grade. Stdin and stderr
 redirects, and `2>&1`, leave the grade alone.
@@ -6243,6 +6265,19 @@ unconstrained computation variable `β`, `bind_rhs` commits eagerly to running a
 value producer (`p`). Demanding a `String` from the bound name afterwards never
 selects capture.
 
+The choice is therefore left to right: it sees every constraint written before
+the binding — in an `if` or `case`, the earlier arms and the context included
+(§17.3) — and none after it. A later use that runs the same computation as a
+command disagrees with the binding, and the refusal cites the binding:
+
+```ral
+let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }  # y captures
+let g = { |f| let y = !$f; if true { !$f } else { echo a } }             # refused
+```
+
+Place a use that establishes a parameter as a command before binding it, or
+bind its captured output at the call site.
+
 Application has no split or defaulting rule: `apply_args` applies plain CBPV
 `C-App` (`A1 -> ... -> An -> D`). A computation that returns a block must be
 forced or bound explicitly:
@@ -6276,25 +6311,26 @@ node with `rank ≤ r` directly. No environment free-variable scan is needed.
 **Unit finish.** A unit is one `typecheck` session, or one of the one-shot
 sessions `arm_stands_in` and `binding_value_scheme`. A top-level `Run` opens no
 region: its unknowns stay at rank zero, and its result is never captured. A
-REPL phrase is a unit whose predecessors are imported as `Closed` schemes; a
+REPL phrase is a unit whose predecessors are imported as stored schemes; a
 script can therefore refuse shared boundary uses that separate REPL units
 admit (§17.3).
 
-A one-shot session seeds its environment at rank zero and enters a region
-before inferring or checking its body. `binding_value_scheme` exits that
-region, generalizes the thunk at rank zero, finishes the unit, and snapshots a
-`Closed` scheme only on success; `arm_stands_in` checks the arm and returns
-only a verdict. A `typecheck` unit runs in two steps:
+A one-shot session seeds its environment at rank zero. `binding_value_scheme`
+infers its body in a region, generalizes the thunk as the region closes,
+finishes the unit, and snapshots a scheme only on success; `arm_stands_in`
+checks the arm, finishes the unit, and returns only a verdict. A `typecheck`
+unit runs in three steps:
 
 1. Walk all phrases in a single pass, inferring types, checking any host-file
    options inline (§15.3), inserting capture/decode at command bindings, and
    stamping pending site placeholders on boundary `Exec`s.
-2. Call `finish`: check deferred argv gates (§17.3), attach `()` notes on
-   error, and (for `Unit::Module`) refuse any public export reaching a weak
-   rank-zero variable. Only if the unit is error-free: snapshot each `Define`'s
-   `Closed` schemes, snapshot `Toplevel.admits` sites for imported residual
-   data, and (if the unit contains any boundary `Exec`) seal every pending site
-   under one fresh `UnitId`.
+2. Call `finish`: check deferred argv gates (§17.3) and attach `()` notes on
+   error. For `Unit::Module`, then refuse any public export reaching a weak
+   rank-zero variable (§10.3).
+3. Only if the unit is error-free: snapshot each `Define`'s schemes, snapshot
+   `Toplevel.admits` sites for imported residual data, and (if the unit
+   contains any boundary `Exec`) seal every pending site under one fresh
+   `UnitId`.
 
 Table checks finish during the pass, not in a deferred or scratch walk. The
 declared table itself is never unified as a record type.
@@ -6326,12 +6362,6 @@ rule too. The user-facing rule is §6.8's: **a command's value is its output; a
 `let x = cat f | grep "a$p"` captures the pipeline, and
 `"today: !{date +%F}"` interpolates the date. `let _ = cmd` captures and drops:
 a surface `_` is a fresh name, not a discard.
-
-Because `bind_rhs` decides eagerly at each `let`, committing an unconstrained
-computation variable to `F_p α` is a left-to-right choice: a later statement
-that equates the same variable with `Command` disagrees with the earlier `let`.
-Place constraints that establish a parameter as a command before binding it, or
-bind its captured output at the call site.
 
 With `let add = { |a b| return $[$a + $b] }`, the binding
 `let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }` prints
@@ -6377,15 +6407,21 @@ atom is refused at elaboration (§17.1). The arms are joined by the rule below:
 Γ ⊢c try T H : C
 ```
 
-Here `C` is the **join** of arm result types `R1 ... Rn`, after the arm's
-parameters. Each arm is checked against its own fresh result, then each result
-is equated with C. A `case` first equates its scrutinee with `Variant ρ` and ρ
+Here `C` is the **join**: the expected type when the form is checked against
+one (§17.3), otherwise a fresh computation type. Each arm, after its
+parameters, is checked against C as soon as it is reached, so a later arm sees
+what the context and the earlier arms decided. In
+
+```ral
+let walk = { |n| if $[$n == 0] { echo done } else { let r = walk $[$n - 1]; echo "got $r" } }
+```
+
+the first arm makes the join a command, so `let r` captures. A `case` first equates its scrutinee with `Variant ρ` and ρ
 with the closed row of arm labels at fresh payload types. Those equations
 supply the payloads to the arms before their bodies are checked; they do not
 require a read of the scrutinee's current type.
 
-Inference checks and joins arms in source order; a failed join blames the later
-arm. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
+Arms are checked in source order; a failed join blames the later arm. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
 enclosing `let`. A command and a returned value do not join, even if that
 value is text: `try { fetch } { |e| return 'none' }` is refused. Write
 `try { return !{fetch} } { |e| return 'none' }` to return text in both outcomes.
@@ -6399,17 +6435,10 @@ grade has already been fixed to `p` by a `let` cannot join the command:
 `if $c { twice { return () } } else { echo a }` is refused. End the first
 arm with `return ()` to give it a fresh unit producer.
 
-Because `bind_rhs` decides eagerly when the `let` right-hand side finishes:
-
-```ral
-let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }
-```
-
-here the `if` fixes `f` as a command first, so `y` captures. Reversing the two
-statements causes `let y = !$f` to commit `f` to `Returns α`, after which the
-`if` join against `echo a` is refused. Uses of `y` never select capture:
-`{ |f| if true { !$f } else { return () }; let y = !$f; upper $y }` is
-refused, not made into a capture by `upper`'s demand for text.
+A binding inside an arm sees only what precedes it (§17.5): in
+``case $v [`d: { |_| let y = !$c; echo $y }, `b: { |_| !$c }]`` the `let`
+commits `c` to returning a value before the second arm says it is a command,
+and the `case` is refused.
 
 `guard`, `within` and `grant` preserve their body's type and grade (§17.7).
 For `guard`, this is the computation obtained by applying the body to the
@@ -6482,10 +6511,10 @@ diagnostic provenance and source spans.
 `within` checks its options as one spread-free record node, as `grant` does.
 Option names must be written; their values are ordinary computed values.
 Unknown, repeated, spread, or dynamic option keys are refused before execution.
-`handlers:` is a map: a written map is checked entry by entry, each arm inside
-its own region, without generalizing or storing a scheme. Written map
-labels are imported while checking the body for diagnostics alone; a computed
-map imports none. The catch-all is likewise checked in a region. Other
+`handlers:` is a map: a written map is checked entry by entry, without
+generalizing or storing a scheme. Written map labels are imported while
+checking the body for diagnostics alone; a computed map imports none. The
+catch-all is checked by the same arm rule. Other
 `handlers:` values take one equation against `Map(U([String] → Command))`.
 Rc and manifest maps use the same arm-by-arm or whole-map check (§15.3).
 `grant` checks known capability fields.
@@ -6725,16 +6754,17 @@ children are torn down and reaped before their cancelled computation returns.
 Each inference rule builds its checked IR node directly beside its type.
 Command bindings wrap their RHS in capture/decode immediately (§17.5);
 boundary calls are saturated or η-expanded at their inference rule and carry a
-pending site placeholder (`Site::pending`). A stored name whose scheme delays a
+pending site placeholder (`Site::placeholder`). A stored name whose scheme delays a
 weak residual is refused at its use in a later unit (§17.3). An admitted
 residual occurrence remains a plain variable.
 
 Once the single pass and unit finish (deferred argv gates, `()` notes, and
 module export checks) succeed, `typecheck` snapshots each `Phrase::Define`'s
-live type IDs into `Closed` schemes (`snapshot_closed`), snapshots first-use
+live type IDs into schemes (`snapshot_scheme`), snapshots first-use
 readmissions into `Toplevel.admits` (`snapshot_site`), and — when the unit
 contains any boundary `Exec` — seals pending sites in place under one fresh
-`UnitId` (`SiteSealer`). Frozen sites may retain free weak variables; they need
+`UnitId` (`ir::SiteMap`, which replaces every placeholder; a site the
+checker did not mint is a checker bug). Frozen sites may retain free weak variables; they need
 not be ground. A readmission site may also contain a decided function beside
 undecided data. Re-checking a checked tree accepts it and inserts no further
 elaboration; raw node IDs are not canonical, so the re-checked tree need not be
@@ -6742,7 +6772,7 @@ equal to it. Readmissions precede execution and are distinct from diagnostics
 for names bound to unit-valued calls. The runtime builds no IR for a contract.
 
 Recursive groups are memoised by `Arc` identity during inference and (when
-sealing boundaries) in `SiteSealer`, so projections share one group. A unit
+sealing boundaries) in `SiteMap`, so projections share one group. A unit
 with errors is refused whole and its inferred IR discarded; one-shot inference
 sessions also discard their IR. Pipelines carry no per-stage type annotations.
 

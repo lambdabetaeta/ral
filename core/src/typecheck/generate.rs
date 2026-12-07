@@ -6,21 +6,22 @@ mod data;
 mod scope;
 
 use super::SessionSchemes;
+use super::builtins::Decl;
 use super::env::TyEnv;
 use super::error::{
-    Clash, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
+    Clash, Commitment, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
 };
 use super::table::{self, Key, Table};
 use super::unify::{
-    CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TyId, Unifier, WeakSource,
+    AnyId, CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TyId, Unifier, WeakSource,
 };
 use crate::ir::{
     Argv, CommandName, CommandWord, Comp, CompKind, Exec, Fields, FieldsNode, GroupNode, Name,
     Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{Closed, Head, Label, RefusedArg, Site};
-use std::collections::HashMap;
+use crate::ty::{Head, Label, RefusedArg, Scheme, Site};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A `Define`'s bindings before snapshotting: live schemes in the unit's unifier.
@@ -29,11 +30,22 @@ pub(super) type LiveSchemes = Vec<(String, SchemeId)>;
 /// A recursive group checked once: its members' generalized schemes and its checked node.
 type RecGroup = (Box<[SchemeId]>, Arc<GroupNode>);
 
+/// `None` synthesises; `Some((expected, why))` checks, refusing a mismatch under `why`.
+pub(super) type Expected<'r> = Option<(CompId, &'r Reason)>;
+
 /// Owned because an argv obligation is checked when the unit finishes.
 #[derive(Clone)]
 pub(super) enum ArgvBoundary {
     InShell(String),
     Exec { command: String, handled: bool },
+}
+
+/// How a `let` or `guard` binder receives what its right-hand side produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BindMode {
+    Run,
+    /// The output is captured and decoded into a `String`.
+    Capture,
 }
 
 pub(super) fn sort_errors(errors: &mut [TypeError]) {
@@ -47,6 +59,14 @@ fn fresh_name(counter: &mut usize, purpose: &str) -> Name {
     synthetic(purpose, *counter)
 }
 
+/// The variable `value` names as written, not one the elaborator made.
+pub(super) fn written(value: &Val) -> Option<&str> {
+    match value {
+        Val::Variable(name) if !is_synthetic(name) => Some(name.as_ref()),
+        _ => None,
+    }
+}
+
 pub(super) fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
     let span = body.span;
     let name = fresh_name(counter, "decode");
@@ -55,15 +75,6 @@ pub(super) fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
         Spanned::with_span(span, CompKind::Capture(Arc::new(body))),
         Spanned::with_span(span, CompKind::Prim(Prim::Decode(Val::Variable(name)))),
     )
-}
-
-pub(super) fn eta(counter: &mut usize, n: usize) -> (Vec<Name>, Vec<Spanned<Val>>) {
-    let params: Vec<Name> = (0..n).map(|_| fresh_name(counter, "eta")).collect();
-    let args = params
-        .iter()
-        .map(|param| Spanned::synthetic(Val::Variable(param.clone())))
-        .collect();
-    (params, args)
 }
 
 pub(super) fn exec_node(
@@ -78,10 +89,6 @@ pub(super) fn exec_node(
         redirects,
         site,
     })
-}
-
-fn lambda(span: Option<Span>, params: Vec<Name>, body: CompKind) -> Val {
-    Val::thunk(Arc::new(lambda_comp(span, params, body)))
 }
 
 pub(super) fn lambda_comp(span: Option<Span>, params: Vec<Name>, body: CompKind) -> Comp {
@@ -99,21 +106,31 @@ pub(super) fn lambda_comp(span: Option<Span>, params: Vec<Name>, body: CompKind)
         })
 }
 
-pub(super) fn boundary_block(
-    name: &str,
-    arity: usize,
-    site: Arc<Site>,
+/// `exec` awaiting `missing` more arguments, η-expanded into a function of them.
+pub(super) fn eta_exec(
+    mut exec: Exec,
+    missing: usize,
     span: Option<Span>,
     counter: &mut usize,
-) -> Val {
-    let (params, args) = eta(counter, arity);
-    let call = exec_node(
-        &CommandWord::Name(CommandName::Bare(name.into())),
-        args.into_iter().map(ValListElem::Single).collect(),
-        Redirects::default(),
-        Some(site),
+) -> Comp {
+    let params: Vec<Name> = (0..missing).map(|_| fresh_name(counter, "eta")).collect();
+    exec.argv.extend(
+        params
+            .iter()
+            .map(|param| ValListElem::Single(Spanned::synthetic(Val::Variable(param.clone())))),
     );
-    lambda(span, params, call)
+    lambda_comp(span, params, CompKind::Exec(exec))
+}
+
+/// The head `comp` finally calls, by the name it is written with.
+pub(super) fn called_head(comp: &Comp) -> Option<String> {
+    match &Generator::discard_tail(comp).item {
+        CompKind::Pipeline { stages } => stages.last().and_then(|stage| called_head(stage)),
+        CompKind::Force(value) => written(value).map(str::to_owned),
+        CompKind::App { head, .. } => called_head(head),
+        CompKind::Exec(exec) => Some(exec.head.name().written().into_owned()),
+        _ => None,
+    }
 }
 
 // ── Single-pass inferencer ──────────────────────────────────────────────
@@ -122,10 +139,18 @@ pub(super) struct Generator {
     pub(super) u: Unifier,
     pub(super) env: TyEnv,
     errors: Vec<TypeError>,
+    /// Each error's position and message, so none is raised twice.
+    said: HashSet<(Option<Span>, String)>,
     gates: Vec<(Option<Span>, TyId, ArgvBoundary)>,
     unit_reads: Vec<(Option<Span>, TyId, UnitCall)>,
-    pub(super) pending_sites: Vec<(Arc<Site>, TyId)>,
+    /// Where `bind_rhs` decided an undescribed computation returns a value,
+    /// with the head it ran.
+    commitments: HashMap<Span, Option<String>>,
+    /// Each boundary placeholder by address, held so the address stays its own.
+    pub(super) pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
+    /// Builtin names are unique in a manifest, so a name keys its import.
+    builtin_schemes: HashMap<String, SchemeId>,
     pub(super) residual_uses: Vec<(String, TyId)>,
     pub(super) synth_counter: usize,
 }
@@ -140,12 +165,11 @@ impl Generator {
     /// Seed at rank zero; imported residuals retain one type throughout this unit.
     pub(super) fn seeded(schemes: SessionSchemes) -> Self {
         let mut u = Unifier::new();
-        assert_eq!(u.rank(), 0, "environment seeded inside a region");
         let mut env = TyEnv::new();
         env.builtins = schemes.builtins;
         for (name, scheme) in schemes.bindings {
             if let Some(closed) = scheme {
-                let scheme = u.import_closed(&closed);
+                let scheme = u.import_scheme(&closed);
                 let residual = closed.has_weak().then_some(closed);
                 env.bind_seeded(name, scheme, residual);
             } else {
@@ -162,10 +186,13 @@ impl Generator {
             u,
             env,
             errors: Vec::new(),
+            said: HashSet::new(),
             gates: Vec::new(),
             unit_reads: Vec::new(),
-            pending_sites: Vec::new(),
+            commitments: HashMap::new(),
+            pending_sites: HashMap::new(),
             rec_groups: HashMap::new(),
+            builtin_schemes: HashMap::new(),
             residual_uses: Vec::new(),
             synth_counter: 0,
         }
@@ -176,39 +203,59 @@ impl Generator {
         self.env.bind(name, scheme);
     }
 
-    pub(super) fn in_region_generalize(&mut self, f: impl FnOnce(&mut Self) -> TyId) -> SchemeId {
-        let root = self.region(f);
-        self.u.generalize(root)
+    /// `f` in a fresh region, with the types it names generalised once the
+    /// region closes.
+    pub(super) fn generalizing<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> (T, Vec<TyId>),
+    ) -> (T, Vec<SchemeId>) {
+        self.u.enter();
+        let (result, tys) = f(self);
+        self.u.exit();
+        let schemes = tys.into_iter().map(|ty| self.u.generalize(ty)).collect();
+        (result, schemes)
+    }
+
+    /// `entry`'s declared scheme, imported once per unit.
+    pub(super) fn builtin_scheme(&mut self, entry: &Decl) -> SchemeId {
+        *self
+            .builtin_schemes
+            .entry(entry.name.to_string())
+            .or_insert_with(|| self.u.import_scheme(entry.scheme()))
     }
 
     pub(super) fn pending_site(&mut self, ty: TyId) -> Arc<Site> {
         let placeholder = Site::placeholder();
-        self.pending_sites.push((Arc::clone(&placeholder), ty));
+        self.pending_sites
+            .insert(Arc::as_ptr(&placeholder), (Arc::clone(&placeholder), ty));
         placeholder
     }
 
     #[cfg(test)]
     pub(super) fn pending_site_ty(&self, site: &Arc<Site>) -> Option<TyId> {
         self.pending_sites
-            .iter()
-            .find_map(|(placeholder, ty)| Arc::ptr_eq(placeholder, site).then_some(*ty))
+            .get(&Arc::as_ptr(site))
+            .map(|&(_, ty)| ty)
     }
 
     // ── Constraints & diagnostics ───────────────────────────────────────
 
     pub(super) fn equate(&mut self, a: TyId, b: TyId, why: Reason) -> bool {
         let outcome = self.u.unify_ty(a, b);
-        self.held(outcome.map_err(|kind| Box::new((kind, why))), |u| {
-            u.weak_source_in_ty(a).or_else(|| u.weak_source_in_ty(b))
-        })
+        self.held(outcome.map_err(|kind| Box::new((kind, why))), [a, b], None)
     }
 
     pub(super) fn equate_comp(&mut self, a: CompId, b: CompId, why: Reason) -> bool {
         let outcome = self.u.unify_comp(a, b);
-        self.held(outcome.map_err(|kind| Box::new((kind, why))), |u| {
-            u.weak_source_in_comp(a)
-                .or_else(|| u.weak_source_in_comp(b))
-        })
+        let committed = match &outcome {
+            Err(kind) if kind.is_shape_clash() => self.commitment(a).or_else(|| self.commitment(b)),
+            _ => None,
+        };
+        self.held(
+            outcome.map_err(|kind| Box::new((kind, why))),
+            [a, b],
+            committed,
+        )
     }
 
     pub(super) fn equate_row(
@@ -218,10 +265,8 @@ impl Generator {
         why: impl FnOnce(&Unifier) -> Reason,
     ) -> bool {
         let outcome = self.u.unify_row(a, b);
-        self.held(
-            outcome.map_err(|kind| Box::new((kind, why(&self.u)))),
-            |u| u.weak_source_in_row(a).or_else(|| u.weak_source_in_row(b)),
-        )
+        let outcome = outcome.map_err(|kind| Box::new((kind, why(&self.u))));
+        self.held(outcome, [a, b], None)
     }
 
     pub(super) fn equate_held(
@@ -232,28 +277,41 @@ impl Generator {
         key: &'static Key,
     ) -> bool {
         let outcome = table::unify_held(&mut self.u, table, key, declared, found);
-        self.held(outcome, |u| {
-            u.weak_source_in_ty(declared)
-                .or_else(|| u.weak_source_in_ty(found))
+        self.held(outcome, [declared, found], None)
+    }
+
+    /// The binding that decided `cty` returns a value, when it is a value
+    /// producer whose shape was fixed there.
+    fn commitment(&self, cty: CompId) -> Option<Commitment> {
+        let CompHead::Return(GradeHead::Value, _) = self.u.inspect_comp(cty) else {
+            return None;
+        };
+        let at = self.u.comp_witness(cty)?;
+        let head = self.commitments.get(&at)?;
+        Some(Commitment {
+            at,
+            head: head.clone(),
         })
     }
 
-    fn held(
+    fn held<N: Into<AnyId>>(
         &mut self,
         outcome: Result<(), Clash>,
-        weak: impl FnOnce(&Unifier) -> Option<WeakSource>,
+        sides: [N; 2],
+        committed: Option<Commitment>,
     ) -> bool {
         let Err(clash) = outcome else {
             return true;
         };
         let (kind, why) = *clash;
-        let weak = weak(&self.u);
+        let weak = self.u.weak_source_in(sides);
         self.raise(TypeError {
             pos: self.u.at,
             kind: kind.reported(&why),
             reason: Some(why),
             weak,
             unit: None,
+            committed,
         });
         false
     }
@@ -273,15 +331,12 @@ impl Generator {
             reason: None,
             weak: None,
             unit: None,
+            committed: None,
         });
     }
 
     fn raise(&mut self, error: TypeError) {
-        let said = self.errors.iter().any(|previous| {
-            previous.pos == error.pos
-                && previous.kind.render_message() == error.kind.render_message()
-        });
-        if !said {
+        if self.said.insert((error.pos, error.kind.render_message())) {
             self.errors.push(error);
         }
     }
@@ -299,10 +354,10 @@ impl Generator {
                 ArgvBoundary::InShell(_) => continue,
             };
             self.u.at = pos;
-            let quoted = self.u.quote_ty(ty);
+            let shown = self.u.show_tys([ty]);
             self.diagnose(TypeErrorKind::ExecArgNotText {
                 command,
-                ty: quoted,
+                ty: shown,
                 refused,
                 handled,
             });
@@ -325,31 +380,70 @@ impl Generator {
     // ── Computations & bindings ─────────────────────────────────────────
 
     pub(super) fn comp(&mut self, comp: &Comp) -> (CompId, Comp) {
-        if let Some(span) = comp.span {
-            *self.span_slot() = Some(span);
-        }
-        let (cty, item) = match &comp.item {
+        self.comp_in(comp, None)
+    }
+
+    pub(super) fn check(&mut self, comp: &Comp, expected: CompId, why: &Reason) -> Comp {
+        self.comp_in(comp, Some((expected, why))).1
+    }
+
+    /// Tail positions inherit `expected`, so each arm of a join sees what its
+    /// context and the earlier arms decided; elsewhere the synthesised type
+    /// meets `expected` at `comp`. Checking yields `expected` itself.
+    fn comp_in(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
+        self.with_span(comp.span, |this| {
+            let (cty, item) = match &comp.item {
+                CompKind::Lam { param, body } => this.lam_in(param, body, expected),
+                CompKind::Bind {
+                    comp: rhs,
+                    pattern,
+                    rest,
+                } => this.bind(pattern, rhs, |this| this.comp_in(rest, expected)),
+                CompKind::Seq { first, rest } => {
+                    this.seq(first, |this| this.comp_in(rest, expected))
+                }
+                CompKind::If { cond, then, else_ } => this.if_(cond, then, else_, expected),
+                CompKind::Case { scrutinee, arms } => this.case(scrutinee, arms, expected),
+                CompKind::Try { body, handler } => this.try_(body, handler, expected),
+                CompKind::Guard {
+                    acquire,
+                    body,
+                    release,
+                } => this.guard(comp.span, acquire, body, release, expected),
+                CompKind::Within { opts, body } => this.within(opts, body, expected),
+                CompKind::Grant { caps, body } => this.grant(caps, body, expected),
+                CompKind::Gather { body } => this.gather(body, expected),
+                _ => {
+                    let (found, item) = this.synth(comp);
+                    (this.meet(found, expected), item)
+                }
+            };
+            (cty, Spanned::with_span(comp.span, item))
+        })
+    }
+
+    fn meet(&mut self, found: CompId, expected: Expected<'_>) -> CompId {
+        let Some((expected, why)) = expected else {
+            return found;
+        };
+        self.equate_comp(expected, found, why.clone());
+        expected
+    }
+
+    /// The forms without a tail position.
+    fn synth(&mut self, comp: &Comp) -> (CompId, CompKind) {
+        match &comp.item {
             CompKind::Return(value) => {
                 let (ty, value) = self.val(value, None);
                 (self.produces(ty), CompKind::Return(value))
             }
-            CompKind::Lam { param, body } => {
-                let (param_ty, body_ty, item) = self.lam(param, |this| this.comp(body));
-                (self.u.fun(param_ty, body_ty), item)
-            }
             CompKind::Force(value) => {
                 let (ty, node) = self.val(value, None);
                 (
-                    self.forced(value, ty, Reason::ForceOperand),
+                    self.forced(written(value), ty, Reason::ForceOperand),
                     CompKind::Force(node),
                 )
             }
-            CompKind::Bind {
-                comp: rhs,
-                pattern,
-                rest,
-            } => self.bind(pattern, rhs, |this| this.comp(rest)),
-            CompKind::Seq { first, rest } => self.seq(first, |this| this.comp(rest)),
             CompKind::App { head, args } => self.app(head, args),
             CompKind::Exec(exec) => self.exec(comp, exec),
             CompKind::Pipeline { stages } => self.pipeline(stages),
@@ -359,7 +453,7 @@ impl Generator {
             }
             CompKind::Rec { group, index } => self.rec(group, *index),
             CompKind::Builtin { .. } => unreachable!(
-                "δ never reaches the checker: the elaborator writes none, and the doors that check a runtime body take it through `ValClos::block`, which excludes η residuals"
+                "δ never reaches the checker: the elaborator writes none, and a runtime body is checked only through `ValClos::block`, which excludes η residuals"
             ),
             CompKind::Tilde(path) => {
                 let string = self.u.string();
@@ -371,44 +465,57 @@ impl Generator {
                     .into_iter()
                     .rev()
                 {
-                    let imported = self.u.import_closed(scheme);
+                    let imported = self.u.import_scheme(scheme);
                     let ty = self.u.instantiate(imported);
                     row = self.u.extend_row(Label::Field(name.into()), ty, row);
                 }
                 let rec = self.u.record(row);
                 (self.produces(rec), CompKind::Use(Arc::clone(module)))
             }
-            CompKind::If { cond, then, else_ } => self.if_(cond, then, else_),
-            CompKind::Case { scrutinee, arms } => self.case(scrutinee, arms),
-            CompKind::Within { opts, body } => self.within(opts, body),
-            CompKind::Grant { caps, body } => self.grant(caps, body),
-            CompKind::Try { body, handler } => self.try_(body, handler),
-            CompKind::Guard {
-                acquire,
-                body,
-                release,
-            } => self.guard(comp.span, acquire, body, release),
             CompKind::Audit { body } => self.audit(body),
             CompKind::Spawn { title, body } => self.spawn(title.as_ref(), body),
-            CompKind::Gather { body } => self.gather(body),
             CompKind::Redirect { body, redirects } => self.redirect(body, redirects),
             CompKind::Capture(body) => self.capture(body),
+            CompKind::Lam { .. }
+            | CompKind::Bind { .. }
+            | CompKind::Seq { .. }
+            | CompKind::If { .. }
+            | CompKind::Case { .. }
+            | CompKind::Try { .. }
+            | CompKind::Guard { .. }
+            | CompKind::Within { .. }
+            | CompKind::Grant { .. }
+            | CompKind::Gather { .. } => unreachable!("`comp_in` threads every tail form"),
+        }
+    }
+
+    fn lam_in(&mut self, param: &Name, body: &Comp, expected: Expected<'_>) -> (CompId, CompKind) {
+        let param_ty = self.u.fresh_ty();
+        let body_expected = expected.map(|(cty, why)| {
+            let result = self.u.fresh_comp();
+            let shape = self.u.fun(param_ty, result);
+            self.equate_comp(cty, shape, why.clone());
+            (result, why)
+        });
+        let (body_ty, item) = self.lam(param, param_ty, |this| this.comp_in(body, body_expected));
+        let cty = match expected {
+            Some((cty, _)) => cty,
+            None => self.u.fun(param_ty, body_ty),
         };
-        (cty, Spanned::with_span(comp.span, item))
+        (cty, item)
     }
 
     fn lam<T>(
         &mut self,
         param: &Name,
+        param_ty: TyId,
         body: impl FnOnce(&mut Self) -> (T, Comp),
-    ) -> (TyId, T, CompKind) {
-        let param_ty = self.u.fresh_ty();
+    ) -> (T, CompKind) {
         let (metadata, body) = self.scope(|this| {
             this.bind_mono(param.to_string(), param_ty);
             body(this)
         });
         (
-            param_ty,
             metadata,
             CompKind::Lam {
                 param: param.clone(),
@@ -445,34 +552,6 @@ impl Generator {
                 rest: Arc::new(rest),
             },
         )
-    }
-
-    pub(super) fn check(&mut self, comp: &Comp, expected: CompId, why: Reason) -> Comp {
-        self.with_span(comp.span, |this| {
-            if let CompKind::Lam { param, body } = &comp.item {
-                let param_ty = this.u.fresh_ty();
-                let result = this.u.fresh_comp();
-                let shape = this.u.fun(param_ty, result);
-                this.equate_comp(expected, shape, why.clone());
-                let body = this.scope(|this| {
-                    this.bind_mono(param.to_string(), param_ty);
-                    this.check(body, result, why)
-                });
-                Spanned::with_span(
-                    comp.span,
-                    CompKind::Lam {
-                        param: param.clone(),
-                        body: Arc::new(body),
-                    },
-                )
-            } else {
-                let (found, node) = this.comp(comp);
-                this.with_span(Self::result_span(comp), |this| {
-                    this.equate_comp(expected, found, why);
-                });
-                node
-            }
-        })
     }
 
     pub(super) fn phrases(
@@ -536,45 +615,47 @@ impl Generator {
         }
     }
 
-    /// Decide what value a `let` or `guard` binder receives from `cty`, and
-    /// whether the rhs output must be captured into a `String`.
-    pub(super) fn bind_rhs(&mut self, cty: CompId) -> (TyId, bool) {
+    /// Decide what value a `let` or `guard` binder receives from `cty`, the
+    /// computation `head` names when it is written.
+    pub(super) fn bind_rhs(&mut self, cty: CompId, head: Option<String>) -> (TyId, BindMode) {
         match self.u.inspect_comp(cty) {
-            CompHead::Fun(..) => (self.u.thunk(cty), false),
-            CompHead::Return(GradeHead::Output, _) => (self.u.string(), true),
-            CompHead::Return(GradeHead::Value, ty) => (ty, false),
+            CompHead::Fun(..) => (self.u.thunk(cty), BindMode::Run),
+            CompHead::Return(GradeHead::Output, _) => (self.u.string(), BindMode::Capture),
+            CompHead::Return(GradeHead::Value, ty) => (ty, BindMode::Run),
             CompHead::Return(GradeHead::Free(g), ty) => {
                 self.u.bind_grade_value(g);
-                (ty, false)
+                (ty, BindMode::Run)
             }
+            // The one guess: nothing has described `cty`, so it returns a value.
             CompHead::Free => {
                 let ty = self.u.fresh_ty();
                 let pure = self.u.pure(ty);
-                self.equate_comp(cty, pure, Reason::Binding);
-                (ty, false)
+                self.u
+                    .unify_comp(cty, pure)
+                    .expect("a free computation takes a fresh producer's shape");
+                if let Some(at) = self.u.at {
+                    self.commitments.insert(at, head);
+                }
+                (ty, BindMode::Run)
             }
         }
     }
 
     fn let_(&mut self, pattern: &Pattern, rhs: &Comp) -> Arc<Comp> {
-        let (node, bindings) = self.with_span(rhs.span, |this| {
-            this.region(|this| {
+        let node = self.with_span(rhs.span, |this| {
+            this.bind_pattern(pattern, |this| {
                 let (cty, node) = this.comp(rhs);
-                let (capture, bindings) = this.with_span(rhs.span, |this| {
-                    let (bound_ty, capture) = this.bind_rhs(cty);
-                    let mut bindings = Vec::new();
-                    this.collect_pattern(pattern, bound_ty, &mut bindings);
-                    (capture, bindings)
-                });
-                let node = if capture {
-                    Spanned::with_span(node.span, captured_string(node, &mut this.synth_counter))
-                } else {
-                    node
+                let (bound_ty, mode) = this.bind_rhs(cty, called_head(rhs));
+                let node = match mode {
+                    BindMode::Capture => Spanned::with_span(
+                        node.span,
+                        captured_string(node, &mut this.synth_counter),
+                    ),
+                    BindMode::Run => node,
                 };
-                (node, bindings)
+                (node, bound_ty)
             })
         });
-        self.bind_pattern(bindings);
         self.note_called(pattern, rhs);
         Arc::new(node)
     }
@@ -585,11 +666,24 @@ impl Generator {
         (cty, node)
     }
 
-    fn bind_pattern(&mut self, bindings: Vec<(&Name, TyId)>) {
-        for (name, ty) in bindings {
-            let generalized = self.u.generalize(ty);
-            self.env.bind(name.to_string(), generalized);
+    /// Bind `pattern` to the type `rhs` yields in a fresh region, each name
+    /// generalised once the region closes.
+    fn bind_pattern<T>(
+        &mut self,
+        pattern: &Pattern,
+        rhs: impl FnOnce(&mut Self) -> (T, TyId),
+    ) -> T {
+        let ((result, names), schemes) = self.generalizing(|this| {
+            let (result, ty) = rhs(this);
+            let mut bindings = Vec::new();
+            this.collect_pattern(pattern, ty, &mut bindings);
+            let (names, tys): (Vec<_>, Vec<_>) = bindings.into_iter().unzip();
+            ((result, names), tys)
+        });
+        for (name, scheme) in names.into_iter().zip(schemes) {
+            self.env.bind(name.to_string(), scheme);
         }
+        result
     }
 
     fn collect_pattern<'p>(
@@ -650,7 +744,7 @@ impl Generator {
     /// variables never reach a sibling region.
     fn rec_group(&mut self, group: &GroupNode) -> RecGroup {
         let members = group.shape();
-        let (thunks, nodes) = self.region(|this| {
+        let (nodes, schemes) = self.generalizing(|this| {
             let types: Vec<_> = members.iter().map(|_| this.u.fresh_comp()).collect();
             let thunks: Vec<_> = types.iter().map(|&ty| this.u.thunk(ty)).collect();
             let nodes = this.scope(|this| {
@@ -662,18 +756,14 @@ impl Generator {
                     .iter()
                     .zip(&types)
                     .map(|((name, member), &ty)| {
-                        let node = this.check(member, ty, Reason::LetRecSelf);
+                        let node = this.check(member, ty, &Reason::LetRecSelf);
                         (name.clone(), Arc::new(node))
                     })
                     .collect::<Vec<_>>()
             });
-            (thunks, nodes)
+            (nodes, thunks)
         });
-        let schemes = thunks
-            .into_iter()
-            .map(|thunk| self.u.generalize(thunk))
-            .collect();
-        (schemes, GroupNode::new(nodes.into()))
+        (schemes.into(), GroupNode::new(nodes.into()))
     }
 
     pub(super) fn produces(&mut self, ty: TyId) -> CompId {
@@ -681,21 +771,16 @@ impl Generator {
         self.u.ret(grade, ty)
     }
 
-    pub(super) fn forced(&mut self, value: &Val, ty: TyId, why: Reason) -> CompId {
-        let why = match value {
-            Val::Variable(name) if !is_synthetic(name) => Reason::Head {
-                name: Some(name.to_string()),
-            },
-            _ => why,
-        };
+    /// The computation a thunk of type `ty` runs; a refusal names the written
+    /// variable `name` when there is one, and is `why` otherwise.
+    pub(super) fn forced(&mut self, name: Option<&str>, ty: TyId, why: Reason) -> CompId {
+        let why = name.map_or(why, |name| Reason::Head {
+            name: Some(name.to_owned()),
+        });
         let body = self.u.fresh_comp();
         let thunk = self.u.thunk(body);
         self.equate(ty, thunk, why);
         body
-    }
-
-    pub(super) fn extract_return(&mut self, cty: CompId) -> TyId {
-        self.force_return_shape(cty, Reason::ReturnShape).1
     }
 
     pub(super) fn force_return_shape(&mut self, cty: CompId, why: Reason) -> (GradeId, TyId) {
@@ -733,7 +818,8 @@ impl Generator {
         comp
     }
 
-    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<UnderAppliedBuiltin> {
+    /// The value builtin `comp` runs, when it is an exec of an unshadowed bare name.
+    fn direct_builtin<'c>(&'c self, comp: &'c Comp) -> Option<(&'c Exec, &'c Decl)> {
         let CompKind::Exec(exec) = &comp.item else {
             return None;
         };
@@ -743,56 +829,25 @@ impl Generator {
         if self.env.lookup_binding(name).is_some() {
             return None;
         }
-        let entry = self.env.builtins.value(name)?;
+        Some((exec, self.env.builtins.value(name)?))
+    }
+
+    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<UnderAppliedBuiltin> {
+        let (exec, entry) = self.direct_builtin(comp)?;
         Some(UnderAppliedBuiltin {
-            name: name.to_string(),
+            name: entry.name.to_string(),
             expected: entry.fixed_arity(),
             got: exec.argv.arity().unwrap_or(0),
         })
     }
 
-    pub(super) fn result_span(comp: &Comp) -> Option<Span> {
-        let comp = Self::discard_tail(comp);
-        match &comp.item {
-            CompKind::Lam { body, .. } => Self::result_span(body),
-            _ => comp.span,
-        }
-    }
-
     fn note_called(&mut self, pattern: &Pattern, rhs: &Comp) {
         if let Pattern::Name(name) = pattern
             && !is_synthetic(name)
-            && let Some(callee) = Self::called_head(rhs)
+            && let Some(callee) = called_head(rhs)
         {
             self.env.note_called(name.to_string(), callee);
         }
-    }
-
-    /// The variable `comp` forces, when it is `!$x` (or a bare call of `x`).
-    pub(super) fn forced_variable(comp: &Comp) -> Option<&str> {
-        match &comp.item {
-            CompKind::Force(Val::Variable(name)) if !is_synthetic(name) => Some(name),
-            _ => None,
-        }
-    }
-
-    fn called_head(rhs: &Comp) -> Option<String> {
-        match &Self::discard_tail(rhs).item {
-            CompKind::Pipeline { stages } => {
-                stages.last().and_then(|stage| Self::called_head(stage))
-            }
-            CompKind::Force(Val::Variable(name)) if !is_synthetic(name) => Some(name.to_string()),
-            CompKind::App { head, .. } => Self::called_head(head),
-            CompKind::Exec(exec) => Some(exec.head.name().written().into_owned()),
-            _ => None,
-        }
-    }
-
-    pub(super) fn region<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        self.u.enter();
-        let result = f(self);
-        self.u.exit();
-        result
     }
 
     pub(super) fn scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -804,7 +859,12 @@ impl Generator {
         result
     }
 
-    pub(super) fn note_residual_use(&mut self, name: &str, residual: Option<&Closed>, ty: TyId) {
+    pub(super) fn note_residual_use(
+        &mut self,
+        name: &str,
+        residual: Option<&Arc<Scheme>>,
+        ty: TyId,
+    ) {
         let Some(closed) = residual else {
             return;
         };
@@ -813,7 +873,7 @@ impl Generator {
             if closed.delays_weak() {
                 self.diagnose(TypeErrorKind::DelayedResidual {
                     name: name.to_owned(),
-                    scheme: Arc::clone(closed.scheme()),
+                    scheme: Arc::clone(closed),
                 });
             }
         }
@@ -840,7 +900,7 @@ mod tests {
     /// an `Exec`.
     pub(super) fn error_codes_seeded(
         src: &str,
-        bindings: Vec<(String, Option<Closed>)>,
+        bindings: Vec<(String, Option<Arc<Scheme>>)>,
     ) -> Vec<&'static str> {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let comp = elaborate(&ast, [], None, &mut crate::compile::no_modules)
@@ -871,12 +931,21 @@ mod tests {
         (generator.u, errors)
     }
 
+    /// A declared type as a diagnostic prints it.
+    pub(super) fn shown(ty: &Ty) -> String {
+        let mut u = Unifier::new();
+        let id = u.embed_ty(ty);
+        u.shown_ty(id)
+    }
+
     pub(super) fn assert_solved_type(u: &Unifier, actual: TyId, expected: &Ty) {
-        assert_eq!(u.quote_ty(actual), *expected);
+        assert_eq!(u.shown_ty(actual), shown(expected));
     }
 
     pub(super) fn assert_solved_comp(u: &Unifier, actual: CompId, expected: &CompTy) {
-        assert_eq!(u.quote_comp(actual), *expected);
+        let mut declared = Unifier::new();
+        let id = declared.embed_comp(expected);
+        assert_eq!(u.shown_comp(actual), declared.shown_comp(id));
     }
 
     pub(super) fn generator() -> Generator {
@@ -894,6 +963,21 @@ mod tests {
     fn binding(generator: &mut Generator, name: &str) -> TyId {
         let scheme = generator.env.lookup_binding(name).expect("bound name").0;
         generator.u.instantiate(scheme)
+    }
+
+    #[test]
+    fn raise_says_each_message_once_per_span() {
+        let mut generator = generator();
+        for start in [1, 1, 2] {
+            generator.with_span(Some(at(start)), |this| {
+                this.diagnose(TypeErrorKind::DuplicateField { label: "a".into() });
+            });
+        }
+        let errors = refused(generator).1;
+        assert_eq!(
+            errors.iter().map(|error| error.pos).collect::<Vec<_>>(),
+            [Some(at(1)), Some(at(2))]
+        );
     }
 
     #[test]
@@ -920,7 +1004,7 @@ mod tests {
         assert_eq!(comp.span, Some(at(1)));
         let home = binding(&mut generator, "home");
         let u = solved(generator);
-        assert_eq!(u.quote_ty(home), Ty::string());
+        assert_eq!(u.shown_ty(home), "String");
     }
 
     #[test]
@@ -937,7 +1021,7 @@ mod tests {
             let s = generator.u.string();
             generator.u.pure(s)
         };
-        let node = generator.check(&source, expected, Reason::Argument);
+        let node = generator.check(&source, expected, &Reason::Argument);
         assert_eq!(node.span, Some(at(1)));
         assert!(generator.env.lookup_binding("arg").is_none());
         let errors = refused(generator).1;
@@ -956,13 +1040,7 @@ mod tests {
                 rest: Some("rest".into()),
             },
         }]);
-        let bindings = generator.region(|this| {
-            let ty = this.u.fresh_ty();
-            let mut bindings = Vec::new();
-            this.collect_pattern(&pattern, ty, &mut bindings);
-            bindings
-        });
-        generator.bind_pattern(bindings);
+        generator.bind_pattern(&pattern, |this| ((), this.u.fresh_ty()));
         let first = binding(&mut generator, "first");
         let rest = binding(&mut generator, "rest");
         let int = generator.u.int();
@@ -983,12 +1061,7 @@ mod tests {
             elems: vec![Pattern::Name("item".into())],
             rest: None,
         };
-        let bindings = generator.region(|this| {
-            let mut bindings = Vec::new();
-            this.collect_pattern(&pattern, older, &mut bindings);
-            bindings
-        });
-        generator.bind_pattern(bindings);
+        generator.bind_pattern(&pattern, |_| ((), older));
         let first = binding(&mut generator, "item");
         let second = binding(&mut generator, "item");
         let int = generator.u.int();
@@ -1080,14 +1153,14 @@ mod tests {
     fn forced_and_producer_shapes_are_equations_with_fresh_parts() {
         let mut generator = generator();
         let ty = generator.u.fresh_ty();
-        let body = generator.forced(&Val::Variable("f".into()), ty, Reason::ForceOperand);
+        let body = generator.forced(Some("f"), ty, Reason::ForceOperand);
         let cmd = generator.u.command();
         generator.equate_comp(body, cmd, Reason::Argument);
         let (grade, ret_ty) = generator.force_return_shape(body, Reason::ReturnShape);
         let producer = generator.u.ret(grade, ret_ty);
         let u = solved(generator);
         assert_solved_type(&u, ty, &Ty::thunk(CompTy::command()));
-        assert_eq!(u.quote_ty(ret_ty), Ty::unit());
+        assert_eq!(u.shown_ty(ret_ty), "Unit");
         assert_solved_comp(&u, producer, &CompTy::ret(Grade::Output, Ty::unit()));
     }
 
@@ -1096,7 +1169,7 @@ mod tests {
         let mut generator = generator();
         generator.with_span(Some(at(3)), |this| {
             let s = this.u.string();
-            this.forced(&Val::Variable("f".into()), s, Reason::ForceOperand);
+            this.forced(Some("f"), s, Reason::ForceOperand);
         });
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 1);
@@ -1110,7 +1183,7 @@ mod tests {
         let weak_var = scratch.fresh_ty();
         scratch.mark_weak(weak_var, &WeakSource::Residual);
         let weak_scheme = scratch.monomorphic(weak_var);
-        let stored = scratch.snapshot_closed(weak_scheme);
+        let stored = scratch.snapshot_scheme(weak_scheme);
         let mut generator = Generator::seeded(SessionSchemes {
             bindings: vec![("imported".into(), Some(stored.clone()))],
             ..SessionSchemes::new(Manifest::default())

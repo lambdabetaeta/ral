@@ -1,0 +1,7 @@
+# codes: T0074
+# status: 1
+# at: 7:1
+# contains: a redirect's operand is the path of a file
+# contains: a redirect opens one file: pick its path, as in `< $paths[0]`
+let paths = ['a.txt', 'b.txt']
+cat < $paths

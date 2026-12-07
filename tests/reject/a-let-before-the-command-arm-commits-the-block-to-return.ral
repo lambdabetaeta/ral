@@ -1,0 +1,8 @@
+# codes: T0011
+# status: 1
+# at: 8:96
+# contains: couldn't match type Command with type Returns
+# contains: nothing before the marked binding said what `c` is
+# contains: move a use that runs it as one above the binding, and the binding will capture its output
+# The `let` binds what `c` returns before any arm says `c` is a command.
+let run = { |v c| case $v [`d: { |_| let y = !$c; echo "y=$y" }, `a: { |_| echo a }, `b: { |_| !$c }] }

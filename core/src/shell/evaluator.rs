@@ -11,7 +11,7 @@ pub(crate) mod scope;
 use crate::fact::{ApplyFailure, CallOrForce, EvalFailure, Reason};
 use crate::ir::{Binding, Comp, Env, Pattern, Phrase, Toplevel, ValClos, View};
 use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell};
-use crate::ty::Closed;
+use crate::ty::Scheme;
 use std::sync::Arc;
 
 pub use crate::shell::exec::capture::with_capture;
@@ -113,7 +113,7 @@ impl Ran {
         &mut self,
         pattern: &Pattern,
         comp: &Arc<Comp>,
-        schemes: &[(String, Closed)],
+        schemes: &[(String, Arc<Scheme>)],
         mode: Mode,
         mooring: &Mooring,
         shell: &mut Shell,

@@ -10,7 +10,7 @@ use crate::ir::{
     ValListElem,
 };
 use crate::source::Spanned;
-use crate::ty::{Closed, Scheme, Site};
+use crate::ty::{RawGraph, RawSite, Scheme, Site};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -312,9 +312,8 @@ fn admit_exec(exec: &Exec<RawData>) -> Result<Exec, DecodeFailure> {
     })
 }
 
-/// A decoded site names only its own nodes, which a door indexes unchecked.
-fn admit_site(site: &Arc<Site>) -> Result<Arc<Site>, DecodeFailure> {
-    site.check().map(|()| Arc::clone(site))
+fn admit_site(site: &RawSite) -> Result<Arc<Site>, DecodeFailure> {
+    Site::new(site.clone()).map(Arc::new)
 }
 
 fn admit_argv(argv: &Argv<RawData>) -> Result<Argv, DecodeFailure> {
@@ -491,7 +490,7 @@ fn admit_top(top: &Toplevel<RawData>) -> Result<Toplevel, DecodeFailure> {
 }
 
 fn admit_phrase(
-    phrase: &Phrase<DefineSchemes<Arc<Scheme>>, RawData>,
+    phrase: &Phrase<DefineSchemes<RawGraph>, RawData>,
 ) -> Result<Phrase, DecodeFailure> {
     on_json_stack(|| match phrase {
         Phrase::Define {
@@ -510,8 +509,8 @@ fn admit_phrase(
                     .iter()
                     .enumerate()
                     .map(|(index, (name, scheme))| {
-                        Closed::new(Arc::clone(scheme))
-                            .map(|scheme| (name.clone(), scheme))
+                        Scheme::new(scheme.clone())
+                            .map(|scheme| (name.clone(), Arc::new(scheme)))
                             .map_err(|error| error.index(1usize.into()).index(index.into()))
                     })
                     .collect::<Result<_, _>>()
@@ -526,10 +525,7 @@ fn admit_phrase(
 
 /// A module's exports are read off its schemes and looked up in the
 /// environment its patterns bind.
-fn bind_exactly(
-    pattern: &Pattern,
-    schemes: &DefineSchemes<Arc<Scheme>>,
-) -> Result<(), DecodeFailure> {
+fn bind_exactly(pattern: &Pattern, schemes: &DefineSchemes<RawGraph>) -> Result<(), DecodeFailure> {
     let bound: Vec<String> = pattern.names().iter().map(ToString::to_string).collect();
     let schemed: Vec<String> = schemes.iter().map(|(name, _)| name.clone()).collect();
     let sorted = |names: &[String]| {

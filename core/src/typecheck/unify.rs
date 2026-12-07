@@ -1,29 +1,33 @@
 //! First-order graph union-find unifier over value types, computation types,
 //! rows, and grades (Pottier & Rémy Ch. 10 / Huet 1976).
 //!
-//! Every term lives as a node in one union-find arena (`Vec<Slot>`).  Compound
-//! constructors unite before recursing (Hopcroft–Karp / Huet), so equi-recursive
-//! cycles — including differently anchored streams — terminate in O(α(n)) without
-//! pair tables.  Cycles must cross data (`List`, `Map`, `Record`, `Variant`);
-//! row spines stay finite.  Mutations during `unify_*` are trailed and rolled
-//! back atomically on error.
+//! Each sort's terms live as nodes in that sort's union-find arena, so an id
+//! names a class of its own sort only.  Classes unite by size under a
+//! path-compressing `find` (amortised O(α(n)); the non-compressing `root` is
+//! O(log n)).  Compound constructors unite before recursing (Hopcroft–Karp /
+//! Huet), so equi-recursive cycles — including differently anchored streams —
+//! terminate without pair tables: each union removes a class.  Every bind and
+//! constructor merge also walks the structure involved (cycle, depth and kind
+//! checks), so a unification is linear in the graph per step, not near-linear
+//! overall.  Cycles must cross data (`List`, `Map`, `Record`, `Variant`); row
+//! spines stay finite.  Mutations during `unify_*` are trailed and rolled back
+//! atomically on error.
 
 use super::error::{CycleVia, TypeErrorKind};
 use crate::source::Span;
-use crate::ty::{
-    Closed, CompTy, CompTyNode, CompTyVar, Fields, Grade, GradeShape, GradeVar, Head, Id, Kind,
-    Label, Node, Row, RowNode, RowVar, Scheme, Shape, Site, Tail, Ty, TyNode, TyVar, UnitId,
-};
+// Row and curried arrow tails count as width against the ceiling, not depth.
+use crate::ty::MAX_UNIFY_DEPTH;
+use crate::ty::{Head, Kind, Label, on_graph_stack};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
+use std::ops::ControlFlow;
 use std::sync::Arc;
+
+mod graph;
 
 /// Rank of generalized (quantified) nodes; finite ranks `1..` are region depths
 /// and `0` marks unit-scoped weak nodes.
 pub(crate) const GENERIC: u32 = u32::MAX;
-
-/// Nesting ceiling on binding a free variable; row and curried arrow tails
-/// count as width, not depth.
-pub(crate) const MAX_UNIFY_DEPTH: u32 = 512;
 
 /// What made a variable weak, so a mismatch on it can say which use shares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +38,9 @@ pub enum WeakSource {
     Host(Arc<str>),
     /// A residual an earlier unit stored, whose own source is gone.
     Residual,
+    /// Made at this unit's top level, outside every `let`, with no boundary
+    /// or host behind it.
+    TopLevel,
 }
 
 impl WeakSource {
@@ -59,7 +66,16 @@ pub(crate) struct RowId(pub(crate) u32);
 pub(crate) struct GradeId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SchemeId(u32);
+pub(crate) struct SchemeId(TyId);
+
+/// A class of any sort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum AnyId {
+    Ty(TyId),
+    Comp(CompId),
+    Row(RowId),
+    Grade(GradeId),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompHead {
@@ -76,23 +92,29 @@ pub(crate) enum GradeHead {
 }
 
 #[derive(Clone)]
-struct Root {
+struct Root<D> {
+    /// Weakness is `rank == 0`.
     rank: u32,
-    weak: Option<WeakSource>,
-    /// Structural witness for concrete constructors; always `None` on `Free*` slots.
+    /// Why a weak node is weak, for messages only.
+    provenance: Option<WeakSource>,
+    /// While free, what narrowed its kind or made it deep; once fixed, what fixed it.
     witness: Option<Span>,
-    desc: Desc,
+    desc: D,
 }
 
 #[derive(Clone)]
-enum Slot {
-    Link(u32),
-    Root(Root),
+enum Slot<I: Sort> {
+    Link(I),
+    /// A class's representative, with the class's size for union by size.
+    Root {
+        size: u32,
+        root: Root<I::Desc>,
+    },
 }
 
-#[derive(Clone)]
-enum Desc {
-    FreeTy { kind: Kind, witness: Option<Span> },
+#[derive(Clone, Copy)]
+enum ValDesc {
+    Free { kind: Kind },
     Unit,
     Bool,
     Int,
@@ -105,44 +127,31 @@ enum Desc {
     Record(RowId),
     Variant(RowId),
     Thunk(CompId),
-    FreeComp,
-    Return(GradeId, TyId),
-    Fun(TyId, CompId),
-    FreeRow { deep: bool, witness: Option<Span> },
-    EmptyRow,
-    ExtendRow(Label, TyId, RowId),
-    FreeGrade,
-    ValueGrade,
-    OutputGrade,
 }
 
-impl Desc {
-    fn children(&self) -> std::iter::Flatten<std::array::IntoIter<Option<u32>, 2>> {
-        let pair = match self {
-            Self::List(a) | Self::Map(a) => [Some(a.0), None],
-            Self::Handle(g, a) | Self::Return(g, a) => [Some(g.0), Some(a.0)],
-            Self::Record(r) | Self::Variant(r) => [Some(r.0), None],
-            Self::Thunk(c) => [Some(c.0), None],
-            Self::Fun(a, b) => [Some(a.0), Some(b.0)],
-            Self::ExtendRow(_, a, rest) => [Some(a.0), Some(rest.0)],
-            Self::FreeTy { .. }
-            | Self::Unit
-            | Self::Bool
-            | Self::Int
-            | Self::Float
-            | Self::String
-            | Self::Bytes
-            | Self::FreeComp
-            | Self::FreeRow { .. }
-            | Self::EmptyRow
-            | Self::FreeGrade
-            | Self::ValueGrade
-            | Self::OutputGrade => [None, None],
-        };
-        pair.into_iter().flatten()
-    }
+#[derive(Clone, Copy)]
+enum CompDesc {
+    Free,
+    Return(GradeId, TyId),
+    Fun(TyId, CompId),
+}
 
-    fn head(&self) -> Option<Head> {
+#[derive(Clone)]
+enum RowDesc {
+    Free { deep: bool },
+    Empty,
+    Extend(Label, TyId, RowId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GradeDesc {
+    Free,
+    Value,
+    Output,
+}
+
+impl ValDesc {
+    const fn head(self) -> Option<Head> {
         Some(match self {
             Self::Unit => Head::Unit,
             Self::Bool => Head::Bool,
@@ -156,45 +165,97 @@ impl Desc {
             Self::Variant(_) => Head::Variant,
             Self::Thunk(_) => Head::Thunk,
             Self::Handle(..) => Head::Handle,
-            Self::FreeTy { .. } => return None,
-            _ => unreachable!("non-value slot in head"),
+            Self::Free { .. } => return None,
         })
     }
 
-    const fn is_grade(&self) -> bool {
-        matches!(self, Self::FreeGrade | Self::ValueGrade | Self::OutputGrade)
-    }
-
-    const fn is_free_non_grade(&self) -> bool {
-        matches!(
-            self,
-            Self::FreeTy { .. } | Self::FreeComp | Self::FreeRow { .. }
-        )
+    /// A free type whose kind was narrowed, which carries a witness.
+    fn narrowed(&self) -> bool {
+        matches!(self, Self::Free { kind } if *kind != Kind::Any)
     }
 }
+
+impl RowDesc {
+    /// A deep free row, which carries a witness.
+    const fn narrowed(&self) -> bool {
+        matches!(self, Self::Free { deep: true })
+    }
+}
+
+/// An id of one sort, naming a slot of that sort's arena.
+trait Sort: Copy + Eq + Hash + Into<AnyId> + 'static {
+    type Desc: Clone;
+    fn at(ix: u32) -> Self;
+    fn ix(self) -> usize;
+    fn arena(u: &Unifier) -> &Vec<Slot<Self>>;
+    fn arena_mut(u: &mut Unifier) -> &mut Vec<Slot<Self>>;
+    fn undo(self, prev: Slot<Self>) -> Undo;
+}
+
+macro_rules! sort {
+    ($id:ident, $desc:ty, $arena:ident, $variant:ident) => {
+        impl Sort for $id {
+            type Desc = $desc;
+            fn at(ix: u32) -> Self {
+                Self(ix)
+            }
+            fn ix(self) -> usize {
+                self.0 as usize
+            }
+            fn arena(u: &Unifier) -> &Vec<Slot<Self>> {
+                &u.$arena
+            }
+            fn arena_mut(u: &mut Unifier) -> &mut Vec<Slot<Self>> {
+                &mut u.$arena
+            }
+            fn undo(self, prev: Slot<Self>) -> Undo {
+                Undo::$variant(self, prev)
+            }
+        }
+
+        impl From<$id> for AnyId {
+            fn from(id: $id) -> Self {
+                Self::$variant(id)
+            }
+        }
+    };
+}
+
+sort!(TyId, ValDesc, tys, Ty);
+sort!(CompId, CompDesc, comps, Comp);
+sort!(RowId, RowDesc, rows, Row);
+sort!(GradeId, GradeDesc, grades, Grade);
 
 #[derive(Clone)]
 enum Undo {
-    Slot(u32, Slot),
-    WatchPush(u32),
-    WatchRemove(u32, Vec<GradeId>),
+    Ty(TyId, Slot<TyId>),
+    Comp(CompId, Slot<CompId>),
+    Row(RowId, Slot<RowId>),
+    Grade(GradeId, Slot<GradeId>),
+    WatchPush(TyId),
+    WatchRemove(TyId, Vec<GradeId>),
 }
 
-#[derive(Clone, Copy)]
-struct Checkpoint {
-    slots_len: usize,
-    trail_len: usize,
+/// Puts back `old` at `id`, unless `id` was allocated after the checkpoint
+/// `len`, which truncation removes.
+fn restore<I: Sort>(arena: &mut [Slot<I>], len: usize, id: I, old: Slot<I>) {
+    if id.ix() < len {
+        arena[id.ix()] = old;
+    }
 }
 
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct Unifier {
     rank: u32,
-    slots: Vec<Slot>,
+    tys: Vec<Slot<TyId>>,
+    comps: Vec<Slot<CompId>>,
+    rows: Vec<Slot<RowId>>,
+    grades: Vec<Slot<GradeId>>,
     trail: Vec<Undo>,
     tx_depth: u32,
-    /// Free grades waiting on a `FreeTy` payload: if that payload excludes
-    /// `Unit`, each watching grade must be `Value`.
-    grade_watchers: HashMap<u32, Vec<GradeId>>,
+    /// Free grades waiting on a free payload, keyed on its root: if that
+    /// payload excludes `Unit`, each watching grade must be `Value`.
+    grade_watchers: HashMap<TyId, Vec<GradeId>>,
     /// The span in force: the witness of any kind narrowed or variable bound.
     pub(crate) at: Option<Span>,
 }
@@ -205,11 +266,25 @@ impl Default for Unifier {
     }
 }
 
+/// An instantiation's copies of generic classes, and the producers among
+/// them, whose grades are registered once every copy is filled.
+#[derive(Default)]
+struct Copies {
+    tys: HashMap<TyId, TyId>,
+    comps: HashMap<CompId, CompId>,
+    rows: HashMap<RowId, RowId>,
+    grades: HashMap<GradeId, GradeId>,
+    producers: Vec<(GradeId, TyId)>,
+}
+
 impl Unifier {
     pub(crate) fn new() -> Self {
         Self {
             rank: 0,
-            slots: Vec::new(),
+            tys: Vec::new(),
+            comps: Vec::new(),
+            rows: Vec::new(),
+            grades: Vec::new(),
             trail: Vec::new(),
             tx_depth: 0,
             grade_watchers: HashMap::new(),
@@ -239,76 +314,123 @@ impl Unifier {
 
     // --- Arena & undo trail primitives ---
 
-    fn alloc_raw(
+    fn alloc_raw<I: Sort>(
         &mut self,
         rank: u32,
-        weak: Option<WeakSource>,
+        provenance: Option<WeakSource>,
         witness: Option<Span>,
-        desc: Desc,
-    ) -> u32 {
-        let id = u32::try_from(self.slots.len()).expect("unifier arena exhausted");
-        self.slots.push(Slot::Root(Root {
-            rank,
-            weak,
-            witness,
-            desc,
-        }));
+        desc: I::Desc,
+    ) -> I {
+        let arena = I::arena_mut(self);
+        let id = I::at(u32::try_from(arena.len()).expect("unifier arena exhausted"));
+        arena.push(Slot::Root {
+            size: 1,
+            root: Root {
+                rank,
+                provenance,
+                witness,
+                desc,
+            },
+        });
         id
     }
 
-    fn alloc(&mut self, desc: Desc) -> u32 {
+    fn alloc<I: Sort>(&mut self, desc: I::Desc) -> I {
         self.alloc_raw(self.rank, None, None, desc)
     }
 
-    fn root(&self, mut id: u32) -> u32 {
-        while let Slot::Link(parent) = self.slots[id as usize] {
+    /// Completes a placeholder allocated before recursing into a cyclic graph.
+    fn fill<I: Sort>(&mut self, id: I, desc: I::Desc) {
+        match &mut I::arena_mut(self)[id.ix()] {
+            Slot::Root { root, .. } => root.desc = desc,
+            Slot::Link(_) => unreachable!("placeholder linked before it was filled"),
+        }
+    }
+
+    fn root<I: Sort>(&self, mut id: I) -> I {
+        while let Slot::Link(parent) = I::arena(self)[id.ix()] {
             id = parent;
         }
         id
     }
 
-    fn root_slot(&self, root: u32) -> &Root {
-        match &self.slots[root as usize] {
-            Slot::Root(r) => r,
+    /// `root`'s class size and description.
+    fn class<I: Sort>(&self, root: I) -> (u32, &Root<I::Desc>) {
+        match &I::arena(self)[root.ix()] {
+            Slot::Root { size, root } => (*size, root),
             Slot::Link(_) => unreachable!("expected canonical root slot"),
         }
     }
 
-    fn set_slot(&mut self, id: u32, next: Slot) {
-        let prev = std::mem::replace(&mut self.slots[id as usize], next);
+    fn root_slot<I: Sort>(&self, root: I) -> &Root<I::Desc> {
+        self.class(root).1
+    }
+
+    /// The description of `id`'s class.
+    fn desc<I: Sort>(&self, id: I) -> &I::Desc {
+        &self.root_slot(self.root(id)).desc
+    }
+
+    fn set_slot<I: Sort>(&mut self, id: I, next: Slot<I>) {
+        let prev = std::mem::replace(&mut I::arena_mut(self)[id.ix()], next);
         if self.tx_depth > 0 {
-            self.trail.push(Undo::Slot(id, prev));
+            self.trail.push(id.undo(prev));
         }
     }
 
-    fn find(&mut self, id: u32) -> u32 {
-        match self.slots[id as usize] {
-            Slot::Link(parent) => {
-                let r = self.find(parent);
-                if parent != r {
-                    self.set_slot(id, Slot::Link(r));
-                }
-                r
+    /// Rewrites root `r`'s description or bookkeeping, keeping its class.
+    fn update<I: Sort>(&mut self, r: I, f: impl FnOnce(&mut Root<I::Desc>)) {
+        let (size, root) = self.class(r);
+        let mut root = root.clone();
+        f(&mut root);
+        self.set_slot(r, Slot::Root { size, root });
+    }
+
+    fn find<I: Sort>(&mut self, id: I) -> I {
+        let root = self.root(id);
+        let mut cur = id;
+        while let Slot::Link(parent) = I::arena(self)[cur.ix()] {
+            if parent != root {
+                self.set_slot(cur, Slot::Link(root));
             }
-            Slot::Root(_) => id,
+            cur = parent;
         }
+        root
+    }
+
+    /// Links the smaller of two classes under the larger, ties linking `a`
+    /// under `b`, and makes `merged` the class's root, which it returns.
+    fn union<I: Sort>(&mut self, a: I, b: I, merged: Root<I::Desc>) -> I {
+        let (size_a, size_b) = (self.class(a).0, self.class(b).0);
+        let (child, parent) = if size_a > size_b { (b, a) } else { (a, b) };
+        self.set_slot(child, Slot::Link(parent));
+        self.set_slot(
+            parent,
+            Slot::Root {
+                size: size_a + size_b,
+                root: merged,
+            },
+        );
+        parent
     }
 
     fn transactional<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
-        let cp = Checkpoint {
-            slots_len: self.slots.len(),
-            trail_len: self.trail.len(),
-        };
+        let lens = (
+            self.tys.len(),
+            self.comps.len(),
+            self.rows.len(),
+            self.grades.len(),
+        );
+        let trail_len = self.trail.len();
         self.tx_depth += 1;
         let result = f(self);
         if result.is_err() {
-            while self.trail.len() > cp.trail_len {
+            while self.trail.len() > trail_len {
                 match self.trail.pop().expect("trail above checkpoint") {
-                    Undo::Slot(id, old) => {
-                        if (id as usize) < cp.slots_len {
-                            self.slots[id as usize] = old;
-                        }
-                    }
+                    Undo::Ty(id, old) => restore(&mut self.tys, lens.0, id, old),
+                    Undo::Comp(id, old) => restore(&mut self.comps, lens.1, id, old),
+                    Undo::Row(id, old) => restore(&mut self.rows, lens.2, id, old),
+                    Undo::Grade(id, old) => restore(&mut self.grades, lens.3, id, old),
                     Undo::WatchPush(ty_root) => {
                         if let Some(list) = self.grade_watchers.get_mut(&ty_root) {
                             list.pop();
@@ -318,13 +440,16 @@ impl Unifier {
                         }
                     }
                     Undo::WatchRemove(ty_root, old) => {
-                        if (ty_root as usize) < cp.slots_len {
+                        if ty_root.ix() < lens.0 {
                             self.grade_watchers.insert(ty_root, old);
                         }
                     }
                 }
             }
-            self.slots.truncate(cp.slots_len);
+            self.tys.truncate(lens.0);
+            self.comps.truncate(lens.1);
+            self.rows.truncate(lens.2);
+            self.grades.truncate(lens.3);
         }
         self.tx_depth -= 1;
         if self.tx_depth == 0 {
@@ -333,14 +458,14 @@ impl Unifier {
         result
     }
 
-    fn push_watch(&mut self, ty_root: u32, grade: GradeId) {
+    fn push_watch(&mut self, ty_root: TyId, grade: GradeId) {
         self.grade_watchers.entry(ty_root).or_default().push(grade);
         if self.tx_depth > 0 {
             self.trail.push(Undo::WatchPush(ty_root));
         }
     }
 
-    fn take_watches(&mut self, ty_root: u32) -> Vec<GradeId> {
+    fn take_watches(&mut self, ty_root: TyId) -> Vec<GradeId> {
         let Some(list) = self.grade_watchers.remove(&ty_root) else {
             return Vec::new();
         };
@@ -353,87 +478,80 @@ impl Unifier {
     // --- Constructors ---
 
     pub(crate) fn unit(&mut self) -> TyId {
-        TyId(self.alloc(Desc::Unit))
+        self.alloc(ValDesc::Unit)
     }
 
     pub(crate) fn bool(&mut self) -> TyId {
-        TyId(self.alloc(Desc::Bool))
+        self.alloc(ValDesc::Bool)
     }
 
     pub(crate) fn int(&mut self) -> TyId {
-        TyId(self.alloc(Desc::Int))
+        self.alloc(ValDesc::Int)
     }
 
     pub(crate) fn float(&mut self) -> TyId {
-        TyId(self.alloc(Desc::Float))
+        self.alloc(ValDesc::Float)
     }
 
     pub(crate) fn string(&mut self) -> TyId {
-        TyId(self.alloc(Desc::String))
+        self.alloc(ValDesc::String)
     }
 
     pub(crate) fn bytes(&mut self) -> TyId {
-        TyId(self.alloc(Desc::Bytes))
-    }
-
-    pub(crate) fn argv(&mut self) -> TyId {
-        let s = self.string();
-        self.list(s)
+        self.alloc(ValDesc::Bytes)
     }
 
     pub(crate) fn list(&mut self, elem: TyId) -> TyId {
-        TyId(self.alloc(Desc::List(elem)))
+        self.alloc(ValDesc::List(elem))
     }
 
     pub(crate) fn map(&mut self, elem: TyId) -> TyId {
-        TyId(self.alloc(Desc::Map(elem)))
+        self.alloc(ValDesc::Map(elem))
     }
 
     pub(crate) fn handle(&mut self, grade: GradeId, payload: TyId) -> TyId {
         self.register_producer(grade, payload);
-        TyId(self.alloc(Desc::Handle(grade, payload)))
+        self.alloc(ValDesc::Handle(grade, payload))
     }
 
     pub(crate) fn record(&mut self, row: RowId) -> TyId {
-        TyId(self.alloc(Desc::Record(row)))
+        self.alloc(ValDesc::Record(row))
     }
 
     pub(crate) fn variant(&mut self, row: RowId) -> TyId {
-        TyId(self.alloc(Desc::Variant(row)))
+        self.alloc(ValDesc::Variant(row))
     }
 
     pub(crate) fn thunk(&mut self, comp: CompId) -> TyId {
-        TyId(self.alloc(Desc::Thunk(comp)))
+        self.alloc(ValDesc::Thunk(comp))
     }
 
     pub(crate) fn empty_row(&mut self) -> RowId {
-        RowId(self.alloc(Desc::EmptyRow))
+        self.alloc(RowDesc::Empty)
     }
 
     pub(crate) fn extend_row(&mut self, label: Label, ty: TyId, rest: RowId) -> RowId {
-        RowId(self.alloc(Desc::ExtendRow(label, ty, rest)))
+        self.alloc(RowDesc::Extend(label, ty, rest))
     }
 
     pub(crate) fn value_grade(&mut self) -> GradeId {
-        GradeId(self.alloc(Desc::ValueGrade))
+        self.alloc(GradeDesc::Value)
     }
 
     pub(crate) fn output_grade(&mut self) -> GradeId {
-        GradeId(self.alloc(Desc::OutputGrade))
+        self.alloc(GradeDesc::Output)
     }
 
     pub(crate) fn bind_grade_value(&mut self, grade: GradeId) {
-        let r = self.find(grade.0);
-        if matches!(self.root_slot(r).desc, Desc::FreeGrade) {
-            let mut root = self.root_slot(r).clone();
-            root.desc = Desc::ValueGrade;
-            self.set_slot(r, Slot::Root(root));
+        let r = self.find(grade);
+        if self.root_slot(r).desc == GradeDesc::Free {
+            self.update(r, |root| root.desc = GradeDesc::Value);
         }
     }
 
     pub(crate) fn ret(&mut self, grade: GradeId, ty: TyId) -> CompId {
         self.register_producer(grade, ty);
-        CompId(self.alloc(Desc::Return(grade, ty)))
+        self.alloc(CompDesc::Return(grade, ty))
     }
 
     pub(crate) fn pure(&mut self, ty: TyId) -> CompId {
@@ -448,7 +566,7 @@ impl Unifier {
     }
 
     pub(crate) fn fun(&mut self, param: TyId, body: CompId) -> CompId {
-        CompId(self.alloc(Desc::Fun(param, body)))
+        self.alloc(CompDesc::Fun(param, body))
     }
 
     pub(crate) fn arrows(
@@ -467,12 +585,13 @@ impl Unifier {
     }
 
     pub(crate) fn fresh_kinded(&mut self, kind: Kind) -> TyId {
-        let witness = if kind == Kind::Any { None } else { self.at };
-        TyId(self.alloc_raw(self.rank, None, None, Desc::FreeTy { kind, witness }))
+        let desc = ValDesc::Free { kind };
+        let witness = if desc.narrowed() { self.at } else { None };
+        self.alloc_raw(self.rank, None, witness, desc)
     }
 
     pub(crate) fn fresh_comp(&mut self) -> CompId {
-        CompId(self.alloc(Desc::FreeComp))
+        self.alloc(CompDesc::Free)
     }
 
     pub(crate) fn fresh_row(&mut self) -> RowId {
@@ -480,59 +599,73 @@ impl Unifier {
     }
 
     pub(crate) fn fresh_deep_row(&mut self, deep: bool) -> RowId {
-        let witness = if deep { self.at } else { None };
-        RowId(self.alloc_raw(self.rank, None, None, Desc::FreeRow { deep, witness }))
+        let desc = RowDesc::Free { deep };
+        let witness = if desc.narrowed() { self.at } else { None };
+        self.alloc_raw(self.rank, None, witness, desc)
     }
 
     pub(crate) fn fresh_grade(&mut self) -> GradeId {
-        GradeId(self.alloc(Desc::FreeGrade))
+        self.alloc(GradeDesc::Free)
     }
 
     // --- Inspection ---
 
     fn inspect_grade(&self, id: GradeId) -> GradeHead {
-        let r = self.root(id.0);
+        let r = self.root(id);
         match self.root_slot(r).desc {
-            Desc::ValueGrade => GradeHead::Value,
-            Desc::OutputGrade => GradeHead::Output,
-            Desc::FreeGrade => GradeHead::Free(GradeId(r)),
-            _ => unreachable!("non-grade slot"),
+            GradeDesc::Value => GradeHead::Value,
+            GradeDesc::Output => GradeHead::Output,
+            GradeDesc::Free => GradeHead::Free(r),
         }
     }
 
     pub(crate) fn inspect_comp(&self, id: CompId) -> CompHead {
-        match self.root_slot(self.root(id.0)).desc {
-            Desc::Fun(param, body) => CompHead::Fun(param, body),
-            Desc::Return(grade, ty) => CompHead::Return(self.inspect_grade(grade), ty),
-            Desc::FreeComp => CompHead::Free,
-            _ => unreachable!("non-comp slot"),
+        match *self.desc(id) {
+            CompDesc::Fun(param, body) => CompHead::Fun(param, body),
+            CompDesc::Return(grade, ty) => CompHead::Return(self.inspect_grade(grade), ty),
+            CompDesc::Free => CompHead::Free,
         }
     }
 
+    /// What fixed this computation's shape, if a bind recorded it.
+    pub(crate) fn comp_witness(&self, id: CompId) -> Option<Span> {
+        self.root_slot(self.root(id)).witness
+    }
+
     pub(crate) fn inspect_ty_head(&self, id: TyId) -> Option<Head> {
-        self.root_slot(self.root(id.0)).desc.head()
+        self.desc(id).head()
     }
 
     pub(crate) fn variant_payload_under_lists(&self, mut id: TyId, tag: &str) -> Option<TyId> {
         let mut seen = HashSet::new();
         loop {
-            let r = self.root(id.0);
+            let r = self.root(id);
             if !seen.insert(r) {
                 return None;
             }
             match self.root_slot(r).desc {
-                Desc::List(elem) => id = elem,
-                Desc::Variant(row) => {
-                    let mut cur = self.root(row.0);
-                    while let Desc::ExtendRow(label, payload, rest) = &self.root_slot(cur).desc {
+                ValDesc::List(elem) => id = elem,
+                ValDesc::Variant(row) => {
+                    let mut cur = row;
+                    while let RowDesc::Extend(label, payload, rest) = self.desc(cur) {
                         if matches!(label, Label::Case(name) if name == tag) {
                             return Some(*payload);
                         }
-                        cur = self.root(rest.0);
+                        cur = *rest;
                     }
                     return None;
                 }
-                _ => return None,
+                ValDesc::Free { .. }
+                | ValDesc::Unit
+                | ValDesc::Bool
+                | ValDesc::Int
+                | ValDesc::Float
+                | ValDesc::String
+                | ValDesc::Bytes
+                | ValDesc::Map(_)
+                | ValDesc::Handle(..)
+                | ValDesc::Record(_)
+                | ValDesc::Thunk(_) => return None,
             }
         }
     }
@@ -540,338 +673,204 @@ impl Unifier {
     // --- Producer grade improvement ---
 
     fn excludes_unit(&self, ty: TyId) -> bool {
-        match self.root_slot(self.root(ty.0)).desc {
-            Desc::Unit => false,
-            Desc::FreeTy { kind, .. } => !kind.admits(Head::Unit),
-            _ => true,
+        match *self.desc(ty) {
+            ValDesc::Unit => false,
+            ValDesc::Free { kind } => !kind.admits(Head::Unit),
+            ValDesc::Bool
+            | ValDesc::Int
+            | ValDesc::Float
+            | ValDesc::String
+            | ValDesc::Bytes
+            | ValDesc::List(_)
+            | ValDesc::Map(_)
+            | ValDesc::Handle(..)
+            | ValDesc::Record(_)
+            | ValDesc::Variant(_)
+            | ValDesc::Thunk(_) => true,
         }
     }
 
     fn register_producer(&mut self, grade: GradeId, payload: TyId) {
-        let gr = self.find(grade.0);
-        if !matches!(self.root_slot(gr).desc, Desc::FreeGrade) {
+        let gr = self.find(grade);
+        if self.root_slot(gr).desc != GradeDesc::Free {
             return;
         }
         let g_rank = self.root_slot(gr).rank;
         if self.excludes_unit(payload) {
             if g_rank != GENERIC {
-                self.bind_grade_value(GradeId(gr));
+                self.bind_grade_value(gr);
             }
             return;
         }
-        let pr = self.find(payload.0);
+        let pr = self.find(payload);
         let p_rank = self.root_slot(pr).rank;
         if g_rank == GENERIC || p_rank == GENERIC {
             return;
         }
-        if matches!(self.root_slot(pr).desc, Desc::FreeTy { .. }) {
+        if matches!(self.root_slot(pr).desc, ValDesc::Free { .. }) {
             // The grade retains its payload, not the other way round.
             self.lower(pr, g_rank, None);
-            self.push_watch(pr, GradeId(gr));
+            self.push_watch(pr, gr);
         }
     }
 
-    fn fire_grade_watches(&mut self, ty_root: u32) -> Result<(), TypeErrorKind> {
+    fn fire_grade_watches(&mut self, ty_root: TyId) -> Result<(), TypeErrorKind> {
         for grade in self.take_watches(ty_root) {
-            let gr = self.find(grade.0);
+            let gr = self.find(grade);
             match self.root_slot(gr).desc {
-                Desc::FreeGrade => self.bind_grade_value(GradeId(gr)),
-                Desc::ValueGrade => {}
-                Desc::OutputGrade => {
+                GradeDesc::Free => self.bind_grade_value(gr),
+                GradeDesc::Value => {}
+                GradeDesc::Output => {
+                    let unit = self.unit();
                     return Err(TypeErrorKind::TyMismatch {
-                        expected: Ty::unit(),
-                        actual: self.quote_ty(TyId(ty_root)),
+                        types: self.show_tys([unit, ty_root]),
                     });
                 }
-                _ => unreachable!("non-grade slot in grade_watchers"),
             }
         }
         Ok(())
     }
 
-    // --- Rank lowering & weak provenance ---
+    // --- Reachability: rank lowering, provenance, generalisation ---
 
-    fn lower(&mut self, start: u32, target_rank: u32, source: Option<&WeakSource>) {
+    fn canonical(&self, id: AnyId) -> AnyId {
+        match id {
+            AnyId::Ty(t) => self.root(t).into(),
+            AnyId::Comp(c) => self.root(c).into(),
+            AnyId::Row(r) => self.root(r).into(),
+            AnyId::Grade(g) => self.root(g).into(),
+        }
+    }
+
+    /// Root `r`'s children, left to right.
+    fn children(&self, r: AnyId) -> impl DoubleEndedIterator<Item = AnyId> + use<> {
+        let pair: [Option<AnyId>; 2] = match r {
+            AnyId::Ty(t) => match self.root_slot(t).desc {
+                ValDesc::List(a) | ValDesc::Map(a) => [Some(a.into()), None],
+                ValDesc::Handle(g, a) => [Some(g.into()), Some(a.into())],
+                ValDesc::Record(row) | ValDesc::Variant(row) => [Some(row.into()), None],
+                ValDesc::Thunk(c) => [Some(c.into()), None],
+                ValDesc::Free { .. }
+                | ValDesc::Unit
+                | ValDesc::Bool
+                | ValDesc::Int
+                | ValDesc::Float
+                | ValDesc::String
+                | ValDesc::Bytes => [None, None],
+            },
+            AnyId::Comp(c) => match self.root_slot(c).desc {
+                CompDesc::Return(g, a) => [Some(g.into()), Some(a.into())],
+                CompDesc::Fun(a, b) => [Some(a.into()), Some(b.into())],
+                CompDesc::Free => [None, None],
+            },
+            AnyId::Row(row) => match &self.root_slot(row).desc {
+                RowDesc::Extend(_, a, rest) => [Some((*a).into()), Some((*rest).into())],
+                RowDesc::Free { .. } | RowDesc::Empty => [None, None],
+            },
+            AnyId::Grade(_) => [None, None],
+        };
+        pair.into_iter().flatten()
+    }
+
+    /// Root `r`'s rank and provenance, whatever its sort.
+    fn tag(&self, r: AnyId) -> (u32, Option<&WeakSource>) {
+        fn of<D>(root: &Root<D>) -> (u32, Option<&WeakSource>) {
+            (root.rank, root.provenance.as_ref())
+        }
+        match r {
+            AnyId::Ty(t) => of(self.root_slot(t)),
+            AnyId::Comp(c) => of(self.root_slot(c)),
+            AnyId::Row(row) => of(self.root_slot(row)),
+            AnyId::Grade(g) => of(self.root_slot(g)),
+        }
+    }
+
+    /// Rewrites root `r`'s rank and provenance, whatever its sort.
+    fn retag(&mut self, r: AnyId, f: impl FnOnce(&mut u32, &mut Option<WeakSource>)) {
+        match r {
+            AnyId::Ty(t) => self.update(t, |root| f(&mut root.rank, &mut root.provenance)),
+            AnyId::Comp(c) => self.update(c, |root| f(&mut root.rank, &mut root.provenance)),
+            AnyId::Row(row) => self.update(row, |root| f(&mut root.rank, &mut root.provenance)),
+            AnyId::Grade(g) => self.update(g, |root| f(&mut root.rank, &mut root.provenance)),
+        }
+    }
+
+    /// Roots reachable from `start` through roots satisfying `enter`, depth
+    /// first and left to right; a root failing `enter` is neither listed nor
+    /// walked through.
+    fn reach(&self, start: AnyId, enter: impl Fn(AnyId) -> bool) -> Vec<AnyId> {
         let mut stack = vec![start];
         let mut seen = HashSet::new();
+        let mut out = Vec::new();
         while let Some(id) = stack.pop() {
-            let r = self.find(id);
+            let r = self.canonical(id);
             if !seen.insert(r) {
                 continue;
             }
-            let slot = self.root_slot(r);
-            let is_grade = slot.desc.is_grade();
-            let lowered = slot.rank > target_rank;
-            let sourced = !is_grade && slot.weak.is_none() && source.is_some();
-            if !lowered && !sourced {
-                continue;
+            if enter(r) {
+                out.push(r);
+                stack.extend(self.children(r).rev());
             }
-            let mut updated = slot.clone();
-            if lowered {
-                updated.rank = target_rank;
-            }
-            if sourced {
-                updated.weak = source.cloned();
-            }
-            stack.extend(updated.desc.children());
-            self.set_slot(r, Slot::Root(updated));
+        }
+        out
+    }
+
+    fn lower(&mut self, start: impl Into<AnyId>, target_rank: u32, source: Option<&WeakSource>) {
+        // A grade carries no provenance.
+        let sources = |r: AnyId, provenance: Option<&WeakSource>| {
+            source.is_some() && provenance.is_none() && !matches!(r, AnyId::Grade(_))
+        };
+        let roots = self.reach(start.into(), |r| {
+            let (rank, provenance) = self.tag(r);
+            rank > target_rank || sources(r, provenance)
+        });
+        for r in roots {
+            let sourced = sources(r, self.tag(r).1);
+            self.retag(r, |rank, provenance| {
+                *rank = (*rank).min(target_rank);
+                if sourced {
+                    *provenance = source.cloned();
+                }
+            });
         }
     }
 
     pub(crate) fn mark_weak(&mut self, ty: TyId, source: &WeakSource) {
-        self.lower(ty.0, 0, Some(source));
+        self.lower(ty, 0, Some(source));
     }
 
-    fn weak_source_in(&self, start: u32, free_only: bool) -> Option<WeakSource> {
-        let mut stack = vec![start];
-        let mut seen = HashSet::new();
-        while let Some(id) = stack.pop() {
-            let r = self.root(id);
-            if !seen.insert(r) {
-                continue;
-            }
-            let slot = self.root_slot(r);
-            if (!free_only || slot.desc.is_free_non_grade())
-                && let Some(source) = &slot.weak
-            {
-                return Some(source.clone());
-            }
-            stack.extend(slot.desc.children().rev());
-        }
-        None
-    }
-
-    pub(crate) fn weak_source_in_ty(&self, ty: TyId) -> Option<WeakSource> {
-        self.weak_source_in(ty.0, false)
-    }
-
-    pub(crate) fn weak_source_in_comp(&self, comp: CompId) -> Option<WeakSource> {
-        self.weak_source_in(comp.0, false)
-    }
-
-    pub(crate) fn weak_source_in_row(&self, row: RowId) -> Option<WeakSource> {
-        self.weak_source_in(row.0, false)
-    }
-
-    pub(crate) fn undecided_source_in_scheme(&self, scheme: SchemeId) -> Option<WeakSource> {
-        self.weak_source_in(scheme.0, true)
-    }
-
-    // --- Embedding & importing ---
-
-    pub(crate) fn embed_ty(&mut self, ty: &Ty) -> TyId {
-        let mut env = EmbedEnv::default();
-        self.embed_ty_in(ty, &mut env)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn embed_comp(&mut self, cty: &CompTy) -> CompId {
-        let mut env = EmbedEnv::default();
-        self.embed_comp_in(cty, &mut env)
-    }
-
-    fn embed_ty_in(&mut self, ty: &Ty, env: &mut EmbedEnv) -> TyId {
-        match ty.node() {
-            TyNode::Unit => self.unit(),
-            TyNode::Bytes => self.bytes(),
-            TyNode::Bool => self.bool(),
-            TyNode::Int => self.int(),
-            TyNode::Float => self.float(),
-            TyNode::String => self.string(),
-            TyNode::List(a) => {
-                let a = self.embed_ty_in(a, env);
-                self.list(a)
-            }
-            TyNode::Map(a) => {
-                let a = self.embed_ty_in(a, env);
-                self.map(a)
-            }
-            TyNode::Handle(g, a) => {
-                let g = self.embed_grade_in(*g, env);
-                let a = self.embed_ty_in(a, env);
-                self.handle(g, a)
-            }
-            TyNode::Record(r) => {
-                let r = self.embed_row_in(r, env);
-                self.record(r)
-            }
-            TyNode::Variant(r) => {
-                let r = self.embed_row_in(r, env);
-                self.variant(r)
-            }
-            TyNode::Thunk(c) => {
-                let c = self.embed_comp_in(c, env);
-                self.thunk(c)
-            }
-            TyNode::Var(v) => *env.tys.entry(*v).or_insert_with(|| self.fresh_ty()),
-        }
-    }
-
-    fn embed_comp_in(&mut self, cty: &CompTy, env: &mut EmbedEnv) -> CompId {
-        match cty.node() {
-            CompTyNode::Return(g, a) => {
-                let g = self.embed_grade_in(*g, env);
-                let a = self.embed_ty_in(a, env);
-                self.ret(g, a)
-            }
-            CompTyNode::Fun(a, b) => {
-                let a = self.embed_ty_in(a, env);
-                let b = self.embed_comp_in(b, env);
-                self.fun(a, b)
-            }
-            CompTyNode::Var(v) => *env.comps.entry(*v).or_insert_with(|| self.fresh_comp()),
-        }
-    }
-
-    fn embed_row_in(&mut self, row: &Row, env: &mut EmbedEnv) -> RowId {
-        match row.node() {
-            RowNode::Empty => self.empty_row(),
-            RowNode::Extend(label, ty, rest) => {
-                let ty = self.embed_ty_in(ty, env);
-                let rest = self.embed_row_in(rest, env);
-                self.extend_row(label.clone(), ty, rest)
-            }
-            RowNode::Var(v) => *env.rows.entry(*v).or_insert_with(|| self.fresh_row()),
-        }
-    }
-
-    fn embed_grade_in(&mut self, grade: Grade, env: &mut EmbedEnv) -> GradeId {
-        match grade {
-            Grade::Value => self.value_grade(),
-            Grade::Output => self.output_grade(),
-            Grade::Var(v) => *env.grades.entry(v).or_insert_with(|| self.fresh_grade()),
-        }
-    }
-
-    pub(crate) fn import_closed(&mut self, closed: &Closed) -> SchemeId {
-        let mut state = ImportEnv::new(closed.nodes.len());
-        SchemeId(self.import_node(&closed.nodes, closed.root, &mut state))
-    }
-
-    fn import_node(&mut self, nodes: &[Node], id: Id, state: &mut ImportEnv) -> u32 {
-        if let Some(slot) = state.node_map[id] {
-            return slot;
-        }
-        match &nodes[id].shape {
-            Shape::Free { var, kind, weak } => {
-                let slot = *state.ty_vars.entry(*var).or_insert_with(|| {
-                    self.alloc_raw(
-                        if *weak { 0 } else { GENERIC },
-                        weak.then_some(WeakSource::Residual),
-                        None,
-                        Desc::FreeTy {
-                            kind: *kind,
-                            witness: None,
-                        },
-                    )
-                });
-                state.node_map[id] = Some(slot);
-                slot
-            }
-            Shape::FreeComp { var, weak } => {
-                let slot = *state.comp_vars.entry(*var).or_insert_with(|| {
-                    self.alloc_raw(
-                        if *weak { 0 } else { GENERIC },
-                        weak.then_some(WeakSource::Residual),
-                        None,
-                        Desc::FreeComp,
-                    )
-                });
-                state.node_map[id] = Some(slot);
-                slot
-            }
-            shape => {
-                // Insert placeholder before recursing so cycles close on `slot`.
-                let slot = self.alloc_raw(GENERIC, None, None, Desc::Unit);
-                state.node_map[id] = Some(slot);
-                let desc = match shape {
-                    Shape::Unit => Desc::Unit,
-                    Shape::Bytes => Desc::Bytes,
-                    Shape::Bool => Desc::Bool,
-                    Shape::Int => Desc::Int,
-                    Shape::Float => Desc::Float,
-                    Shape::String => Desc::String,
-                    Shape::List(a) => Desc::List(TyId(self.import_node(nodes, *a, state))),
-                    Shape::Map(a) => Desc::Map(TyId(self.import_node(nodes, *a, state))),
-                    Shape::Handle(g, a) => Desc::Handle(
-                        self.import_grade(*g, state),
-                        TyId(self.import_node(nodes, *a, state)),
-                    ),
-                    Shape::Record(fields) => {
-                        Desc::Record(self.import_fields(nodes, fields, false, state))
-                    }
-                    Shape::Variant(fields) => {
-                        Desc::Variant(self.import_fields(nodes, fields, true, state))
-                    }
-                    Shape::Thunk(c) => Desc::Thunk(CompId(self.import_node(nodes, *c, state))),
-                    Shape::Return(g, a) => Desc::Return(
-                        self.import_grade(*g, state),
-                        TyId(self.import_node(nodes, *a, state)),
-                    ),
-                    Shape::Fun(a, b) => Desc::Fun(
-                        TyId(self.import_node(nodes, *a, state)),
-                        CompId(self.import_node(nodes, *b, state)),
-                    ),
-                    Shape::Free { .. } | Shape::FreeComp { .. } => unreachable!(),
-                };
-                self.slots[slot as usize] = Slot::Root(Root {
-                    rank: GENERIC,
-                    weak: None,
-                    witness: None,
-                    desc,
-                });
-                slot
-            }
-        }
-    }
-
-    fn import_grade(&mut self, grade: GradeShape, state: &mut ImportEnv) -> GradeId {
-        match grade {
-            GradeShape::Value => GradeId(self.alloc_raw(GENERIC, None, None, Desc::ValueGrade)),
-            GradeShape::Output => GradeId(self.alloc_raw(GENERIC, None, None, Desc::OutputGrade)),
-            GradeShape::Free(v) => *state
-                .grade_vars
-                .entry(v)
-                .or_insert_with(|| GradeId(self.alloc_raw(GENERIC, None, None, Desc::FreeGrade))),
-        }
-    }
-
-    fn import_fields(
-        &mut self,
-        nodes: &[Node],
-        fields: &Fields,
-        is_variant: bool,
-        state: &mut ImportEnv,
-    ) -> RowId {
-        let tail = match fields.tail {
-            Tail::Closed => RowId(self.alloc_raw(GENERIC, None, None, Desc::EmptyRow)),
-            Tail::Open { var, deep, weak } => *state.row_vars.entry(var).or_insert_with(|| {
-                RowId(self.alloc_raw(
-                    if weak { 0 } else { GENERIC },
-                    weak.then_some(WeakSource::Residual),
-                    None,
-                    Desc::FreeRow {
-                        deep,
-                        witness: None,
-                    },
-                ))
-            }),
-        };
-        fields.labels.iter().rev().fold(tail, |rest, (name, id)| {
-            let label = if is_variant {
-                Label::Case(name.clone())
-            } else {
-                Label::Field(name.clone())
-            };
-            let ty = TyId(self.import_node(nodes, *id, state));
-            RowId(self.alloc_raw(GENERIC, None, None, Desc::ExtendRow(label, ty, rest)))
+    /// The first provenance reachable from any of `nodes`.
+    pub(crate) fn weak_source_in(
+        &self,
+        nodes: impl IntoIterator<Item = impl Into<AnyId>>,
+    ) -> Option<WeakSource> {
+        nodes.into_iter().find_map(|node| {
+            self.reach(node.into(), |_| true)
+                .into_iter()
+                .find_map(|r| self.tag(r).1.cloned())
         })
+    }
+
+    /// The source of the first weak free node in `scheme`; one with no
+    /// recorded provenance descends from a top-level node.
+    pub(crate) fn undecided_source_in_scheme(&self, scheme: SchemeId) -> Option<WeakSource> {
+        // Grades are always quantified, so never undecided.
+        let free = |r: AnyId| match r {
+            AnyId::Ty(t) => matches!(self.root_slot(t).desc, ValDesc::Free { .. }),
+            AnyId::Comp(c) => matches!(self.root_slot(c).desc, CompDesc::Free),
+            AnyId::Row(row) => matches!(self.root_slot(row).desc, RowDesc::Free { .. }),
+            AnyId::Grade(_) => false,
+        };
+        self.reach(scheme.0.into(), |_| true)
+            .into_iter()
+            .find(|&r| self.tag(r).0 == 0 && free(r))
+            .map(|r| self.tag(r).1.cloned().unwrap_or(WeakSource::TopLevel))
     }
 
     // --- Generalize & instantiate ---
 
     pub(crate) fn monomorphic(&self, ty: TyId) -> SchemeId {
-        let r = self.root(ty.0);
+        let r = self.root(ty);
         debug_assert!(
             self.root_slot(r).rank <= self.rank,
             "monomorphic scheme cannot wrap a deeper region's node"
@@ -880,110 +879,148 @@ impl Unifier {
     }
 
     pub(crate) fn generalize(&mut self, root: TyId) -> SchemeId {
-        let r = self.find(root.0);
-        let mut stack = vec![r];
-        let mut seen = HashSet::new();
-        while let Some(id) = stack.pop() {
-            let cur = self.find(id);
-            if !seen.insert(cur) {
-                continue;
-            }
-            let rank = self.root_slot(cur).rank;
-            if rank <= self.rank {
-                continue;
-            }
-            if rank != GENERIC {
-                let mut updated = self.root_slot(cur).clone();
-                updated.rank = GENERIC;
-                self.slots[cur as usize] = Slot::Root(updated);
-            }
-            stack.extend(self.root_slot(cur).desc.children());
+        let r = self.find(root);
+        let rank = self.rank;
+        for id in self.reach(r.into(), |id| self.tag(id).0 > rank) {
+            self.retag(id, |rank, _| *rank = GENERIC);
         }
         SchemeId(r)
     }
 
     pub(crate) fn instantiate(&mut self, scheme: SchemeId) -> TyId {
-        let mut copies = HashMap::new();
-        let mut producers = Vec::new();
-        let out = self.inst_slot(scheme.0, &mut copies, &mut producers);
-        for (g, a) in producers {
+        let mut copies = Copies::default();
+        let out = self.inst_ty(scheme.0, &mut copies);
+        for (g, a) in copies.producers {
             self.register_producer(g, a);
         }
-        TyId(out)
+        out
     }
 
-    fn inst_slot(
+    /// `id`'s copy, if made already or needing none (it is not generic);
+    /// else a copy, recorded so cycles close on it, still describing its
+    /// original's children, with the description to rewrite it by.
+    fn copy<I: Sort>(
         &mut self,
-        id: u32,
-        copies: &mut HashMap<u32, u32>,
-        producers: &mut Vec<(GradeId, TyId)>,
-    ) -> u32 {
+        id: I,
+        copies: &mut HashMap<I, I>,
+        narrowed: fn(&I::Desc) -> bool,
+    ) -> ControlFlow<I, (I, I::Desc)> {
         let r = self.find(id);
         if let Some(&copy) = copies.get(&r) {
-            return copy;
+            return ControlFlow::Break(copy);
         }
-        if self.root_slot(r).rank != GENERIC {
-            return r;
+        let root = self.root_slot(r);
+        if root.rank != GENERIC {
+            return ControlFlow::Break(r);
         }
-        let desc = self.root_slot(r).desc.clone();
-        // Placeholder inserted before recursing so cycles in GENERIC graphs close cleanly.
-        let copy = self.alloc_raw(self.rank, None, None, Desc::Unit);
+        let desc = root.desc.clone();
+        let witness = if narrowed(&desc) { self.at } else { None };
+        let copy = self.alloc_raw(self.rank, None, witness, desc.clone());
         copies.insert(r, copy);
-        let new_desc = match desc {
-            Desc::FreeTy { kind, .. } => Desc::FreeTy {
-                kind,
-                witness: if kind == Kind::Any { None } else { self.at },
-            },
-            Desc::FreeRow { deep, .. } => Desc::FreeRow {
-                deep,
-                witness: if deep { self.at } else { None },
-            },
-            Desc::Unit
-            | Desc::Bool
-            | Desc::Int
-            | Desc::Float
-            | Desc::String
-            | Desc::Bytes
-            | Desc::FreeComp
-            | Desc::EmptyRow
-            | Desc::FreeGrade
-            | Desc::ValueGrade
-            | Desc::OutputGrade => desc,
-            Desc::List(a) => Desc::List(TyId(self.inst_slot(a.0, copies, producers))),
-            Desc::Map(a) => Desc::Map(TyId(self.inst_slot(a.0, copies, producers))),
-            Desc::Handle(g, a) => {
-                let ng = GradeId(self.inst_slot(g.0, copies, producers));
-                let na = TyId(self.inst_slot(a.0, copies, producers));
-                producers.push((ng, na));
-                Desc::Handle(ng, na)
-            }
-            Desc::Record(row) => Desc::Record(RowId(self.inst_slot(row.0, copies, producers))),
-            Desc::Variant(row) => Desc::Variant(RowId(self.inst_slot(row.0, copies, producers))),
-            Desc::Thunk(c) => Desc::Thunk(CompId(self.inst_slot(c.0, copies, producers))),
-            Desc::Return(g, a) => {
-                let ng = GradeId(self.inst_slot(g.0, copies, producers));
-                let na = TyId(self.inst_slot(a.0, copies, producers));
-                producers.push((ng, na));
-                Desc::Return(ng, na)
-            }
-            Desc::Fun(a, b) => {
-                let na = TyId(self.inst_slot(a.0, copies, producers));
-                let nb = CompId(self.inst_slot(b.0, copies, producers));
-                Desc::Fun(na, nb)
-            }
-            Desc::ExtendRow(l, a, rest) => {
-                let na = TyId(self.inst_slot(a.0, copies, producers));
-                let nr = RowId(self.inst_slot(rest.0, copies, producers));
-                Desc::ExtendRow(l, na, nr)
+        ControlFlow::Continue((copy, desc))
+    }
+
+    fn inst_ty(&mut self, id: TyId, copies: &mut Copies) -> TyId {
+        on_graph_stack(|| {
+            let (copy, desc) = match self.copy(id, &mut copies.tys, ValDesc::narrowed) {
+                ControlFlow::Break(done) => return done,
+                ControlFlow::Continue(fresh) => fresh,
+            };
+            let desc = match desc {
+                ValDesc::Free { .. }
+                | ValDesc::Unit
+                | ValDesc::Bool
+                | ValDesc::Int
+                | ValDesc::Float
+                | ValDesc::String
+                | ValDesc::Bytes => return copy,
+                ValDesc::List(a) => ValDesc::List(self.inst_ty(a, copies)),
+                ValDesc::Map(a) => ValDesc::Map(self.inst_ty(a, copies)),
+                ValDesc::Handle(g, a) => {
+                    let (g, a) = self.inst_producer(g, a, copies);
+                    ValDesc::Handle(g, a)
+                }
+                ValDesc::Record(row) => ValDesc::Record(self.inst_row(row, copies)),
+                ValDesc::Variant(row) => ValDesc::Variant(self.inst_row(row, copies)),
+                ValDesc::Thunk(c) => ValDesc::Thunk(self.inst_comp(c, copies)),
+            };
+            self.fill(copy, desc);
+            copy
+        })
+    }
+
+    fn inst_producer(
+        &mut self,
+        grade: GradeId,
+        payload: TyId,
+        copies: &mut Copies,
+    ) -> (GradeId, TyId) {
+        let grade = match self.copy(grade, &mut copies.grades, |_| false) {
+            ControlFlow::Break(grade) | ControlFlow::Continue((grade, _)) => grade,
+        };
+        let payload = self.inst_ty(payload, copies);
+        copies.producers.push((grade, payload));
+        (grade, payload)
+    }
+
+    /// A curried arrow's tail is width, so the spine is a loop; each arrow
+    /// is filled once its tail is copied.
+    fn inst_comp(&mut self, id: CompId, copies: &mut Copies) -> CompId {
+        let mut arrows = Vec::new();
+        let mut at = id;
+        let end = loop {
+            let (copy, desc) = match self.copy(at, &mut copies.comps, |_| false) {
+                ControlFlow::Break(done) => break done,
+                ControlFlow::Continue(fresh) => fresh,
+            };
+            match desc {
+                CompDesc::Free => break copy,
+                CompDesc::Return(g, a) => {
+                    let (g, a) = self.inst_producer(g, a, copies);
+                    self.fill(copy, CompDesc::Return(g, a));
+                    break copy;
+                }
+                CompDesc::Fun(domain, rest) => {
+                    arrows.push((copy, self.inst_ty(domain, copies)));
+                    at = rest;
+                }
             }
         };
-        self.slots[copy as usize] = Slot::Root(Root {
-            rank: self.rank,
-            weak: None,
-            witness: None,
-            desc: new_desc,
+        let head = arrows.first().map_or(end, |&(copy, _)| copy);
+        arrows.into_iter().rev().fold(end, |rest, (copy, domain)| {
+            self.fill(copy, CompDesc::Fun(domain, rest));
+            copy
         });
-        copy
+        head
+    }
+
+    /// A row's rest is width, so the spine is a loop; each extension is
+    /// filled once its rest is copied.
+    fn inst_row(&mut self, id: RowId, copies: &mut Copies) -> RowId {
+        let mut links = Vec::new();
+        let mut at = id;
+        let end = loop {
+            let (copy, desc) = match self.copy(at, &mut copies.rows, RowDesc::narrowed) {
+                ControlFlow::Break(done) => break done,
+                ControlFlow::Continue(fresh) => fresh,
+            };
+            match desc {
+                RowDesc::Free { .. } | RowDesc::Empty => break copy,
+                RowDesc::Extend(label, field, rest) => {
+                    links.push((copy, label, self.inst_ty(field, copies)));
+                    at = rest;
+                }
+            }
+        };
+        let head = links.first().map_or(end, |&(copy, ..)| copy);
+        links
+            .into_iter()
+            .rev()
+            .fold(end, |rest, (copy, label, field)| {
+                self.fill(copy, RowDesc::Extend(label, field, rest));
+                copy
+            });
+        head
     }
 
     // --- Unification ---
@@ -1000,129 +1037,109 @@ impl Unifier {
         self.transactional(|u| u.unify_row_inner(a, b, 0))
     }
 
-    fn merge_roots(&mut self, absorbed: u32, survivor: u32) {
-        let a = self.root_slot(absorbed).clone();
-        let mut b = self.root_slot(survivor).clone();
-        b.rank = b.rank.min(a.rank);
-        if b.weak.is_none() {
-            b.weak = a.weak;
-        }
-        if b.witness.is_none() {
-            b.witness = a.witness;
-        }
-        self.set_slot(absorbed, Slot::Link(survivor));
-        self.set_slot(survivor, Slot::Root(b));
+    /// Unites two classes keeping `kept`'s description.
+    fn merge_roots<I: Sort>(&mut self, other: I, kept: I) {
+        let (a, b) = (self.root_slot(other), self.root_slot(kept));
+        let merged = Root {
+            rank: a.rank.min(b.rank),
+            provenance: b.provenance.clone().or_else(|| a.provenance.clone()),
+            witness: b.witness.or(a.witness),
+            desc: b.desc.clone(),
+        };
+        self.union(other, kept, merged);
+    }
+
+    /// Links free class `free` into `structure`'s, which keeps its
+    /// description and gains the span in force as its witness.
+    fn bind<I: Sort>(&mut self, free: I, structure: I) -> I {
+        let (free_slot, struct_slot) = (self.root_slot(free), self.root_slot(structure));
+        let rank = free_slot.rank.min(struct_slot.rank);
+        let provenance = (free_slot.provenance.clone()).or_else(|| struct_slot.provenance.clone());
+        let merged = Root {
+            witness: struct_slot.witness.or(self.at),
+            ..struct_slot.clone()
+        };
+        let root = self.union(free, structure, merged);
+        self.lower(root, rank, provenance.as_ref());
+        root
     }
 
     fn unify_ty_inner(&mut self, a: TyId, b: TyId, depth: u32) -> Result<(), TypeErrorKind> {
-        let (ra, rb) = (self.find(a.0), self.find(b.0));
+        let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return Ok(());
         }
-        let desc_a = self.root_slot(ra).desc.clone();
-        let desc_b = self.root_slot(rb).desc.clone();
-        match (desc_a, desc_b) {
-            (
-                Desc::FreeTy {
-                    kind: ka,
-                    witness: wa,
-                },
-                Desc::FreeTy {
-                    kind: kb,
-                    witness: wb,
-                },
-            ) => {
-                let sa = self.root_slot(ra).clone();
-                let sb = self.root_slot(rb).clone();
-                let (kind, witness) = meet_kind((ka, wa), (kb, wb));
-                let next = Root {
+        match (self.root_slot(ra).desc, self.root_slot(rb).desc) {
+            (ValDesc::Free { kind: ka }, ValDesc::Free { kind: kb }) => {
+                let (sa, sb) = (self.root_slot(ra), self.root_slot(rb));
+                let (kind, witness) = meet_kind((ka, sa.witness), (kb, sb.witness));
+                let merged = Root {
                     rank: sa.rank.min(sb.rank),
-                    weak: sa.weak.or(sb.weak),
-                    witness: None,
-                    desc: Desc::FreeTy { kind, witness },
+                    provenance: sa.provenance.clone().or_else(|| sb.provenance.clone()),
+                    witness,
+                    desc: ValDesc::Free { kind },
                 };
-                self.set_slot(rb, Slot::Link(ra));
-                self.set_slot(ra, Slot::Root(next));
-                for g in self.take_watches(rb) {
-                    self.push_watch(ra, g);
+                let root = self.union(rb, ra, merged);
+                let gone = if root == ra { rb } else { ra };
+                for g in self.take_watches(gone) {
+                    self.push_watch(root, g);
                 }
                 if !kind.admits(Head::Unit) {
-                    self.fire_grade_watches(ra)?;
+                    self.fire_grade_watches(root)?;
                 }
                 Ok(())
             }
-            (Desc::FreeTy { .. }, _) => self.bind_ty(ra, rb, depth),
-            (_, Desc::FreeTy { .. }) => self.bind_ty(rb, ra, depth),
+            (ValDesc::Free { .. }, _) => self.bind_ty(ra, rb, depth),
+            (_, ValDesc::Free { .. }) => self.bind_ty(rb, ra, depth),
             (desc_a, desc_b) => {
                 let depth = deeper(depth)?;
                 match (desc_a, desc_b) {
-                    (Desc::Unit, Desc::Unit)
-                    | (Desc::Bool, Desc::Bool)
-                    | (Desc::Int, Desc::Int)
-                    | (Desc::Float, Desc::Float)
-                    | (Desc::String, Desc::String)
-                    | (Desc::Bytes, Desc::Bytes) => {
+                    (ValDesc::Unit, ValDesc::Unit)
+                    | (ValDesc::Bool, ValDesc::Bool)
+                    | (ValDesc::Int, ValDesc::Int)
+                    | (ValDesc::Float, ValDesc::Float)
+                    | (ValDesc::String, ValDesc::String)
+                    | (ValDesc::Bytes, ValDesc::Bytes) => {
                         self.merge_roots(rb, ra);
                         Ok(())
                     }
-                    (Desc::List(a1), Desc::List(b1)) | (Desc::Map(a1), Desc::Map(b1)) => {
+                    (ValDesc::List(a1), ValDesc::List(b1))
+                    | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
                         self.merge_roots(rb, ra);
                         self.unify_ty_inner(a1, b1, depth)
                     }
-                    (Desc::Handle(ga, ta), Desc::Handle(gb, tb)) => self
-                        .unify_producers(ra, rb, (ga, ta), (gb, tb), depth)
-                        .map_err(|err| {
-                            err.unwrap_or_else(|| TypeErrorKind::TyMismatch {
-                                expected: Ty::handle(self.quote_grade(ga), self.quote_ty(ta)),
-                                actual: Ty::handle(self.quote_grade(gb), self.quote_ty(tb)),
-                            })
-                        }),
-                    (Desc::Record(r1), Desc::Record(r2))
-                    | (Desc::Variant(r1), Desc::Variant(r2)) => {
+                    (ValDesc::Handle(ga, ta), ValDesc::Handle(gb, tb)) => {
+                        self.unify_producers(ra, rb, (ga, ta), (gb, tb), depth, |u| {
+                            TypeErrorKind::TyMismatch {
+                                types: u.show_tys([ra, rb]),
+                            }
+                        })
+                    }
+                    (ValDesc::Record(r1), ValDesc::Record(r2))
+                    | (ValDesc::Variant(r1), ValDesc::Variant(r2)) => {
                         self.merge_roots(rb, ra);
                         self.unify_row_inner(r1, r2, depth)
                     }
-                    (Desc::Thunk(c1), Desc::Thunk(c2)) => {
+                    (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) => {
+                        self.refuse_data_free_merge(ra.into(), rb.into())?;
                         self.merge_roots(rb, ra);
                         self.unify_comp_inner(c1, c2, depth)
                     }
-                    (
-                        Desc::Unit
-                        | Desc::Bool
-                        | Desc::Int
-                        | Desc::Float
-                        | Desc::String
-                        | Desc::Bytes
-                        | Desc::List(_)
-                        | Desc::Map(_)
-                        | Desc::Handle(..)
-                        | Desc::Record(_)
-                        | Desc::Variant(_)
-                        | Desc::Thunk(_),
-                        _,
-                    ) => Err(TypeErrorKind::TyMismatch {
-                        expected: self.quote_ty(TyId(ra)),
-                        actual: self.quote_ty(TyId(rb)),
+                    // Different heads; free classes were bound above.
+                    _ => Err(TypeErrorKind::TyMismatch {
+                        types: self.show_tys([ra, rb]),
                     }),
-                    _ => unreachable!("non-value slot in unify_ty"),
                 }
             }
         }
     }
 
-    fn bind_ty(&mut self, free: u32, structure: u32, depth: u32) -> Result<(), TypeErrorKind> {
-        self.refuse_data_free_cycle(free, structure)?;
-        self.check_depth(structure, depth)?;
+    fn bind_ty(&mut self, free: TyId, structure: TyId, depth: u32) -> Result<(), TypeErrorKind> {
+        self.refuse_data_free_cycle(free.into(), structure.into())?;
+        self.check_depth(structure.into(), depth)?;
         self.admit(free, structure)?;
-        let free_slot = self.root_slot(free).clone();
-        let mut struct_slot = self.root_slot(structure).clone();
-        let new_rank = free_slot.rank.min(struct_slot.rank);
-        let new_weak = free_slot.weak.or_else(|| struct_slot.weak.clone());
-        struct_slot.witness = struct_slot.witness.or(self.at);
-        self.set_slot(free, Slot::Link(structure));
-        self.set_slot(structure, Slot::Root(struct_slot));
-        self.lower(structure, new_rank, new_weak.as_ref());
-        if self.excludes_unit(TyId(structure)) {
+        let root = self.bind(free, structure);
+        if self.excludes_unit(root) {
             self.fire_grade_watches(free)?;
         } else {
             let _ = self.take_watches(free);
@@ -1131,93 +1148,88 @@ impl Unifier {
     }
 
     fn unify_comp_inner(&mut self, a: CompId, b: CompId, depth: u32) -> Result<(), TypeErrorKind> {
-        let (ra, rb) = (self.find(a.0), self.find(b.0));
+        let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return Ok(());
         }
-        let desc_a = self.root_slot(ra).desc.clone();
-        let desc_b = self.root_slot(rb).desc.clone();
-        match (desc_a, desc_b) {
-            (Desc::FreeComp, Desc::FreeComp) => {
+        match (self.root_slot(ra).desc, self.root_slot(rb).desc) {
+            (CompDesc::Free, CompDesc::Free) => {
                 self.merge_roots(rb, ra);
                 Ok(())
             }
-            (Desc::FreeComp, _) => self.bind_comp(ra, rb, depth),
-            (_, Desc::FreeComp) => self.bind_comp(rb, ra, depth),
-            (Desc::Return(ga, ta), Desc::Return(gb, tb)) => {
+            (CompDesc::Free, _) => self.bind_comp(ra, rb, depth),
+            (_, CompDesc::Free) => self.bind_comp(rb, ra, depth),
+            (CompDesc::Return(ga, ta), CompDesc::Return(gb, tb)) => {
                 let depth = deeper(depth)?;
-                self.unify_producers(ra, rb, (ga, ta), (gb, tb), depth)
-                    .map_err(|err| match err {
-                        Some(
-                            err @ (TypeErrorKind::TypeTooDeep
-                            | TypeErrorKind::CyclicType { .. }
-                            | TypeErrorKind::KindMismatch { .. }),
-                        ) => err,
-                        _ => TypeErrorKind::CompTyMismatch {
-                            expected: CompTy::ret(self.quote_grade(ga), self.quote_ty(ta)),
-                            actual: CompTy::ret(self.quote_grade(gb), self.quote_ty(tb)),
-                        },
-                    })
+                self.unify_producers(ra, rb, (ga, ta), (gb, tb), depth, |u| {
+                    TypeErrorKind::CompTyMismatch {
+                        types: u.show_comps([ra, rb]),
+                    }
+                })
             }
-            (Desc::Fun(a1, b1), Desc::Fun(a2, b2)) => {
+            (CompDesc::Fun(a1, b1), CompDesc::Fun(a2, b2)) => {
                 let param_depth = deeper(depth)?;
+                self.refuse_data_free_merge(ra.into(), rb.into())?;
                 self.merge_roots(rb, ra);
                 self.unify_ty_inner(a1, a2, param_depth)?;
                 // Curried arrow tails are width, matching `dag_height`.
                 self.unify_comp_inner(b1, b2, depth)
             }
-            (Desc::Return(..), Desc::Fun(..)) | (Desc::Fun(..), Desc::Return(..)) => {
+            (CompDesc::Return(..), CompDesc::Fun(..))
+            | (CompDesc::Fun(..), CompDesc::Return(..)) => {
                 let _ = deeper(depth)?;
                 Err(TypeErrorKind::CompTyMismatch {
-                    expected: self.quote_comp(CompId(ra)),
-                    actual: self.quote_comp(CompId(rb)),
+                    types: self.show_comps([ra, rb]),
                 })
             }
-            _ => unreachable!("non-comp slot in unify_comp"),
         }
     }
 
-    fn bind_comp(&mut self, free: u32, structure: u32, depth: u32) -> Result<(), TypeErrorKind> {
-        self.refuse_data_free_cycle(free, structure)?;
-        self.check_depth(structure, depth)?;
-        let free_slot = self.root_slot(free).clone();
-        let struct_slot = self.root_slot(structure);
-        let new_rank = free_slot.rank.min(struct_slot.rank);
-        let new_weak = free_slot.weak.or_else(|| struct_slot.weak.clone());
-        self.set_slot(free, Slot::Link(structure));
-        self.lower(structure, new_rank, new_weak.as_ref());
+    fn bind_comp(
+        &mut self,
+        free: CompId,
+        structure: CompId,
+        depth: u32,
+    ) -> Result<(), TypeErrorKind> {
+        self.refuse_data_free_cycle(free.into(), structure.into())?;
+        self.check_depth(structure.into(), depth)?;
+        self.bind(free, structure);
         Ok(())
     }
 
-    fn unify_producers(
+    /// Two `Handle`s or two `Return`s, roots `ra` and `rb`, as one producer.
+    /// A payload too deep, cyclic or of the wrong kind says so; any other
+    /// clash is `mismatch`, which shows the pair as it stood before.
+    fn unify_producers<I: Sort>(
         &mut self,
-        ra: u32,
-        rb: u32,
+        ra: I,
+        rb: I,
         (ga, ta): (GradeId, TyId),
         (gb, tb): (GradeId, TyId),
         depth: u32,
-    ) -> Result<(), Option<TypeErrorKind>> {
+        mismatch: impl FnOnce(&Self) -> TypeErrorKind,
+    ) -> Result<(), TypeErrorKind> {
         self.transactional(|u| {
             if u.producers_clash((ga, ta), (gb, tb)) {
                 return Err(None);
             }
+            u.refuse_data_free_merge(ra.into(), rb.into())
+                .map_err(Some)?;
             u.merge_roots(rb, ra);
-            let unit_var = |u: &Self, t: TyId| {
-                matches!(u.root_slot(u.root(t.0)).desc, Desc::FreeTy { .. }) && !u.excludes_unit(t)
-            };
-            let payload_first =
-                unit_var(u, ta) || unit_var(u, tb) || u.excludes_unit(ta) != u.excludes_unit(tb);
-            if payload_first {
-                u.unify_ty_inner(ta, tb, depth).map_err(Some)?;
-                if u.producers_clash((ga, ta), (gb, tb)) {
-                    return Err(None);
-                }
+            u.unify_ty_inner(ta, tb, depth).map_err(Some)?;
+            if u.producers_clash((ga, ta), (gb, tb)) {
+                return Err(None);
             }
             u.unify_grade(ga, gb);
-            if !payload_first {
-                u.unify_ty_inner(ta, tb, depth).map_err(Some)?;
-            }
             Ok(())
+        })
+        .map_err(|err| match err {
+            Some(
+                err @ (TypeErrorKind::TypeTooDeep
+                | TypeErrorKind::CyclicType { .. }
+                | TypeErrorKind::KindMismatch { .. }),
+            ) => err,
+            _ => mismatch(self),
         })
     }
 
@@ -1233,34 +1245,36 @@ impl Unifier {
     }
 
     fn unify_grade(&mut self, a: GradeId, b: GradeId) {
-        let (ra, rb) = (self.find(a.0), self.find(b.0));
+        let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return;
         }
-        let (da, db) = (
-            self.root_slot(ra).desc.clone(),
-            self.root_slot(rb).desc.clone(),
-        );
-        match (da, db) {
-            (Desc::FreeGrade, _)
-            | (Desc::ValueGrade, Desc::ValueGrade)
-            | (Desc::OutputGrade, Desc::OutputGrade) => {
-                self.merge_roots(ra, rb);
+        match (self.root_slot(ra).desc, self.root_slot(rb).desc) {
+            (GradeDesc::Free, _)
+            | (GradeDesc::Value, GradeDesc::Value)
+            | (GradeDesc::Output, GradeDesc::Output) => self.merge_roots(ra, rb),
+            (GradeDesc::Value | GradeDesc::Output, GradeDesc::Free) => self.merge_roots(rb, ra),
+            (GradeDesc::Value, GradeDesc::Output) | (GradeDesc::Output, GradeDesc::Value) => {
+                unreachable!("clashing grades in unify_grade")
             }
-            (Desc::ValueGrade | Desc::OutputGrade, Desc::FreeGrade) => {
-                self.merge_roots(rb, ra);
-            }
-            _ => unreachable!("clashing or non-grade slots in unify_grade"),
         }
     }
 
     // --- Validation: cycles, depth, kind & deep-data admission ---
 
-    fn refuse_data_free_cycle(&self, anchor: u32, from: u32) -> Result<(), TypeErrorKind> {
+    /// Merging two non-data constructors closes a data-free cycle, once their
+    /// children are unified, iff either reaches the other through non-data
+    /// edges. Checking both keeps the verdict independent of which survives.
+    fn refuse_data_free_merge(&self, a: AnyId, b: AnyId) -> Result<(), TypeErrorKind> {
+        self.refuse_data_free_cycle(a, b)?;
+        self.refuse_data_free_cycle(b, a)
+    }
+
+    fn refuse_data_free_cycle(&self, anchor: AnyId, from: AnyId) -> Result<(), TypeErrorKind> {
         let mut seen = HashSet::new();
         let mut pending = vec![(from, false, false)];
         while let Some((id, crossed_arg, crossed_wrapper)) = pending.pop() {
-            let r = self.root(id);
+            let r = self.canonical(id);
             if r == anchor {
                 let via = match (crossed_arg, crossed_wrapper) {
                     (false, _) => CycleVia::Returns,
@@ -1272,27 +1286,44 @@ impl Unifier {
             if !seen.insert((r, crossed_arg, crossed_wrapper)) {
                 continue;
             }
-            match &self.root_slot(r).desc {
-                Desc::Thunk(c) => pending.push((c.0, crossed_arg, crossed_wrapper)),
-                Desc::Handle(_, a) | Desc::Return(_, a) => {
-                    pending.push((a.0, crossed_arg, true));
-                }
-                Desc::Fun(arg, res) => {
-                    pending.push((res.0, crossed_arg, true));
-                    pending.push((arg.0, true, crossed_wrapper || crossed_arg));
-                }
-                _ => {}
+            match r {
+                AnyId::Ty(t) => match self.root_slot(t).desc {
+                    ValDesc::Thunk(c) => pending.push((c.into(), crossed_arg, crossed_wrapper)),
+                    ValDesc::Handle(_, a) => pending.push((a.into(), crossed_arg, true)),
+                    // Data guards a cycle; leaves end one.
+                    ValDesc::Free { .. }
+                    | ValDesc::Unit
+                    | ValDesc::Bool
+                    | ValDesc::Int
+                    | ValDesc::Float
+                    | ValDesc::String
+                    | ValDesc::Bytes
+                    | ValDesc::List(_)
+                    | ValDesc::Map(_)
+                    | ValDesc::Record(_)
+                    | ValDesc::Variant(_) => {}
+                },
+                AnyId::Comp(c) => match self.root_slot(c).desc {
+                    CompDesc::Return(_, a) => pending.push((a.into(), crossed_arg, true)),
+                    CompDesc::Fun(arg, res) => {
+                        pending.push((res.into(), crossed_arg, true));
+                        pending.push((arg.into(), true, crossed_wrapper || crossed_arg));
+                    }
+                    CompDesc::Free => {}
+                },
+                // Neither is pushed: only data leads to a row, and a grade
+                // is a leaf.
+                AnyId::Row(_) | AnyId::Grade(_) => {}
             }
         }
         Ok(())
     }
 
-    fn check_depth(&self, root: u32, depth: u32) -> Result<(), TypeErrorKind> {
+    fn check_depth(&self, root: AnyId, depth: u32) -> Result<(), TypeErrorKind> {
         let mut state = HeightState {
             limit: MAX_UNIFY_DEPTH.saturating_sub(depth),
             active: HashSet::new(),
             memo: HashMap::new(),
-            cycles: 0,
         };
         let _ = self.dag_height(root, 0, &mut state)?;
         Ok(())
@@ -1300,13 +1331,12 @@ impl Unifier {
 
     fn dag_height(
         &self,
-        id: u32,
+        id: AnyId,
         cur_depth: u32,
         state: &mut HeightState,
     ) -> Result<u32, TypeErrorKind> {
-        let r = self.root(id);
+        let r = self.canonical(id);
         if state.active.contains(&r) {
-            state.cycles += 1;
             return Ok(0);
         }
         if let Some(&h) = state.memo.get(&r) {
@@ -1315,89 +1345,85 @@ impl Unifier {
             }
             return Ok(h);
         }
-        let before = state.cycles;
-        let h = match &self.root_slot(r).desc {
-            Desc::FreeTy { .. }
-            | Desc::Unit
-            | Desc::Bool
-            | Desc::Int
-            | Desc::Float
-            | Desc::String
-            | Desc::Bytes
-            | Desc::FreeComp
-            | Desc::EmptyRow
-            | Desc::FreeRow { .. }
-            | Desc::FreeGrade
-            | Desc::ValueGrade
-            | Desc::OutputGrade => 0,
-            Desc::List(a) | Desc::Map(a) | Desc::Handle(_, a) | Desc::Return(_, a) => {
-                self.unary_height(r, a.0, cur_depth, state)?
-            }
-            Desc::Record(row) | Desc::Variant(row) => {
-                self.unary_height(r, row.0, cur_depth, state)?
-            }
-            Desc::Thunk(c) => self.unary_height(r, c.0, cur_depth, state)?,
-            // Row and curried arrow spines are walked iteratively: tails count as width.
-            Desc::ExtendRow(..) => {
+        let h = match r {
+            AnyId::Ty(t) => match self.root_slot(t).desc {
+                ValDesc::List(a) | ValDesc::Map(a) | ValDesc::Handle(_, a) => {
+                    self.unary_height(r, a.into(), cur_depth, state)?
+                }
+                ValDesc::Record(row) | ValDesc::Variant(row) => {
+                    self.unary_height(r, row.into(), cur_depth, state)?
+                }
+                ValDesc::Thunk(c) => self.unary_height(r, c.into(), cur_depth, state)?,
+                ValDesc::Free { .. }
+                | ValDesc::Unit
+                | ValDesc::Bool
+                | ValDesc::Int
+                | ValDesc::Float
+                | ValDesc::String
+                | ValDesc::Bytes => 0,
+            },
+            AnyId::Comp(c) => match self.root_slot(c).desc {
+                CompDesc::Free => 0,
+                CompDesc::Return(_, a) => self.unary_height(r, a.into(), cur_depth, state)?,
+                CompDesc::Fun(..) => self.arrows_height(c, cur_depth, state)?,
+            },
+            // A row's spine is walked iteratively: its rest counts as width.
+            AnyId::Row(row) => {
                 let mut max_h = 0u32;
-                let mut cur = r;
-                while let Desc::ExtendRow(_, ty, rest) = &self.root_slot(cur).desc {
+                let mut cur = row;
+                while let RowDesc::Extend(_, ty, rest) = &self.root_slot(cur).desc {
                     if cur_depth >= state.limit {
                         return Err(TypeErrorKind::TypeTooDeep);
                     }
-                    let sub = self.dag_height(ty.0, cur_depth + 1, state)?;
+                    let sub = self.dag_height((*ty).into(), cur_depth + 1, state)?;
                     max_h = max_h.max(1_u32.saturating_add(sub));
-                    cur = self.root(rest.0);
+                    cur = self.root(*rest);
                 }
                 max_h
             }
-            Desc::Fun(..) => {
-                let mut max_h = 0u32;
-                let mut cur = r;
-                let mut spine = Vec::new();
-                loop {
-                    if !state.active.insert(cur) {
-                        state.cycles += 1;
-                        break;
-                    }
-                    spine.push(cur);
-                    match self.root_slot(cur).desc {
-                        Desc::Fun(arg, res) => {
-                            if cur_depth >= state.limit {
-                                return Err(TypeErrorKind::TypeTooDeep);
-                            }
-                            let sub = self.dag_height(arg.0, cur_depth + 1, state)?;
-                            max_h = max_h.max(1_u32.saturating_add(sub));
-                            cur = self.root(res.0);
-                        }
-                        Desc::Return(_, a) => {
-                            if cur_depth >= state.limit {
-                                return Err(TypeErrorKind::TypeTooDeep);
-                            }
-                            let sub = self.dag_height(a.0, cur_depth + 1, state)?;
-                            max_h = max_h.max(1_u32.saturating_add(sub));
-                            break;
-                        }
-                        Desc::FreeComp => break,
-                        _ => unreachable!("non-comp slot on Fun spine"),
-                    }
-                }
-                for s in spine {
-                    state.active.remove(&s);
-                }
-                max_h
-            }
+            AnyId::Grade(_) => 0,
         };
-        if state.cycles == before {
-            state.memo.insert(r, h);
-        }
+        // A depth guard: back-edges count 0, so a memoised height under a cycle only under-counts.
+        state.memo.insert(r, h);
         Ok(h)
+    }
+
+    /// A curried arrow's spine, walked iteratively: its tail counts as width.
+    fn arrows_height(
+        &self,
+        fun: CompId,
+        cur_depth: u32,
+        state: &mut HeightState,
+    ) -> Result<u32, TypeErrorKind> {
+        let mut max_h = 0u32;
+        let mut cur = fun;
+        let mut spine = Vec::new();
+        while state.active.insert(cur.into()) {
+            spine.push(cur);
+            let payload = match self.root_slot(cur).desc {
+                CompDesc::Fun(arg, _) | CompDesc::Return(_, arg) => arg,
+                CompDesc::Free => break,
+            };
+            if cur_depth >= state.limit {
+                return Err(TypeErrorKind::TypeTooDeep);
+            }
+            let sub = self.dag_height(payload.into(), cur_depth + 1, state)?;
+            max_h = max_h.max(1_u32.saturating_add(sub));
+            match self.root_slot(cur).desc {
+                CompDesc::Fun(_, res) => cur = self.root(res),
+                CompDesc::Return(..) | CompDesc::Free => break,
+            }
+        }
+        for s in spine {
+            state.active.remove(&s.into());
+        }
+        Ok(max_h)
     }
 
     fn unary_height(
         &self,
-        root: u32,
-        child: u32,
+        root: AnyId,
+        child: AnyId,
         cur_depth: u32,
         state: &mut HeightState,
     ) -> Result<u32, TypeErrorKind> {
@@ -1410,18 +1436,14 @@ impl Unifier {
         Ok(1_u32.saturating_add(sub))
     }
 
-    fn admit(&mut self, free_root: u32, val_root: u32) -> Result<(), TypeErrorKind> {
-        let Desc::FreeTy { kind, witness } = self.root_slot(free_root).desc else {
+    fn admit(&mut self, free_root: TyId, val_root: TyId) -> Result<(), TypeErrorKind> {
+        let slot = self.root_slot(free_root);
+        let (ValDesc::Free { kind }, witness) = (slot.desc, slot.witness) else {
             return Ok(());
         };
-        if self
-            .root_slot(val_root)
-            .desc
-            .head()
-            .is_some_and(|head| !kind.admits(head))
-        {
+        if (self.root_slot(val_root).desc.head()).is_some_and(|head| !kind.admits(head)) {
             return Err(TypeErrorKind::KindMismatch {
-                found: self.quote_ty(TyId(val_root)),
+                found: self.show_tys([val_root]),
                 kind,
                 witness,
             });
@@ -1429,7 +1451,7 @@ impl Unifier {
         if kind.is_deep() {
             let mut walk = DataWalk {
                 witness,
-                seen: HashSet::from([free_root]),
+                seen: HashSet::from([free_root.into()]),
                 owed_tys: Vec::new(),
                 owed_rows: Vec::new(),
             };
@@ -1439,12 +1461,9 @@ impl Unifier {
         Ok(())
     }
 
-    fn admit_row(&mut self, row_root: u32, val_root: u32) -> Result<(), TypeErrorKind> {
-        let Desc::FreeRow {
-            deep: true,
-            witness,
-        } = self.root_slot(row_root).desc
-        else {
+    fn admit_row(&mut self, row_root: RowId, val_root: RowId) -> Result<(), TypeErrorKind> {
+        let slot = self.root_slot(row_root);
+        let (RowDesc::Free { deep: true }, witness) = (&slot.desc, slot.witness) else {
             return Ok(());
         };
         let mut walk = DataWalk {
@@ -1458,125 +1477,120 @@ impl Unifier {
         Ok(())
     }
 
-    fn data_ty(&self, id: u32, walk: &mut DataWalk) -> Result<(), TypeErrorKind> {
+    fn data_ty(&self, id: TyId, walk: &mut DataWalk) -> Result<(), TypeErrorKind> {
         let r = self.root(id);
-        if !walk.seen.insert(r) {
+        if !walk.seen.insert(r.into()) {
             return Ok(());
         }
         match self.root_slot(r).desc {
-            Desc::FreeTy { .. } => {
+            ValDesc::Free { .. } => {
                 walk.owed_tys.push(r);
                 Ok(())
             }
-            Desc::Unit | Desc::Bool | Desc::Int | Desc::Float | Desc::String | Desc::Bytes => {
-                Ok(())
-            }
-            Desc::List(a) | Desc::Map(a) => self.data_ty(a.0, walk),
-            Desc::Record(row) | Desc::Variant(row) => self.data_row(row.0, walk),
-            Desc::Thunk(_) | Desc::Handle(..) => Err(TypeErrorKind::KindMismatch {
-                found: self.quote_ty(TyId(r)),
+            ValDesc::Unit
+            | ValDesc::Bool
+            | ValDesc::Int
+            | ValDesc::Float
+            | ValDesc::String
+            | ValDesc::Bytes => Ok(()),
+            ValDesc::List(a) | ValDesc::Map(a) => self.data_ty(a, walk),
+            ValDesc::Record(row) | ValDesc::Variant(row) => self.data_row(row, walk),
+            ValDesc::Thunk(_) | ValDesc::Handle(..) => Err(TypeErrorKind::KindMismatch {
+                found: self.show_tys([r]),
                 kind: Kind::Data,
                 witness: walk.witness,
             }),
-            _ => unreachable!("non-value slot in data_ty"),
         }
     }
 
-    fn data_row(&self, id: u32, walk: &mut DataWalk) -> Result<(), TypeErrorKind> {
+    fn data_row(&self, id: RowId, walk: &mut DataWalk) -> Result<(), TypeErrorKind> {
         let mut cur = self.root(id);
         loop {
-            if !walk.seen.insert(cur) {
+            if !walk.seen.insert(cur.into()) {
                 return Ok(());
             }
             match &self.root_slot(cur).desc {
-                Desc::EmptyRow => return Ok(()),
-                Desc::FreeRow { .. } => {
+                RowDesc::Empty => return Ok(()),
+                RowDesc::Free { .. } => {
                     walk.owed_rows.push(cur);
                     return Ok(());
                 }
-                Desc::ExtendRow(_, ty, rest) => {
-                    self.data_ty(ty.0, walk)?;
-                    cur = self.root(rest.0);
+                RowDesc::Extend(_, ty, rest) => {
+                    self.data_ty(*ty, walk)?;
+                    cur = self.root(*rest);
                 }
-                _ => unreachable!("non-row slot in data_row"),
             }
         }
     }
 
-    fn impose_data(&mut self, owed_tys: Vec<u32>, owed_rows: Vec<u32>, witness: Option<Span>) {
+    fn impose_data(&mut self, owed_tys: Vec<TyId>, owed_rows: Vec<RowId>, witness: Option<Span>) {
         for ty in owed_tys {
             let r = self.find(ty);
-            if let Desc::FreeTy {
-                kind: current,
-                witness: cur_w,
-            } = self.root_slot(r).desc
-            {
-                let (kind, w) = meet_kind((current, cur_w), (Kind::Data, witness));
+            let slot = self.root_slot(r);
+            if let ValDesc::Free { kind: current } = slot.desc {
+                let (kind, w) = meet_kind((current, slot.witness), (Kind::Data, witness));
                 if kind != current {
-                    let mut updated = self.root_slot(r).clone();
-                    updated.desc = Desc::FreeTy { kind, witness: w };
-                    self.set_slot(r, Slot::Root(updated));
+                    self.update(r, |root| {
+                        root.desc = ValDesc::Free { kind };
+                        root.witness = w;
+                    });
                 }
             }
         }
         for row in owed_rows {
             let r = self.find(row);
-            if let Desc::FreeRow { deep: false, .. } = self.root_slot(r).desc {
-                let mut updated = self.root_slot(r).clone();
-                updated.desc = Desc::FreeRow {
-                    deep: true,
-                    witness,
-                };
-                self.set_slot(r, Slot::Root(updated));
+            if matches!(self.root_slot(r).desc, RowDesc::Free { deep: false }) {
+                self.update(r, |root| {
+                    root.desc = RowDesc::Free { deep: true };
+                    root.witness = witness;
+                });
             }
         }
     }
 
     // --- Scoped-label row unification (Leijen, one pass) ---
 
-    fn row_spine(&self, start: u32) -> (Vec<(u32, Label, TyId)>, Option<u32>) {
+    fn row_spine(&self, start: RowId) -> (Vec<(RowId, Label, TyId)>, Option<RowId>) {
         let mut links = Vec::new();
         let mut cur = self.root(start);
         loop {
             match &self.root_slot(cur).desc {
-                Desc::ExtendRow(label, ty, rest) => {
+                RowDesc::Extend(label, ty, rest) => {
                     links.push((cur, label.clone(), *ty));
-                    cur = self.root(rest.0);
+                    cur = self.root(*rest);
                 }
-                Desc::FreeRow { .. } => return (links, Some(cur)),
-                Desc::EmptyRow => return (links, None),
-                _ => unreachable!("non-row slot in row_spine"),
+                RowDesc::Free { .. } => return (links, Some(cur)),
+                RowDesc::Empty => return (links, None),
             }
         }
     }
 
-    fn row_occurs(&self, target: u32, mut cur: u32) -> bool {
+    fn row_occurs(&self, target: RowId, mut cur: RowId) -> bool {
         loop {
             cur = self.root(cur);
             if cur == target {
                 return true;
             }
             match &self.root_slot(cur).desc {
-                Desc::ExtendRow(_, _, rest) => cur = rest.0,
-                Desc::EmptyRow | Desc::FreeRow { .. } => return false,
-                _ => unreachable!("non-row slot in row_occurs"),
+                RowDesc::Extend(_, _, rest) => cur = *rest,
+                RowDesc::Empty | RowDesc::Free { .. } => return false,
             }
         }
     }
 
     fn unify_row_inner(&mut self, a: RowId, b: RowId, depth: u32) -> Result<(), TypeErrorKind> {
-        let (ra, rb) = (self.find(a.0), self.find(b.0));
+        let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return Ok(());
         }
         let min_rank = self.root_slot(ra).rank.min(self.root_slot(rb).rank);
-        let weak = self
+        let provenance = self
             .root_slot(ra)
-            .weak
+            .provenance
             .clone()
-            .or_else(|| self.root_slot(rb).weak.clone());
-        self.lower(ra, min_rank, weak.as_ref());
-        self.lower(rb, min_rank, weak.as_ref());
+            .or_else(|| self.root_slot(rb).provenance.clone());
+        self.lower(ra, min_rank, provenance.as_ref());
+        self.lower(rb, min_rank, provenance.as_ref());
 
         let (links_a, tail_a) = self.row_spine(ra);
         let (links_b, tail_b) = self.row_spine(rb);
@@ -1586,9 +1600,10 @@ impl Unifier {
             && let Some((_, other_l, other_ty)) = labels
                 .find(|(_, l, _)| std::mem::discriminant(l) != std::mem::discriminant(first_l))
         {
+            let lone = [(first_l, *first_ty), (other_l, *other_ty)]
+                .map(|(label, ty)| self.lone(label.clone(), ty));
             return Err(TypeErrorKind::TyMismatch {
-                expected: self.lone(first_l, *first_ty),
-                actual: self.lone(other_l, *other_ty),
+                types: self.show_tys(lone),
             });
         }
 
@@ -1614,8 +1629,8 @@ impl Unifier {
 
         if tail_a.is_some() || tail_b.is_some() {
             let rest = match (tail_a, tail_b) {
-                (Some(_), Some(v)) if left.is_empty() => RowId(v),
-                (Some(v), Some(_)) if right.is_empty() => RowId(v),
+                (Some(_), Some(v)) if left.is_empty() => v,
+                (Some(v), Some(_)) if right.is_empty() => v,
                 (Some(_), Some(_)) => self.fresh_row(),
                 _ => self.empty_row(),
             };
@@ -1636,19 +1651,19 @@ impl Unifier {
 
     fn leftover(
         &mut self,
-        links: &[(u32, Label, TyId)],
-        tail: Option<u32>,
+        links: &[(RowId, Label, TyId)],
+        tail: Option<RowId>,
         picks: &[usize],
         rest: RowId,
     ) -> RowId {
         let start = links.len() - picks.len();
-        let rest_root = self.root(rest.0);
+        let rest_root = self.root(rest);
         let rest_matches_tail = match tail {
             Some(t) => rest_root == t,
-            None => matches!(self.root_slot(rest_root).desc, Desc::EmptyRow),
+            None => matches!(self.root_slot(rest_root).desc, RowDesc::Empty),
         };
         if rest_matches_tail && picks.first().is_none_or(|&k| k == start) {
-            return links.get(start).map_or(rest, |&(id, _, _)| RowId(id));
+            return links.get(start).map_or(rest, |&(id, ..)| id);
         }
         picks.iter().rev().fold(rest, |acc, &k| {
             let (_, label, ty) = &links[k];
@@ -1656,196 +1671,58 @@ impl Unifier {
         })
     }
 
-    fn lone(&self, label: &Label, ty: TyId) -> Ty {
-        let row = Row::extend(label.clone(), self.quote_ty(ty), Row::empty());
-        match label {
-            Label::Field(_) => Ty::record(row),
-            Label::Case(_) => Ty::variant(row),
+    /// The closed record or variant of `label` alone.
+    fn lone(&mut self, label: Label, ty: TyId) -> TyId {
+        let empty = self.empty_row();
+        let variant = matches!(label, Label::Case(_));
+        let row = self.extend_row(label, ty, empty);
+        if variant {
+            self.variant(row)
+        } else {
+            self.record(row)
         }
     }
 
-    fn equate_tail(&mut self, tail: u32, row: RowId, depth: u32) -> Result<(), TypeErrorKind> {
+    fn equate_tail(&mut self, tail: RowId, row: RowId, depth: u32) -> Result<(), TypeErrorKind> {
         let va = self.find(tail);
-        let rb = self.find(row.0);
+        let rb = self.find(row);
         if va == rb {
             return Ok(());
         }
-        if let Desc::FreeRow {
-            deep: deep_b,
-            witness: wb,
-        } = self.root_slot(rb).desc
+        let (sa, sb) = (self.root_slot(va), self.root_slot(rb));
+        if let (&RowDesc::Free { deep: deep_a }, &RowDesc::Free { deep: deep_b }) =
+            (&sa.desc, &sb.desc)
         {
-            let sa = self.root_slot(va).clone();
-            let sb = self.root_slot(rb).clone();
-            let Desc::FreeRow {
-                deep: deep_a,
-                witness: wa,
-            } = sa.desc
-            else {
-                unreachable!("non-free tail in equate_tail");
-            };
             let witness = match (deep_a, deep_b) {
-                (true, true) => wb.or(wa),
-                (true, false) => wa,
-                (false, true) => wb,
+                (true, true) => sb.witness.or(sa.witness),
+                (true, false) => sa.witness,
+                (false, true) => sb.witness,
                 (false, false) => None,
             };
-            let next = Root {
+            let merged = Root {
                 rank: sa.rank.min(sb.rank),
-                weak: sa.weak.or(sb.weak),
-                witness: None,
-                desc: Desc::FreeRow {
+                provenance: sa.provenance.clone().or_else(|| sb.provenance.clone()),
+                witness,
+                desc: RowDesc::Free {
                     deep: deep_a || deep_b,
-                    witness,
                 },
             };
-            self.set_slot(va, Slot::Link(rb));
-            self.set_slot(rb, Slot::Root(next));
+            self.union(va, rb, merged);
             return Ok(());
         }
         if self.row_occurs(va, rb) {
             return Err(TypeErrorKind::RecursiveRow);
         }
-        self.check_depth(rb, depth)?;
+        self.check_depth(rb.into(), depth)?;
         self.admit_row(va, rb)?;
-        let sa = self.root_slot(va).clone();
-        let sb = self.root_slot(rb);
-        let new_rank = sa.rank.min(sb.rank);
-        let new_weak = sa.weak.or_else(|| sb.weak.clone());
-        self.set_slot(va, Slot::Link(rb));
-        self.lower(rb, new_rank, new_weak.as_ref());
+        self.bind(va, rb);
         Ok(())
     }
 
-    // --- Quoting (for diagnostics) ---
-
-    pub(crate) fn quote_ty(&self, id: TyId) -> Ty {
-        self.quote_ty_in(id, &mut QuoteState::default())
-    }
-
-    pub(crate) fn quote_comp(&self, id: CompId) -> CompTy {
-        self.quote_comp_in(id, &mut QuoteState::default())
-    }
-
-    pub(crate) fn quote_row(&self, id: RowId) -> Row {
-        self.quote_row_in(id, &mut QuoteState::default())
-    }
-
-    fn quote_grade(&self, id: GradeId) -> Grade {
-        match self.inspect_grade(id) {
-            GradeHead::Value => Grade::Value,
-            GradeHead::Output => Grade::Output,
-            GradeHead::Free(g) => Grade::Var(GradeVar(g.0)),
-        }
-    }
-
-    fn quote_ty_in(&self, id: TyId, state: &mut QuoteState) -> Ty {
-        let r = self.root(id.0);
-        if state.active.contains(&r) {
-            state.cycles += 1;
-            return Ty::var(TyVar(r));
-        }
-        if let Some(hit) = state.memo_ty.get(&r) {
-            return hit.clone();
-        }
-        let before = state.cycles;
-        state.active.insert(r);
-        let out = match self.root_slot(r).desc {
-            Desc::FreeTy { .. } => Ty::var(TyVar(r)),
-            Desc::Unit => Ty::unit(),
-            Desc::Bool => Ty::bool(),
-            Desc::Int => Ty::int(),
-            Desc::Float => Ty::float(),
-            Desc::String => Ty::string(),
-            Desc::Bytes => Ty::bytes(),
-            Desc::List(a) => Ty::list(self.quote_ty_in(a, state)),
-            Desc::Map(a) => Ty::map(self.quote_ty_in(a, state)),
-            Desc::Handle(g, a) => Ty::handle(self.quote_grade(g), self.quote_ty_in(a, state)),
-            Desc::Record(row) => Ty::record(self.quote_row_in(row, state)),
-            Desc::Variant(row) => Ty::variant(self.quote_row_in(row, state)),
-            Desc::Thunk(c) => Ty::thunk(self.quote_comp_in(c, state)),
-            _ => unreachable!("non-value slot in quote_ty"),
-        };
-        state.active.remove(&r);
-        if state.cycles == before {
-            state.memo_ty.insert(r, out.clone());
-        }
-        out
-    }
-
-    fn quote_comp_in(&self, id: CompId, state: &mut QuoteState) -> CompTy {
-        let r = self.root(id.0);
-        if state.active.contains(&r) {
-            state.cycles += 1;
-            return CompTy::var(CompTyVar(r));
-        }
-        if let Some(hit) = state.memo_comp.get(&r) {
-            return hit.clone();
-        }
-        let before = state.cycles;
-        state.active.insert(r);
-        let out = match self.root_slot(r).desc {
-            Desc::FreeComp => CompTy::var(CompTyVar(r)),
-            Desc::Return(g, a) => CompTy::ret(self.quote_grade(g), self.quote_ty_in(a, state)),
-            Desc::Fun(a, b) => {
-                CompTy::fun(self.quote_ty_in(a, state), self.quote_comp_in(b, state))
-            }
-            _ => unreachable!("non-comp slot in quote_comp"),
-        };
-        state.active.remove(&r);
-        if state.cycles == before {
-            state.memo_comp.insert(r, out.clone());
-        }
-        out
-    }
-
-    fn quote_row_in(&self, id: RowId, state: &mut QuoteState) -> Row {
-        let r = self.root(id.0);
-        if let Some(hit) = state.memo_row.get(&r) {
-            return hit.clone();
-        }
-        let before = state.cycles;
-        let out = match &self.root_slot(r).desc {
-            Desc::EmptyRow => Row::empty(),
-            Desc::FreeRow { .. } => Row::var(RowVar(r)),
-            Desc::ExtendRow(label, ty, rest) => Row::extend(
-                label.clone(),
-                self.quote_ty_in(*ty, state),
-                self.quote_row_in(*rest, state),
-            ),
-            _ => unreachable!("non-row slot in quote_row"),
-        };
-        if state.cycles == before {
-            state.memo_row.insert(r, out.clone());
-        }
-        out
-    }
-
-    // --- Snapshotting (Scheme / Closed / Site) ---
-
-    fn snapshot_graph(&self, root: TyId, keep_witness: bool) -> (Arc<[Node]>, Id) {
-        let mut build = GraphBuilder {
-            u: self,
-            keep_witness,
-            nodes: Vec::new(),
-            map: HashMap::new(),
-        };
-        let id = build.ty(root);
-        (build.nodes.into(), id)
-    }
-
-    pub(crate) fn snapshot_scheme(&self, scheme: SchemeId) -> Scheme {
-        let (nodes, root) = self.snapshot_graph(TyId(scheme.0), false);
-        Scheme::new(nodes, root)
-    }
-
-    pub(crate) fn snapshot_closed(&self, scheme: SchemeId) -> Closed {
-        Closed::from_checked(self.snapshot_scheme(scheme))
-    }
-
-    pub(crate) fn snapshot_site(&self, root: TyId, unit: UnitId) -> Site {
-        let (nodes, root) = self.snapshot_graph(root, true);
-        Site { nodes, root, unit }
+    /// How many slots the arenas hold, of every sort.
+    #[cfg(test)]
+    fn slots(&self) -> usize {
+        self.tys.len() + self.comps.len() + self.rows.len() + self.grades.len()
     }
 }
 
@@ -1868,8 +1745,8 @@ fn meet_kind(
 }
 
 fn align(
-    a: &[(u32, Label, TyId)],
-    b: &[(u32, Label, TyId)],
+    a: &[(RowId, Label, TyId)],
+    b: &[(RowId, Label, TyId)],
 ) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
     let mut unclaimed: HashMap<&Label, VecDeque<usize>> = HashMap::new();
     for (j, (_, label, _)) in b.iter().enumerate() {
@@ -1890,169 +1767,22 @@ fn align(
 
 struct HeightState {
     limit: u32,
-    active: HashSet<u32>,
-    memo: HashMap<u32, u32>,
-    cycles: usize,
+    active: HashSet<AnyId>,
+    memo: HashMap<AnyId, u32>,
 }
 
 struct DataWalk {
     witness: Option<Span>,
-    seen: HashSet<u32>,
-    owed_tys: Vec<u32>,
-    owed_rows: Vec<u32>,
-}
-
-#[derive(Default)]
-struct EmbedEnv {
-    tys: HashMap<TyVar, TyId>,
-    comps: HashMap<CompTyVar, CompId>,
-    rows: HashMap<RowVar, RowId>,
-    grades: HashMap<GradeVar, GradeId>,
-}
-
-struct ImportEnv {
-    node_map: Vec<Option<u32>>,
-    ty_vars: HashMap<u32, u32>,
-    comp_vars: HashMap<u32, u32>,
-    row_vars: HashMap<u32, RowId>,
-    grade_vars: HashMap<u32, GradeId>,
-}
-
-impl ImportEnv {
-    fn new(len: usize) -> Self {
-        Self {
-            node_map: vec![None; len],
-            ty_vars: HashMap::new(),
-            comp_vars: HashMap::new(),
-            row_vars: HashMap::new(),
-            grade_vars: HashMap::new(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct QuoteState {
-    active: HashSet<u32>,
-    cycles: usize,
-    memo_ty: HashMap<u32, Ty>,
-    memo_comp: HashMap<u32, CompTy>,
-    memo_row: HashMap<u32, Row>,
-}
-
-struct GraphBuilder<'a> {
-    u: &'a Unifier,
-    keep_witness: bool,
-    nodes: Vec<Node>,
-    map: HashMap<u32, Id>,
-}
-
-impl GraphBuilder<'_> {
-    fn alloc(&mut self) -> Id {
-        self.nodes.push(Node {
-            shape: Shape::Unit,
-            witness: None,
-        });
-        self.nodes.len() - 1
-    }
-
-    fn grade(&self, g: GradeId) -> GradeShape {
-        match self.u.inspect_grade(g) {
-            GradeHead::Value => GradeShape::Value,
-            GradeHead::Output => GradeShape::Output,
-            GradeHead::Free(id) => GradeShape::Free(id.0),
-        }
-    }
-
-    fn ty(&mut self, ty: TyId) -> Id {
-        let r = self.u.root(ty.0);
-        if let Some(&id) = self.map.get(&r) {
-            return id;
-        }
-        let id = self.alloc();
-        self.map.insert(r, id);
-        let slot = self.u.root_slot(r);
-        let raw_witness = match slot.desc {
-            Desc::FreeTy { witness, .. } => witness,
-            _ => slot.witness,
-        };
-        let witness = self.keep_witness.then_some(raw_witness).flatten();
-        let shape = match slot.desc {
-            Desc::FreeTy { kind, .. } => Shape::Free {
-                var: r,
-                kind,
-                weak: slot.rank == 0,
-            },
-            Desc::Unit => Shape::Unit,
-            Desc::Bytes => Shape::Bytes,
-            Desc::Bool => Shape::Bool,
-            Desc::Int => Shape::Int,
-            Desc::Float => Shape::Float,
-            Desc::String => Shape::String,
-            Desc::List(a) => Shape::List(self.ty(a)),
-            Desc::Map(a) => Shape::Map(self.ty(a)),
-            Desc::Handle(g, a) => Shape::Handle(self.grade(g), self.ty(a)),
-            Desc::Record(row) => Shape::Record(self.fields(row)),
-            Desc::Variant(row) => Shape::Variant(self.fields(row)),
-            Desc::Thunk(c) => Shape::Thunk(self.comp(c)),
-            _ => unreachable!("non-value slot in GraphBuilder::ty"),
-        };
-        self.nodes[id] = Node { shape, witness };
-        id
-    }
-
-    fn comp(&mut self, comp: CompId) -> Id {
-        let r = self.u.root(comp.0);
-        if let Some(&id) = self.map.get(&r) {
-            return id;
-        }
-        let id = self.alloc();
-        self.map.insert(r, id);
-        let slot = self.u.root_slot(r);
-        let witness = self.keep_witness.then_some(slot.witness).flatten();
-        let shape = match slot.desc {
-            Desc::FreeComp => Shape::FreeComp {
-                var: r,
-                weak: slot.rank == 0,
-            },
-            Desc::Return(g, a) => Shape::Return(self.grade(g), self.ty(a)),
-            Desc::Fun(a, b) => Shape::Fun(self.ty(a), self.comp(b)),
-            _ => unreachable!("non-comp slot in GraphBuilder::comp"),
-        };
-        self.nodes[id] = Node { shape, witness };
-        id
-    }
-
-    fn fields(&mut self, row: RowId) -> Fields {
-        let mut labels = Vec::new();
-        let mut cur = self.u.root(row.0);
-        let tail = loop {
-            let slot = self.u.root_slot(cur);
-            match &slot.desc {
-                Desc::ExtendRow(label, ty, rest) => {
-                    let ty_id = self.ty(*ty);
-                    labels.push((label.name().to_owned(), ty_id));
-                    cur = self.u.root(rest.0);
-                }
-                Desc::FreeRow { deep, .. } => {
-                    break Tail::Open {
-                        var: cur,
-                        deep: *deep,
-                        weak: slot.rank == 0,
-                    };
-                }
-                Desc::EmptyRow => break Tail::Closed,
-                _ => unreachable!("non-row slot in GraphBuilder::fields"),
-            }
-        };
-        Fields { labels, tail }
-    }
+    seen: HashSet<AnyId>,
+    owed_tys: Vec<TyId>,
+    owed_rows: Vec<RowId>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::source::FileId;
-    use crate::ty::Var;
+    use crate::ty::{TyVar, UnitId, ValShape, Var};
 
     fn field(name: &str) -> Label {
         Label::Field(name.into())
@@ -2162,7 +1892,7 @@ mod tests {
         let x = u.fresh_ty();
         let g = u.fresh_grade();
         let ret = u.ret(g, x);
-        let slots_before = u.slots.len();
+        let slots_before = u.slots();
         let watchers_before = u.grade_watchers.clone();
 
         // Field `a` binds `x = Int` (firing `g = Value`), then field `b` clashes `Int` vs `String`.
@@ -2170,14 +1900,14 @@ mod tests {
         let string = u.string();
         let left = closed_record_id(&mut u, &[("a", x), ("b", x)]);
         let right = closed_record_id(&mut u, &[("a", int), ("b", string)]);
-        let slots_setup = u.slots.len();
+        let slots_setup = u.slots();
         let err = u.unify_ty(left, right).unwrap_err();
-        assert!(matches!(
-            err,
-            TypeErrorKind::TyMismatch { expected, actual }
-                if expected == Ty::int() && actual == Ty::string()
-        ));
-        assert_eq!(u.slots.len(), slots_setup);
+        assert!(matches!(err, TypeErrorKind::TyMismatch { .. }));
+        assert_eq!(
+            err.render_message(),
+            "couldn't match type Integer with type String"
+        );
+        assert_eq!(u.slots(), slots_setup);
         assert!(slots_setup > slots_before);
         assert_eq!(u.inspect_ty_head(x), None);
         assert_eq!(u.inspect_comp(ret), CompHead::Return(GradeHead::Free(g), x));
@@ -2189,12 +1919,11 @@ mod tests {
         let c1 = u.pure(li);
         let c2 = u.pure(ls);
         let err = u.unify_comp(c1, c2).unwrap_err();
-        assert!(matches!(
-            err,
-            TypeErrorKind::CompTyMismatch { expected, actual }
-                if expected == CompTy::pure(Ty::list(Ty::int()))
-                    && actual == CompTy::pure(Ty::list(Ty::string()))
-        ));
+        assert!(matches!(err, TypeErrorKind::CompTyMismatch { .. }));
+        assert_eq!(
+            err.render_message(),
+            "couldn't match type [Integer] with type [String]"
+        );
     }
 
     #[test]
@@ -2206,9 +1935,9 @@ mod tests {
         let r1 = closed_record_id(&mut u, &[("x", a), ("y", boolean), ("x", b)]);
         let r2 = closed_record_id(&mut u, &[("x", int), ("x", string), ("y", c)]);
         u.unify_ty(r1, r2).unwrap();
-        assert_eq!(u.quote_ty(a), Ty::int());
-        assert_eq!(u.quote_ty(b), Ty::string());
-        assert_eq!(u.quote_ty(c), Ty::bool());
+        assert_eq!(u.shown_ty(a), "Integer");
+        assert_eq!(u.shown_ty(b), "String");
+        assert_eq!(u.shown_ty(c), "Bool");
 
         // Mixed Field / Case labels refused.
         let empty1 = u.empty_row();
@@ -2241,7 +1970,7 @@ mod tests {
         let bool_ty = u.bool();
         u.unify_ty(y, bool_ty).unwrap();
         let site = u.snapshot_site(r, UnitId::fresh());
-        let Shape::Record(fields) = &site.nodes[site.root].shape else {
+        let ValShape::Record(fields) = &site[site.root()].shape else {
             panic!("expected record");
         };
         assert_eq!(fields.labels.len(), 2);
@@ -2249,13 +1978,13 @@ mod tests {
             fields
                 .labels
                 .iter()
-                .any(|(l, id)| l == "a" && *id == site.root)
+                .any(|(l, id)| l == "a" && *id == site.root())
         );
         assert!(
             fields
                 .labels
                 .iter()
-                .any(|(l, id)| l == "b" && site.nodes[*id].shape == Shape::Bool)
+                .any(|(l, id)| l == "b" && site[*id].shape == ValShape::Bool)
         );
     }
 
@@ -2321,10 +2050,9 @@ mod tests {
         // Two instantiations share `weak` (rank 0) but get independent `poly` and cyclic nodes.
         let i1 = u.instantiate(generalized);
         let i2 = u.instantiate(generalized);
-        let (Desc::Thunk(c1), Desc::Thunk(c2)) = (
-            u.root_slot(u.root(i1.0)).desc.clone(),
-            u.root_slot(u.root(i2.0)).desc.clone(),
-        ) else {
+        let (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) =
+            (u.root_slot(u.root(i1)).desc, u.root_slot(u.root(i2)).desc)
+        else {
             panic!("expected thunks");
         };
         let (CompHead::Fun(arg1, ret1), CompHead::Fun(arg2, ret2)) =
@@ -2332,23 +2060,23 @@ mod tests {
         else {
             panic!("expected funs");
         };
-        assert_ne!(u.root(arg1.0), u.root(arg2.0));
+        assert_ne!(u.root(arg1), u.root(arg2));
         let (CompHead::Return(_, res1), CompHead::Return(_, res2)) =
             (u.inspect_comp(ret1), u.inspect_comp(ret2))
         else {
             panic!("expected returns");
         };
-        assert_eq!(u.root(res1.0), u.root(res2.0));
-        assert_eq!(u.root(res1.0), u.root(weak.0));
+        assert_eq!(u.root(res1), u.root(res2));
+        assert_eq!(u.root(res1), u.root(weak));
 
-        // Snapshot to Closed, import into a fresh Unifier, and verify weak vs quantified.
-        let closed = u.snapshot_closed(generalized);
-        assert_eq!(closed.weak(), vec![Var::Ty(TyVar(u.root(weak.0)))]);
+        // Snapshot the scheme, import into a fresh Unifier, and verify weak vs quantified.
+        let closed = u.snapshot_scheme(generalized);
+        assert_eq!(closed.weak(), vec![Var::Ty(TyVar(u.root(weak).0))]);
         assert!(closed.delays_weak());
 
         let mut next = Unifier::new();
         next.enter();
-        let imported = next.import_closed(&closed);
+        let imported = next.import_scheme(&closed);
         assert_eq!(
             next.undecided_source_in_scheme(imported),
             Some(WeakSource::Residual)
@@ -2356,10 +2084,10 @@ mod tests {
         let a = next.instantiate(imported);
         let b = next.instantiate(imported);
         // Fixing the shared weak return in `a` fixes it in `b` too.
-        let Desc::Thunk(ca) = next.root_slot(next.root(a.0)).desc else {
+        let ValDesc::Thunk(ca) = next.root_slot(next.root(a)).desc else {
             panic!("thunk")
         };
-        let Desc::Thunk(cb) = next.root_slot(next.root(b.0)).desc else {
+        let ValDesc::Thunk(cb) = next.root_slot(next.root(b)).desc else {
             panic!("thunk")
         };
         let CompHead::Fun(_, ra) = next.inspect_comp(ca) else {
@@ -2376,17 +2104,17 @@ mod tests {
         };
         let int = next.int();
         next.unify_ty(wa, int).unwrap();
-        assert_eq!(next.quote_ty(wb), Ty::int());
+        assert_eq!(next.shown_ty(wb), "Integer");
         assert_eq!(next.undecided_source_in_scheme(imported), None);
         assert_eq!(
-            next.weak_source_in(imported.0, false),
+            next.weak_source_in([imported.0]),
             Some(WeakSource::Residual)
         );
 
         let mono = next.monomorphic(int);
         let inst = next.instantiate(mono);
-        assert_eq!(next.quote_ty(inst), Ty::int());
-        assert_eq!(next.snapshot_closed(mono).weak(), []);
+        assert_eq!(next.shown_ty(inst), "Integer");
+        assert_eq!(next.snapshot_scheme(mono).weak(), []);
     }
 
     #[test]
@@ -2415,20 +2143,20 @@ mod tests {
             &[("k1", kinded), ("k2", kinded), ("b1", b1), ("b2", b2)],
         );
         let site = u.snapshot_site(rec, UnitId::fresh());
-        let Shape::Record(fields) = &site.nodes[site.root].shape else {
+        let ValShape::Record(fields) = &site[site.root()].shape else {
             panic!("record");
         };
         let id_of = |name: &str| fields.labels.iter().find(|(l, _)| l == name).unwrap().1;
         assert_eq!(id_of("k1"), id_of("k2"));
-        assert_eq!(site.nodes[id_of("k1")].witness, Some(narrowed));
-        assert_eq!(site.nodes[id_of("b1")].witness, Some(fixed1));
-        assert_eq!(site.nodes[id_of("b2")].witness, Some(fixed2));
+        assert_eq!(site[id_of("k1")].witness, Some(narrowed));
+        assert_eq!(site[id_of("b1")].witness, Some(fixed1));
+        assert_eq!(site[id_of("b2")].witness, Some(fixed2));
 
         // 40-level shared DAG snapshots in linear node count.
         let base = u.fresh_kinded(Kind::Comparable);
         let dag = (0..40).fold(base, |t, _| closed_record_id(&mut u, &[("a", t), ("b", t)]));
         let dag_site = u.snapshot_site(dag, UnitId::fresh());
-        assert_eq!(dag_site.nodes.len(), 41);
+        assert_eq!(dag_site.vals().len(), 41);
     }
 
     #[test]
@@ -2463,5 +2191,111 @@ mod tests {
             Err(TypeErrorKind::TypeTooDeep)
         ));
         assert_eq!(u.inspect_ty_head(vd), None);
+    }
+
+    /// `x : U (F y)` and `y : U c`: uniting them makes `x` return itself.
+    fn returns_itself_through_a_thunk(u: &mut Unifier) -> (TyId, TyId) {
+        let c = u.fresh_comp();
+        let y = u.thunk(c);
+        let g = u.fresh_grade();
+        let ret = u.ret(g, y);
+        (u.thunk(ret), y)
+    }
+
+    /// `f : U (a → U (b → k))`-shaped: `f1 = a → f2` and `f2 = b → k`.
+    fn returns_itself_through_an_arrow(u: &mut Unifier) -> (TyId, TyId) {
+        let (a, b, k) = (u.fresh_ty(), u.fresh_ty(), u.fresh_comp());
+        let f2 = u.fun(b, k);
+        let f1 = u.fun(a, f2);
+        (u.thunk(f1), u.thunk(f2))
+    }
+
+    #[test]
+    fn data_free_cycles_closed_by_merges_are_refused_in_either_order() {
+        for shape in [
+            returns_itself_through_a_thunk,
+            returns_itself_through_an_arrow,
+        ] {
+            for flip in [false, true] {
+                let mut u = Unifier::new();
+                let (p, q) = shape(&mut u);
+                let (l, r) = if flip { (q, p) } else { (p, q) };
+                let slots = u.slots();
+                assert!(matches!(
+                    u.unify_ty(l, r),
+                    Err(TypeErrorKind::CyclicType {
+                        via: CycleVia::Returns
+                    })
+                ));
+                assert_eq!(u.slots(), slots);
+                assert_ne!(u.root(l), u.root(r));
+            }
+        }
+    }
+
+    #[test]
+    fn depth_guard_on_a_shared_dag_closed_into_a_list_cycle_is_linear() {
+        let mut u = Unifier::new();
+        let base = u.fresh_ty();
+        let dag = (0..60).fold(base, |t, _| closed_record_id(&mut u, &[("a", t), ("b", t)]));
+        let list = u.list(dag);
+        u.unify_ty(base, list).unwrap();
+        let v = u.fresh_ty();
+        u.unify_ty(v, dag).unwrap();
+        assert_eq!(u.root(v), u.root(dag));
+    }
+
+    #[test]
+    fn bind_comp_records_its_structural_witness() {
+        let mut u = Unifier::new();
+        let span = Span::new(FileId::DUMMY, 3, 7);
+        let c = u.fresh_comp();
+        let int = u.int();
+        let ret = u.pure(int);
+        assert_eq!(u.comp_witness(ret), None);
+        u.at = Some(span);
+        u.unify_comp(c, ret).unwrap();
+        assert_eq!(u.comp_witness(c), Some(span));
+    }
+
+    #[test]
+    fn weak_provenance_propagates_through_unification_in_either_order() {
+        let source = WeakSource::boundary("from-json");
+        for flip in [false, true] {
+            let mut u = Unifier::new();
+            let weak = u.fresh_ty();
+            u.mark_weak(weak, &source);
+            let (free, elem) = u.in_region(|u| {
+                let free = u.fresh_ty();
+                let elem = u.fresh_ty();
+                let list = u.list(elem);
+                u.unify_ty(free, list).unwrap();
+                (free, elem)
+            });
+            let (l, r) = if flip { (free, weak) } else { (weak, free) };
+            u.unify_ty(l, r).unwrap();
+            for id in [weak, free, elem] {
+                assert_eq!(u.weak_source_in([id]), Some(source.clone()));
+                assert_eq!(u.root_slot(u.root(id)).rank, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_weak_free_node_without_provenance_is_undecided_by_the_top_level() {
+        let mut u = Unifier::new();
+        let top = u.fresh_ty();
+        let scheme = u.in_region(|u| {
+            let elem = u.fresh_ty();
+            let list = u.list(elem);
+            u.unify_ty(elem, top).unwrap();
+            list
+        });
+        let scheme = u.generalize(scheme);
+        assert_eq!(u.weak_source_in([scheme.0]), None);
+        assert_eq!(
+            u.undecided_source_in_scheme(scheme),
+            Some(WeakSource::TopLevel)
+        );
     }
 }

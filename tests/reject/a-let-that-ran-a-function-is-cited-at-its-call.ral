@@ -1,0 +1,8 @@
+# codes: T0011
+# status: 1
+# at: 8:38
+# contains: one takes an argument, the other is ready to run
+# contains: nothing before the marked binding said what `f` is
+# contains: if it is a function, bind it with `$f` rather than running it, or move this call above the binding
+# The `let` runs `f` before any use says `f` takes an argument.
+let g = { |f| let a = !$f; let b = f 1; return $b }

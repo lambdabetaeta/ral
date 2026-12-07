@@ -13,7 +13,7 @@ fn check_with_stored(names: &[&str], src: &str) -> Vec<super::TypeError> {
     u.mark_weak(elem, &WeakSource::Residual);
     let list = u.list(elem);
     let list_scheme = u.monomorphic(list);
-    let stored = u.snapshot_closed(list_scheme);
+    let stored = u.snapshot_scheme(list_scheme);
     let schemes = SessionSchemes {
         bindings: names
             .iter()
@@ -101,7 +101,7 @@ fn binding_value_scheme_quantifies_its_identity_parameter() {
     assert_eq!(quantified_tys(&scheme), 1);
     assert!(!scheme.has_weak());
     let mut u = super::Unifier::new();
-    let imported = u.import_closed(&scheme);
+    let imported = u.import_scheme(&scheme);
     for param in [Ty::int(), Ty::bool()] {
         let instance = u.instantiate(imported);
         let expected = u.embed_ty(&identity_ty(param));
@@ -170,13 +170,13 @@ fn closure_only_gate_refusal_exports_no_one_shot_scheme_or_checked_tree() {
         crate::test_helper::core_schemes(),
         Unit::Script,
     )
-    .expect_err("the late argv gate must prevent readback");
+    .expect_err("the late argv gate must refuse the definition");
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].kind.code(), "T0057");
 }
 
 #[test]
-fn takes_reseeds_a_stored_schemes_weak_payload_before_instantiation() {
+fn takes_counts_the_parameters_of_a_stored_scheme_with_a_weak_payload() {
     let mut u = super::Unifier::new();
     let residual = u.fresh_ty();
     u.mark_weak(residual, &WeakSource::Residual);
@@ -187,7 +187,7 @@ fn takes_reseeds_a_stored_schemes_weak_payload_before_instantiation() {
     let fun = u.fun(int, body);
     let thunk = u.thunk(fun);
     let thunk_scheme = u.monomorphic(thunk);
-    let scheme = u.snapshot_closed(thunk_scheme);
+    let scheme = u.snapshot_scheme(thunk_scheme);
     assert!(super::takes(&scheme, 1));
     assert!(!super::takes(&scheme, 0));
     assert!(!super::takes(&scheme, 2));

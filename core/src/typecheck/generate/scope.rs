@@ -1,18 +1,21 @@
 //! Scope forms and options.
 
-use super::Generator;
+use super::control::JoinArm;
+use super::{Expected, Generator, written};
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
 use crate::typecheck::error::{OptionsContext, Reason, TypeErrorKind, Unwritten};
 use crate::typecheck::table::{Form, Holds, Key, Table, declared};
-use crate::typecheck::unify::CompId;
+use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
 impl Unwritten {
     fn of(value: &Val) -> Self {
+        if let Some(name) = written(value) {
+            return Self::Variable(name.to_owned());
+        }
         match value {
-            Val::Variable(name) if !is_synthetic(name) => Self::Variable(name.to_string()),
             Val::Variable(_) => Self::Computed,
             Val::Map(_) => Self::Map,
             Val::List(_) => Self::List,
@@ -116,11 +119,10 @@ impl Generator {
                         CompKind::Lam { param, body }
                             if !matches!(body.item, CompKind::Lam { .. }) =>
                         {
-                            let (_, (), item) = this.with_span(block.span, |this| {
-                                this.scope(|this| {
-                                    this.lam(param, |this| {
-                                        ((), this.file_options(body, table, false))
-                                    })
+                            let param_ty = this.u.fresh_ty();
+                            let ((), item) = this.with_span(block.span, |this| {
+                                this.lam(param, param_ty, |this| {
+                                    ((), this.file_options(body, table, false))
                                 })
                             });
                             CompKind::Return(Val::thunk(Arc::new(Spanned::with_span(
@@ -214,10 +216,7 @@ impl Generator {
             return node;
         };
         match key.holds {
-            Holds::CatchAll => {
-                let (_, node) = self.region(|this| this.arm(value, Arm::CatchAll, at));
-                node
-            }
+            Holds::CatchAll => self.arm(value, Arm::CatchAll, at).1,
             Holds::At(mint) => {
                 let (found, node) = self.val(value, at);
                 let declared = self.u.embed_ty(&mint());
@@ -259,9 +258,10 @@ impl Generator {
         &mut self,
         opts: &FieldsNode,
         body: &Val,
+        expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let opts = self.check_options(opts, declared(Form::Within));
-        let (cty, body) = self.scope(|this| {
+        let (cty, _, body) = self.scope(|this| {
             for (label, value) in opts.shape() {
                 if label.as_ref() == "handlers"
                     && let Val::Map(entries) = &value.item
@@ -271,7 +271,7 @@ impl Generator {
                     }
                 }
             }
-            this.scope_body(body)
+            this.scope_body(body, expected)
         });
         (cty, CompKind::Within { opts, body })
     }
@@ -280,15 +280,15 @@ impl Generator {
         &mut self,
         caps: &FieldsNode,
         body: &Val,
+        expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let caps = self.check_options(caps, declared(Form::Grant));
-        let (cty, body) = self.scope_body(body);
+        let (cty, _, body) = self.scope_body(body, expected);
         (cty, CompKind::Grant { caps, body })
     }
 
     pub(in crate::typecheck) fn audit(&mut self, body: &Val) -> (CompId, CompKind) {
-        let (cty, body) = self.scope_body(body);
-        let alpha = self.extract_return(cty);
+        let (_, (_, alpha), body) = self.scope_body(body, None);
         let record = audit_record(&mut self.u, alpha);
         (self.produces(record), CompKind::Audit { body })
     }
@@ -306,24 +306,52 @@ impl Generator {
                 Spanned::with_span(title.span, node)
             })
         });
-        let (cty, body) = self.scope_body(body);
-        let (grade, ty) = self.force_return_shape(cty, Reason::ReturnShape);
+        let (_, (grade, ty), body) = self.scope_body(body, None);
         let handle = self.u.handle(grade, ty);
         (self.produces(handle), CompKind::Spawn { title, body })
     }
 
-    pub(in crate::typecheck) fn gather(&mut self, body: &Val) -> (CompId, CompKind) {
-        let (cty, body) = self.scope_body(body);
+    pub(in crate::typecheck) fn gather(
+        &mut self,
+        body: &Val,
+        expected: Expected<'_>,
+    ) -> (CompId, CompKind) {
+        let (cty, _, body) = self.scope_body(body, expected);
         (cty, CompKind::Gather { body })
     }
 
-    pub(super) fn scope_body(&mut self, body: &Val) -> (CompId, Val) {
-        let cty = self.u.fresh_comp();
-        let (ty, node) = self.val(body, None);
-        let thunk = self.u.thunk(cty);
-        self.equate(ty, thunk, Reason::ScopeBody);
-        self.extract_return(cty);
-        (cty, node)
+    /// A scope form's body block, whose tail meets `expected`, and the
+    /// producer it must be ready to run as.
+    pub(super) fn scope_body(
+        &mut self,
+        body: &Val,
+        expected: Expected<'_>,
+    ) -> (CompId, (GradeId, TyId), Val) {
+        self.body_block(
+            body,
+            expected,
+            vec![],
+            &Reason::ScopeBody,
+            Reason::ReturnShape,
+        )
+    }
+
+    /// A block given `params`, whose tail meets `expected`, and the producer
+    /// it must be ready to run as: `why` explains its shape, `ready` that it
+    /// must run once given them.
+    pub(super) fn body_block(
+        &mut self,
+        body: &Val,
+        expected: Expected<'_>,
+        params: Vec<TyId>,
+        why: &Reason,
+        ready: Reason,
+    ) -> (CompId, (GradeId, TyId), Val) {
+        let (target, join) = self.join_target(expected, why);
+        let arm = JoinArm::in_hand(body, None, params, why.clone());
+        let node = self.check_arm(&arm, target, join);
+        let ready = self.force_return_shape(target, ready);
+        (target, ready, node)
     }
 }
 
@@ -332,8 +360,8 @@ mod tests {
     use super::*;
     use crate::ir::{Argv, CommandName, CommandWord, Name, Redirects};
     use crate::source::FileId;
-    use crate::ty::{CompTy, CompTyNode, Grade, Ty};
-    use crate::typecheck::generate::tests::{generator, refused, solved};
+    use crate::ty::Ty;
+    use crate::typecheck::generate::tests::{generator, refused, shown, solved};
     use crate::typecheck::generate::{exec_node, lambda_comp};
 
     static OPTIONAL: Table = Table {
@@ -442,24 +470,21 @@ mod tests {
                 let body = block(comp);
                 let opts = FieldsNode::new(Fields::new());
                 let (cty, _) = match form {
-                    0 => generator.within(&opts, &body),
-                    1 => generator.grant(&opts, &body),
+                    0 => generator.within(&opts, &body, None),
+                    1 => generator.grant(&opts, &body, None),
                     2 => generator.guard(
                         Some(at(0)),
                         &block(node(0, CompKind::Return(Val::Unit))),
                         &guard_body,
                         &arm(&["resource", "end"], command(2, "release")),
+                        None,
                     ),
-                    _ => generator.gather(&body),
+                    _ => generator.gather(&body, None),
                 };
                 let u = solved(generator);
                 assert_eq!(
-                    u.quote_comp(cty),
-                    if output {
-                        CompTy::command()
-                    } else {
-                        CompTy::pure(Ty::int())
-                    }
+                    u.shown_comp(cty),
+                    if output { "Command" } else { "Returns Integer" }
                 );
             }
         }
@@ -468,12 +493,13 @@ mod tests {
     #[test]
     fn scope_bodies_require_ready_thunks_and_guard_release_is_checked_independently() {
         let mut generator = generator();
-        generator.gather(&Val::Int(1));
+        generator.gather(&Val::Int(1), None);
         generator.guard(
             None,
             &block(node(1, CompKind::Return(Val::Int(1)))),
             &arm(&["resource"], node(2, CompKind::Return(Val::Int(1)))),
             &arm(&["resource"], node(3, CompKind::Return(Val::Unit))),
+            None,
         );
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 2, "{errors:?}");
@@ -487,14 +513,12 @@ mod tests {
         let (cty, item) = generator.audit(&block(command(1, "emit")));
         assert!(matches!(item, CompKind::Audit { .. }));
         let mut u = solved(generator);
-        let resolved = u.quote_comp(cty);
-        let CompTyNode::Return(grade, result) = resolved.node() else {
-            panic!("audit producer")
-        };
-        assert_eq!(*grade, Grade::Value);
         let unit = u.unit();
         let expected = audit_record(&mut u, unit);
-        assert_eq!(*result, u.quote_ty(expected));
+        assert_eq!(
+            u.shown_comp(cty),
+            format!("Returns {}", u.shown_ty(expected))
+        );
     }
 
     #[test]
@@ -512,12 +536,7 @@ mod tests {
         };
         assert_eq!(title.span, Some(at(1)));
         let u = solved(generator);
-        let resolved = u.quote_comp(cty);
-        let CompTyNode::Return(grade, result) = resolved.node() else {
-            panic!("spawn producer")
-        };
-        assert_eq!(*grade, Grade::Value);
-        assert_eq!(*result, Ty::handle(Grade::Output, Ty::unit()));
+        assert_eq!(u.shown_comp(cty), "Returns Handle Command");
 
         let mut generator = self::generator();
         generator.spawn(
@@ -584,7 +603,7 @@ mod tests {
             ("detach", Spanned::new(at(2), Val::Bool(true))),
             ("net", Spanned::new(at(3), Val::Int(1))),
         ]);
-        generator.grant(&caps, &block(command(4, "emit")));
+        generator.grant(&caps, &block(command(4, "emit")), None);
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(matches!(errors[0].kind, TypeErrorKind::UnknownKey { .. }));
@@ -611,7 +630,7 @@ mod tests {
                 )]),
             ),
         )]);
-        generator.grant(&caps, &block(command(3, "emit")));
+        generator.grant(&caps, &block(command(3, "emit")), None);
         let string = generator.u.string();
         assert!(!generator.equate(unknown, string, Reason::Argument));
         let (store, errors) = refused(generator);
@@ -620,8 +639,8 @@ mod tests {
         };
         assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
         assert_eq!(
-            store.quote_ty(unknown),
-            Ty::list(crate::typecheck::table::EXEC_TARGET.ty())
+            store.shown_ty(unknown),
+            shown(&Ty::list(crate::typecheck::table::EXEC_TARGET.ty()))
         );
     }
 
@@ -634,7 +653,7 @@ mod tests {
             "exec",
             Spanned::new(at(2), Val::Variable("caps".into())),
         )]);
-        generator.grant(&caps, &block(command(3, "emit")));
+        generator.grant(&caps, &block(command(3, "emit")), None);
         let string = generator.u.string();
         assert!(generator.equate(unknown, string, Reason::Argument));
         let (store, errors) = refused(generator);
@@ -645,7 +664,7 @@ mod tests {
             key: "exec", found: Unwritten::Variable(name), ..
         } if name == "caps"));
         assert_eq!(error.pos, Some(at(2)));
-        assert_eq!(store.quote_ty(unknown), Ty::string());
+        assert_eq!(store.shown_ty(unknown), "String");
     }
 
     #[test]
@@ -666,7 +685,7 @@ mod tests {
             ),
         )]);
         let opts = fields(vec![("handlers", Spanned::new(at(0), Val::Map(entries)))]);
-        let (cty, item) = generator.within(&opts, &block(command(4, "tool")));
+        let (cty, item) = generator.within(&opts, &block(command(4, "tool")), None);
         let CompKind::Within { opts, .. } = item else {
             panic!("within preserved")
         };
@@ -678,7 +697,7 @@ mod tests {
         assert!(!generator.env.is_handled("tool"));
         assert!(generator.env.lookup_binding("args").is_none());
         let u = solved(generator);
-        assert_eq!(u.quote_comp(cty), CompTy::command());
+        assert_eq!(u.shown_comp(cty), "Command");
     }
 
     #[test]

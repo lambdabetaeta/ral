@@ -3,8 +3,8 @@
 //! written here and nowhere else.
 
 use super::error::{
-    CycleVia, OptionsContext, Reason, SpreadHead, Standing, TypeError, TypeErrorKind, UnitCall,
-    Unwritten,
+    Commitment, CycleVia, OptionsContext, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
+    UnitCall, Unwritten,
 };
 use super::table::Vocab;
 use super::unify::WeakSource;
@@ -14,8 +14,8 @@ use crate::ir::{ArithOp, BinaryOp};
 use crate::source::Span;
 use crate::text::{code, indefinite, plural};
 use crate::ty::{
-    CompTy, CompTyNode, FmtCtx, Grade, Kind, Label, RefusedArg, Row, TAG_PREFIX, Ty, TyNode,
-    Typed as _, fmt_comp_ty_ctx, fmt_ty_ctx,
+    CompIx, CompShape, Fields, GradeShape, Graph, Ix, Kind, Label, Nodes, RefusedArg, TAG_PREFIX,
+    Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
 };
 use std::fmt::Write as _;
 
@@ -35,6 +35,7 @@ impl TypeErrorKind {
                     WeakSource::Boundary { name, .. } => format!("`{name}`"),
                     WeakSource::Host(name) => format!("the host binding `${name}`"),
                     WeakSource::Residual => "an earlier unit".into(),
+                    WeakSource::TopLevel => "this unit's top level".into(),
                 };
                 format!(
                     "`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this module decides it"
@@ -56,22 +57,18 @@ impl TypeErrorKind {
                     CycleVia::Returns => "returns itself",
                 }
             ),
-            Self::TyMismatch { expected, actual } => {
-                let ctx = FmtCtx::for_value_types(&[expected, actual]);
-                format!(
-                    "couldn't match type {} with type {}",
-                    fmt_ty_ctx(expected, &ctx),
-                    fmt_ty_ctx(actual, &ctx)
-                )
+            Self::TyMismatch { types } => {
+                let [expected, actual] = shown(types);
+                format!("couldn't match type {expected} with type {actual}")
             }
             Self::KindMismatch { found, kind, .. } => {
                 format!(
                     "this is {}, but {} is needed",
-                    describe(found),
+                    describe(head(found)),
                     needs(*kind)
                 )
             }
-            Self::CompTyMismatch { expected, actual } => fmt_comp_mismatch(expected, actual),
+            Self::CompTyMismatch { types } => fmt_comp_mismatch(types),
             Self::RowExtraField { label, .. } => match label {
                 Label::Field(field) => format!("this record has no field named '{field}'"),
                 tag @ Label::Case(_) => {
@@ -112,18 +109,14 @@ impl TypeErrorKind {
                 format!("`{form}` is missing required keys: {}", missing.join(", "))
             }
             Self::CommandNotFunction { ty } => {
-                let ctx = FmtCtx::for_value_types(&[ty]);
-                format!(
-                    "value of type {} cannot be used as a command head",
-                    fmt_ty_ctx(ty, &ctx)
-                )
+                let [ty] = shown(ty);
+                format!("value of type {ty} cannot be used as a command head")
             }
             Self::CaseNotExhaustive { missing, extra } => fmt_case_exhaustiveness(missing, extra),
             Self::CaseOnNonVariant { ty } => {
-                let ctx = FmtCtx::for_value_types(&[ty]);
+                let [ty] = shown(ty);
                 format!(
-                    "`case` needs a variant value (something built with a backtick, like `` `ok 1 `` or `` `err msg ``), but this is a value of type {}",
-                    fmt_ty_ctx(ty, &ctx)
+                    "`case` needs a variant value (something built with a backtick, like `` `ok 1 `` or `` `err msg ``), but this is a value of type {ty}"
                 )
             }
             Self::ControlOperatorAsValue { name } => format!(
@@ -139,7 +132,7 @@ impl TypeErrorKind {
             Self::HeadBoundToValue { name, ty } => {
                 format!(
                     "`{name}` is bound to {}, so it is not a program",
-                    describe(ty)
+                    describe(head(ty))
                 )
             }
             Self::BuiltinArity {
@@ -175,7 +168,8 @@ impl TypeErrorKind {
             // The refusal `shell::exec::command::check_argv` raises at the
             // spawn, one step earlier.
             Self::ExecArgNotText { command, ty, .. } => {
-                RefusedArg::headline(command, fmt_ty_ctx(ty, &FmtCtx::for_value_types(&[ty])))
+                let [ty] = shown(ty);
+                RefusedArg::headline(command, ty)
             }
             Self::IndexOnLiteral { literal, key } => format!(
                 "`[{key}]` reads from {literal} itself: an index attaches to the one word right before it"
@@ -188,8 +182,8 @@ impl TypeErrorKind {
     }
 
     /// The bite-size pointer beside the source underline, next to the headline
-    /// from [`render_message`](Self::render_message).  Both rebuild [`FmtCtx`]
-    /// from the same types in the same order, so the `α` here is the `α` there.
+    /// from [`render_message`](Self::render_message).  Both name one snapshot's
+    /// variables in one order, so the `α` here is the `α` there.
     pub fn render_label(&self) -> String {
         match self {
             Self::UndecidedExport { .. } => "this export still has an undecided shape".into(),
@@ -199,19 +193,15 @@ impl TypeErrorKind {
             Self::RecursiveRow => "the type loops back into itself here".into(),
             Self::TypeTooDeep => "the type nests too deeply here".into(),
             Self::CyclicType { .. } => "a type that contains itself".into(),
-            Self::TyMismatch { expected, actual } => {
-                let ctx = FmtCtx::for_value_types(&[expected, actual]);
-                format!(
-                    "{} doesn't match {}",
-                    fmt_ty_ctx(expected, &ctx),
-                    fmt_ty_ctx(actual, &ctx)
-                )
+            Self::TyMismatch { types } => {
+                let [expected, actual] = shown(types);
+                format!("{expected} doesn't match {actual}")
             }
             Self::CompTyMismatch { .. } => "types disagree here".into(),
-            Self::KindMismatch { found, .. } => describe(found),
+            Self::KindMismatch { found, .. } => describe(head(found)),
             Self::CommandNotFunction { ty } => {
-                let ctx = FmtCtx::for_value_types(&[ty]);
-                format!("{} cannot be invoked as a command", fmt_ty_ctx(ty, &ctx))
+                let [ty] = shown(ty);
+                format!("{ty} cannot be invoked as a command")
             }
             Self::RowExtraField { label, .. } => match label {
                 Label::Field(field) => format!("no field '{field}' in this record"),
@@ -254,7 +244,9 @@ impl TypeErrorKind {
             Self::IndexOnLiteral { literal, .. } => {
                 format!("this index belongs to {literal} alone")
             }
-            Self::HeadBoundToValue { name, ty } => format!("this `{name}` is {}", describe(ty)),
+            Self::HeadBoundToValue { name, ty } => {
+                format!("this `{name}` is {}", describe(head(ty)))
+            }
         }
     }
 }
@@ -273,22 +265,33 @@ impl TypeErrorKind {
     }
 }
 
-/// What a value of this type is, for a sentence.
-fn describe(ty: &Ty) -> String {
-    match ty.node() {
-        TyNode::Unit => "nothing (`()`)",
-        TyNode::Bool => "a Bool",
-        TyNode::Int => "an Int",
-        TyNode::Float => "a Float",
-        TyNode::String => "text (String)",
-        TyNode::Bytes => "Bytes",
-        TyNode::List(_) => "a list",
-        TyNode::Map(_) => "a map",
-        TyNode::Record(_) => "a record",
-        TyNode::Variant(_) => "a tagged value",
-        TyNode::Thunk(_) => "a block",
-        TyNode::Handle(..) => "a handle",
-        TyNode::Var(_) => "a value of unknown type",
+/// The types a diagnostic shows, as it prints them side by side.
+fn shown<I: Copy + Into<Ix>, const N: usize>(types: &Graph<[I; N]>) -> [String; N] {
+    show(types, types.root().map(Into::into))
+}
+
+/// The head of the one type a diagnostic shows.
+fn head(ty: &Graph<[ValIx; 1]>) -> &ValShape {
+    let [root] = ty.root();
+    &ty[root].shape
+}
+
+/// What a value of this head is, for a sentence.
+fn describe(head: &ValShape) -> String {
+    match head {
+        ValShape::Unit => "nothing (`()`)",
+        ValShape::Bool => "a Bool",
+        ValShape::Int => "an Int",
+        ValShape::Float => "a Float",
+        ValShape::String => "text (String)",
+        ValShape::Bytes => "Bytes",
+        ValShape::List(_) => "a list",
+        ValShape::Map(_) => "a map",
+        ValShape::Record(_) => "a record",
+        ValShape::Variant(_) => "a tagged value",
+        ValShape::Thunk(_) => "a block",
+        ValShape::Handle(..) => "a handle",
+        ValShape::Free { .. } => "a value of unknown type",
     }
     .into()
 }
@@ -315,9 +318,12 @@ fn role(kind: Kind) -> String {
     }
 }
 
+const REDIRECT_OPERAND: &str = "a redirect's operand is the path of a file, or after `<<` the \
+     text fed to standard input: text, a number or a Bool";
+
 /// The help for a kind refusal: what the operator asks of its operands, then
 /// the rewrite, both read off the reason and the type that was found.
-fn kind_hint(found: &Ty, required: Kind, reason: Option<&Reason>) -> Option<String> {
+fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Option<String> {
     let lead = match reason {
         Some(Reason::BinaryOperands(BinaryOp::Arith(ArithOp::Mod))) => Some("`%` takes Ints"),
         Some(Reason::BinaryOperands(BinaryOp::Arith(_))) => {
@@ -329,35 +335,46 @@ fn kind_hint(found: &Ty, required: Kind, reason: Option<&Reason>) -> Option<Stri
         Some(Reason::Interpolation) => {
             Some("only text, numbers and `true`/`false` go into a string")
         }
+        Some(Reason::RedirectOperand) => Some(REDIRECT_OPERAND),
         _ => None,
     };
-    let way = match (reason, found.node()) {
-        (Some(Reason::BinaryOperands(BinaryOp::Arith(op))), TyNode::String)
+    let way = match (reason, found) {
+        (Some(Reason::BinaryOperands(BinaryOp::Arith(op))), ValShape::String)
             if *op != ArithOp::Mod =>
         {
             Some("to join text, interpolate: `\"$a$b\"`")
         }
-        (_, TyNode::List(_) | TyNode::Record(_) | TyNode::Map(_))
+        (_, ValShape::List(_) | ValShape::Record(_) | ValShape::Map(_))
             if required == Kind::Comparable =>
         {
             Some("sort with `sort-list-by` and a key")
         }
-        (Some(Reason::Interpolation), TyNode::List(_)) => {
+        (Some(Reason::Interpolation), ValShape::List(_)) => {
             Some("join a list with `!{intercalate ', ' $xs}`")
         }
-        (Some(Reason::Interpolation), TyNode::Record(_) | TyNode::Map(_)) => {
+        (Some(Reason::Interpolation), ValShape::Record(_) | ValShape::Map(_)) => {
             Some("render it with `!{to-json $x}`")
         }
-        (Some(Reason::Interpolation), TyNode::Unit) => {
+        (Some(Reason::Interpolation), ValShape::Unit) => {
             Some("`()` is nothing to print; to print the text, write `'()'`")
         }
-        (Some(Reason::Interpolation), TyNode::Bytes) => {
+        (Some(Reason::Interpolation), ValShape::Bytes) => {
             Some("decode it with `from-string`, or render it with `str`")
         }
-        (_, TyNode::Thunk(_)) if required == Kind::Data => {
+        (Some(Reason::RedirectOperand), ValShape::List(_)) => {
+            Some("a redirect opens one file: pick its path, as in `< $paths[0]`")
+        }
+        (Some(Reason::RedirectOperand), ValShape::Record(_) | ValShape::Map(_)) => {
+            Some("redirect to the field that holds the path, as in `< $r[path]`")
+        }
+        (Some(Reason::RedirectOperand), ValShape::Thunk(_)) => {
+            Some("a block names no file: redirect to what it returns, as in `< !{…}`")
+        }
+        (Some(Reason::RedirectOperand), ValShape::Unit) => Some("`()` names no file"),
+        (_, ValShape::Thunk(_)) if required == Kind::Data => {
             Some("a block has no equality and no encoding: use what it computes, `!$f`")
         }
-        (_, TyNode::Handle(..)) if required == Kind::Data => {
+        (_, ValShape::Handle(..)) if required == Kind::Data => {
             Some("a handle has no equality and no encoding: use what `await` gives")
         }
         _ => None,
@@ -372,39 +389,40 @@ fn kind_hint(found: &Ty, required: Kind, reason: Option<&Reason>) -> Option<Stri
 /// named as such; two producers of one kind disagree in what they return;
 /// `unify.rs` blames no component when the two heads differ in shape —
 /// `Return` against `Fun`.
-fn fmt_comp_mismatch(expected: &CompTy, actual: &CompTy) -> String {
-    match (expected.node(), actual.node()) {
-        (CompTyNode::Return(g, expected), CompTyNode::Return(h, actual)) if g == h => {
-            let ctx = FmtCtx::for_value_types(&[expected, actual]);
-            format!(
-                "couldn't match type {} with type {}",
-                fmt_ty_ctx(expected, &ctx),
-                fmt_ty_ctx(actual, &ctx)
-            )
+fn fmt_comp_mismatch(types: &Graph<[CompIx; 2]>) -> String {
+    let [expected, actual] = types.root();
+    match (types[expected].shape, types[actual].shape) {
+        (CompShape::Return(g, expected), CompShape::Return(h, actual)) if g == h => {
+            let [expected, actual] = show(types, [Ix::Val(expected), Ix::Val(actual)]);
+            format!("couldn't match type {expected} with type {actual}")
         }
-        (CompTyNode::Return(..), CompTyNode::Return(..)) => {
-            let ctx = FmtCtx::for_comp_types(&[expected, actual]);
-            format!(
-                "couldn't match type {} with type {}",
-                fmt_comp_ty_ctx(expected, &ctx),
-                fmt_comp_ty_ctx(actual, &ctx)
-            )
+        (CompShape::Return(..), CompShape::Return(..)) => {
+            let [expected, actual] = shown(types);
+            format!("couldn't match type {expected} with type {actual}")
         }
         _ => {
-            "two computations have incompatible shapes: one is a function, the other is not".into()
+            let [expected, actual] = shown(types);
+            format!(
+                "couldn't match type {expected} with type {actual}: one takes an argument, \
+                 the other is ready to run"
+            )
         }
     }
 }
 
 /// The two value types a mismatch is between, as `(expected, actual)`: a
 /// value mismatch's own, or what two producers of one kind return.
-fn value_sides(kind: &TypeErrorKind) -> Option<(&Ty, &Ty)> {
+fn value_sides(kind: &TypeErrorKind) -> Option<(&Nodes, ValIx, ValIx)> {
     match kind {
-        TypeErrorKind::TyMismatch { expected, actual } => Some((expected, actual)),
-        TypeErrorKind::CompTyMismatch { expected, actual } => {
-            match (expected.node(), actual.node()) {
-                (CompTyNode::Return(g, expected), CompTyNode::Return(h, actual)) if g == h => {
-                    Some((expected, actual))
+        TypeErrorKind::TyMismatch { types } => {
+            let [expected, actual] = types.root();
+            Some((types, expected, actual))
+        }
+        TypeErrorKind::CompTyMismatch { types } => {
+            let [expected, actual] = types.root();
+            match (types[expected].shape, types[actual].shape) {
+                (CompShape::Return(g, expected), CompShape::Return(h, actual)) if g == h => {
+                    Some((types, expected, actual))
                 }
                 _ => None,
             }
@@ -413,24 +431,23 @@ fn value_sides(kind: &TypeErrorKind) -> Option<(&Ty, &Ty)> {
     }
 }
 
-/// A command met a value producer: the value's type, and whether the command
+/// A command met a value producer: the value's head, and whether the command
 /// was found where the value was demanded.
-fn command_against_value(kind: &TypeErrorKind) -> Option<(&Ty, bool)> {
-    match kind {
-        TypeErrorKind::CompTyMismatch { expected, actual } => {
-            match (expected.node(), actual.node()) {
-                (CompTyNode::Return(grade, value), CompTyNode::Return(Grade::Output, _))
-                    if *grade != Grade::Output =>
-                {
-                    Some((value, true))
-                }
-                (CompTyNode::Return(Grade::Output, _), CompTyNode::Return(grade, value))
-                    if *grade != Grade::Output =>
-                {
-                    Some((value, false))
-                }
-                _ => None,
-            }
+fn command_against_value(kind: &TypeErrorKind) -> Option<(&ValShape, bool)> {
+    let TypeErrorKind::CompTyMismatch { types } = kind else {
+        return None;
+    };
+    let [expected, actual] = types.root();
+    match (types[expected].shape, types[actual].shape) {
+        (CompShape::Return(grade, value), CompShape::Return(GradeShape::Output, _))
+            if grade != GradeShape::Output =>
+        {
+            Some((&types[value].shape, true))
+        }
+        (CompShape::Return(GradeShape::Output, _), CompShape::Return(grade, value))
+            if grade != GradeShape::Output =>
+        {
+            Some((&types[value].shape, false))
         }
         _ => None,
     }
@@ -463,17 +480,17 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         // Every other reason says what it demanded in its own words.
         _ => return None,
     };
-    Some(match (form.map(|form| form.words()), command_found, value.node()) {
-        (Some((form, phrase)), true, TyNode::String | TyNode::Var(_)) => format!(
+    Some(match (form.map(|form| form.words()), command_found, value) {
+        (Some((form, phrase)), true, ValShape::String | ValShape::Free { .. }) => format!(
             "this {form} is a command and an earlier one returns a value; {phrase}'s output is not captured: return it, `{{ return !{{…}} }}`"
         ),
-        (Some((form, phrase)), false, TyNode::String | TyNode::Var(_)) => format!(
+        (Some((form, phrase)), false, ValShape::String | ValShape::Free { .. }) => format!(
             "this {form} returns a value and an earlier one is a command; {phrase}'s output is not captured: make that one return it, `{{ return !{{…}} }}`"
         ),
-        (Some((form, _)), true, TyNode::Bool) => format!(
+        (Some((form, _)), true, ValShape::Bool) => format!(
             "this {form} is a command and an earlier one returns a Bool; for a yes/no answer from a command, `succeeds {{ … }}`"
         ),
-        (Some((form, _)), false, TyNode::Bool) => format!(
+        (Some((form, _)), false, ValShape::Bool) => format!(
             "this {form} returns a Bool and an earlier one is a command; for a yes/no answer from that command, `succeeds {{ … }}`"
         ),
         (Some((form, _)), true, _) => format!(
@@ -484,9 +501,9 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             "this {form} returns {} and an earlier one is a command; give that one a value of that type too (`… | from-json`, or `return` one), or write this {form}'s value out with `echo`",
             describe(value)
         ),
-        (None, true, TyNode::String | TyNode::Var(_)) =>
+        (None, true, ValShape::String | ValShape::Free { .. }) =>
             "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`".into(),
-        (None, true, TyNode::Bool) =>
+        (None, true, ValShape::Bool) =>
             "this block is a command, but a block that returns a Bool is wanted here; for a yes/no answer, `succeeds { … }`".into(),
         (None, true, _) => format!(
             "this block is a command, but a block that returns {} is wanted here: decode its output (`return !{{… | from-json}}`) or `return` one",
@@ -511,25 +528,31 @@ fn arm_join_hint(form: &str) -> String {
 
 /// An arm that is no block, where an `if` or `case` forces one.
 fn not_a_block(kind: &TypeErrorKind) -> bool {
-    matches!(kind, TypeErrorKind::TyMismatch { expected, actual }
-        if matches!(expected.node(), TyNode::Thunk(_)) != matches!(actual.node(), TyNode::Thunk(_)))
+    let TypeErrorKind::TyMismatch { types } = kind else {
+        return false;
+    };
+    let [expected, actual] = types
+        .root()
+        .map(|v| matches!(types[v].shape, ValShape::Thunk(_)));
+    expected != actual
 }
 
 /// What a producer's value is, for a sentence: a command's is its output.
-fn describe_producer(cty: &CompTy) -> String {
-    match cty.node() {
-        CompTyNode::Return(Grade::Output, _) => "its output, being a command".to_string(),
-        CompTyNode::Return(_, ty) => describe(ty),
-        CompTyNode::Fun(..) | CompTyNode::Var(_) => "something else".to_string(),
+fn describe_producer(nodes: &Nodes, producer: CompIx) -> String {
+    match nodes[producer].shape {
+        CompShape::Return(GradeShape::Output, _) => "its output, being a command".to_string(),
+        CompShape::Return(_, ty) => describe(&nodes[ty].shape),
+        CompShape::Fun(..) | CompShape::Free { .. } => "something else".to_string(),
     }
 }
 
 /// The hint for an arm that returns a value instead of writing output.
 fn stands_in_hint(standing: &Standing, kind: &TypeErrorKind) -> String {
-    let TypeErrorKind::CompTyMismatch { actual, .. } = kind else {
+    let TypeErrorKind::CompTyMismatch { types } = kind else {
         return "an arm produces what the head it stands in for produces".to_string();
     };
-    let returned = describe_producer(actual);
+    let [_, actual] = types.root();
+    let returned = describe_producer(types, actual);
     match standing {
         Standing::Command(head) => format!(
             "an arm for `{head}` stands in for a command, so its value is its output; \
@@ -549,31 +572,28 @@ const HANDLER_PARAM_HINT: &str = "a handler is invoked as a command, so its one 
 
 fn handlers_hint(kind: &TypeErrorKind) -> String {
     match kind {
-        TypeErrorKind::TyMismatch { actual, .. } => match actual.node() {
-            TyNode::Record(row) => {
-                let name = row
-                    .fields()
-                    .next()
-                    .map_or("name", |(label, _)| label.name());
+        TypeErrorKind::TyMismatch { types } => match &types[types.root()[1]].shape {
+            ValShape::Record(fields) => {
+                let name = fields.labels.first().map_or("name", |(label, _)| label);
                 format!(
                     "`handlers:` is a map from command name to handler, and `[{name}: …]` \
                      is a record: write `[:, {name}: {{ |args| … }}]`"
                 )
             }
-            TyNode::List(_) => {
+            ValShape::List(_) => {
                 "`handlers:` is a map from command name to handler; the empty one is \
                  `[:]`, and one handler is `[:, ll: { |args| … }]`"
                     .into()
             }
             _ => HANDLER_PARAM_HINT.into(),
         },
-        TypeErrorKind::CompTyMismatch { expected, actual }
-            if matches!(expected.node(), CompTyNode::Return(..)) =>
+        TypeErrorKind::CompTyMismatch { types }
+            if matches!(types[types.root()[0]].shape, CompShape::Return(..)) =>
         {
             format!(
                 "a handler stands in for a command, so its value is its output; this one \
                  returns {}: write it, `echo …`",
-                describe_producer(actual)
+                describe_producer(types, types.root()[1])
             )
         }
         _ => HANDLER_PARAM_HINT.into(),
@@ -589,11 +609,10 @@ fn stage_writes_hint(stage: Option<&str>, next: Option<&str>, kind: &TypeErrorKi
     };
     let returned = value_sides(kind).map_or_else(
         || "a value".to_string(),
-        |(expected, actual)| {
-            describe(if *actual == Ty::unit() {
-                expected
-            } else {
-                actual
+        |(nodes, expected, actual)| {
+            describe(match &nodes[actual].shape {
+                ValShape::Unit => &nodes[expected].shape,
+                actual => actual,
             })
         },
     );
@@ -644,8 +663,9 @@ fn weak_note(source: &WeakSource) -> String {
     const SHARED: &str = "this type is shared by every use in its unit, and another use fixed it: ";
     match source {
         WeakSource::Boundary { name, .. } => format!(
-            "{SHARED}what `{name}` reads has one type for the whole unit, which its door checks \
-             every use of. Write one function per shape, or decode once and bind the result"
+            "{SHARED}what `{name}` reads has one type for the whole unit, and every value \
+             it yields is checked against that type as it arrives. Write one function per \
+             shape, or decode once and bind the result"
         ),
         WeakSource::Host(name) => format!(
             "{SHARED}the host set `${name}` without a type, so it has one type for the whole unit"
@@ -653,6 +673,10 @@ fn weak_note(source: &WeakSource) -> String {
         WeakSource::Residual => format!(
             "{SHARED}data of a shape the program did not decide keeps its type across units. \
              Write one function per shape, or decode once and bind the result"
+        ),
+        WeakSource::TopLevel => format!(
+            "{SHARED}it was made at this unit's top level, outside every `let`, so it has one \
+             type for the whole unit"
         ),
     }
 }
@@ -674,6 +698,14 @@ impl TypeError {
                     .witness(Some(pos))
                     .into_iter()
                     .chain(
+                        self.committed
+                            .as_ref()
+                            .filter(|commitment| commitment.at != pos)
+                            .map(|commitment| {
+                                (commitment.at, "run here as returning a value".to_string())
+                            }),
+                    )
+                    .chain(
                         self.weak
                             .as_ref()
                             .and_then(|source| weak_witness(source, Some(pos))),
@@ -686,14 +718,19 @@ impl TypeError {
     }
 }
 
-/// Guidance, then weak-variable and `()` notes when applicable.
+/// Guidance, then weak-variable and `()` notes when applicable.  A clash
+/// with a shape a binding decided by default is explained by that decision,
+/// so its note replaces the guidance, which takes the decided shape as meant.
 pub(super) fn hint(
     kind: &TypeErrorKind,
     reason: Option<&Reason>,
     weak: Option<&WeakSource>,
     unit: Option<&UnitCall>,
+    committed: Option<&Commitment>,
 ) -> Option<String> {
-    let lines: Vec<String> = guidance(kind, reason)
+    let lines: Vec<String> = committed
+        .and_then(|commitment| commitment_note(commitment, kind))
+        .or_else(|| guidance(kind, reason))
         .into_iter()
         .chain(weak.map(weak_note))
         .chain(unit.filter(|_| concerns_unit(kind)).map(unit_note))
@@ -701,12 +738,44 @@ pub(super) fn hint(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Why a shape clash follows from a binding's default, and the ways out.
+fn commitment_note(commitment: &Commitment, kind: &TypeErrorKind) -> Option<String> {
+    let TypeErrorKind::CompTyMismatch { types } = kind else {
+        return None;
+    };
+    let function = (types.root().into_iter()).any(|c| matches!(types[c].shape, CompShape::Fun(..)));
+    let it = commitment.head.as_ref().map_or_else(
+        || "this computation".to_string(),
+        |head| format!("`{head}`"),
+    );
+    let lead = format!(
+        "nothing before the marked binding said what {it} is, so the binding ran it as \
+         returning a value and bound that value: a binding decides this once, from what \
+         comes before it"
+    );
+    Some(if function {
+        let bind = commitment.head.as_ref().map_or_else(
+            || "bind it without running it".to_string(),
+            |head| format!("bind it with `${head}` rather than running it"),
+        );
+        format!(
+            "{lead}. Here it is called with an argument: if it is a function, {bind}, or move \
+             this call above the binding"
+        )
+    } else {
+        format!(
+            "{lead}. Here it is a command: move a use that runs it as one above the binding, \
+             and the binding will capture its output"
+        )
+    })
+}
+
 /// Whether an error is about `()` being used as something.
 fn concerns_unit(kind: &TypeErrorKind) -> bool {
     match kind {
-        TypeErrorKind::KindMismatch { found, .. } => *found == Ty::unit(),
-        TypeErrorKind::TyMismatch { expected, actual } => {
-            *expected == Ty::unit() || *actual == Ty::unit()
+        TypeErrorKind::KindMismatch { found, .. } => *head(found) == ValShape::Unit,
+        TypeErrorKind::TyMismatch { types } => {
+            (types.root().into_iter()).any(|v| types[v].shape == ValShape::Unit)
         }
         TypeErrorKind::ExecArgNotText { refused, .. } => *refused == RefusedArg::Unit,
         _ => false,
@@ -736,7 +805,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     {
         return reason
             .and_then(|reason| read_hint(kind, reason))
-            .or_else(|| kind_hint(found, *required, reason));
+            .or_else(|| kind_hint(head(found), *required, reason));
     }
     if let Some(Reason::Vocabulary(vocab)) = reason {
         match kind {
@@ -745,8 +814,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 label: Label::Case(tag),
                 ..
             } => return vocab.miss(tag),
-            TypeErrorKind::TyMismatch { expected, actual } => {
-                if let Some(hint) = vocab_mismatch(vocab, expected, actual) {
+            TypeErrorKind::TyMismatch { types } => {
+                if let Some(hint) = vocab_mismatch(vocab, types) {
                     return Some(hint);
                 }
             }
@@ -941,12 +1010,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
 
     match reason? {
-        Reason::Binding => Some(
-            "a binding runs a value producer, captures a command's output, or keeps a function as a block; the bound value must agree with that choice".into(),
-        ),
-        Reason::Call { recursive_call: false } => Some(
+        Reason::Call => Some(
             "an application needs a function, and its argument and result must agree with that function".into(),
         ),
+        Reason::CallsReturnedBlock { callee } => Some(returned_block_hint(callee.as_deref(), kind)),
         Reason::Head { .. } => Some(
             "a call's head must be a block, not data: pass the value as an argument instead".into(),
         ),
@@ -1105,7 +1172,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              write `$name` if you meant to hand over the function itself"
                 .to_string(),
         ),
-        Reason::LetRecSelf | Reason::Call { recursive_call: true } => Some(
+        Reason::LetRecSelf => Some(
             "a definition that calls itself is checked at one single type throughout \
              its own body, so every call it makes to itself must use the same argument \
              and result types as the rest of the definition"
@@ -1119,6 +1186,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                     .to_string()
             }
         }),
+        Reason::RedirectOperand => Some(REDIRECT_OPERAND.into()),
         // These constraints cannot fail on user input, already have a complete
         // diagnosis, or apply only to checker-inserted nodes.
         Reason::CaseScrutinee
@@ -1128,6 +1196,32 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         | Reason::Vocabulary(_)
         | Reason::Capture => None,
     }
+}
+
+/// A call applied a block's maker to the block's own argument: the block's
+/// type, then the two spellings that run it.
+fn returned_block_hint(callee: Option<&str>, kind: &TypeErrorKind) -> String {
+    let call = callee.map_or_else(|| "…".to_string(), |callee| format!("{callee} …"));
+    let block = match kind {
+        TypeErrorKind::CompTyMismatch { types } => {
+            (types.root().into_iter()).find_map(|side| match types[side].shape {
+                CompShape::Return(_, ty) if matches!(types[ty].shape, ValShape::Thunk(_)) => {
+                    let [block] = show(types, [Ix::Val(ty)]);
+                    Some(block)
+                }
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    let returns = block.map_or_else(
+        || "returns a block".to_string(),
+        |block| format!("returns the block {block}"),
+    );
+    format!(
+        "`{call}` {returns}, which is a value, not a function to apply: run the block on \
+         the next argument with `!{{{call}}} …`, or bind it first, `let h = {call}; h …`"
+    )
 }
 
 /// A spread updates the fields its record has and adds none, so a label the
@@ -1159,11 +1253,11 @@ fn record_update_hint(base: Option<&str>, kind: &TypeErrorKind) -> String {
 /// list — blaming `[...x]`'s list shape rather than the caller's value. Which
 /// side lands in `expected` is an accident of the call site, so both are checked.
 fn list_spread_shape_hint(kind: &TypeErrorKind) -> Option<String> {
-    let TypeErrorKind::TyMismatch { expected, actual } = kind else {
+    let TypeErrorKind::TyMismatch { types } = kind else {
         return None;
     };
-    let keyed = |t: &Ty| matches!(t.node(), TyNode::Record(_) | TyNode::Map(_));
-    (keyed(expected) || keyed(actual)).then(|| {
+    let keyed = |v: ValIx| matches!(types[v].shape, ValShape::Record(_) | ValShape::Map(_));
+    types.root().into_iter().any(keyed).then(|| {
         "this is a list literal, and `...` here copies list elements: a record \
          update is written as a record literal (`[...$a, port: 1]`), a map merge as \
          `union $a $b`"
@@ -1175,47 +1269,45 @@ fn list_spread_shape_hint(kind: &TypeErrorKind) -> Option<String> {
 /// or a record for a list, or a record for one of its `String` fields. Which side
 /// lands in `expected` is an accident of the call site, so both orders are checked.
 fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
-    let (expected, actual) = value_sides(kind)?;
+    let (nodes, expected, actual) = value_sides(kind)?;
     [(expected, actual), (actual, expected)]
         .into_iter()
-        .find_map(|pair| match (pair.0.node(), pair.1.node()) {
-            (TyNode::List(_), TyNode::String) => Some(
-                "a String is not a list: `chars $s` is the list of its characters, so \
+        .find_map(
+            |(wanted, found)| match (&nodes[wanted].shape, &nodes[found].shape) {
+                (ValShape::List(_), ValShape::String) => Some(
+                    "a String is not a list: `chars $s` is the list of its characters, so \
                  `length !{chars $s}` counts them; `slice $s 0 n` cuts text, `lines $s` \
                  splits it into a list, and `$s == ''` tests for empty text; a list is cut \
                  with `take`/`drop`, and strings join by interpolation, `\"$a$b\"`, or \
                  `intercalate '' $xs`"
-                    .to_string(),
-            ),
-            (TyNode::List(_), TyNode::Map(_)) => Some(
-                "a map is not a list: `keys $m`, `values $m` and `entries $m` are lists; \
+                        .to_string(),
+                ),
+                (ValShape::List(_), ValShape::Map(_)) => Some(
+                    "a map is not a list: `keys $m`, `values $m` and `entries $m` are lists; \
                  `length !{keys $m}` counts its entries and `is-empty !{keys $m}` tests for none"
-                    .to_string(),
-            ),
-            (TyNode::List(_), TyNode::Record(_)) => Some(
-                "a record is not a list: it has named fields, not ordered elements".to_string(),
-            ),
-            (TyNode::Record(row), TyNode::String) => {
-                let text = row
-                    .fields()
-                    .find_map(|(label, ty)| match (label, ty.node()) {
-                        (Label::Field(name), TyNode::String) => Some(name),
-                        _ => None,
-                    })?;
-                Some(format!(
-                    "this is a record {}: did you mean one of its fields, \
+                        .to_string(),
+                ),
+                (ValShape::List(_), ValShape::Record(_)) => Some(
+                    "a record is not a list: it has named fields, not ordered elements".to_string(),
+                ),
+                (ValShape::Record(fields), ValShape::String) => {
+                    let (text, _) = (fields.labels.iter())
+                        .find(|&&(_, ty)| nodes[ty].shape == ValShape::String)?;
+                    Some(format!(
+                        "this is a record {}: did you mean one of its fields, \
                      as in `$x[{text}]`?",
-                    available_fields(row)?
-                ))
-            }
-            _ => None,
-        })
+                        available_fields(fields)?
+                    ))
+                }
+                _ => None,
+            },
+        )
 }
 
 /// Renders the labels of a record's known fields as `(available: a, b)`; an open row's tail is not listed.
-fn available_fields(row: &Row) -> Option<String> {
-    let fields: Vec<_> = row.fields().map(|(label, _)| label.name()).collect();
-    (!fields.is_empty()).then(|| format!("(available: {})", fields.join(", ")))
+fn available_fields(fields: &Fields) -> Option<String> {
+    let names = fields.unique_names();
+    (!names.is_empty()).then(|| format!("(available: {})", names.join(", ")))
 }
 
 /// Reasons where two types meet on equal footing, so a hint read off
@@ -1234,10 +1326,11 @@ fn meets_as_peers(reason: &Reason) -> bool {
 /// `expected` is an accident of the call site, so every test here considers
 /// both orders.
 fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
-    let (expected, actual) = value_sides(kind)?;
-    let is_record = |t: &Ty| matches!(t.node(), TyNode::Record(_));
-    let is_map = |t: &Ty| matches!(t.node(), TyNode::Map(_));
-    if (is_record(expected) && is_map(actual)) || (is_map(expected) && is_record(actual)) {
+    let (nodes, expected, actual) = value_sides(kind)?;
+    let sides = [&nodes[expected].shape, &nodes[actual].shape];
+    let either = |is: fn(&ValShape) -> bool| sides.into_iter().any(is);
+    let differ = |is: fn(&ValShape) -> bool| is(sides[0]) != is(sides[1]);
+    if either(|s| matches!(s, ValShape::Record(_))) && either(|s| matches!(s, ValShape::Map(_))) {
         return Some(
             "a record and a map are different types over the same pairs: a record's fields \
              are reached by name (`$r[a]`), while a map's keys are data; if these keys are \
@@ -1246,16 +1339,14 @@ fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
                 .to_string(),
         );
     }
-    let is_thunk = |t: &Ty| matches!(t.node(), TyNode::Thunk(_));
-    if is_thunk(expected) != is_thunk(actual) {
+    if differ(|s| matches!(s, ValShape::Thunk(_))) {
         return Some(
             "one side is a block value (something built with `{ ... }` or `|x| ...`) \
              and the other isn't"
                 .to_string(),
         );
     }
-    let is_variant = |t: &Ty| matches!(t.node(), TyNode::Variant(_));
-    if is_variant(expected) != is_variant(actual) {
+    if differ(|s| matches!(s, ValShape::Variant(_))) {
         return Some(
             "one of these is a tagged value (something built with a backtick, like \
              `` `ok 1 ``) and the other is not: tag the plain one, or take the tagged \
@@ -1264,8 +1355,9 @@ fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
         );
     }
     let error_record = ErrorRecord::ty();
-    if closed_record_shape_matches(expected, &error_record)
-        || closed_record_shape_matches(actual, &error_record)
+    if [expected, actual]
+        .into_iter()
+        .any(|side| is_declared(nodes, side, &error_record))
     {
         return Some(
             "`fail` takes a String; use `raise $e` to re-raise an error record, \
@@ -1273,82 +1365,92 @@ fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
                 .to_string(),
         );
     }
-    byte_writer_hint(expected, actual)
+    byte_writer_hint(sides)
 }
 
-/// Record updates may permute rows, including nested record payloads.
-fn closed_record_shape_matches(found: &Ty, shape: &Ty) -> bool {
-    match (found.node(), shape.node()) {
-        (TyNode::Record(found), TyNode::Record(shape)) => {
-            !found.is_open()
-                && !shape.is_open()
-                && found.fields().count() == shape.fields().count()
-                && shape.fields().all(|(label, ty)| {
-                    found.fields().any(|(other, payload)| {
-                        label == other && closed_record_shape_matches(payload, ty)
+/// Whether `found` is the closed declared type `declared`, a record's fields
+/// in any order.
+fn is_declared(nodes: &Nodes, found: ValIx, declared: &Ty) -> bool {
+    match (&nodes[found].shape, declared.node()) {
+        (ValShape::Unit, TyNode::Unit)
+        | (ValShape::Bytes, TyNode::Bytes)
+        | (ValShape::Bool, TyNode::Bool)
+        | (ValShape::Int, TyNode::Int)
+        | (ValShape::Float, TyNode::Float)
+        | (ValShape::String, TyNode::String) => true,
+        (ValShape::List(found), TyNode::List(declared))
+        | (ValShape::Map(found), TyNode::Map(declared)) => is_declared(nodes, *found, declared),
+        (ValShape::Record(found), TyNode::Record(row))
+        | (ValShape::Variant(found), TyNode::Variant(row)) => {
+            found.tail == Tail::Closed
+                && !row.is_open()
+                && found.unique_names().len() == row.fields().count()
+                && row.fields().all(|(label, declared)| {
+                    (found.labels.iter()).any(|(name, payload)| {
+                        name == label.name() && is_declared(nodes, *payload, declared)
                     })
                 })
         }
-        _ => found == shape,
+        _ => false,
     }
 }
 
 /// A read refusal, by its written key and the head found.
 fn read_hint(kind: &TypeErrorKind, reason: &Reason) -> Option<String> {
-    let accepts: fn(&Ty) -> bool = match reason {
-        Reason::RecordFieldRead => |ty| matches!(ty.node(), TyNode::Record(_)),
-        Reason::ListPositionRead => |ty| matches!(ty.node(), TyNode::List(_)),
-        Reason::MapKeyRead => |ty| matches!(ty.node(), TyNode::Map(_)),
-        Reason::MapIndexKey => |ty| matches!(ty.node(), TyNode::String),
+    let accepts: fn(&ValShape) -> bool = match reason {
+        Reason::RecordFieldRead => |head| matches!(head, ValShape::Record(_)),
+        Reason::ListPositionRead => |head| matches!(head, ValShape::List(_)),
+        Reason::MapKeyRead => |head| matches!(head, ValShape::Map(_)),
+        Reason::MapIndexKey => |head| matches!(head, ValShape::String),
         _ => return None,
     };
     let found = match kind {
-        TypeErrorKind::TyMismatch { expected, actual } => {
-            [expected, actual].into_iter().find(|ty| !accepts(ty))?
-        }
-        TypeErrorKind::KindMismatch { found, .. } => found,
+        TypeErrorKind::TyMismatch { types } => (types.root().into_iter())
+            .map(|v| &types[v].shape)
+            .find(|head| !accepts(head))?,
+        TypeErrorKind::KindMismatch { found, .. } => head(found),
         _ => return None,
     };
     Some(
-        match (reason, found.node()) {
-            (Reason::RecordFieldRead, TyNode::Map(_)) => {
+        match (reason, found) {
+            (Reason::RecordFieldRead, ValShape::Map(_)) => {
                 "a key written out, like `HOME`, names a record field, and this is a map, whose \
              keys are data: read it with a computed key (`$m[$k]`) or with `get $m HOME default`"
             }
-            (Reason::RecordFieldRead, TyNode::List(_)) => {
+            (Reason::RecordFieldRead, ValShape::List(_)) => {
                 "a list is read by position: `$xs[0]`, or `nth $i $xs` for a computed one"
             }
-            (Reason::MapKeyRead, TyNode::Record(_)) => {
+            (Reason::MapKeyRead, ValShape::Record(_)) => {
                 "a computed key reads a map, and this is a record, whose fields have names: \
              write the name, as in `$r[host]`"
             }
-            (Reason::MapKeyRead, TyNode::List(_)) => {
+            (Reason::MapKeyRead, ValShape::List(_)) => {
                 "a computed key reads a map; for a list element at a computed position, \
              write `nth $i $xs`"
             }
-            (Reason::ListPositionRead, TyNode::Record(_) | TyNode::Map(_)) => {
+            (Reason::ListPositionRead, ValShape::Record(_) | ValShape::Map(_)) => {
                 "a whole number reads a list element; a field whose name is digits is written \
              quoted, as in `$r['0']`"
             }
-            (Reason::MapIndexKey, TyNode::Int) => {
+            (Reason::MapIndexKey, ValShape::Int) => {
                 "a computed key reads a map, whose keys are Strings; for a list position, \
              write `nth $i $xs`"
             }
-            (Reason::MapIndexKey, ty) if !matches!(ty, TyNode::String) => {
+            (Reason::MapIndexKey, ty) if !matches!(ty, ValShape::String) => {
                 "a computed key reads a map, whose keys are Strings; convert it with `str`"
             }
             (Reason::RecordFieldRead | Reason::ListPositionRead | Reason::MapKeyRead, ty) => {
                 match ty {
-                    TyNode::Thunk(_) => {
+                    ValShape::Thunk(_) => {
                         "run the block first, then index its result: `!{!$t}[field]` \
              (`!$t[field]` reads `field` off `$t` and forces *that*)"
                     }
-                    TyNode::Bytes => "decode bytes first: `bytes-to-string $b`",
-                    TyNode::Handle(..) => "await the handle first: `await $h`",
-                    TyNode::String => {
+                    ValShape::Bytes => "decode bytes first: `bytes-to-string $b`",
+                    ValShape::Handle(..) => "await the handle first: `await $h`",
+                    ValShape::String => {
                         "text is not read with `[…]`; use `slice $s 0 80` or `lines $s`"
                     }
-                    TyNode::Unit | TyNode::Bool | TyNode::Int | TyNode::Float => {
+                    ValShape::Unit | ValShape::Bool | ValShape::Int | ValShape::Float => {
                         "only records, lists and maps are read with `[…]`"
                     }
                     _ => return None,
@@ -1362,9 +1464,9 @@ fn read_hint(kind: &TypeErrorKind, reason: &Reason) -> Option<String> {
 
 /// A list where `Bytes` was wanted, or the reverse.  Every byte-channel writer
 /// takes one argument type, so the hint must hold for each of them.
-fn byte_writer_hint(expected: &Ty, actual: &Ty) -> Option<String> {
+fn byte_writer_hint([expected, actual]: [&ValShape; 2]) -> Option<String> {
     let list_for_bytes =
-        |a: &Ty, b: &Ty| matches!(a.node(), TyNode::List(_)) && matches!(b.node(), TyNode::Bytes);
+        |a: &ValShape, b: &ValShape| matches!(a, ValShape::List(_)) && matches!(b, ValShape::Bytes);
     (list_for_bytes(expected, actual) || list_for_bytes(actual, expected)).then(|| {
         "Bytes are not a list: read them as text with `bytes-to-string $b`, or as \
          lines with `lines !{bytes-to-string $b}`; a list of numbers is written as \
@@ -1525,29 +1627,34 @@ fn near_tags<'a>(tag: &str, known: &'a [String]) -> Vec<&'a str> {
         .collect()
 }
 
-/// The tags a type offers, peeling the lists around it.
-fn offered_tags(ty: &Ty) -> Option<Vec<String>> {
-    match ty.node() {
-        TyNode::List(elem) => offered_tags(elem),
-        TyNode::Variant(row) => Some(row.fields().map(|(label, _)| label.to_string()).collect()),
-        _ => None,
+/// Whether a type is tagged, beneath the lists around it.
+fn is_tagged(nodes: &Nodes, mut ty: ValIx) -> bool {
+    // A list of itself is at most every node deep.
+    for _ in 0..nodes.size() {
+        match nodes[ty].shape {
+            ValShape::List(elem) => ty = elem,
+            ValShape::Variant(_) => return true,
+            _ => return false,
+        }
     }
+    false
 }
 
 /// What a vocabulary says of a value that is no tag of its row, or whose
 /// payload is the wrong type.
-fn vocab_mismatch(vocab: &Vocab, expected: &Ty, actual: &Ty) -> Option<String> {
-    let advice = match (offered_tags(expected), offered_tags(actual)) {
-        (Some(_), None) | (None, Some(_)) => vocab.untagged,
-        (None, None) => vocab.payload,
-        _ => return None,
+fn vocab_mismatch(vocab: &Vocab, types: &Graph<[ValIx; 2]>) -> Option<String> {
+    let advice = match types.root().map(|v| is_tagged(types, v)) {
+        [true, true] => return None,
+        [false, false] => vocab.payload,
+        [true, false] | [false, true] => vocab.untagged,
     };
     Some(advice.to_string())
 }
 
 /// Whether one side is a vocabulary's tag and the other is not a tag at all.
-fn untagged_mismatch(expected: &Ty, actual: &Ty) -> bool {
-    offered_tags(expected).is_some() != offered_tags(actual).is_some()
+fn untagged_mismatch(types: &Graph<[ValIx; 2]>) -> bool {
+    let [expected, actual] = types.root().map(|v| is_tagged(types, v));
+    expected != actual
 }
 
 /// Each tag of `known` as a code span, joined as a list.
@@ -1580,14 +1687,18 @@ impl TypeError {
                 },
                 Some(Reason::Vocabulary(vocab)),
             ) => Some(vocab.refuse(tag).describe()),
-            (TypeErrorKind::TyMismatch { expected, actual }, Some(Reason::Vocabulary(vocab)))
-                if untagged_mismatch(expected, actual) =>
+            (TypeErrorKind::TyMismatch { types }, Some(Reason::Vocabulary(vocab)))
+                if untagged_mismatch(types) =>
             {
-                let wanted = match expected.node() {
-                    TyNode::List(_) => format!("a list of {}s", vocab.noun()),
+                let [expected, actual] = types.root();
+                let wanted = match types[expected].shape {
+                    ValShape::List(_) => format!("a list of {}s", vocab.noun()),
                     _ => indefinite(vocab.noun()),
                 };
-                Some(format!("expected {wanted}, got {}", describe(actual)))
+                Some(format!(
+                    "expected {wanted}, got {}",
+                    describe(&types[actual].shape)
+                ))
             }
             _ => None,
         }
@@ -1606,7 +1717,7 @@ impl TypeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ty::CompTy;
+    use crate::ty::{CompTy, Grade, Row};
 
     #[test]
     fn boundary_labels_require_a_distinct_call_in_the_primary_source() {
@@ -1629,10 +1740,7 @@ mod tests {
                             source: source.clone(),
                         }
                     } else {
-                        TypeErrorKind::TyMismatch {
-                            expected: Ty::int(),
-                            actual: Ty::string(),
-                        }
+                        TypeErrorKind::of_tys(&Ty::int(), &Ty::string())
                     };
                     let error = TypeError {
                         pos,
@@ -1640,6 +1748,7 @@ mod tests {
                         reason: None,
                         weak: (!exported).then_some(source),
                         unit: None,
+                        committed: None,
                     };
                     let report = error.report();
                     assert_eq!(
@@ -2006,15 +2115,15 @@ mod tests {
         );
     }
 
-    fn mismatch(expected: Ty, actual: Ty) -> TypeErrorKind {
-        TypeErrorKind::TyMismatch { expected, actual }
+    fn mismatch(expected: &Ty, actual: &Ty) -> TypeErrorKind {
+        TypeErrorKind::of_tys(expected, actual)
     }
 
     fn producer_mismatch(expected: Ty, actual: Ty, grades: (Grade, Grade)) -> TypeErrorKind {
-        TypeErrorKind::CompTyMismatch {
-            expected: CompTy::ret(grades.0, expected),
-            actual: CompTy::ret(grades.1, actual),
-        }
+        TypeErrorKind::of_comps(
+            &CompTy::ret(grades.0, expected),
+            &CompTy::ret(grades.1, actual),
+        )
     }
 
     #[test]
@@ -2025,9 +2134,7 @@ mod tests {
             },
             Reason::Argument,
             Reason::LetRecSelf,
-            Reason::Call {
-                recursive_call: true,
-            },
+            Reason::Call,
         ] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
             assert!(hint.contains("reduce the type's nesting"), "{hint}");
@@ -2058,7 +2165,7 @@ mod tests {
         ];
         for (left, right, fragment) in shapes {
             for (expected, actual) in [(&left, &right), (&right, &left)] {
-                let plain = mismatch(expected.clone(), actual.clone());
+                let plain = mismatch(expected, actual);
                 let wanted = guidance(&plain, Some(&Reason::Argument));
                 assert!(wanted.as_deref().is_some_and(|h| h.contains(fragment)));
                 for grade in [Grade::Value, Grade::Var(crate::ty::GradeVar(0))] {
@@ -2076,30 +2183,6 @@ mod tests {
                             "{producer:?}: {reason:?}"
                         );
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn different_grade_producers_do_not_use_payload_hints() {
-        let free = Grade::Var(crate::ty::GradeVar(0));
-        let other = Grade::Var(crate::ty::GradeVar(1));
-        for grades in [(Grade::Value, free), (free, Grade::Value), (free, other)] {
-            for (expected, actual) in [
-                (Ty::record(Row::empty()), Ty::map(Ty::string())),
-                (Ty::string(), Ty::list(Ty::int())),
-            ] {
-                let producer = producer_mismatch(expected, actual, grades);
-                for (reason, form) in [
-                    (Reason::IfBranches, "branch"),
-                    (Reason::CaseArms, "arm"),
-                    (Reason::TryArms, "outcome"),
-                ] {
-                    assert_eq!(
-                        guidance(&producer, Some(&reason)),
-                        Some(arm_join_hint(form))
-                    );
                 }
             }
         }
@@ -2143,10 +2226,7 @@ mod tests {
             ),
         ] {
             for (expected, actual) in [(&left, &right), (&right, &left)] {
-                let wanted = guidance(
-                    &mismatch(expected.clone(), actual.clone()),
-                    Some(&Reason::Argument),
-                );
+                let wanted = guidance(&mismatch(expected, actual), Some(&Reason::Argument));
                 assert!(wanted.as_deref().is_some_and(|h| h.contains(fragment)));
                 for grade in [Grade::Value, Grade::Var(crate::ty::GradeVar(0))] {
                     let producer =
@@ -2159,7 +2239,7 @@ mod tests {
 
     #[test]
     fn handler_parameter_hints_distinguish_named_and_catch_all_slots() {
-        let kind = mismatch(Ty::argv(), Ty::int());
+        let kind = mismatch(&Ty::argv(), &Ty::int());
         for (standing, expected) in [
             (
                 Standing::Command("echo".into()),
@@ -2217,7 +2297,7 @@ mod tests {
             (Ty::record(Row::empty()), "name"),
         ] {
             assert_eq!(
-                guidance(&mismatch(handlers.clone(), actual), Some(&Reason::Handlers)),
+                guidance(&mismatch(&handlers, &actual), Some(&Reason::Handlers)),
                 Some(format!(
                     "`handlers:` is a map from command name to handler, and `[{name}: …]` \
                      is a record: write `[:, {name}: {{ |args| … }}]`"
@@ -2226,7 +2306,7 @@ mod tests {
         }
         assert_eq!(
             guidance(
-                &mismatch(handlers, Ty::list(Ty::int())),
+                &mismatch(&handlers, &Ty::list(Ty::int())),
                 Some(&Reason::Handlers)
             ),
             Some(
@@ -2251,12 +2331,12 @@ mod tests {
     #[test]
     fn other_handler_map_clashes_use_the_parameter_hint() {
         for kind in [
-            mismatch(Ty::argv(), Ty::int()),
-            mismatch(Ty::record(Row::empty()), Ty::map(Ty::int())),
-            TypeErrorKind::CompTyMismatch {
-                expected: CompTy::arrows([Ty::argv()], CompTy::command()),
-                actual: CompTy::pure(Ty::int()),
-            },
+            mismatch(&Ty::argv(), &Ty::int()),
+            mismatch(&Ty::record(Row::empty()), &Ty::map(Ty::int())),
+            TypeErrorKind::of_comps(
+                &CompTy::arrows([Ty::argv()], CompTy::command()),
+                &CompTy::pure(Ty::int()),
+            ),
         ] {
             assert_eq!(
                 guidance(&kind, Some(&Reason::Handlers)),
@@ -2275,8 +2355,8 @@ mod tests {
                 .extend("size", Ty::int())
                 .extend("name", Ty::string())
         };
-        let forward = argument_hint(&mismatch(entry(), Ty::string()));
-        let backward = argument_hint(&mismatch(Ty::string(), entry()));
+        let forward = argument_hint(&mismatch(&entry(), &Ty::string()));
+        let backward = argument_hint(&mismatch(&Ty::string(), &entry()));
         assert!(
             forward
                 .as_deref()
@@ -2288,6 +2368,6 @@ mod tests {
     #[test]
     fn record_without_text_has_no_argument_hint() {
         let point = Ty::record(Row::empty()).extend("x", Ty::int());
-        assert_eq!(argument_hint(&mismatch(point, Ty::string())), None);
+        assert_eq!(argument_hint(&mismatch(&point, &Ty::string())), None);
     }
 }

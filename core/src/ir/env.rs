@@ -1,7 +1,7 @@
 //! [`Env`], the finite map a value closure captures.
 
 use crate::ir::{Name, Occ, Val, ValClos, synthetic};
-use crate::ty::Closed;
+use crate::ty::Scheme;
 use either::Either;
 use rustc_hash::FxBuildHasher;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use triomphe::ThinArc;
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub value: ValClos,
-    pub(crate) scheme: Option<Closed>,
+    pub(crate) scheme: Option<Arc<Scheme>>,
 }
 
 type LargeMap =

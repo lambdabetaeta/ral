@@ -69,7 +69,7 @@ can fix a decoded value's type to text, so incompatible data is refused at
 its decode, naming the field use.
 
 `handlers:` is a map, as in the rc. A written map is checked arm by arm,
-each in its own region, with duplicate names refused. A bound or computed
+with duplicate names refused. A bound or computed
 map is checked against `Map(U([String] → Command))`. Its keys are data,
 not table keys. A record such as `[hi: …]` is refused; write
 `[:, hi: { |args| … }]`, or `[:]` for none. Checks reach sites inside

@@ -1,0 +1,16 @@
+# A type taller than the unifier's binding ceiling, built by repeated
+# application, is still snapshotted, shown and run.
+let w = { |x| return [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[$x]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]] }
+let a0 = 1
+let a1 = w $a0
+let a2 = w $a1
+let a3 = w $a2
+let a4 = w $a3
+let a5 = w $a4
+let a6 = w $a5
+let a7 = w $a6
+let a8 = w $a7
+let a9 = w $a8
+let a10 = w $a9
+let a11 = w $a10
+echo ok

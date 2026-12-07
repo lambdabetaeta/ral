@@ -3,6 +3,17 @@ status: accepted
 generated_at_commit: 9c8aa5d9
 ---
 
+> **Amended 2026-12-07** by
+> [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]: the rule
+> stands — a `let` generalises what is not weak, with no value restriction —
+> but its mechanism below is retired. Weakness is rank zero in the graph
+> unifier, not a mark: `mark_weak` lowers a boundary result's nodes to rank 0,
+> no `let` generalises rank 0, and unification lowers whatever meets it.
+> There is no `Scheme.weak` list, `reseed_weak` or `settle_weak`: a stored
+> scheme carries a `weak` bit on each rank-zero free node, and importing it
+> allocates those nodes at rank 0 again
+> ([[invariants/schemes-leave-closed|schemes leave closed]]).
+
 > **Amended 2026-11-02** by
 > [[decisions/261102_a-written-key-is-a-name|a written key is a name]]:
 > the pending-label and index-made weakness clauses below are superseded.

@@ -33,7 +33,7 @@ use crate::protocol::Frame;
 use crate::protocol::channel::{WireChannel, WireStream};
 use crate::protocol::probe::Probe;
 use crate::shell::runtime::{Mooring, Settled, Shell};
-use crate::ty::{Closed, Scheme, Ty, Var};
+use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;
 use std::sync::Arc;
 
@@ -59,12 +59,12 @@ pub fn exec_has_redirects(exec: &Exec) -> bool {
 }
 
 /// The builtin's cached closed scheme.
-pub fn builtin_scheme(entry: &BuiltinEntry) -> &Closed {
+pub fn builtin_scheme(entry: &BuiltinEntry) -> &Arc<Scheme> {
     entry.decl.scheme()
 }
 
 /// Whether the declared final result is first-order data, including its open
-/// variables and μ-equations. Does not check the outer thunk or its arguments.
+/// variables and recursive types. Does not check the outer thunk or its arguments.
 pub fn boundary_result_is_data(scheme: &Scheme) -> bool {
     scheme.boundary_result_is_data()
 }
@@ -203,7 +203,7 @@ pub fn bind_untyped(shell: &mut Shell, name: &str, value: ValClos) {
 
 /// The scheme `name` carries on the live scope: `None` when it is unbound or
 /// bound without one.
-pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Closed> {
+pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
     shell
         .session_schemes()
         .bindings
@@ -291,7 +291,7 @@ pub fn site_of(ty: &Ty) -> Arc<crate::ty::Site> {
 /// Whether a scheme quantifies a variable only its result mentions: what the
 /// perimeter test asks of every table a host installs.
 pub fn has_result_only_var(scheme: &Scheme) -> bool {
-    crate::typecheck::has_result_only_var(scheme)
+    scheme.has_result_only_var()
 }
 
 /// Whether a scheme leaves weak variables unquantified — the mark a boundary's

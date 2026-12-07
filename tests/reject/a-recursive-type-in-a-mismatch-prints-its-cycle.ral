@@ -1,0 +1,9 @@
+# codes: T0010
+# status: 1
+# contains: couldn't match type Integer with type {(μβ. [β]) → Command[ν] α}
+# at: 8:15
+let g = { |f x|
+  let a = [$x, [$x]]
+  f $x
+  return [$f, 1]
+}

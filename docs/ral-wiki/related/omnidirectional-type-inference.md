@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
+verified_at_commit: 6ba9cadd
+verified_at_date: 2026-12-07
 against: [design/types, design/capture, internals/type-inference, decisions/261206_single-pass-graph-hm]
 ---
 
@@ -46,11 +46,11 @@ remaining coercion does not pay for a second IR phase and deferred solver.**
 - **One local coercion (`bind_rhs`).** Only `let` (and `guard`'s acquisition)
   inspects a computation head to decide between running and capturing output
   ([[design/capture|capture]]). Deciding `bind_rhs` eagerly in one pass avoids
-  a pending IR phase, holes, a suspended-match queue, defaulting conflict
-  diagnostics, and a readback fold.
+  a pending IR phase, holes, a suspended-match queue, and defaulting conflict
+  diagnostics.
 - **Integer ranks suffice.** Every `let` closes and generalises cleanly at exit
   of its region (`rank > current_rank` marked `GENERIC`). Regions form a stack,
-  schemes leave closed as complete `TypeGraph`s
+  schemes leave closed as checked type graphs
   ([[invariants/schemes-leave-closed|schemes leave closed]]), and each
   definition has one elaborated body before execution.
 - **Producer grade entailment stays local to unification.** `grade_watchers`
@@ -60,11 +60,12 @@ remaining coercion does not pay for a second IR phase and deferred solver.**
 
 ## The accepted boundary
 
-- **Left-to-right sensitivity at `let` on an unconstrained parameter.** If a
-  parameter `f`'s computation head is still free at `let y = !$f`, `bind_rhs`
-  commits `f` to `Returns α` immediately rather than waiting for a later
-  `if true { !$f } else { echo a }` to reveal `Command`. Putting the
-  constraining use first establishes `Command` before `let y`.
+- **Left-to-right sensitivity at `let` on an unconstrained parameter.** A
+  binding decides from what precedes it, never from a later use
+  ([[design/capture|grades and capture]]). Checking through tail positions
+  narrows the gap the paper's §5 closes by propagation: each arm of a join
+  meets the target the context and earlier arms shaped, so a `let` in a later
+  arm sees an earlier arm's `Command`. A refusal cites the committing `let`.
 - **No instance-to-definition back-propagation.** Even with suspended matches,
   ral's execution model (one closed body per definition, run eagerly in a
   session) excludes partial schemes and incremental instantiation. Accepting

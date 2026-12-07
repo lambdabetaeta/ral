@@ -1,17 +1,16 @@
 //! Joins, cases, pipelines, redirects and capture.
 
-use super::{Generator, captured_string};
+use super::{BindMode, Expected, Generator, called_head, captured_string};
 use crate::fact::{ErrorRecord, ExitCase};
-use crate::ir::{
-    CaseArm, CommandName, CommandWord, Comp, CompKind, Redirects, StdinSource, Val, is_synthetic,
-};
+use crate::ir::{CaseArm, Comp, CompKind, Redirects, StdinSource, Val};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{Label, Typed as _};
+use crate::ty::{Kind, Label, Typed as _};
 use crate::typecheck::builtins::BuiltinDiagnostic;
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
-use crate::typecheck::unify::{CompId, GradeId, TyId, Unifier};
+use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
+/// A block a join runs, given `params`; a refused shape is reported under `why`.
 pub(super) struct JoinArm<'a> {
     value: &'a Val,
     span: Option<Span>,
@@ -37,52 +36,81 @@ impl<'a> JoinArm<'a> {
             why,
         }
     }
-
-    fn shaped(&self, u: &mut Unifier, tail: CompId) -> CompId {
-        u.arrows(self.params.iter().copied(), tail)
-    }
-
-    pub(super) fn result_span(&self) -> Option<Span> {
-        match self.value {
-            Val::Thunk(comp) => Generator::result_span(comp.shape()),
-            _ => self.span,
-        }
-    }
 }
 
 impl Generator {
-    pub(super) fn join_arms(&mut self, arms: &[JoinArm<'_>], why: &Reason) -> (CompId, Vec<Val>) {
-        let (tails, nodes): (Vec<_>, Vec<_>) = arms
+    /// The type a join's arms meet: `expected` under its own reason, or a
+    /// fresh one under the join's.
+    pub(super) fn join_target<'r>(
+        &mut self,
+        expected: Expected<'r>,
+        join: &'r Reason,
+    ) -> (CompId, &'r Reason) {
+        expected.unwrap_or_else(|| (self.u.fresh_comp(), join))
+    }
+
+    /// The first arm meets the context's expectation; each later arm meets the
+    /// target the earlier ones shaped, as soon as it is checked.
+    pub(super) fn join_arms(
+        &mut self,
+        arms: &[JoinArm<'_>],
+        expected: Expected<'_>,
+        join: &Reason,
+    ) -> (CompId, Vec<Val>) {
+        let (target, first) = self.join_target(expected, join);
+        let nodes = arms
             .iter()
-            .map(|arm| {
-                let tail = self.u.fresh_comp();
-                let expected = arm.shaped(&mut self.u, tail);
-                let node = self.check_arm(arm, expected);
-                (tail, node)
-            })
-            .unzip();
-        let target = self.u.fresh_comp();
-        for (arm, &tail) in arms.iter().zip(&tails) {
-            self.with_span(arm.result_span(), |this| {
-                this.equate_comp(target, tail, why.clone());
-            });
-        }
+            .enumerate()
+            .map(|(i, arm)| self.check_arm(arm, target, if i == 0 { first } else { join }))
+            .collect();
         (target, nodes)
     }
 
-    fn check_arm(&mut self, arm: &JoinArm<'_>, expected: CompId) -> Val {
+    /// `arm` as a block of its parameters whose tail meets `target` under `why`.
+    pub(super) fn check_arm(&mut self, arm: &JoinArm<'_>, target: CompId, why: &Reason) -> Val {
         self.with_span(arm.span, |this| match arm.value {
-            Val::Thunk(comp) => {
-                let node = this.scope(|this| this.check(comp.shape(), expected, arm.why.clone()));
+            Val::Thunk(block) => {
+                let node = this.scope(|this| {
+                    this.check_block(block.shape(), &arm.params, &arm.why, target, why)
+                });
                 Val::thunk(Arc::new(node))
             }
-            other => {
-                let (ty, node) = this.val(other, arm.span);
-                let thunk = this.u.thunk(expected);
+            held => {
+                let (ty, node) = this.val(held, arm.span);
+                let tail = this.u.fresh_comp();
+                let shape = this.u.arrows(arm.params.iter().copied(), tail);
+                let thunk = this.u.thunk(shape);
                 this.equate(ty, thunk, arm.why.clone());
+                this.equate_comp(target, tail, why.clone());
                 node
             }
         })
+    }
+
+    /// `block` against `params → tail`: its written parameters bound to
+    /// `params`, its tail checked under `why`, and an arrow it lacks refused
+    /// under `shape`.
+    fn check_block(
+        &mut self,
+        block: &Comp,
+        params: &[TyId],
+        shape: &Reason,
+        tail: CompId,
+        why: &Reason,
+    ) -> Comp {
+        match (params.split_first(), &block.item) {
+            (None, _) => self.check(block, tail, why),
+            (Some((&param_ty, rest)), CompKind::Lam { param, body }) => {
+                let ((), item) = self.lam(param, param_ty, |this| {
+                    ((), this.check_block(body, rest, shape, tail, why))
+                });
+                Spanned::with_span(block.span, item)
+            }
+            (Some(_), _) => {
+                let expected = self.u.arrows(params.iter().copied(), tail);
+                self.check(block, expected, shape)
+            }
+        }
     }
 
     pub(in crate::typecheck) fn if_(
@@ -90,6 +118,7 @@ impl Generator {
         cond: &Spanned<Val>,
         then: &Spanned<Val>,
         else_: &Spanned<Val>,
+        expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let (cond_ty, cond_node) = self.val(&cond.item, cond.span);
         self.with_span(cond.span, |this| {
@@ -97,7 +126,7 @@ impl Generator {
             this.equate(cond_ty, bool_, Reason::IfCond);
         });
         let arms = [then, else_].map(|arm| JoinArm::new(arm, vec![], Reason::IfBranches));
-        let (cty, nodes) = self.join_arms(&arms, &Reason::IfBranches);
+        let (cty, nodes) = self.join_arms(&arms, expected, &Reason::IfBranches);
         let mut nodes = nodes.into_iter();
         (
             cty,
@@ -113,6 +142,7 @@ impl Generator {
         &mut self,
         scrutinee: &Spanned<Val>,
         arms: &[CaseArm],
+        expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let (scrut_ty, scrut_node) = self.with_span(scrutinee.span, |this| {
             this.val(&scrutinee.item, scrutinee.span)
@@ -135,9 +165,13 @@ impl Generator {
                 self.u.extend_row(label.clone(), payload, rest)
             });
         // Coverage also pushes each payload into its arm before generation.
-        self.equate_row(row, closed, |u| Reason::CaseCoverage {
-            scrutinee: u.quote_row(row),
-            arms: labels,
+        self.equate_row(row, closed, |u| {
+            let (produced, open) = u.row_labels(row);
+            Reason::CaseCoverage {
+                produced,
+                open,
+                arms: labels,
+            }
         });
         let join_arms: Vec<_> = arms
             .iter()
@@ -150,7 +184,7 @@ impl Generator {
                 JoinArm::new(&arm.body, vec![payload], why)
             })
             .collect();
-        let (joined, nodes) = self.join_arms(&join_arms, &Reason::CaseArms);
+        let (joined, nodes) = self.join_arms(&join_arms, expected, &Reason::CaseArms);
         (
             joined,
             CompKind::Case {
@@ -167,13 +201,18 @@ impl Generator {
         )
     }
 
-    pub(in crate::typecheck) fn try_(&mut self, body: &Val, handler: &Val) -> (CompId, CompKind) {
+    pub(in crate::typecheck) fn try_(
+        &mut self,
+        body: &Val,
+        handler: &Val,
+        expected: Expected<'_>,
+    ) -> (CompId, CompKind) {
         let err_ty = self.u.embed_ty(&ErrorRecord::ty());
         let arms = [
             JoinArm::in_hand(body, None, vec![], Reason::ScopeBody),
             JoinArm::in_hand(handler, None, vec![err_ty], Reason::TryHandler),
         ];
-        let (cty, nodes) = self.join_arms(&arms, &Reason::TryArms);
+        let (cty, nodes) = self.join_arms(&arms, expected, &Reason::TryArms);
         let mut nodes = nodes.into_iter();
         (
             cty,
@@ -190,34 +229,35 @@ impl Generator {
         acquire: &Val,
         body: &Val,
         release: &Val,
+        expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let (acquired, acquire) = self.scope_body(acquire);
-        let (resource, capture) = self.bind_rhs(acquired);
-        let acquire = if capture {
-            let forced = Spanned::with_span(span, CompKind::Force(acquire));
-            let captured = captured_string(forced, &mut self.synth_counter);
-            Val::thunk(Arc::new(Spanned::with_span(span, captured)))
-        } else {
-            acquire
+        let (acquired, _, acquire) = self.scope_body(acquire, None);
+        let (resource, mode) = self.bind_rhs(acquired, None);
+        let acquire = match mode {
+            BindMode::Capture => {
+                let forced = Spanned::with_span(span, CompKind::Force(acquire));
+                let captured = captured_string(forced, &mut self.synth_counter);
+                Val::thunk(Arc::new(Spanned::with_span(span, captured)))
+            }
+            BindMode::Run => acquire,
         };
-        let tail = self.u.fresh_comp();
-        let body_arm = JoinArm::in_hand(body, None, vec![resource], Reason::GuardBody);
-        let expected_body = body_arm.shaped(&mut self.u, tail);
-        let body = self.check_arm(&body_arm, expected_body);
-        self.force_return_shape(tail, Reason::GuardBody);
-        let release_tail = self.u.fresh_comp();
+        let (target, _, body) = self.body_block(
+            body,
+            expected,
+            vec![resource],
+            &Reason::GuardBody,
+            Reason::GuardBody,
+        );
         let exit_case = self.u.embed_ty(&ExitCase::<ErrorRecord>::ty());
-        let release_arm = JoinArm::in_hand(
+        let (_, _, release) = self.body_block(
             release,
             None,
             vec![resource, exit_case],
+            &Reason::GuardRelease,
             Reason::GuardRelease,
         );
-        let expected_release = release_arm.shaped(&mut self.u, release_tail);
-        let release = self.check_arm(&release_arm, expected_release);
-        self.force_return_shape(release_tail, Reason::GuardRelease);
         (
-            tail,
+            target,
             CompKind::Guard {
                 acquire,
                 body,
@@ -265,7 +305,7 @@ impl Generator {
         if let Some(name) = self.stage_decoder(stage) {
             return self.diagnose(TypeErrorKind::DecoderMidPipeline {
                 name,
-                next: Self::stage_head(next),
+                next: called_head(next),
             });
         }
         let unit = self.u.unit();
@@ -274,45 +314,17 @@ impl Generator {
             producer,
             expected,
             Reason::PipelineStageWrites {
-                stage: Self::stage_head(stage),
-                next: Self::stage_head(next),
+                stage: called_head(stage),
+                next: called_head(next),
             },
         );
     }
 
     fn stage_decoder(&self, stage: &Comp) -> Option<String> {
-        let CompKind::Exec(exec) = &Self::discard_tail(stage).item else {
-            return None;
-        };
-        let CommandWord::Name(CommandName::Bare(name)) = &exec.head else {
-            return None;
-        };
-        if self.env.lookup_binding(name).is_some() {
-            return None;
-        }
-        self.env
-            .builtins
-            .value(name)
-            .filter(|entry| entry.diagnostic == BuiltinDiagnostic::Decoder)
-            .map(|_| name.to_string())
-    }
-
-    fn stage_head(stage: &Comp) -> Option<String> {
-        fn written(value: &Val) -> Option<String> {
-            match value {
-                Val::Variable(name) if !is_synthetic(name) => Some(name.to_string()),
-                _ => None,
-            }
-        }
-        match &Self::discard_tail(stage).item {
-            CompKind::Exec(exec) => Some(exec.head.name().written().into_owned()),
-            CompKind::Force(value) => written(value),
-            CompKind::App { head, .. } => match &head.item {
-                CompKind::Force(value) => written(value),
-                _ => None,
-            },
-            _ => None,
-        }
+        self.direct_builtin(Self::discard_tail(stage))
+            .and_then(|(_, entry)| {
+                (entry.diagnostic == BuiltinDiagnostic::Decoder).then(|| entry.name.to_string())
+            })
     }
 
     pub(super) fn redirected(&mut self, cty: CompId, stdout: bool) -> CompId {
@@ -324,12 +336,23 @@ impl Generator {
         }
     }
 
+    /// Operands are rendered as text when the redirect opens, as an
+    /// interpolation is.
+    pub(super) fn redirect_operands(&mut self, redirects: &Redirects<Val>) -> Redirects<Val> {
+        redirects.map(|operand| {
+            let (ty, node) = self.val(operand, None);
+            let scalar = self.u.fresh_kinded(Kind::Scalar);
+            self.equate(ty, scalar, Reason::RedirectOperand);
+            node
+        })
+    }
+
     pub(in crate::typecheck) fn redirect(
         &mut self,
         body: &Comp,
         redirects: &Redirects<Val>,
     ) -> (CompId, CompKind) {
-        let redirects = redirects.map(|operand| self.val(operand, None).1);
+        let redirects = self.redirect_operands(redirects);
         let (cty, body) = self.comp(body);
         (
             self.redirected(cty, redirects.stdout.is_some()),
@@ -365,12 +388,12 @@ fn stage_root_stdin_feed(stage: &Comp) -> Option<StdinFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, Key, Pattern, Prim, WriteMode};
+    use crate::ir::{Argv, CommandName, CommandWord, Key, Pattern, Prim, WriteMode};
     use crate::source::FileId;
-    use crate::ty::{CompTyNode, Grade, Ty, TyNode};
     use crate::typecheck::builtins::{Convention, Decl, scheme};
     use crate::typecheck::generate::exec_node;
     use crate::typecheck::generate::tests::{generator, refused, solved};
+    use crate::typecheck::unify::Unifier;
     use std::borrow::Cow;
 
     fn at(start: u32) -> Span {
@@ -401,12 +424,8 @@ mod tests {
         )
     }
 
-    fn producer(u: &Unifier, cty: CompId) -> (Grade, Ty) {
-        let resolved = u.quote_comp(cty);
-        let CompTyNode::Return(grade, ty) = resolved.node() else {
-            panic!("ready producer")
-        };
-        (*grade, ty.clone())
+    fn producer(u: &Unifier, cty: CompId) -> String {
+        u.shown_comp(cty)
     }
 
     fn case_arm(tag: &str, body: Comp) -> CaseArm {
@@ -431,14 +450,14 @@ mod tests {
         let cond = Spanned::new(at(1), Val::Bool(true));
         let then = block(node(2, CompKind::Force(Val::Variable("f".into()))));
         let else_ = block(command(3));
-        let (cty, item) = generator.if_(&cond, &then, &else_);
-        let (bound, capture) = generator.bind_rhs(cty);
+        let (cty, item) = generator.if_(&cond, &then, &else_, None);
+        let (bound, mode) = generator.bind_rhs(cty, None);
         assert!(matches!(item, CompKind::If { .. }));
         assert!(generator.env.lookup_binding("payload").is_none());
         let u = solved(generator);
-        assert_eq!(producer(&u, cty), (Grade::Output, Ty::unit()));
-        assert_eq!(u.quote_ty(bound), Ty::string());
-        assert!(capture);
+        assert_eq!(producer(&u, cty), "Command");
+        assert_eq!(u.shown_ty(bound), "String");
+        assert_eq!(mode, BindMode::Capture);
     }
 
     #[test]
@@ -457,6 +476,7 @@ mod tests {
                 "text",
                 node(3, CompKind::Force(Val::Variable("payload".into()))),
             )],
+            None,
         );
         assert!(generator.env.lookup_binding("payload").is_none());
         let errors = refused(generator).1;
@@ -491,7 +511,7 @@ mod tests {
                 .into_iter()
                 .map(|tag| case_arm(tag, returning(3, Val::Unit)))
                 .collect::<Vec<_>>();
-            generator.case(&Spanned::new(at(1), Val::Variable("v".into())), &arms);
+            generator.case(&Spanned::new(at(1), Val::Variable("v".into())), &arms, None);
             if missing.is_empty() && extra.is_empty() {
                 solved(generator);
             } else {
@@ -525,6 +545,7 @@ mod tests {
         generator.case(
             &Spanned::new(at(1), Val::Int(1)),
             &[case_arm("a", returning(3, Val::Unit))],
+            None,
         );
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -551,10 +572,10 @@ mod tests {
             },
         ))
         .item;
-        let (cty, item) = generator.try_(&body, &handler);
+        let (cty, item) = generator.try_(&body, &handler, None);
         assert!(matches!(item, CompKind::Try { .. }));
         assert!(generator.env.lookup_binding("error").is_none());
-        assert_eq!(producer(&solved(generator), cty).1, Ty::string());
+        assert_eq!(producer(&solved(generator), cty), "Returns String");
     }
 
     #[test]
@@ -569,7 +590,7 @@ mod tests {
             nodes.iter().map(|node| node.span).collect::<Vec<_>>(),
             [Some(at(1)), Some(at(2))]
         );
-        assert_eq!(producer(&solved(generator), cty).1, Ty::int());
+        assert_eq!(producer(&solved(generator), cty), "Returns Integer");
 
         let mut generator = self::generator();
         generator.pipeline(&[Arc::new(returning(1, Val::Int(1))), Arc::new(command(2))]);
@@ -617,11 +638,11 @@ mod tests {
                 matches!(&errors[0].kind, TypeErrorKind::BuiltinArity { name, expected: 1, got: 0, .. } if name == "decode-at")
             );
             assert_eq!(errors[0].pos, Some(at(2)));
-            let (grade, payload) = producer(&store, cty);
+            let shown = producer(&store, cty);
             if final_stage {
-                assert!(matches!(payload.node(), TyNode::Var(_)), "{payload:?}");
+                assert_eq!(shown, "Command[ν] α");
             } else {
-                assert_eq!((grade, payload), (Grade::Output, Ty::unit()));
+                assert_eq!(shown, "Command");
             }
         }
     }
@@ -729,13 +750,15 @@ mod tests {
             };
             let (cty, item) = generator.redirect(&command(1), &redirects);
             assert!(matches!(item, CompKind::Redirect { .. }));
-            let (grade, ty) = producer(&solved(generator), cty);
-            assert_eq!(ty, Ty::unit());
-            assert!(if stdout {
-                matches!(grade, Grade::Var(_))
-            } else {
-                grade == Grade::Output
-            });
+            let shown = producer(&solved(generator), cty);
+            assert_eq!(
+                shown,
+                if stdout {
+                    "Command[ν] Unit"
+                } else {
+                    "Command"
+                }
+            );
         }
     }
 
@@ -775,6 +798,6 @@ mod tests {
         assert!(matches!(captured.item, CompKind::Capture(_)));
         assert!(matches!(decoded.item, CompKind::Prim(Prim::Decode(_))));
         let u = solved(generator);
-        assert_eq!(producer(&u, cty).1, Ty::bytes());
+        assert_eq!(producer(&u, cty), "Returns Bytes");
     }
 }

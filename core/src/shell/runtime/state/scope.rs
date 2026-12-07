@@ -6,7 +6,8 @@
 use super::Shell;
 use crate::ir::{Binding, Env, ValClos};
 use crate::shell::runtime::{FrameHandle, HandlerEntry, Settled};
-use crate::ty::Closed;
+use crate::ty::Scheme;
+use std::sync::Arc;
 
 impl Shell {
     /// Install `thunk` as the persistent handler for `name`, replacing any existing one.
@@ -46,7 +47,7 @@ impl Shell {
 
     /// Bind `name` to `value` with its host-declared closed scheme.
     /// The host must supply the scheme that describes `value`.
-    pub fn set_var(&mut self, name: String, value: ValClos, scheme: Closed) {
+    pub fn set_var(&mut self, name: String, value: ValClos, scheme: Arc<Scheme>) {
         self.env.bind(
             name.into(),
             Binding {

@@ -33,7 +33,7 @@ Only `let` captures; `!{…}` in a value position is hoisted into a `let`. Elsew
 
 In `explain`, `Returns a` returns a value, `Command` produces output, and `Command[ν] a` is either, as `ν` is chosen.
 
-Inference is single-pass and eager: at a `let`, the right-hand side's mode is decided immediately from its inferred type. If the right-hand side's type is still unresolved there, `let` runs it as a value producer rather than capturing; demanding a `String` from the bound name later does not request capture.
+A `let` decides from what comes before it, never from later uses. If nothing earlier shows that a block parameter `f` is a command, `let y = !$f` binds what `f` returns, never its output, and a later use that runs `f` as a command is refused. Use a command parameter as a command before binding its output, or capture at the call site: `g { return !{hostname} }`.
 
 Application always calls a function directly and never implicitly forces a computation that returns a block. To call a returned block, bind or force it explicitly:
 
@@ -217,7 +217,7 @@ Use `<` for input, `>` for atomic output, `>>` to append, and `2>` for stderr. `
 
     sort in.txt > sorted.txt 2> errors.txt
 
-`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. Call `explain redirects` for all redirect forms and restrictions.
+`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. A redirect target is a path, and `<<` feeds text: a string, number or Bool, never a list or record (`< $r[path]`, not `< $r`). Call `explain redirects` for all redirect forms and restrictions.
 
 Read with `from-X < PATH`, write with `to-X $v > PATH`:
 

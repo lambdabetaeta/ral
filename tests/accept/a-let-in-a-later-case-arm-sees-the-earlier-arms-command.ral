@@ -1,0 +1,1 @@
+let run = { |v c| case $v [`a: { |_| echo a }, `b: { |_| !$c }, `d: { |_| let y = !$c; echo "y=$y" }] }

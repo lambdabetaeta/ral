@@ -2,9 +2,9 @@
 status: active
 generated_at_commit: 9290eb03
 generated_at_date: 2026-11-13
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
-anchors: [CompKind, CompKind::Builtin, CompKind::Use, Prim, Val, ValClos, BuiltinEntry::eta, Stack::settle, Frame, Generator::bind_rhs, Generator::apply_args, SiteSealer, captured_string]
+verified_at_commit: 6ba9cadd
+verified_at_date: 2026-12-07
+anchors: [CompKind, CompKind::Builtin, CompKind::Use, Prim, Val, ValClos, BuiltinEntry::eta, Stack::settle, Frame, Generator::bind_rhs, Generator::apply_args, SiteMap, captured_string]
 ---
 
 # The checked IR is the calculus
@@ -87,8 +87,9 @@ concatenation. The checker writes binding captures
   `Val`.
 - `core/src/typecheck/generate.rs` and `generate/call.rs`: `Generator::bind_rhs`
   and `Generator::apply_args` decide binding captures and CBPV calls inline;
-  `captured_string` builds capture/decode, and `SiteSealer` in
-  `core/src/typecheck.rs` seals boundary sites after `Generator::finish`
+  `captured_string` builds capture/decode, and `typecheck`
+  (`core/src/typecheck.rs`) seals boundary sites through `ir::SiteMap` after
+  `Generator::finish`
   ([[internals/type-inference|type inference]]).
 - `core/src/shell/evaluator/machine.rs`: `Stack::settle`, `Frame`,
   `CompClosure`, `Next`; `core/src/ir/value.rs`: `ValClos`;

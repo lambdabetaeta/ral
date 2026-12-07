@@ -14,7 +14,9 @@ use crate::shell::runtime::invalid;
 use crate::shell::runtime::{Break, Settled, Shell};
 use crate::source::Span;
 use crate::sync::LockExt as _;
-use crate::ty::{Fields, Fixed, Fixings, Head, Id, Kind, Shape, Side, Site, Tail, UnitId};
+use crate::ty::{
+    Fields, Fixed, Fixings, Head, Kind, Side, Site, Tail, UnitId, ValIx, ValShape, on_graph_stack,
+};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -125,11 +127,7 @@ impl Site {
     /// # Errors
     /// The first place the value and the type disagree.
     pub fn admit(&self, value: &ValClos, fixings: &Fixings) -> Result<(), Mismatch> {
-        debug_assert!(
-            !self.nodes.is_empty(),
-            "unsealed placeholder site reached admission"
-        );
-        self.walk(self.root, value.into(), fixings)
+        self.walk(self.root(), value.into(), fixings)
     }
 
     /// `value` let in at `door`, or `door`'s refusal of it.
@@ -142,7 +140,7 @@ impl Site {
         Ok(value)
     }
 
-    fn walk(&self, id: Id, value: VClosRef<'_>, fixings: &Fixings) -> Result<(), Mismatch> {
+    fn walk(&self, id: ValIx, value: VClosRef<'_>, fixings: &Fixings) -> Result<(), Mismatch> {
         Walk {
             site: self,
             fixings,
@@ -196,19 +194,19 @@ impl Walk<'_> {
 
     fn run(
         &mut self,
-        mut id: Id,
+        mut id: ValIx,
         value: VClosRef<'_>,
         inherited: Option<Span>,
     ) -> Result<(), Mismatch> {
         let (labels, terminal) = value.peel_variants();
         let saved = self.path.len();
-        let result = (|| {
+        let result = on_graph_stack(|| {
             let mut at = inherited;
             for (index, label) in labels.iter().enumerate() {
-                let node = &self.site.nodes[id];
+                let node = &self.site[id];
                 at = node.witness.or(at);
                 match &node.shape {
-                    Shape::Variant(fields) => {
+                    ValShape::Variant(fields) => {
                         if let Some((_, next)) = fields
                             .labels
                             .iter()
@@ -230,7 +228,7 @@ impl Walk<'_> {
                             Tail::Open { deep: true, .. } => {}
                         }
                     }
-                    Shape::Free { kind, .. } => {
+                    ValShape::Free { kind, .. } => {
                         if !kind.admits(Head::Variant) {
                             return Err(self.uses_found(
                                 Found::Variant(label.to_string()),
@@ -254,34 +252,36 @@ impl Walk<'_> {
                     .extend((index..labels.len()).map(|_| Step::Key("payload".into())));
                 return self.data(terminal, at);
             }
-            let node = &self.site.nodes[id];
+            let node = &self.site[id];
             let at = node.witness.or(at);
             match (&node.shape, terminal.view()) {
-                (Shape::Unit, View::Unit)
-                | (Shape::Bool, View::Bool(_))
-                | (Shape::Int, View::Int(_))
-                | (Shape::Float, View::Float(_))
-                | (Shape::String, View::String(_))
-                | (Shape::Bytes, View::Bytes(_))
-                | (Shape::Handle(..), View::Handle(_))
-                | (Shape::Thunk(_), View::Thunk { .. } | View::Builtin(_)) => Ok(()),
-                (Shape::List(elem), View::List(items)) => {
+                (ValShape::Unit, View::Unit)
+                | (ValShape::Bool, View::Bool(_))
+                | (ValShape::Int, View::Int(_))
+                | (ValShape::Float, View::Float(_))
+                | (ValShape::String, View::String(_))
+                | (ValShape::Bytes, View::Bytes(_))
+                | (ValShape::Handle(..), View::Handle(_))
+                | (ValShape::Thunk(_), View::Thunk { .. } | View::Builtin(_)) => Ok(()),
+                (ValShape::List(elem), View::List(items)) => {
                     for (index, item) in items.iter().enumerate() {
                         self.below(Step::At(index), |w| w.run(*elem, item, at))?;
                     }
                     Ok(())
                 }
-                (Shape::Map(elem), View::Map(entries)) => {
+                (ValShape::Map(elem), View::Map(entries)) => {
                     for (key, item) in entries.iter() {
                         self.below(Step::Key(key.to_string()), |w| w.run(*elem, item, at))?;
                     }
                     Ok(())
                 }
-                (Shape::Record(fields), View::Map(entries)) => self.record(fields, entries, at),
-                (Shape::Free { var, kind, weak }, _) => self.free(*var, *kind, *weak, terminal, at),
+                (ValShape::Record(fields), View::Map(entries)) => self.record(fields, entries, at),
+                (ValShape::Free { var, kind, weak }, _) => {
+                    self.free(*var, *kind, *weak, terminal, at)
+                }
                 (shape, _) => Err(self.uses(terminal, expected(shape), at)),
             }
-        })();
+        });
         self.path.truncate(saved);
         result
     }
@@ -396,24 +396,21 @@ impl Walk<'_> {
 }
 
 /// The solved value expectation, without compiler or diagnostic state.
-fn expected(shape: &Shape) -> Expected {
+fn expected(shape: &ValShape) -> Expected {
     match shape {
-        Shape::Unit => Expected::Shape(ValueShape::Unit),
-        Shape::Bool => Expected::Shape(ValueShape::Bool),
-        Shape::Int => Expected::Shape(ValueShape::Int),
-        Shape::Float => Expected::Shape(ValueShape::Float),
-        Shape::String => Expected::Shape(ValueShape::String),
-        Shape::Bytes => Expected::Shape(ValueShape::Bytes),
-        Shape::List(_) => Expected::Shape(ValueShape::List),
-        Shape::Map(_) => Expected::Shape(ValueShape::Map),
-        Shape::Record(fields) => Expected::Record(fields.unique_names()),
-        Shape::Variant(_) => Expected::Shape(ValueShape::Variant),
-        Shape::Thunk(_) => Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
-        Shape::Handle(..) => Expected::Shape(ValueShape::Handle),
-        Shape::Free { kind, .. } => Expected::Kind((*kind).into()),
-        Shape::Return(..) | Shape::Fun(..) | Shape::FreeComp { .. } => {
-            unreachable!("a value position is never a computation")
-        }
+        ValShape::Unit => Expected::Shape(ValueShape::Unit),
+        ValShape::Bool => Expected::Shape(ValueShape::Bool),
+        ValShape::Int => Expected::Shape(ValueShape::Int),
+        ValShape::Float => Expected::Shape(ValueShape::Float),
+        ValShape::String => Expected::Shape(ValueShape::String),
+        ValShape::Bytes => Expected::Shape(ValueShape::Bytes),
+        ValShape::List(_) => Expected::Shape(ValueShape::List),
+        ValShape::Map(_) => Expected::Shape(ValueShape::Map),
+        ValShape::Record(fields) => Expected::Record(fields.unique_names()),
+        ValShape::Variant(_) => Expected::Shape(ValueShape::Variant),
+        ValShape::Thunk(_) => Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
+        ValShape::Handle(..) => Expected::Shape(ValueShape::Handle),
+        ValShape::Free { kind, .. } => Expected::Kind((*kind).into()),
     }
 }
 

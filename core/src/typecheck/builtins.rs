@@ -13,8 +13,8 @@ use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{ErrorRecord, Io, Observation, Receipt};
 use crate::protocol::probe::WorkerRow;
 use crate::ty::{
-    Binders, Closed, CompTy, CompTyNode, Grade, Kind, Label, Row, Shape, Ty, TyNode, Typed,
-    closed_record, closed_variant,
+    Binders, CompShape, CompTy, CompTyNode, CompTyVar, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar,
+    Typed, ValShape, closed_record, closed_variant,
 };
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
@@ -51,11 +51,16 @@ pub(crate) enum Arm<'a> {
     CatchAll,
 }
 
+/// A named command's handler type, ending in `body`.
+fn command_shape(body: CompTy) -> CompTy {
+    CompTy::fun(Ty::argv(), body)
+}
+
 impl Arm<'_> {
     pub(crate) fn shape(self, body: CompTy) -> CompTy {
         match self {
-            Self::Named(_) => CompTy::arrows([Ty::argv()], body),
-            Self::CatchAll => CompTy::arrows([Ty::string(), Ty::argv()], body),
+            Self::Named(_) => command_shape(body),
+            Self::CatchAll => CompTy::fun(Ty::string(), command_shape(body)),
         }
     }
 
@@ -64,18 +69,8 @@ impl Arm<'_> {
     }
 
     pub(crate) fn shape_in(self, u: &mut Unifier, body: CompId) -> CompId {
-        match self {
-            Self::Named(_) => {
-                let argv = u.argv();
-                u.fun(argv, body)
-            }
-            Self::CatchAll => {
-                let string = u.string();
-                let argv = u.argv();
-                let inner = u.fun(argv, body);
-                u.fun(string, inner)
-            }
-        }
+        let rest = CompTyVar(0);
+        u.embed_comp_with(&self.shape(CompTy::var(rest)), &[(rest, body)])
     }
 
     pub(crate) fn ty_in(self, u: &mut Unifier) -> CompId {
@@ -92,7 +87,7 @@ impl Arm<'_> {
 }
 
 pub(super) fn handlers_ty() -> Ty {
-    Ty::map(Ty::thunk(Arm::Named("").ty()))
+    Ty::map(Ty::thunk(command_shape(CompTy::command())))
 }
 
 /// `true` and `false` — language-given names in every base scope, live and
@@ -109,33 +104,19 @@ struct Spine {
 }
 
 impl Spine {
-    fn of(scheme: &Closed) -> Self {
-        let Shape::Thunk(mut cur) = scheme.nodes[scheme.root].shape else {
+    fn of(scheme: &Arc<Scheme>) -> Self {
+        let Some((params, end)) = scheme.spine() else {
             return Self {
                 arity: 0,
                 settles_at_unit: false,
             };
         };
-        let mut arity = 0;
-        let mut seen = vec![false; scheme.nodes.len()];
-        while !std::mem::replace(&mut seen[cur], true) {
-            match scheme.nodes[cur].shape {
-                Shape::Fun(_, body) => {
-                    arity += 1;
-                    cur = body;
-                }
-                Shape::Return(_, ret) => {
-                    return Self {
-                        arity,
-                        settles_at_unit: matches!(scheme.nodes[ret].shape, Shape::Unit),
-                    };
-                }
-                _ => break,
-            }
-        }
         Self {
-            arity,
-            settles_at_unit: false,
+            arity: params.len(),
+            settles_at_unit: matches!(
+                scheme[end].shape,
+                CompShape::Return(_, ret) if scheme[ret].shape == ValShape::Unit
+            ),
         }
     }
 }
@@ -153,7 +134,7 @@ pub struct Decl {
     /// Set only by the boundary constructor: a call of the row carries a
     /// [`crate::ty::Site`].
     pub(crate) boundary: bool,
-    scheme: OnceLock<Closed>,
+    scheme: OnceLock<Arc<Scheme>>,
     spine: OnceLock<Spine>,
 }
 
@@ -180,7 +161,7 @@ impl Decl {
     }
 
     /// The row's closed type; value rows quantify ordinary result grades.
-    pub fn scheme(&self) -> &Closed {
+    pub fn scheme(&self) -> &Arc<Scheme> {
         self.scheme.get_or_init(|| {
             /// `body` with a `Value` grade past its arrows made a fresh grade
             /// variable.
@@ -368,20 +349,13 @@ macro_rules! scheme {
 /// is read by `case` rather than by comparing a status against 0; the
 /// `` `err `` payload is the very record `try` hands its handler.
 pub(super) fn audit_record(u: &mut Unifier, value_ty: TyId) -> TyId {
-    let err_ty = u.embed_ty(&ErrorRecord::ty());
-    let empty_variant = u.empty_row();
-    let err_row = u.extend_row(
-        Label::Case(crate::fact::tag::ERR.into()),
-        err_ty,
-        empty_variant,
-    );
-    let outcome_row = u.extend_row(Label::Case(crate::fact::tag::OK.into()), value_ty, err_row);
-    let outcome = u.variant(outcome_row);
-    let trail = u.embed_ty(&Vec::<Observation>::ty());
-    let empty_rec = u.empty_row();
-    let trail_row = u.extend_row(Label::Field("trail".into()), trail, empty_rec);
-    let rec_row = u.extend_row(Label::Field("outcome".into()), outcome, trail_row);
-    u.record(rec_row)
+    // The declared types around it are closed, so `value` is the one variable.
+    let value = TyVar(0);
+    let record = closed_record(&[
+        ("outcome", outcome_ty(Ty::var(value))),
+        ("trail", Vec::<Observation>::ty()),
+    ]);
+    u.embed_ty_with(&record, &[(value, value_ty)])
 }
 
 /// The `` `ok α | `err `` a body's outcome is read as: the failure is the
@@ -725,7 +699,7 @@ mod tests {
             false,
         );
         let mut unifier = super::super::Unifier::new();
-        let imported = unifier.import_closed(decl.scheme());
+        let imported = unifier.import_scheme(decl.scheme());
         for grade in [Grade::Value, Grade::Output] {
             let instance = unifier.instantiate(imported);
             let wanted = unifier.embed_ty(&thunk(CompTy::arrows(

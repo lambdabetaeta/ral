@@ -112,8 +112,9 @@ meet(D(v),Arg(w),K;σ) = ⟨raise Error(not-a-function) | K;σ⟩
   recognises it ([[map/core/transport|transport]]).
 - `run_native` may write, fail, escape or apply a callback in a nested
   machine; its break is located at the builtin call.
-- A returned thunk is data: checked application through one is
-  `M to h. (force h) · V`. Every `let` runs its RHS.
+- A returned thunk is data: the checker inserts no force, so a program
+  applies one by binding or forcing it, `let h = M; h V` or `!{M} V`. Every
+  `let` runs its RHS.
 
 ## Sequencing, choice and recursion
 

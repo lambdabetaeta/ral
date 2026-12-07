@@ -24,11 +24,11 @@ pub use decode::{
     FiniteBitsFailure, InvalidResidual, JsonEncodeCause, JsonEncodeCauseNonUnicodePath,
     JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault,
     JsonNumberTarget, JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
-    LexicalPathFailureNotWorkingDirectory, NoteFailure, NoteFailureTooLong, OsStringPlatform,
-    OsStringPlatformFailure, PathDecodeFailure, RecIndex, ReservedEnvironmentFailure,
-    ResidualDefect, RowDefect, SchemeNames, SealSpellingFailure, TimestampParseFailure,
-    TraceDecodeFailure, TraceDecodeFailurePositionMismatch, UnresolvedRow, ViaFailure,
-    ViaFailureDuplicateTag,
+    LexicalPathFailureNotWorkingDirectory, NodeSort, NoteFailure, NoteFailureTooLong,
+    OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure, RecIndex,
+    ReservedEnvironmentFailure, ResidualDefect, RowDefect, SchemeNames, SealSpellingFailure,
+    TimestampParseFailure, TraceDecodeFailure, TraceDecodeFailurePositionMismatch, UnguardedCycle,
+    UnresolvedRow, VarSort, VariableConflict, ViaFailure, ViaFailureDuplicateTag,
 };
 pub use denial::{
     Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorFlag,

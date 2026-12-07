@@ -4,7 +4,7 @@
 use super::table::Vocab;
 use crate::ir::BinaryOp;
 use crate::source::Span;
-use crate::ty::{CompTy, CompTyNode, Kind, Label, RefusedArg, Row, Ty, TyNode};
+use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
 
 /// Which commands an arm stands in for; its value is their output.
 #[derive(Debug, Clone)]
@@ -33,12 +33,13 @@ pub struct UnderAppliedBuiltin {
 /// composed in `explain.rs`.
 #[derive(Debug, Clone)]
 pub enum Reason {
-    /// A right-hand side against the value its binding receives.
-    Binding,
     /// A call's head against its next argument and result.
-    Call {
-        /// The callee names a member of the recursive group being checked.
-        recursive_call: bool,
+    Call,
+    /// A call's head, which returns a block, against its next argument: the
+    /// block must be forced before it can be applied.  `callee` is the head's
+    /// name, when it is written.
+    CallsReturnedBlock {
+        callee: Option<String>,
     },
     /// A call's head against the thunk shape it must have.
     Head {
@@ -95,9 +96,11 @@ pub enum Reason {
     /// The `case` arms against one another, where exactly one of them runs.
     CaseArms,
     CaseScrutinee,
-    /// The scrutinee's solved row against the labels the arms cover.
+    /// The scrutinee's solved labels, and whether its row is open, against
+    /// the labels the arms cover.
     CaseCoverage {
-        scrutinee: Row,
+        produced: Vec<Label>,
+        open: bool,
         arms: Vec<Label>,
     },
     ListElem,
@@ -131,12 +134,15 @@ pub enum Reason {
     Negation,
     /// One part of an interpolated string.
     Interpolation,
+    /// A redirect's operand: a path, or the text `<<` feeds.
+    RedirectOperand,
     BinaryOperands(BinaryOp),
     MapIndexKey,
     RecordFieldRead,
     ListPositionRead,
     /// A computed key reads a map.
     MapKeyRead,
+    /// A recursive group's member against its own use, including a call.
     LetRecSelf,
 }
 
@@ -207,13 +213,16 @@ pub enum OptionsContext {
 }
 
 /// The structural cause of a type error, raised by the unifier or inferencer.
-/// The solver attaches the span; `diagnostic.rs` renders it.
+/// The solver attaches the span; `explain.rs` renders it.
+///
+/// The types an error shows are one snapshot entered at each of them, so a
+/// variable they share is one node and prints as one name.
 #[derive(Debug, Clone)]
 pub enum TypeErrorKind {
     /// A module's public definition still leaves a boundary result undecided.
     UndecidedExport {
         name: String,
-        scheme: crate::ty::Closed,
+        scheme: std::sync::Arc<crate::ty::Scheme>,
         source: super::unify::WeakSource,
     },
     /// An earlier unit left a weak shape beneath a function or handle.
@@ -230,19 +239,19 @@ pub enum TypeErrorKind {
     CyclicType {
         via: CycleVia,
     },
+    /// Two values that differ, entered as `[expected, actual]`.
     TyMismatch {
-        expected: Ty,
-        actual: Ty,
+        types: Graph<[ValIx; 2]>,
     },
     /// A variable's kind, imposed at `witness`, does not admit `found`'s head.
     KindMismatch {
-        found: Ty,
+        found: Graph<[ValIx; 1]>,
         kind: Kind,
         witness: Option<Span>,
     },
+    /// Two computations that differ, entered as `[expected, actual]`.
     CompTyMismatch {
-        expected: CompTy,
-        actual: CompTy,
+        types: Graph<[CompIx; 2]>,
     },
     /// A label a closed row lacks; the label's alphabet says whether the row
     /// is a record's or a variant's.
@@ -297,7 +306,7 @@ pub enum TypeErrorKind {
     },
     /// A non-function value in head position; shares T0011 with `CompTyMismatch`.
     CommandNotFunction {
-        ty: Ty,
+        ty: Graph<[ValIx; 1]>,
     },
     /// `case` arms do not match the scrutinee row — missing and extra, together.
     CaseNotExhaustive {
@@ -306,7 +315,7 @@ pub enum TypeErrorKind {
     },
     /// `case` scrutinee is concretely not a variant — no tag to dispatch on.
     CaseOnNonVariant {
-        ty: Ty,
+        ty: Graph<[ValIx; 1]>,
     },
     /// `within`, `try`, `guard`, `grant`, or `audit` named in value position.
     ControlOperatorAsValue {
@@ -329,7 +338,7 @@ pub enum TypeErrorKind {
     /// A binding of data run as a program: a bare head, `$name args`, or `!$name`.
     HeadBoundToValue {
         name: String,
-        ty: Ty,
+        ty: Graph<[ValIx; 1]>,
     },
     /// Wrong argument count for `name`, whose signature declares `expected`.
     BuiltinArity {
@@ -362,7 +371,7 @@ pub enum TypeErrorKind {
     /// `shell::exec::command::check_argv` still refuses at the spawn.
     ExecArgNotText {
         command: String,
-        ty: Ty,
+        ty: Graph<[ValIx; 1]>,
         refused: RefusedArg,
         /// Whether a handler was in scope at the written bare head.
         handled: bool,
@@ -382,18 +391,33 @@ pub enum TypeErrorKind {
 }
 
 impl TypeErrorKind {
+    /// Two computations of different shapes: a function against a ready one,
+    /// or a value producer against a command.
+    pub(crate) fn is_shape_clash(&self) -> bool {
+        let Self::CompTyMismatch { types } = self else {
+            return false;
+        };
+        let [expected, actual] = types.root();
+        self.is_arity_clash()
+            || matches!(
+                (types[expected].shape, types[actual].shape),
+                (
+                    CompShape::Return(GradeShape::Value, _),
+                    CompShape::Return(GradeShape::Output, _)
+                ) | (
+                    CompShape::Return(GradeShape::Output, _),
+                    CompShape::Return(GradeShape::Value, _)
+                )
+            )
+    }
+
     /// Translate a failed equation using only its solved types and provenance.
     pub fn reported(self, reason: &Reason) -> Self {
-        match (reason, &self) {
-            (Reason::Head { name }, Self::TyMismatch { expected, actual }) => {
-                let ty = match (expected.node(), actual.node()) {
-                    (TyNode::Thunk(_), other) if !matches!(other, TyNode::Thunk(_)) => {
-                        actual.clone()
-                    }
-                    (other, TyNode::Thunk(_)) if !matches!(other, TyNode::Thunk(_)) => {
-                        expected.clone()
-                    }
-                    _ => return self,
+        match (reason, self) {
+            (Reason::Head { name }, Self::TyMismatch { types }) => {
+                let ty = match odd_one(types, |shape| matches!(shape, ValShape::Thunk(_))) {
+                    Ok(ty) => ty,
+                    Err(types) => return Self::TyMismatch { types },
                 };
                 match name {
                     Some(name) => Self::HeadBoundToValue {
@@ -403,30 +427,26 @@ impl TypeErrorKind {
                     None => Self::CommandNotFunction { ty },
                 }
             }
-            (Reason::CaseScrutinee, Self::TyMismatch { expected, actual }) => {
-                let ty = match (expected.node(), actual.node()) {
-                    (TyNode::Variant(_), other) if !matches!(other, TyNode::Variant(_)) => {
-                        actual.clone()
-                    }
-                    (other, TyNode::Variant(_)) if !matches!(other, TyNode::Variant(_)) => {
-                        expected.clone()
-                    }
-                    _ => return self,
-                };
-                Self::CaseOnNonVariant { ty }
+            (Reason::CaseScrutinee, Self::TyMismatch { types }) => {
+                match odd_one(types, |shape| matches!(shape, ValShape::Variant(_))) {
+                    Ok(ty) => Self::CaseOnNonVariant { ty },
+                    Err(types) => Self::TyMismatch { types },
+                }
             }
             (
-                Reason::CaseCoverage { scrutinee, arms },
-                Self::RowExtraField { .. } | Self::RowMissingField { .. },
+                Reason::CaseCoverage {
+                    produced,
+                    open,
+                    arms,
+                },
+                kind @ (Self::RowExtraField { .. } | Self::RowMissingField { .. }),
             ) => {
-                let produced: Vec<_> = scrutinee.fields().map(|(label, _)| label).collect();
                 let missing: Vec<_> = produced
                     .iter()
-                    .copied()
                     .filter(|label| !arms.contains(label))
                     .map(ToString::to_string)
                     .collect();
-                let extra: Vec<_> = if scrutinee.is_open() {
+                let extra: Vec<_> = if *open {
                     Vec::new()
                 } else {
                     arms.iter()
@@ -435,7 +455,7 @@ impl TypeErrorKind {
                         .collect()
                 };
                 if missing.is_empty() && extra.is_empty() {
-                    self
+                    kind
                 } else {
                     Self::CaseNotExhaustive { missing, extra }
                 }
@@ -447,22 +467,28 @@ impl TypeErrorKind {
                 | Reason::DiscardedValueShape {
                     builtin: Some(builtin),
                 },
-                Self::CompTyMismatch { expected, actual },
-            ) if matches!(
-                (expected.node(), actual.node()),
-                (CompTyNode::Fun(..), CompTyNode::Return(..))
-                    | (CompTyNode::Return(..), CompTyNode::Fun(..))
-            ) =>
-            {
-                Self::BuiltinArity {
-                    name: builtin.name.clone(),
-                    expected: builtin.expected,
-                    got: builtin.got,
-                    list_last: false,
-                }
-            }
-            _ => self,
+                kind @ Self::CompTyMismatch { .. },
+            ) if kind.is_arity_clash() => Self::BuiltinArity {
+                name: builtin.name.clone(),
+                expected: builtin.expected,
+                got: builtin.got,
+                list_last: false,
+            },
+            (_, kind) => kind,
         }
+    }
+
+    /// A function against a ready computation.
+    fn is_arity_clash(&self) -> bool {
+        let Self::CompTyMismatch { types } = self else {
+            return false;
+        };
+        let [expected, actual] = types.root();
+        matches!(
+            (types[expected].shape, types[actual].shape),
+            (CompShape::Fun(..), CompShape::Return(..))
+                | (CompShape::Return(..), CompShape::Fun(..))
+        )
     }
 
     /// Stable per-phase error code (`T####`).
@@ -502,11 +528,33 @@ impl TypeErrorKind {
     }
 }
 
+/// The one side of a mismatch whose head `is` refuses, when the other's
+/// accepts; otherwise the mismatch back.
+fn odd_one(
+    types: Graph<[ValIx; 2]>,
+    is: impl Fn(&ValShape) -> bool,
+) -> Result<Graph<[ValIx; 1]>, Graph<[ValIx; 2]>> {
+    let [expected, actual] = types.root();
+    match (is(&types[expected].shape), is(&types[actual].shape)) {
+        (true, false) => Ok(types.reroot(|_| [actual])),
+        (false, true) => Ok(types.reroot(|_| [expected])),
+        _ => Err(types),
+    }
+}
+
 /// A name that `let` bound to what `callee` returned, and `callee` returns `()`.
 #[derive(Debug, Clone)]
 pub(crate) struct UnitCall {
     pub(crate) name: String,
     pub(crate) callee: String,
+}
+
+/// Where a binding ran a computation nothing had yet described, and so
+/// decided it returns a value; `head` names it, when it is written.
+#[derive(Debug, Clone)]
+pub(crate) struct Commitment {
+    pub(crate) at: Span,
+    pub(crate) head: Option<String>,
 }
 
 /// A located type error: span, structural cause, and constraint provenance.
@@ -520,6 +568,8 @@ pub struct TypeError {
     /// The failed constraint concerned a name a `let` bound to what a call returned,
     /// which was `()`.
     pub(crate) unit: Option<UnitCall>,
+    /// The failed constraint met a shape a binding decided by default.
+    pub(crate) committed: Option<Commitment>,
 }
 
 impl TypeError {
@@ -534,6 +584,7 @@ impl TypeError {
             reason: None,
             weak: None,
             unit: None,
+            committed: None,
         }
     }
 
@@ -544,6 +595,7 @@ impl TypeError {
             self.reason.as_ref(),
             self.weak.as_ref(),
             self.unit.as_ref(),
+            self.committed.as_ref(),
         )
     }
 
@@ -570,13 +622,40 @@ impl std::fmt::Display for TypeError {
     }
 }
 
+/// Mismatches between declared types, for tests of their prose.
+#[cfg(test)]
+impl TypeErrorKind {
+    /// Two values, their variables shared.
+    pub(crate) fn of_tys(expected: &crate::ty::Ty, actual: &crate::ty::Ty) -> Self {
+        let mut u = super::unify::Unifier::new();
+        let tys = u.embed_tys([expected, actual]);
+        Self::TyMismatch {
+            types: u.show_tys(tys),
+        }
+    }
+
+    /// Two computations, their variables shared.
+    pub(crate) fn of_comps(expected: &crate::ty::CompTy, actual: &crate::ty::CompTy) -> Self {
+        let mut u = super::unify::Unifier::new();
+        let comps = u.embed_comps([expected, actual]);
+        Self::CompTyMismatch {
+            types: u.show_comps(comps),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ty::Grade;
+    use crate::ty::{CompTy, Grade, Ix, Ty, show};
 
-    fn mismatch(expected: Ty, actual: Ty) -> TypeErrorKind {
-        TypeErrorKind::TyMismatch { expected, actual }
+    fn mismatch(expected: &Ty, actual: &Ty) -> TypeErrorKind {
+        TypeErrorKind::of_tys(expected, actual)
+    }
+
+    fn shown(ty: &Graph<[ValIx; 1]>) -> String {
+        let [shown] = show(ty, ty.root().map(Ix::Val));
+        shown
     }
 
     #[test]
@@ -584,15 +663,15 @@ mod tests {
         let thunk = Ty::thunk(CompTy::pure(Ty::unit()));
         for (expected, actual) in [(&thunk, &Ty::string()), (&Ty::string(), &thunk)] {
             for name in [Some("f".to_string()), None] {
-                let reported = mismatch(expected.clone(), actual.clone())
-                    .reported(&Reason::Head { name: name.clone() });
+                let reported =
+                    mismatch(expected, actual).reported(&Reason::Head { name: name.clone() });
                 match (name, reported) {
                     (Some(want), TypeErrorKind::HeadBoundToValue { name, ty }) => {
                         assert_eq!(name, want);
-                        assert_eq!(ty, Ty::string());
+                        assert_eq!(shown(&ty), "String");
                     }
                     (None, TypeErrorKind::CommandNotFunction { ty }) => {
-                        assert_eq!(ty, Ty::string());
+                        assert_eq!(shown(&ty), "String");
                     }
                     (_, other) => panic!("not a head diagnosis: {other:?}"),
                 }
@@ -617,11 +696,7 @@ mod tests {
                     } else {
                         Reason::DiscardedValueShape { builtin: context }
                     };
-                    let reported = TypeErrorKind::CompTyMismatch {
-                        expected: expected.clone(),
-                        actual: actual.clone(),
-                    }
-                    .reported(&reason);
+                    let reported = TypeErrorKind::of_comps(expected, actual).reported(&reason);
                     if builtin {
                         assert!(matches!(reported, TypeErrorKind::BuiltinArity {
                             name, expected: 2, got: 1, list_last: false,
@@ -643,7 +718,8 @@ mod tests {
             Reason::Head { name: None },
             Reason::CaseScrutinee,
             Reason::CaseCoverage {
-                scrutinee: Row::empty(),
+                produced: vec![],
+                open: false,
                 arms: vec![],
             },
             Reason::PipelineStageShape {
@@ -660,18 +736,16 @@ mod tests {
                     got: 1,
                 }),
             },
-            Reason::Binding,
-            Reason::Call {
-                recursive_call: false,
-            },
+            Reason::Call,
             Reason::Argument,
         ];
         for reason in reasons {
-            assert!(matches!(
-                mismatch(Ty::int(), Ty::string()).reported(&reason),
-                TypeErrorKind::TyMismatch { expected, actual }
-                    if expected == Ty::int() && actual == Ty::string()
-            ));
+            let kept = mismatch(&Ty::int(), &Ty::string()).reported(&reason);
+            assert!(matches!(kept, TypeErrorKind::TyMismatch { .. }));
+            assert_eq!(
+                kept.render_message(),
+                "couldn't match type Integer with type String"
+            );
             assert!(matches!(
                 TypeErrorKind::CyclicType {
                     via: CycleVia::Applied
@@ -682,47 +756,61 @@ mod tests {
                 }
             ));
             assert!(matches!(
-                TypeErrorKind::CompTyMismatch {
-                    expected: CompTy::pure(Ty::int()),
-                    actual: CompTy::ret(Grade::Output, Ty::unit()),
-                }
+                TypeErrorKind::of_comps(
+                    &CompTy::pure(Ty::int()),
+                    &CompTy::ret(Grade::Output, Ty::unit())
+                )
                 .reported(&reason),
                 TypeErrorKind::CompTyMismatch { .. }
             ));
         }
     }
+
+    #[test]
+    fn shape_clashes_are_arity_or_grade_disagreements_only() {
+        let value = CompTy::pure(Ty::int());
+        let command = CompTy::ret(Grade::Output, Ty::unit());
+        let function = CompTy::arrows([Ty::int()], value.clone());
+        for (expected, actual, shape) in [
+            (&value, &function, true),
+            (&function, &command, true),
+            (&value, &command, true),
+            (&command, &value, true),
+            (&value, &CompTy::pure(Ty::string()), false),
+            (&function, &function, false),
+        ] {
+            assert_eq!(
+                TypeErrorKind::of_comps(expected, actual).is_shape_clash(),
+                shape,
+                "{expected:?} against {actual:?}"
+            );
+        }
+        assert!(!mismatch(&Ty::int(), &Ty::string()).is_shape_clash());
+    }
+
     type Verdict<'a> = Option<(&'a [&'a str], &'a [&'a str])>;
     #[test]
     fn coverage_names_missing_arms_and_extra_arms_of_a_closed_row_only() {
-        let row = |tags: &[&str], tail: Row| {
-            tags.iter().rev().fold(tail, |rest, tag| {
-                Row::extend(Label::Case((*tag).into()), Ty::unit(), rest)
-            })
-        };
         let arms = |tags: &[&str]| -> Vec<Label> {
             tags.iter().map(|t| Label::Case((*t).into())).collect()
         };
         let strings =
             |tags: &[&str]| -> Vec<String> { arms(tags).iter().map(Label::to_string).collect() };
-        let open = || Row::var(crate::ty::RowVar(0));
-        let cases: [(Row, &[&str], Verdict); 6] = [
-            (row(&["a", "b"], Row::empty()), &["a", "b"], None),
-            (row(&["a", "b"], Row::empty()), &["a"], Some((&["b"], &[]))),
-            (row(&["a"], Row::empty()), &["a", "b"], Some((&[], &["b"]))),
-            (
-                row(&["a"], Row::empty()),
-                &["b", "c"],
-                Some((&["a"], &["b", "c"])),
-            ),
-            (row(&["a"], open()), &["a", "b"], None),
-            (row(&["a", "b"], open()), &["a", "c"], Some((&["b"], &[]))),
+        let cases: [(&[&str], bool, &[&str], Verdict); 6] = [
+            (&["a", "b"], false, &["a", "b"], None),
+            (&["a", "b"], false, &["a"], Some((&["b"], &[]))),
+            (&["a"], false, &["a", "b"], Some((&[], &["b"]))),
+            (&["a"], false, &["b", "c"], Some((&["a"], &["b", "c"]))),
+            (&["a"], true, &["a", "b"], None),
+            (&["a", "b"], true, &["a", "c"], Some((&["b"], &[]))),
         ];
-        for (scrutinee, arm_tags, expected) in cases {
+        for (produced, open, arm_tags, expected) in cases {
             let got = match (TypeErrorKind::RowMissingField {
                 label: "witness".into(),
             })
             .reported(&Reason::CaseCoverage {
-                scrutinee: scrutinee.clone(),
+                produced: arms(produced),
+                open,
                 arms: arms(arm_tags),
             }) {
                 TypeErrorKind::CaseNotExhaustive { missing, extra } => Some((missing, extra)),
@@ -730,7 +818,7 @@ mod tests {
                 other => panic!("not a coverage verdict: {other:?}"),
             };
             let want = expected.map(|(missing, extra)| (strings(missing), strings(extra)));
-            assert_eq!(got, want, "{scrutinee:?} against {arm_tags:?}");
+            assert_eq!(got, want, "{produced:?} ({open}) against {arm_tags:?}");
         }
     }
 }

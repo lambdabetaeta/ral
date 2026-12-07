@@ -1,0 +1,9 @@
+# codes: T0011
+# status: 1
+# at: 9:16
+# contains: one takes an argument, the other is ready to run
+# contains: `make …` returns the block {
+# contains: run the block on the next argument with `!{make …} …`, or bind it first, `let h = make …; h …`
+let make = { |n| let h = { |m| return $[$n + $m] }; return $h }
+# `make 1` returns a block; the block takes the 2.
+let x = make 1 2

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
-anchors: [Unifier, Generator, SiteSealer, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Closed, run_phrases]
+verified_at_commit: 6ba9cadd
+verified_at_date: 2026-12-07
+anchors: [Unifier, Generator, SiteMap, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Scheme, run_phrases]
 ---
 
 # The compilation ladder: source to typed IR
@@ -50,21 +50,21 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
 
   - Each `Phrase::Define` collects its generalised binder `SchemeId` handles
     during the pass; after `Generator::finish` succeeds, `typecheck` snapshots
-    each into a `Closed` `Scheme` via `snapshot_closed` so the schemes outlive
+    each into a `Scheme` via `snapshot_scheme` so the schemes outlive
     the per-run unifier ([[invariants/schemes-leave-closed|schemes leave closed]]).
   - A `Pipeline` carries nothing per stage: every interior edge is a byte pipe
     allocated from position, so there is nothing to write
     ([[decisions/260809_pipes-are-positional-byte-wires|pipes-are-positional-byte-wires]]).
   - Boundary calls are η-expanded at their rule and stamped with
-    `Site::placeholder`; after the unit succeeds, `SiteSealer` snapshots each
-    into a sealed `Site` under one fresh `UnitId`. Sites can retain weak
+    `Site::placeholder`; after the unit succeeds, `ir::SiteMap` replaces each
+    with its sealed `Site` under one fresh `UnitId`. Sites can retain weak
     variables, not just ground types; every registered boundary's declared
     result is deep first-order data.
-  - At `let` (and `guard`'s acquisition), `bind_rhs` inspects the RHS's resolved
-    computation head immediately. A command (`F^w Unit`) is wrapped directly as
-    `cap M to d. decode d` (`CompKind::Capture`, `Prim::Decode`, built by
-    `captured_string`)
-    ([[internals/output-capture-and-detachment|output-capture-and-detachment]]).
+  - At `let` (and `guard`'s acquisition), `bind_rhs` wraps a command
+    (`F^w Unit`) directly as `cap M to d. decode d` (`CompKind::Capture`,
+    `Prim::Decode`, built by `captured_string`)
+    ([[design/capture|grades and capture]],
+    [[internals/output-capture-and-detachment|output-capture-and-detachment]]).
   - Application is plain CBPV `C-App` (`A → C`): no implicit returned-thunk
     forcing is inserted ([[invariants/ir-pure-cbpv|the IR invariant]]).
 
@@ -76,11 +76,6 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
 
   Every right-hand side runs. An arrow binds `U C`; the machine boxes the
   residual λ when it finds no argument (SPEC §17.8).
-
-  Only a binding inserts a capture: `bind_rhs` reads the RHS's inferred head
-  eagerly; arguments and joins only unify
-  ([[internals/type-inference|type-inference]],
-  [[design/capture|grades and capture]]).
 
   This rung is the only source of inserted `Capture` nodes and runs on every
   evaluated path. The evaluator executes the explicit capture/decode terms;
@@ -120,9 +115,9 @@ boundary call's provenance. Finish errors take precedence. The importer
 instantiates each accepted public scheme into a closed record; an importing
 `let` generalises normally.
 
-`typecheck` then mints one `UnitId`, snapshots each `Define`'s schemes into
-`Closed`, snapshots first-use readmissions into `Toplevel.admits`, and — if the
-unit has any boundary `Exec`s — runs `SiteSealer` over the phrases. A stored
+`typecheck` then mints one `UnitId`, snapshots each `Define`'s schemes,
+snapshots first-use readmissions into `Toplevel.admits`, and — if the unit has
+any boundary `Exec`s — rebuilds the phrases through `ir::SiteMap`. A stored
 name whose scheme reaches a weak residual beneath a thunk or handle
 (`delays_weak`) is refused at use in a later unit; accepted residual occurrences
 remain plain variables. The walk follows the scheme's node graph in both data
@@ -149,8 +144,8 @@ scope's name→scheme map, handled names for diagnostics and the host's manifest
 A binding made in one run enters the next run's check at its inferred scheme
 rather than a fresh variable. The evaluator installs each top-level bind's
 scheme next to its value; rc `let`s above the options `return` use this same
-path. A host installs a session value with `set_var` and an explicit `Closed`
-scheme. Handler entries carry no schemes: head typing and
+path. A host installs a session value with `set_var` and an explicit
+`Arc<Scheme>`. Handler entries carry no schemes: head typing and
 argument gates depend only on Σ and lexical bindings, not the dynamic stack.
 
 The prelude is baked once at build time as a schema-less `postcard` blob of this

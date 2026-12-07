@@ -18,10 +18,11 @@ use ral_core::source::FileId;
 use ral_core::test_access::{
     boundary_result_is_data, builtin_scheme, has_result_only_var, has_weak_residuals,
 };
-use ral_core::ty::{Closed, Kind};
+use ral_core::ty::{Kind, Scheme};
 use ral_core::typecheck::{TypeErrorKind, Unit};
+use std::sync::Arc;
 
-fn defined(src: &str) -> Vec<(String, Closed)> {
+fn defined(src: &str) -> Vec<(String, Arc<Scheme>)> {
     let shell = ral_core::test_helper::fresh_shell();
     let top = compile_and_typecheck(
         src,

@@ -1,0 +1,10 @@
+# codes: T0073
+# status: 1
+# contains: returns itself
+# at: 8:17
+let h = { |f k|
+  let l1 = [$f, { |a b| !$k }]
+  let v = f 1
+  let l2 = [$v, $f]
+  return ()
+}

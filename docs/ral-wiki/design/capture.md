@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4e46a3f03fceb135c210faf3db52d579b3bef606
+generated_at_commit: 6ba9cadd
 ---
 
 # Grades and capture: values at `let`
@@ -71,16 +71,21 @@ The same rule governs local binds, top-level definitions and hoisted `!{…}`.
 
 **The binder's demanded type never selects capture.** `bind_rhs` reads only the
 RHS's inferred head `C`, never later uses of the bound name; demanding `String`
-cannot retroactively select capture. Because `let` commits eagerly, constraints
-that establish an unconstrained parameter as a command must precede a `let`
-that forces it. Application is plain CBPV `C-App` (`A → C`) with no implicit
-forcing of returned blocks
+cannot retroactively select capture.
+
+**The choice is left to right.** It sees every constraint written before the
+binding — in a join, the context and the earlier arms included, since each
+arm meets the join as soon as it is checked — and none after it. Constraints
+that establish an unconstrained parameter as a command must therefore precede
+a `let` that forces it. A later clash with the guess cites the binding and
+the way out: move the constraining use above it, or, when a call shows `f` is
+a function, bind `$f` rather than running it. Application is plain CBPV `C-App` (`A → C`) with no implicit forcing
+of returned blocks
 ([[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
-Nothing else coerces: arguments and handler arms unify with their demands;
-`if`, `case`, `try` and `?` arms each meet a fresh result, then those results
-unify with the join. Source order selects diagnostic blame, not an adaptation.
-A tail `Run` is never captured.
+Nothing else coerces: arguments and handler arms unify with their demands, and
+the arms of `if`, `case`, `try` and `?` meet one join. Source order selects
+diagnostic blame, not an adaptation. A tail `Run` is never captured.
 
 ## Blocks run as written
 
@@ -137,8 +142,10 @@ short spellings.
 | `let g = { \|f\| let y = !$f; return $y }; g { echo hi }` | refused, argument hint |
 | `let twice = { \|f\| let _ = !$f; !$f }`; `if $c { twice { return () } } else { echo a }` | refused, join hint |
 | `let g = { \|f\| if true { !$f } else { echo a }; let y = !$f; return $y }` | `y` captures (`if` establishes `f` as a command before `let y`) |
-| `let g = { \|f\| let y = !$f; if true { !$f } else { echo a } }` | refused, join mismatch (`let y` commits `f` to `Returns α` before `if`) |
+| `let g = { \|f\| let y = !$f; if true { !$f } else { echo a } }` | refused, citing `let y`, which committed `f` to `Returns α` before the `if` |
+| `let walk = { \|n\| if $[$n == 0] { echo done } else { let r = walk $[$n - 1]; echo "got $r" } }` | `r` captures (the first arm made the join a command) |
 | `let g = { \|f\| let h = !$f; h 1 }` or `{ \|f\| !{!$f} 1 }` | explicitly forces a returned block, then applies `1` |
+| `let make = { \|n\| let h = { \|m\| return $[$n + $m] }; return $h }; make 1 2` | refused; the hint names `!{make …} …` and `let h = make …; h …` |
 
 For a command where a value is required, return an explicit capture
 (`{ return !{…} }`) or bind it first. Use `succeeds { … }` for a yes/no answer,

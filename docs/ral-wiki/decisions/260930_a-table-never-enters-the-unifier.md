@@ -4,6 +4,14 @@ generated_at_commit: ed1b37eb
 generated_at_date: 2026-11-12
 ---
 
+> **Amended 2026-12-07 — single pass.** Under
+> [[decisions/261206_single-pass-graph-hm|single-pass graph HM]] there are
+> no binding or application matches, no readback and no per-arm regions. Host
+> option fields are ordinary uses during the single pass and reach decoder
+> admission sites before end-of-unit sealing; a written `handlers:` map is
+> checked arm by arm, each arm by the same rule as any stand-in. The table
+> still never becomes a unified record type.
+
 > **Amended 2026-11-12 — Typed session bindings.** The rc writes twelve
 > required keys. This supersedes the thirteen-key count in the 2026-11-11
 > written-host-options amendment below: `bindings:` is not an rc key. Lexical

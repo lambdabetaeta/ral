@@ -7,6 +7,8 @@
 //! (`Capture`) land on the baked tree.
 
 use ral_core::ir::{CompKind, Phrase, Toplevel};
+use ral_core::ty::Scheme;
+use std::sync::Arc;
 
 /// Re-bake the prelude from source so the test owns the annotated toplevel.
 fn rebake() -> Toplevel {
@@ -19,7 +21,7 @@ fn rebake() -> Toplevel {
 
 /// The (name, scheme) pairs on an annotated toplevel's `Phrase::Define`s, in
 /// phrase order.
-fn schemes_on_defines(top: &Toplevel) -> Vec<(String, ral_core::ty::Closed)> {
+fn schemes_on_defines(top: &Toplevel) -> Vec<(String, Arc<Scheme>)> {
     top.phrases
         .iter()
         .flat_map(|phrase| match &phrase.item {
@@ -130,7 +132,7 @@ fn prelude_schemes_carry_their_grades() {
     );
     assert_eq!(
         shown("each-line"),
-        "∀α ν ξ. {String → Command[ξ] α} → Command[ν] Unit"
+        "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit"
     );
     assert_eq!(shown("bytes-to-string"), "Bytes → Returns String");
     // `par` replays its callback's output rather than capturing it.

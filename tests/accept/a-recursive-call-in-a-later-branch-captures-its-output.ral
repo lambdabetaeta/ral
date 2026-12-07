@@ -1,0 +1,2 @@
+let walk = { |n| if $[$n == 0] { echo done } else { let r = walk $[$n - 1]; echo "got $r" } }
+walk 3

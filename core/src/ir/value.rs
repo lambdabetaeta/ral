@@ -7,7 +7,7 @@ use crate::fact::{Found, TextPreview, ValueShape};
 use crate::handle::{Handle, HandleInner};
 use crate::io::terminal::{InteractiveMode, TerminalState};
 use crate::ir::{Binding, Comp, CompKind, Env, Name, Node, Val};
-use crate::ty::{Binders, Closed, Head, Ty, closed_record};
+use crate::ty::{Binders, Head, Scheme, Ty, closed_record};
 use either::Either;
 use std::fmt;
 use std::sync::Arc;
@@ -702,7 +702,7 @@ const TERMINAL_FIELDS: &[(&str, TerminalField)] = &[
     ("mode", TerminalField::Mode),
 ];
 impl ValClos {
-    pub fn terminal_scheme() -> Closed {
+    pub fn terminal_scheme() -> Arc<Scheme> {
         let fields = TERMINAL_FIELDS
             .iter()
             .map(|(name, field)| (*name, field.ty()))

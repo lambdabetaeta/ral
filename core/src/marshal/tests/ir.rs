@@ -8,7 +8,7 @@ use crate::ir::{
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
-use crate::ty::{Binders, Closed, Scheme, Site, Ty, UnitId};
+use crate::ty::{Binders, RawGraph, RawSite, Scheme, Site, Ty, UnitId, ValIx, ValShape};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ fn module(phrases: Vec<Spanned<Phrase>>) -> Arc<Module> {
     })
 }
 
-fn closed() -> Closed {
+fn closed() -> Arc<Scheme> {
     Binders::close(|_| Ty::bytes())
 }
 
@@ -648,38 +648,100 @@ fn use_path() -> Vec<DataStep> {
 }
 
 #[test]
-fn dangling_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals() {
-    let scheme = Arc::new(Scheme::new(Arc::new([]), 0));
-    let expected = Closed::new(Arc::clone(&scheme)).unwrap_err();
-    assert!(matches!(*expected.cause, DecodeCause::DanglingNode(_)));
-    for nested in [false, true] {
-        let linked = comp(CompKind::Use(module(vec![definition()])));
-        let value = if nested {
-            Val::thunk(comp(CompKind::Use(module(vec![Spanned::synthetic(
-                Phrase::Run(linked),
-            )]))))
-        } else {
-            Val::thunk(linked)
-        };
-        let mut path = value_path();
-        path.extend(use_path());
-        if nested {
-            path.extend([
-                payload("Run"),
-                field("item"),
-                payload("Use"),
-                field("top"),
-                field("phrases"),
-                index(0),
-                field("item"),
-            ]);
+fn malformed_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals() {
+    for scheme in super::malformed_schemes() {
+        let expected = Scheme::new(scheme.clone()).unwrap_err();
+        for nested in [false, true] {
+            let linked = comp(CompKind::Use(module(vec![definition()])));
+            let value = if nested {
+                Val::thunk(comp(CompKind::Use(module(vec![Spanned::synthetic(
+                    Phrase::Run(linked),
+                )]))))
+            } else {
+                Val::thunk(linked)
+            };
+            let mut path = value_path();
+            path.extend(use_path());
+            if nested {
+                path.extend([
+                    payload("Run"),
+                    field("item"),
+                    payload("Use"),
+                    field("top"),
+                    field("phrases"),
+                    index(0),
+                    field("item"),
+                ]);
+            }
+            path.extend([payload("Define"), field("schemes"), index(0), index(1)]);
+            let mut document = envelope(&value);
+            replace(&mut document, &path, serde_json::to_value(&scheme).unwrap());
+            let mut expected = expected.clone();
+            expected.path = path.into_iter().chain(expected.path).collect();
+            assert_eq!(refused(&document), expected);
         }
-        path.extend([payload("Define"), field("schemes"), index(0), index(1)]);
-        let mut document = envelope(&value);
-        replace(&mut document, &path, serde_json::to_value(&scheme).unwrap());
-        let mut expected = expected.clone();
-        expected.path = path.into_iter().chain(expected.path).collect();
-        assert_eq!(refused(&document), expected);
+    }
+}
+
+#[test]
+fn malformed_sites_at_a_call_and_among_admits_are_typed_refusals() {
+    let unit = UnitId::fresh();
+    let site = Arc::new(
+        Site::new(RawSite {
+            graph: RawGraph {
+                vals: vec![crate::ty::Node {
+                    shape: ValShape::Bytes,
+                    witness: None,
+                }],
+                comps: Vec::new(),
+                root: ValIx(0),
+            },
+            unit,
+        })
+        .unwrap(),
+    );
+    let mut call = exec(Redirects::default());
+    call.site = Some(Arc::clone(&site));
+    let linked = Arc::new(Module {
+        top: Toplevel {
+            phrases: vec![Spanned::synthetic(Phrase::Run(comp(CompKind::Exec(call))))],
+            admits: vec![("stored".into(), site)],
+        },
+        origin: SourceOrigin::named("<sites>"),
+    });
+    let value = Val::thunk(comp(CompKind::Use(linked)));
+    let top = || {
+        let mut path = value_path();
+        path.extend([
+            payload("Thunk"),
+            field("item"),
+            payload("Use"),
+            field("top"),
+        ]);
+        path
+    };
+    let mut at_call = top();
+    at_call.extend([
+        field("phrases"),
+        index(0),
+        field("item"),
+        payload("Run"),
+        field("item"),
+        payload("Exec"),
+        field("site"),
+    ]);
+    let mut among_admits = top();
+    among_admits.extend([field("admits"), index(0), index(1)]);
+    for graph in super::malformed_schemes() {
+        let raw = RawSite { graph, unit };
+        let expected = Site::new(raw.clone()).unwrap_err();
+        for path in [&at_call, &among_admits] {
+            let mut document = envelope(&value);
+            replace(&mut document, path, serde_json::to_value(&raw).unwrap());
+            let mut expected = expected.clone();
+            expected.path = path.iter().cloned().chain(expected.path).collect();
+            assert_eq!(refused(&document), expected);
+        }
     }
 }
 
@@ -770,13 +832,16 @@ fn every_serializable_ir_form_survives_runtime_write_raw_decode_and_admission() 
 #[test]
 fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
     let span = Span::new(FileId(73), 11, 29);
-    let site = Arc::new(Site {
-        nodes: vec![crate::ty::Node {
-            shape: crate::ty::Shape::Bytes,
+    let graph = RawGraph {
+        vals: vec![crate::ty::Node {
+            shape: ValShape::Bytes,
             witness: Some(span),
-        }]
-        .into(),
-        root: 0,
+        }],
+        comps: Vec::new(),
+        root: ValIx(0),
+    };
+    let site = Arc::new(Site {
+        graph: Scheme::new(graph).unwrap(),
         unit: UnitId::fresh(),
     });
     let mut call = exec(Redirects {
@@ -817,6 +882,56 @@ fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
         origin: SourceOrigin::File(SourceFile::new("/linked/module.ral").unwrap()),
     });
     let before = Arc::new(Spanned::new(span, CompKind::Use(linked)));
+    assert_eq!(round_trip(before.clone()), before);
+}
+
+#[test]
+fn cyclic_and_shared_schemes_and_sites_survive() {
+    // `[a: μα. [{Returns α}], b: μα. [{Returns α}]]`, both fields one node.
+    let graph = || {
+        let node = |shape| crate::ty::Node {
+            shape,
+            witness: None,
+        };
+        let record = ValShape::Record(crate::ty::Fields {
+            labels: vec![("a".into(), ValIx(1)), ("b".into(), ValIx(1))],
+            tail: crate::ty::Tail::Closed,
+        });
+        Scheme::new(RawGraph {
+            vals: vec![
+                node(record),
+                node(ValShape::List(ValIx(2))),
+                node(ValShape::Thunk(crate::ty::CompIx(0))),
+            ],
+            comps: vec![crate::ty::Node {
+                shape: crate::ty::CompShape::Return(crate::ty::GradeShape::Value, ValIx(1)),
+                witness: None,
+            }],
+            root: ValIx(0),
+        })
+        .unwrap()
+    };
+    let site = Arc::new(Site {
+        graph: graph(),
+        unit: UnitId::fresh(),
+    });
+    let mut call = exec(Redirects::default());
+    call.site = Some(site.clone());
+    let linked = Arc::new(Module {
+        top: Toplevel {
+            phrases: vec![
+                Spanned::synthetic(Phrase::Define {
+                    pattern: Arc::new(Pattern::Name("bytes".into())),
+                    comp: ret(bytes()),
+                    schemes: vec![("bytes".into(), Arc::new(graph()))],
+                }),
+                Spanned::synthetic(Phrase::Run(comp(CompKind::Exec(call)))),
+            ],
+            admits: vec![("stored".into(), site)],
+        },
+        origin: SourceOrigin::named("<cyclic>"),
+    });
+    let before = comp(CompKind::Use(linked));
     assert_eq!(round_trip(before.clone()), before);
 }
 

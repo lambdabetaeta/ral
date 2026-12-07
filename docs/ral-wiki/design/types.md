@@ -173,8 +173,7 @@ A `()`-returning stub is admitted when its grade is free and captures `""`.
 A call through the arm types as its head does; no handler scheme is persisted.
 A mismatch is `Reason::StandsIn`; the name supplies diagnostic wording only.
 `within`, rc and manifest options check a written `handlers:` map entry by
-entry through `stands_in`, each arm in its own region, with a name and site
-for each diagnostic. A bound or computed map is held by one equation against
+entry through `stands_in`, with a name and site for each diagnostic. A bound or computed map is held by one equation against
 `Map(U([String] → Command))`; a record is refused, with the map spelling.
 The catch-all also uses the arm rule. Only persistent handlers retain the
 run-time vet (`arm_stands_in`), which yields a verdict, not a scheme. Imported arms retain their module's
@@ -182,12 +181,10 @@ sites. `within`'s static check is total and needs no install-time vet. An arm's
 parameters are its slot's, read off its type, never its spelling (SPEC §17.7).
 
 The module boundary checks complete used-export schemes, including nested
-functions, and refuses a known incompatible scheme at `use`. Unresolved
-re-exported shapes additionally carry recursive delayed contracts: an opaque
-or weak function is guarded by exactly the caller-required arrow and result
-contract, with incompatible applications or results raising when reached.
-This is not certification of every function body before invocation, nor
-inference at scoped handler installation (SPEC §10.3).
+functions, and refuses a known incompatible scheme at `use`. A module exports
+no undecided shape: `undecided_exports` refuses a public definition whose
+scheme reaches a weak node, so the importer needs no runtime contract
+(SPEC §10.3).
 
 ## A host file's options are uses
 
@@ -208,9 +205,10 @@ hoisted and run before the form chose, and is refused at elaboration.
 `within`, `grant` and `guard` pass their body's `F^ε A` through; `audit` absorbs
 it and returns `F^ν Report(α)` at a fresh ν.
 
-**Joins unify in source order.** Each arm is checked against its own fresh
-result; the results then unify with the join as the expected side. No arm is
-captured or reordered. A disagreement blames the later arm and says whether
+**Joins are checked in source order.** The join is the context's expected
+type, or a fresh one, and each arm meets it as soon as it is checked, so a
+later arm sees what the earlier arms decided. No arm is captured or
+reordered. A disagreement blames the later arm and says whether
 it or an earlier arm is the command. `if $c { hostname } else { echo b }`
 is one `Command`; `try { fetch } { |e| return 'none' }` is refused. Return an
 explicit capture from the command arm to join it with text.
@@ -233,12 +231,13 @@ impose ordinary equalities. Capture placement is local and immediate at `let`
 (and `guard`'s acquisition), decided directly from the right-hand side's
 inferred head ([[design/capture|grades and capture]]).
 
-**Kinds form a chain, so inference is principal outright.**
+**Kinds form a chain, so no kind constraint forces a type.**
 number ⊂ comparable ⊂ scalar ⊂ data ⊂ any, by the heads each admits: every
 head has a least kind, and a kind admits the heads whose least kind lies at or
 below it. Two variables unite at the smaller of their kinds, no meet is empty,
 and since every kind admits at least two heads, no meet forces a variable to
-one type.
+one type. The one order-dependent decision is a binding's mode, made eagerly
+at the `let` ([[design/capture|grades and capture]]).
 
 Programs need no type annotations; generalisation happens at the `Bind` boundary. A
 leaf, meanwhile, commits before inference begins: a bare word's value type is

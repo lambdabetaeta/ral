@@ -534,3 +534,44 @@ fn try_map_visits_operands_in_opening_order_and_stops_at_the_first_error() {
     assert_eq!(failed, Err(2));
     assert_eq!(seen, [1, 2], "stderr is not reached");
 }
+
+// ── SiteMap ──────────────────────────────────────────────────────────
+
+#[test]
+fn site_map_preserves_every_variant() {
+    let mut identity = SiteMap::new(Arc::clone);
+    for comp in every_variant() {
+        assert_eq!(identity.comp(&comp), *comp);
+    }
+}
+
+#[test]
+fn site_map_replaces_each_site_and_shares_rec_groups() {
+    let (placeholder, sealed) = (Site::placeholder(), Site::placeholder());
+    let boundary: Comp = Spanned::synthetic(CompKind::Exec(Exec {
+        head: CommandWord::Name(CommandName::Bare("from-json".into())),
+        argv: Argv::default(),
+        redirects: Redirects::default(),
+        site: Some(Arc::clone(&placeholder)),
+    }));
+    let group = GroupNode::new(vec![("f".into(), Arc::new(boundary))].into());
+    let projection = Spanned::synthetic(CompKind::Rec { group, index: 0 });
+    let mut map = SiteMap::new(|site: &Arc<Site>| {
+        assert!(Arc::ptr_eq(site, &placeholder));
+        Arc::clone(&sealed)
+    });
+    let (first, second) = (map.comp(&projection), map.comp(&projection));
+    let (CompKind::Rec { group: a, .. }, CompKind::Rec { group: b, .. }) =
+        (first.item, second.item)
+    else {
+        panic!("expected projections")
+    };
+    assert!(Arc::ptr_eq(&a, &b));
+    let CompKind::Exec(Exec {
+        site: Some(site), ..
+    }) = &a.shape()[0].1.item
+    else {
+        panic!("expected a sealed boundary")
+    };
+    assert!(Arc::ptr_eq(site, &sealed));
+}

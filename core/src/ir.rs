@@ -30,6 +30,7 @@ use crate::source::{SourceOrigin, Span, Spanned};
 use crate::ty::Site;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
@@ -39,6 +40,8 @@ use std::sync::{Arc, OnceLock};
 pub trait IrData: Debug + Clone + PartialEq {
     type Bytes: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     type Scheme: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
+    /// The type solved at a boundary call.
+    type Site: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     /// A record or map node's fields: sorted and distinct at run time, the
     /// pairs as written on the wire, where admission checks them.
     type Fields: FieldMap<Val = Val<Self>>
@@ -69,13 +72,15 @@ impl<D: IrData> FieldMap for Vec<(Name, Spanned<Val<D>>)> {
     }
 }
 
-/// Runtime byte strings, closed definition schemes and persistent field maps.
+/// Runtime byte strings, closed definition schemes, checked sites and persistent
+/// field maps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeData {}
 
 impl IrData for RuntimeData {
     type Bytes = Bytes;
-    type Scheme = crate::ty::Closed;
+    type Scheme = std::sync::Arc<crate::ty::Scheme>;
+    type Site = Arc<Site>;
     type Fields = imbl::OrdMap<Name, Spanned<Val<Self>>>;
 }
 
@@ -611,7 +616,7 @@ pub struct Toplevel<D: IrData = RuntimeData> {
     pub phrases: Vec<UnitPhrase<D>>,
     /// Stored session data the checker solved this unit's uses of, each to be
     /// admitted against that type before the first phrase runs.
-    pub admits: Vec<(String, Arc<crate::ty::Site>)>,
+    pub admits: Vec<(String, D::Site)>,
 }
 
 /// A checked module and where it was read from.
@@ -623,7 +628,7 @@ pub struct Module<D: IrData = RuntimeData> {
 }
 
 /// A `Phrase::Define`'s names, each with its checker-closed scheme.
-pub type DefineSchemes<S = crate::ty::Closed> = Vec<(String, S)>;
+pub type DefineSchemes<S = std::sync::Arc<crate::ty::Scheme>> = Vec<(String, S)>;
 
 /// One top-level statement, checked unless `S` says it is not: the schemes
 /// are the checker's, so elaboration holds none.
@@ -1100,7 +1105,7 @@ pub struct Exec<D: IrData = RuntimeData> {
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,
     /// `None` means no boundary head, since that is decided by name resolution
     /// at run time.
-    pub(crate) site: Option<Arc<Site>>,
+    pub(crate) site: Option<D::Site>,
 }
 
 /// Dispatch shape of an [`Exec`] head — a variant rather than a flag on
@@ -1120,6 +1125,238 @@ impl CommandWord {
     pub fn name(&self) -> &CommandName {
         match self {
             Self::Name(n) | Self::External(n) => n,
+        }
+    }
+}
+
+// ── Site map ────────────────────────────────────────────────────────────
+
+/// Rebuilds trees with each [`Exec`] site replaced by its image under `seal`.
+/// A recursive group is rebuilt once, so all its projections share one image.
+pub(crate) struct SiteMap<F, D: IrData = RuntimeData> {
+    seal: F,
+    groups: Images<D>,
+}
+
+/// Each group by address, beside its image; held so the address stays its own.
+type Images<D> = HashMap<*const GroupNode<D>, (Arc<GroupNode<D>>, Arc<GroupNode<D>>)>;
+
+impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
+    pub(crate) fn new(seal: F) -> Self {
+        Self {
+            seal,
+            groups: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn comp(&mut self, comp: &Comp<D>) -> Comp<D> {
+        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || {
+            let item = match &comp.item {
+                CompKind::Return(v) => CompKind::Return(self.val(v)),
+                CompKind::Force(v) => CompKind::Force(self.val(v)),
+                CompKind::Lam { param, body } => CompKind::Lam {
+                    param: param.clone(),
+                    body: self.arc(body),
+                },
+                CompKind::App { head, args } => CompKind::App {
+                    head: self.arc(head),
+                    args: args.iter().map(|arg| self.spanned(arg)).collect(),
+                },
+                CompKind::Bind {
+                    comp,
+                    pattern,
+                    rest,
+                } => CompKind::Bind {
+                    comp: self.arc(comp),
+                    pattern: Arc::clone(pattern),
+                    rest: self.arc(rest),
+                },
+                CompKind::Seq { first, rest } => CompKind::Seq {
+                    first: self.arc(first),
+                    rest: self.arc(rest),
+                },
+                CompKind::Rec { group, index } => CompKind::Rec {
+                    group: self.group(group),
+                    index: *index,
+                },
+                CompKind::If { cond, then, else_ } => CompKind::If {
+                    cond: self.spanned(cond),
+                    then: self.spanned(then),
+                    else_: self.spanned(else_),
+                },
+                CompKind::Case { scrutinee, arms } => CompKind::Case {
+                    scrutinee: self.spanned(scrutinee),
+                    arms: arms
+                        .iter()
+                        .map(|arm| CaseArm {
+                            tag: arm.tag.clone(),
+                            body: self.spanned(&arm.body),
+                        })
+                        .collect(),
+                },
+                CompKind::Try { body, handler } => CompKind::Try {
+                    body: self.val(body),
+                    handler: self.val(handler),
+                },
+                CompKind::Guard {
+                    acquire,
+                    body,
+                    release,
+                } => CompKind::Guard {
+                    acquire: self.val(acquire),
+                    body: self.val(body),
+                    release: self.val(release),
+                },
+                CompKind::Capture(body) => CompKind::Capture(self.arc(body)),
+                CompKind::Prim(prim) => CompKind::Prim(self.prim(prim)),
+                CompKind::Exec(exec) => CompKind::Exec(Exec {
+                    head: exec.head.clone(),
+                    argv: exec.argv.iter().map(|elem| self.elem(elem)).collect(),
+                    redirects: exec.redirects.map(|v| self.val(v)),
+                    site: exec.site.as_ref().map(&mut self.seal),
+                }),
+                CompKind::Pipeline { stages } => CompKind::Pipeline {
+                    stages: stages.iter().map(|stage| self.arc(stage)).collect(),
+                },
+                CompKind::Redirect { body, redirects } => CompKind::Redirect {
+                    body: self.arc(body),
+                    redirects: redirects.map(|v| self.val(v)),
+                },
+                CompKind::Within { opts, body } => CompKind::Within {
+                    opts: self.fields(opts),
+                    body: self.val(body),
+                },
+                CompKind::Grant { caps, body } => CompKind::Grant {
+                    caps: self.fields(caps),
+                    body: self.val(body),
+                },
+                CompKind::Spawn { title, body } => CompKind::Spawn {
+                    title: title.as_ref().map(|t| self.spanned(t)),
+                    body: self.val(body),
+                },
+                CompKind::Gather { body } => CompKind::Gather {
+                    body: self.val(body),
+                },
+                CompKind::Audit { body } => CompKind::Audit {
+                    body: self.val(body),
+                },
+                CompKind::Tilde(path) => CompKind::Tilde(path.clone()),
+                CompKind::Use(module) => CompKind::Use(Arc::clone(module)),
+                CompKind::Builtin { builtin, args } => CompKind::Builtin {
+                    builtin: builtin.clone(),
+                    args: args.clone(),
+                },
+            };
+            Spanned::with_span(comp.span, item)
+        })
+    }
+
+    fn arc(&mut self, comp: &Arc<Comp<D>>) -> Arc<Comp<D>> {
+        Arc::new(self.comp(comp))
+    }
+
+    fn group(&mut self, group: &Arc<GroupNode<D>>) -> Arc<GroupNode<D>> {
+        let key = Arc::as_ptr(group);
+        if let Some((_, image)) = self.groups.get(&key) {
+            return Arc::clone(image);
+        }
+        let image = Node::new(
+            group
+                .shape()
+                .iter()
+                .map(|(name, member)| (name.clone(), self.arc(member)))
+                .collect(),
+        );
+        self.groups
+            .insert(key, (Arc::clone(group), Arc::clone(&image)));
+        image
+    }
+
+    fn val(&mut self, val: &Val<D>) -> Val<D> {
+        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match val {
+            Val::Thunk(node) => Val::thunk(self.arc(node.shape())),
+            Val::List(node) => Val::list(
+                node.shape()
+                    .iter()
+                    .map(|v| self.spanned(v))
+                    .collect::<Vec<_>>(),
+            ),
+            Val::Record(node) => Val::Record(self.fields(node)),
+            Val::Map(node) => Val::Map(self.fields(node)),
+            Val::Variant { label, payload } => Val::Variant {
+                label: label.clone(),
+                payload: Box::new(self.val(payload)),
+            },
+            Val::Unit
+            | Val::String(_)
+            | Val::Int(_)
+            | Val::Float(_)
+            | Val::Bool(_)
+            | Val::Bytes(_)
+            | Val::Variable(_)
+            | Val::Builtin(_)
+            | Val::Handle(_) => val.clone(),
+        })
+    }
+
+    fn spanned(&mut self, value: &Spanned<Val<D>>) -> Spanned<Val<D>> {
+        Spanned::with_span(value.span, self.val(&value.item))
+    }
+
+    fn elem(&mut self, elem: &ValListElem<D>) -> ValListElem<D> {
+        match elem {
+            ValListElem::Single(v) => ValListElem::Single(self.spanned(v)),
+            ValListElem::Spread(v) => ValListElem::Spread(self.spanned(v)),
+        }
+    }
+
+    fn fields(&mut self, node: &Node<FieldsOf<D>>) -> Arc<Node<FieldsOf<D>>> {
+        Node::new(
+            node.shape()
+                .entries()
+                .map(|(name, value)| (name.clone(), self.spanned(value)))
+                .collect(),
+        )
+    }
+
+    fn prim(&mut self, prim: &Prim<D>) -> Prim<D> {
+        match prim {
+            Prim::Binary(op, lhs, rhs) => Prim::Binary(*op, self.val(lhs), self.val(rhs)),
+            Prim::Negate(v) => Prim::Negate(self.val(v)),
+            Prim::Not(v) => Prim::Not(self.val(v)),
+            Prim::Render(v) => Prim::Render(self.val(v)),
+            Prim::Concat(parts) => Prim::Concat(parts.iter().map(|v| self.val(v)).collect()),
+            Prim::Decode(v) => Prim::Decode(self.val(v)),
+            Prim::Index { target, key } => Prim::Index {
+                target: self.val(target),
+                key: Spanned::with_span(
+                    key.span,
+                    match &key.item {
+                        Key::Data(v) => Key::Data(self.val(v)),
+                        Key::Label(label) => Key::Label(label.clone()),
+                        Key::Position(index) => Key::Position(*index),
+                    },
+                ),
+            },
+            Prim::Update { base, fields } => Prim::Update {
+                base: self.spanned(base),
+                fields: fields
+                    .iter()
+                    .map(|(name, v)| (name.clone(), self.spanned(v)))
+                    .collect(),
+            },
+            Prim::List(elems) => Prim::List(elems.iter().map(|elem| self.elem(elem)).collect()),
+            Prim::Map(entries) => Prim::Map(
+                entries
+                    .iter()
+                    .map(|entry| match entry {
+                        MapEntryV::Entry(k, v) => {
+                            MapEntryV::Entry(self.spanned(k), self.spanned(v))
+                        }
+                        MapEntryV::Spread(v) => MapEntryV::Spread(self.spanned(v)),
+                    })
+                    .collect(),
+            ),
         }
     }
 }

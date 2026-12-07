@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 25924ab9
-generated_at_date: 2026-12-06
+generated_at_commit: 6ba9cadd
+generated_at_date: 2026-12-07
 covers_paths: [core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs, core/src/marshal.rs, core/src/marshal/, core/src/io/frame.rs, core/src/shell/grant/spawn.rs, core/src/protocol/json.rs, core/src/carrier/json.rs, exarch/src/record/json.rs, exarch/src/record/json/, exarch/src/record/log/raw.rs]
 ---
 
@@ -71,11 +71,11 @@ hooks and root-only terminal authority do not.
   `start` refuses `NoDesk` before marshalling.
 - **Representation axis.** `wire.rs` is one family `Wire`/`Row`/`Value`/
   `Binding`/`Frame` generic over `D: IrData`. The writer emits
-  `Wire<RuntimeData>` (`Bytes`, `Closed` leaves); the reader decodes
-  `Wire<RawData>` (`String`, `Arc<Scheme>` leaves), with identical spelling.
-  The axis exists because `decode_structural` (`data/json/de.rs`) forbids
-  semantic serde validators, and `Bytes` and `Closed` validate when
-  deserialized. Admission is the semantic pass
+  `Wire<RuntimeData>` (`Bytes`, `Arc<Scheme>`, `Arc<Site>` leaves); the reader
+  decodes `Wire<RawData>` (`String`, `RawGraph`, `RawSite` leaves), with
+  identical spelling. The axis exists because `decode_structural`
+  (`data/json/de.rs`) forbids semantic serde validators, and `Bytes` and
+  `Graph` validate when deserialized. Admission is the semantic pass
   ([[map/core/ir|one IR grammar]]).
 - **`Wire`** holds `rows`, the root `env`, `context`, `sources`, `terms`,
   `fixings` and `grant`.
@@ -116,13 +116,15 @@ wrapped once as `ProtocolFailure::Decode { kind: Parent, operation: "child" }`.
 - *IR admission* (`admit_val`, `admit_comp`, `admit_module`) rebuilds each
   node through its constructor, recursing into linked modules:
   - byte leaves pass `Bytes::from_base64`; `Define` and binding schemes pass
-    `Closed::new` (`check_graph`, `DanglingNode`);
+    `Scheme::new`, which refuses a dangling index, a variable described twice,
+    a cycle through no data, or a graph deeper than the unifier builds
+    ([[invariants/schemes-leave-closed|schemes leave closed]]);
   - a `Rec` index lies in its group (`RecIndex`);
   - record and map literal fields, `within` options and `grant` capabilities
     are strictly ascending on the wire's pair sequence, since they become the
     persistent map a node holds (`admit_sorted_fields`: `UnorderedField`,
     `DuplicateField`); update fields are distinct;
-  - a `Site`'s node ids lie in range (`Site::check`, `DanglingNode`);
+  - a `Site`'s graph passes the same check (`Site::new`);
   - a `Define`'s schemes name exactly its pattern's names, since exports are
     read off schemes (`SchemeNames`).
 - *Closures.* `ValClos::closure` refuses a foot naming what its env row does

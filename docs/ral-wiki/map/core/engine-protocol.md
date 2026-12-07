@@ -66,7 +66,7 @@ marshalled parent, so core holds no spawn machinery for it.** The why is
 
 The frame algebra. Everything on it is a wire type; nothing here carries.
 
-- `PROTOCOL_VERSION` (currently 50): checked at `Attach`; a mismatch refuses.
+- `PROTOCOL_VERSION` (currently 51): checked at `Attach`; a mismatch refuses.
   The contract includes `Start`'s `parent` record field and parent-decode facts.
   An engine's ceiling rides `Root.config` as a grant value, decoded where it
   lands; guest media must be rebuilt with `just vm::boot`.

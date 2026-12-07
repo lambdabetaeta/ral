@@ -5,16 +5,18 @@ use crate::ir::{IrData, Name, Val};
 use crate::shell::grant::RawSpawnGrant;
 use crate::shell::runtime::{FrameKind, RawContext, Terms};
 use crate::source::{SourceDb, Spanned};
-use crate::ty::{Fixings, Scheme};
+use crate::ty::{Fixings, RawGraph, RawSite};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RawData {}
 
 impl IrData for RawData {
     type Bytes = String;
-    type Scheme = Arc<Scheme>;
+    /// Checked by `Scheme::new` once decoded.
+    type Scheme = RawGraph;
+    /// Checked by `Site::new` once decoded.
+    type Site = RawSite;
     /// Pairs as written: any order, any repeat, until admission.
     type Fields = Vec<(Name, Spanned<Val<Self>>)>;
 }

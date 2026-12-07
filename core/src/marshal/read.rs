@@ -10,7 +10,7 @@ use crate::fact::{
 use crate::ir::{Binding, Env, ValClos, View};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{HandlerEntry, HandlerFrame, Image, Runtime, Signature};
-use crate::ty::Closed;
+use crate::ty::Scheme;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -171,7 +171,7 @@ impl Reader<'_> {
         let scheme = binding
             .scheme
             .as_ref()
-            .map(|scheme| Closed::new(Arc::clone(scheme)))
+            .map(|scheme| Scheme::new(scheme.clone()).map(Arc::new))
             .transpose()
             .map_err(|error| error.field("scheme"))?;
         Ok(Binding {

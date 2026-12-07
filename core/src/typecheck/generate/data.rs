@@ -1,9 +1,9 @@
 //! Values and primitives.
 
-use super::{Generator, boundary_block};
+use super::{Generator, eta_exec, written};
 use crate::ir::{
-    ArithOp, BinaryOp, Fields, FieldsNode, Key, MapEntryV, Name, Prim, UpdateFields, Val,
-    ValListElem, is_synthetic,
+    Argv, ArithOp, BinaryOp, CommandName, CommandWord, Exec, Fields, FieldsNode, Key, MapEntryV,
+    Prim, Redirects, UpdateFields, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Kind, Label};
@@ -18,13 +18,6 @@ fn spell_literal(v: &Val) -> Option<String> {
         Val::Int(n) => Some(n.to_string()),
         Val::Float(f) => Some(f.to_string()),
         Val::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-fn written(v: &Val) -> Option<&Name> {
-    match v {
-        Val::Variable(x) if !is_synthetic(x) => Some(x),
         _ => None,
     }
 }
@@ -233,14 +226,19 @@ impl Generator {
             let body = self.u.arrows(params, tail);
             let ty = self.u.thunk(body);
             if let Some((result, missing)) = boundary {
-                let site = self.pending_site(result);
-                let node = boundary_block(&entry.name, missing, site, at, &mut self.synth_counter);
-                return (ty, node);
+                let exec = Exec {
+                    head: CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
+                    argv: Argv::default(),
+                    redirects: Redirects::default(),
+                    site: Some(self.pending_site(result)),
+                };
+                let block = eta_exec(exec, missing, at, &mut self.synth_counter);
+                return (ty, Val::thunk(Arc::new(block)));
             }
             return (ty, Val::Variable(entry.name.clone().into()));
         }
-        let imported = self.u.import_closed(entry.scheme());
-        let ty = self.u.instantiate(imported);
+        let scheme = self.builtin_scheme(entry);
+        let ty = self.u.instantiate(scheme);
         (ty, Val::Variable(entry.name.clone().into()))
     }
 
@@ -478,6 +476,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::Name;
     use crate::source::FileId;
     use crate::ty::{CompTy, Row, Ty};
     use crate::typecheck::builtins::{Convention, scheme};
@@ -510,7 +509,7 @@ mod tests {
         let residual = scratch.fresh_ty();
         scratch.mark_weak(residual, &WeakSource::Residual);
         let residual_scheme = scratch.monomorphic(residual);
-        let stored = scratch.snapshot_closed(residual_scheme);
+        let stored = scratch.snapshot_scheme(residual_scheme);
 
         let mut generator = Generator::seeded(SessionSchemes {
             bindings: vec![("imported".into(), Some(stored))],
@@ -528,10 +527,10 @@ mod tests {
         let (shadow, node) = generator.val(&Val::Variable("imported".into()), None);
         assert!(matches!(node, Val::Variable(_)));
         let mut u = solved(generator);
-        assert_eq!(u.quote_ty(second), Ty::string());
+        assert_eq!(u.shown_ty(second), "String");
         let seeded_ty = u.instantiate(seeded);
-        assert_eq!(u.quote_ty(seeded_ty), Ty::string());
-        assert_eq!(u.quote_ty(shadow), Ty::bool());
+        assert_eq!(u.shown_ty(seeded_ty), "String");
+        assert_eq!(u.shown_ty(shadow), "Bool");
     }
 
     #[test]
@@ -544,8 +543,10 @@ mod tests {
             true,
         );
         generator.env.builtins.push(vec![entry].into());
-        let (ty, node) =
-            generator.region(|this| this.val(&Val::Variable("decode-at".into()), Some(at(7))));
+        let (node, schemes) = generator.generalizing(|this| {
+            let (ty, node) = this.val(&Val::Variable("decode-at".into()), Some(at(7)));
+            (node, vec![ty])
+        });
         let Val::Thunk(block) = node else {
             panic!("boundary value is a thunk")
         };
@@ -563,7 +564,7 @@ mod tests {
         let result = generator
             .pending_site_ty(site)
             .expect("pending boundary site");
-        let stored = generator.u.generalize(ty);
+        let stored = schemes[0];
         let first = generator.u.instantiate(stored);
         let second = generator.u.instantiate(stored);
         let expected_int = generator.u.embed_ty(&Ty::thunk(CompTy::arrows(
@@ -578,7 +579,7 @@ mod tests {
         assert!(!generator.equate(second, expected_bool, Reason::Argument));
         let (store, errors) = refused(generator);
         assert_eq!(errors.len(), 1);
-        assert_eq!(store.quote_ty(result), Ty::int());
+        assert_eq!(store.shown_ty(result), "Integer");
     }
 
     #[test]
@@ -639,8 +640,8 @@ mod tests {
         let (changed, _) = generator.index_step(ty, &Key::Label("change".into()));
         let (kept, _) = generator.index_step(ty, &Key::Label("keep".into()));
         let u = solved(generator);
-        assert_eq!(u.quote_ty(changed), Ty::string());
-        assert_eq!(u.quote_ty(kept), Ty::bool());
+        assert_eq!(u.shown_ty(changed), "String");
+        assert_eq!(u.shown_ty(kept), "Bool");
     }
 
     #[test]
@@ -738,7 +739,7 @@ mod tests {
             let target_id = generator.u.embed_ty(&target);
             assert!(generator.equate(unknown, target_id, Reason::Argument));
             let u = solved(generator);
-            assert_eq!(u.quote_ty(result), Ty::int());
+            assert_eq!(u.shown_ty(result), "Integer");
         }
     }
 

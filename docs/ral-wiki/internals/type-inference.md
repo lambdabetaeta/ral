@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
-anchors: [Unifier, Generator, SchemeId, check_graph, Scheme, Closed, Site, SiteSealer, bind_rhs, apply_args, file_options, check_options, check_option, generalize, instantiate, import_closed, unify_producers, unify_row, snapshot_closed, snapshot_site, SessionSchemes]
+verified_at_commit: 6ba9cadd
+verified_at_date: 2026-12-07
+anchors: [Unifier, Generator, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -17,19 +17,24 @@ inference runs over the CBPV [[map/core/ir|IR]], after surface
 ## Single-pass inference builds checked IR directly
 
 `Generator` owns `Unifier` directly, returning `(TyId, Val)` or `(CompId, Comp)`
-from every inference rule with no pending IR phase or readback pass.
+from every inference rule.
 
 - **Application is plain CBPV `C-App`.** `apply_args` chains left-to-right arrow
   equations `head ≐ param_ty → res` directly, checking non-block arguments
   before literal `{ … }` block arguments (`argument_order`) so sibling arguments
   can guide block parameter types, then restoring source order. A computation
-  returning a block (`Returns {A → C}`) must be bound or forced explicitly.
-- **Checking lambdas.** Checking a lambda against an expected computation
-  equates `expected ≐ A → D` with fresh `A` and `D`, then checks the body under
-  the monomorphic parameter `A`.
-- **Joins unify in source order.** Each arm of `if`, `case`, `try`, and `?` is
-  checked against a fresh result and equated with the join; arguments and
-  handler arms unify directly without implicit capture.
+  returning a block (`Returns {A → C}`) must be bound or forced explicitly;
+  applying one is refused under `Reason::CallsReturnedBlock`, whose hint shows
+  both spellings.
+- **Checking is bidirectional through tail positions (`comp_in`,
+  `Expected`).** A lambda checked against `expected` equates it with `A → D`
+  before its body; a `Bind` or `Seq` hands `expected` to its rest; `if`,
+  `case`, `try`, `guard`, `within`, `grant` and `gather` make it their join
+  target. Any other computation is synthesised and then meets `expected`.
+- **Each arm meets the join as soon as it is checked (`join_arms`).** A later
+  arm, and a `let` inside it, sees what the context and the earlier arms
+  decided; arguments and handler arms unify directly without implicit
+  capture.
 - **Key form selects projection immediately.** A written label demands a record
   slot, a literal position a list, and a computed string a map
   ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]).
@@ -40,28 +45,26 @@ from every inference rule with no pending IR phase or readback pass.
   equated with a thunk (`Reason::Head`); an unbound `$name` is T0071.
 - **Boundary calls stamp a placeholder.** Boundary `Exec`s call
   `pending_site(result_ty)`, allocating a distinct `Site::placeholder()` and
-  recording `(Arc<Site>, TyId)` in `pending_sites`, so end-of-unit sealing runs
-  only when a unit actually contains a boundary call.
+  keying `(Arc<Site>, TyId)` by address in `pending_sites`, so end-of-unit
+  sealing runs only when a unit actually contains a boundary call.
+- **Redirect operands are scalars.** Each operand meets a fresh `scalar`
+  variable (`Reason::RedirectOperand`), since the runtime renders it as text.
 
 ## Eager binding-mode selection
 
-**`bind_rhs` decides a binding's mode immediately from the RHS's resolved
-computation head (`CompHead`).** It governs local `let`s, top-level `Define`s,
-hoisted `!{…}`, and `guard`'s acquisition.
+**`bind_rhs` decides a binding's mode once, from the RHS's resolved
+computation head (`CompHead`)**, for local `let`s, top-level `Define`s,
+hoisted `!{…}`, and `guard`'s acquisition. The rule and its left-to-right
+consequence live in [[design/capture|grades and capture]].
 
-- `CompHead::Fun(..)` boxes the residual lambda as `U C` and runs the RHS.
-- `CompHead::Return(GradeHead::Output, _)` wraps the RHS immediately in
-  `Capture + Decode` (`captured_string`) and binds `String`; for `guard`, wraps
-  the forced acquisition as `{ capture (force acquire) to d. decode d }`.
-- `CompHead::Return(GradeHead::Value, ty)` runs the RHS and binds `ty`.
-- `CompHead::Return(GradeHead::Free(g), ty)` binds `g := Value`, runs the RHS,
-  and binds `ty`. Any payload whose head or kind already excludes `Unit` has
-  already bound `g := Value` through `grade_watchers`.
-- `CompHead::Free` unifies the RHS with `F^p α` (`Reason::Binding`), runs the
-  RHS, and binds `α`.
-
-`bind_rhs` reads only the RHS head, never later uses of the bound name:
-demanding `String` from a bound variable never selects capture.
+- A command RHS is wrapped in `Capture + Decode` (`captured_string`); for
+  `guard`, the forced acquisition is wrapped as
+  `{ capture (force acquire) to d. decode d }`.
+- **The one guess is recorded.** When the head is still `CompHead::Free`,
+  `bind_rhs` equates it with `F^p α` and records the binding's span and head
+  in `commitments`. A later shape clash on that computation finds the binding
+  through `Unifier::comp_witness` and sets `TypeError.committed`, so the
+  diagnostic cites the binding and suggests reordering.
 
 ## Ranked graph union-find and generalisation
 
@@ -76,15 +79,21 @@ arena.**
 - **Atomic undo trail.** `unify_ty`, `unify_comp`, and `unify_row` record slot
   writes and `grade_watchers` edits on a trail and roll back completely on
   `Err`, so a failed equation leaves the graph clean.
-- **Hopcroft–Karp / Huet union-before-recurse terminates all data-guarded
-  cycles in `O(α(n))`.** Compound constructors (`List`, `Map`, `Handle`,
-  `Thunk`, `Return`, `Fun`, and `Record`/`Variant` wrapper nodes before
-  `unify_row`) union their roots before recursing on children, unifying
-  value-anchored and computation-anchored representations of the same regular
-  tree directly.
+- **Union by size under a path-compressing `find`.** The surviving
+  description is chosen independently of which slot becomes the root.
+- **Hopcroft–Karp / Huet union-before-recurse terminates equi-recursive
+  unification.** Compound constructors (`List`, `Map`, `Handle`, `Thunk`,
+  `Return`, `Fun`, and `Record`/`Variant` wrapper nodes before `unify_row`)
+  union their roots before recursing on children, so each union removes a
+  class and value-anchored and computation-anchored representations of the
+  same regular tree unify directly. Every bind and merge also walks the
+  structure involved (cycle, depth and kind checks), so one step is linear in
+  that structure.
 - **Data-guarded recursion and finite row spines.** `refuse_data_free_cycle`
   forbids cycles crossing only `U`, `→`, `F`, and `Handle` (`CyclicType`,
-  T0073); productive recursion through `List`, `Map`, `Record`, or `Variant` is
+  T0073), at each bind and, through `refuse_data_free_merge`, before two
+  non-data constructors merge, checking both directions so the verdict does
+  not depend on which root survives; productive recursion through `List`, `Map`, `Record`, or `Variant` is
   admitted ([[decisions/260930_recursion-is-guarded-by-data|data-guarded recursion]]).
   `unify_row` aligns finite row spines in one pass (Leijen 2005): the *i*-th
   occurrence of a label pairs with the *i*-th on the other side, and each open
@@ -96,44 +105,53 @@ arena.**
   kinds constrain reachable types and rows. `unify_producers` enforces
   `F^w A ⇒ A = Unit` before aliasing grades; `grade_watchers` on `FreeTy` nodes
   entail `Value` as soon as a payload's head or kind excludes `Unit` (lowering
-  the payload to the grade's rank, never conversely). `MAX_UNIFY_DEPTH` (512)
-  bounds unification recursion depth (`TypeTooDeep`).
-- **Rank-based `generalize` and `instantiate`.** `let_` enters a region
-  (`rank + 1`), checks the RHS, runs `bind_rhs` and `collect_pattern`, exits
-  back to `rank`, and calls `generalize` on each binder to mark every reachable
-  node with `rank > current_rank` as `GENERIC`, returning a `SchemeId`.
+  the payload to the grade's rank, never conversely). `unify_producers` unifies
+  payloads, re-checks the clash, then joins grades. `MAX_UNIFY_DEPTH` (512)
+  bounds unification depth (`TypeTooDeep`); `dag_height` memoises every node,
+  counting a back-edge as a leaf, so a shared DAG is measured in linear time.
+- **Rank-based `generalize` and `instantiate`.** The `generalizing` combinator
+  enters a region (`rank + 1`), runs its body, exits back to `rank`, and calls
+  `generalize` on each type the body names, marking every reachable node with
+  `rank > current_rank` as `GENERIC` and returning a `SchemeId`; no region
+  exists without its generalisation. `let_` runs `bind_rhs` and
+  `collect_pattern` inside it.
   Non-generalisable binders (such as lambda parameters) wrap their `TyId` via
   `monomorphic`. At use sites, `instantiate` takes a `SchemeId` and copies only
   the `GENERIC` subgraph at the current rank (registering fresh grade watchers
   on copied producers) while sharing `rank <= current_rank` nodes directly.
   There is no value restriction and no environment free-variable scan.
-- **Recursive groups.** `rec_group` checks a mutually recursive group once in
-  its own region at its first projection, binds members monomorphically while
-  checking, generalises each member on region exit, and caches the group's
-  member `SchemeId`s and checked `Arc<GroupNode>` by source `Arc` identity;
-  every projection instantiates its member's `SchemeId`.
+- **Recursive groups.** `rec_group` checks a mutually recursive group once
+  under `generalizing` at its first projection, binds members monomorphically
+  while checking, generalises each member on region exit, and caches the
+  group's member `SchemeId`s and checked `Arc<GroupNode>` by source `Arc`
+  identity; every projection instantiates its member's `SchemeId`.
 
-## Weakness is rank zero and shared flat type graphs
+## Weakness is rank zero; types leave as checked graphs
 
 **A boundary result has one type per unit because `mark_weak` lowers its nodes
-to rank `0`, and no `let` generalises rank `0`.** `WeakSource` carries
-diagnostic provenance; merging lowers whatever meets a rank-zero node to rank
-`0` ([[decisions/260930_a-let-generalises-what-is-not-weak|a let generalises what is not weak]]).
+to rank `0`, and no `let` generalises rank `0`.** Rank zero is the one fact of
+weakness; `provenance` (a `WeakSource`) only words messages, and a rank-zero
+node with none was made at the unit's top level (`WeakSource::TopLevel`).
+Merging lowers whatever meets a rank-zero node to rank `0`.
 
-- **`Scheme` (`Closed`) and `Site` share one flat node-graph representation
-  (`Arc<[Node]>` + `root: Id`), validated by `check_graph`.** Free value,
-  computation, and open-row nodes carry inline `kind`, `deep`, and `weak`
-  (`rank == 0`) metadata; cycles are direct `Id` back-edges. Grades are always
-  quantified in snapshotted schemes.
-- **Importing closed schemes.** `import_closed` loads a `Closed` graph into the
-  live `Unifier` as a `SchemeId`, allocating `weak == true` nodes at rank `0`
-  (with `WeakSource::Residual`) and `weak == false` nodes at `GENERIC`,
-  preserving kinds, deep bits, and sharing
-  ([[invariants/schemes-leave-closed|schemes leave closed]]).
-- **Cross-unit weak admissibility.** `TyEnv` keeps `(SchemeId, Option<Closed>)`
-  for imported session bindings that carry weak nodes. `note_residual_use`
-  refuses a stored name once per unit if `Closed::delays_weak` reaches a
-  `weak == true` node beneath `Shape::Thunk` or `Shape::Handle` (covering
+- **Schemes, sites and diagnostics are one checked `Graph`**
+  ([[invariants/schemes-leave-closed|schemes leave closed]]). Snapshotting
+  writes `weak` exactly for rank-zero free nodes. A free grade stays
+  quantified, weak or not: it sits over a payload admitting `Unit`, where
+  either grade is sound, so each use may choose its own.
+- **Importing schemes.** `import_scheme` loads a `Scheme` into the live
+  `Unifier` as a `SchemeId`, allocating `weak` nodes at rank `0` (with
+  `WeakSource::Residual`) and everything else at `GENERIC`, preserving kinds,
+  deep bits, and sharing; a curried arrow spine is imported by a loop.
+  `Generator` imports each builtin's declared scheme once per unit
+  (`builtin_scheme`).
+- **Diagnostics snapshot what they show.** `show_tys`/`show_comps` freeze
+  every type a diagnostic prints into one multi-root `Graph`, so a variable
+  they share is one node with one name; `explain.rs` matches graph shapes.
+- **Cross-unit weak admissibility.** `TyEnv` keeps `(SchemeId,
+  Option<Arc<Scheme>>)` for imported session bindings that carry weak nodes.
+  `note_residual_use` refuses a stored name once per unit if `delays_weak`
+  reaches a weak node beneath `ValShape::Thunk` or `ValShape::Handle` (covering
   arguments, results, and shared cyclic nodes judged in both data and delayed
   contexts). Existing first-order residual data instead enters `residual_uses`,
   becoming a `Toplevel.admits` site checked before execution. A decided function
@@ -157,7 +175,7 @@ inference pass, never unified as a record type (SPEC §15.3).**
   (`` `inherit `` / `` `set v ``); a manifest requires `name` and admits a
   written one-parameter factory one level deep; a grant profile requires no key.
 - `Holds::Handlers` checks a written map entry by entry through `install_arm`
-  in its own region (rc, manifest, and `within` alike); any other value meets
+  (rc, manifest, and `within` alike); any other value meets
   `Map(U([String] → Command))` via `Reason::Handlers`. `Holds::CatchAll` uses
   the catch-all arm rule directly. Only a written `within` map supplies handled
   names for body diagnostics.
@@ -170,7 +188,7 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
 `binding_value_scheme`.
 
 - **Seeding.** `Generator::seeded` imports `SessionSchemes` bindings via
-  `import_closed` (scheme-less captured block locals in hook/handler closure
+  `import_scheme` (scheme-less captured block locals in hook/handler closure
   re-inference receive fresh rank-zero nodes with `WeakSource::Host`), handled
   names for diagnostics only, and the host's `Manifest`.
 - **Unit finish (`Generator::finish`).** Checks deferred argv `gates` against
@@ -180,19 +198,19 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
   returns errors stably sorted by span. A unit with errors is discarded whole
   without snapshotting or sealing.
 - **Module exports.** For `Unit::Module`, `undecided_exports` refuses any public
-  definition reaching a free rank-zero node (`UndecidedExport`), naming the
-  boundary provenance.
+  definition reaching a free rank-zero node (`UndecidedExport`), naming its
+  provenance.
 - **Snapshotting and sealing.** On success, `typecheck` mints one `UnitId`,
-  snapshots each `Phrase::Define`'s live `SchemeId`s into `Closed` schemes via
-  `snapshot_closed`, snapshots `residual_uses` into `Toplevel.admits` via
-  `snapshot_site`, and — when `pending_sites` is non-empty — runs `SiteSealer`
-  over the checked phrases to replace every `Site::placeholder()` (matched by
-  `Arc::ptr_eq` against `pending_sites`) with a sealed `Site` (memoising
-  `GroupNode`s by `Arc` identity).
-- **One-shot entries.** `arm_stands_in` checks a persistent handler in a region
-  and calls `finish`, returning only a verdict. `binding_value_scheme` checks a
-  hook body in a region, generalises its thunk at rank zero, calls `finish`, and
-  returns `snapshot_closed` on success.
+  snapshots each `Phrase::Define`'s live `SchemeId`s with `snapshot_scheme`,
+  snapshots `residual_uses` into `Toplevel.admits` with `snapshot_site`, and —
+  when `pending_sites` is non-empty — rebuilds the checked phrases through
+  `ir::SiteMap`, whose closure looks each placeholder up by address and
+  snapshots its sealed `Site`; an unknown placeholder is a checker bug. A
+  recursive group is rebuilt once, so its projections share one image.
+- **One-shot entries.** `arm_stands_in` checks a persistent handler and calls
+  `finish`, returning only a verdict. `binding_value_scheme` checks a hook body
+  under `generalizing`, calls `finish`, and returns its `snapshot_scheme` on
+  success.
 - **Idempotence.** Re-checking an already-checked tree accepts it and inserts no
   further capture/decode; raw node IDs are not canonical across runs.
 

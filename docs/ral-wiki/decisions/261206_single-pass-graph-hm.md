@@ -1,10 +1,41 @@
 ---
 status: active
 generated_at_commit: 25924ab9
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
-anchors: [Unifier, Generator, SchemeId, check_graph, Scheme, Closed, Site, typecheck]
+verified_at_commit: 6ba9cadd
+verified_at_date: 2026-12-07
+anchors: [Unifier, Generator, SchemeId, Graph, Scheme, Site, SiteMap, comp_in, generalizing, show, typecheck]
 ---
+
+> **Amended 2026-12-07 — bidirectional joins, one typed graph, one renderer.**
+> Review of the landing commit corrected the decision below in five places.
+>
+> - **Checking runs through tail positions** (`comp_in`, `Expected`): a
+>   `let` or sequence hands its expected type to its rest, and each join's
+>   arms meet the context's type (or a fresh one) as soon as each is checked.
+>   A `let` in a later arm therefore sees an earlier arm's `Command`, and the
+>   left-to-right trade-off below narrows to constraints that truly come later
+>   in the program. Its refusal now cites the committing `let`
+>   (`TypeError.committed`), and calling a returned block has its own reason
+>   (`CallsReturnedBlock`) whose hint gives both explicit spellings.
+>   Regions exist only inside `generalizing`, which generalises as each
+>   closes.
+> - **One checked graph.** `Closed` and `check_graph` are gone: a `Scheme`
+>   is a `Graph`, value and computation nodes live in two arrays under
+>   `ValIx`/`CompIx`, and `Graph::new`, the only constructor, also refuses a
+>   variable described twice and a cycle through no data; height is
+>   unbounded, so every walker loops or grows its stack. `Site` is a graph and a `UnitId`, sealed through
+>   `ir::SiteMap`. A free grade stays quantified in snapshots, weak or not: it
+>   sits over a payload admitting `Unit`, so each use may choose its grade.
+> - **One renderer.** Diagnostics carry multi-root graph snapshots, not
+>   `Ty` trees, so shared variables share names; `ty::show` names them in
+>   order of appearance and brackets a μ in an arrow's domain.
+> - **The cost claim was false.** Union-before-recurse terminates without
+>   pair tables, but each bind and merge walks the structure involved, so a
+>   step is linear in it; `find` is amortised inverse-Ackermann only since
+>   classes unite by size.
+> - **The data guard runs at merges too.** Two non-data constructors merging
+>   can close a cycle with no variable bind, so `refuse_data_free_merge`
+>   checks both directions before they merge.
 
 # Single-pass Algorithm J over a ranked graph unifier
 
@@ -121,21 +152,23 @@ pass.**
 
 ## Where
 
-- `core/src/ty/site.rs`: `Node`, `Shape`, `GradeShape`, `Fields`, `Tail`,
-  `check_graph`, `Site` (`Site::placeholder`, `Site::check`), `UnitId`.
-- `core/src/ty/scheme.rs`: `Scheme`, `Closed` (`Closed::new` via `check_graph`),
-  `Binders`.
-- `core/src/ty/fmt.rs`: `Display for Scheme` directly over `Scheme`'s flat node
-  graph with DFS cycle-header μ-binders.
+- `core/src/ty/site.rs`: `Node`, `ValShape`, `CompShape`, `GradeShape`,
+  `Fields`, `Tail`, `Nodes`, `Graph` (`Graph::new`), `Site`
+  (`Site::placeholder`, `Site::new`), `UnitId`.
+- `core/src/ty/scheme.rs`: `Scheme`, `Binders`.
+- `core/src/ty/fmt.rs`: `show` and `Display for Scheme`, the one renderer.
 - `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, ranked union-find arena,
   undo trail, Hopcroft–Karp / Huet unification, `grade_watchers`, `monomorphic`,
-  `generalize`, `instantiate`, `import_closed`, `snapshot_scheme`,
-  `snapshot_closed`, `snapshot_site`.
+  `generalize`, `instantiate`.
+- `core/src/typecheck/unify/graph.rs`: `import_scheme`, `snapshot_scheme`,
+  `snapshot_site`, `show_tys`, `show_comps`.
 - `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`:
-  single-pass `Generator`, `bind_rhs`, `apply_args`, `finish`.
-- `core/src/typecheck.rs`: `typecheck`, `undecided_exports`, `SiteSealer`,
+  single-pass `Generator`, `comp_in`, `generalizing`, `bind_rhs`,
+  `apply_args`, `join_arms`, `finish`.
+- `core/src/typecheck.rs`: `typecheck`, `undecided_exports`,
   `arm_stands_in`, `binding_value_scheme`.
-- `core/src/ir.rs`: phase-free CBPV IR parameterised only by `IrData`.
+- `core/src/ir.rs`: phase-free CBPV IR parameterised only by `IrData`;
+  `SiteMap`.
 
 See [[internals/type-inference|type inference]],
 [[internals/compilation-ladder|the compilation ladder]],

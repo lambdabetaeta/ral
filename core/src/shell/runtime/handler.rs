@@ -318,6 +318,7 @@ mod tests {
             reason: None,
             weak: None,
             unit: None,
+            committed: None,
         };
         let Break::Error(refused) = refused_arm("echo", std::slice::from_ref(&error), span, &shell)
         else {

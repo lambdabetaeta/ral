@@ -496,7 +496,7 @@ fn a_site_round_trips_with_its_unit() {
         postcard::from_bytes(&wire(&a)).expect("and reads back"),
         postcard::from_bytes(&wire(&b)).expect("and reads back"),
     );
-    assert_eq!(a2.nodes, a.nodes);
+    assert_eq!(a2.graph, a.graph);
     assert_eq!((a2.unit, b2.unit), (unit, unit));
     let fixings = Fixings::default();
     assert!(a2.admit(&ValClos::int(1), &fixings).is_ok());

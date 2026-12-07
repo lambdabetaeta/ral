@@ -3,6 +3,15 @@ status: accepted
 generated_at_commit: 8d868e18
 ---
 
+> **Amended 2026-12-07** by
+> [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]: the rule
+> stands, but its premise that only a bind can close a cycle is false under
+> union-before-recurse. Merging two non-data constructors (`Thunk`, `Fun`,
+> `Return`, `Handle`) can close a data-free cycle with no variable bind, and
+> whether it did depended on which root survived. `refuse_data_free_merge`
+> therefore runs the same search in both directions before such a merge.
+> `Pairs` is retired; the unifier stays equi-recursive for data cycles.
+
 # Recursion is guarded by data
 
 **A recursive type must pass through a list, map, record or variant.** Binding

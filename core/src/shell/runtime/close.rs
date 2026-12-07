@@ -84,7 +84,7 @@ mod tests {
     fn terminal_records_match_their_closed_scheme_in_every_mode() {
         let scheme = ValClos::terminal_scheme();
         let mut u = crate::typecheck::Unifier::new();
-        let scheme_id = u.import_closed(&scheme);
+        let scheme_id = u.import_scheme(&scheme);
         let id = u.instantiate(scheme_id);
         let site = u.snapshot_site(id, crate::ty::UnitId::fresh());
         for (mode, text) in [

@@ -1,11 +1,13 @@
-//! Suspended matches: the elaborations they decide, the verdicts and hints they give.
+//! Binding modes: the captures single-pass checking writes at each `let`, and
+//! the verdicts and hints it gives.
 
 use ral_core::compile::{CompileError, compile_and_typecheck};
-use ral_core::ir::{CompKind, Pattern, Phrase, Toplevel};
+use ral_core::ir::{CompKind, Phrase, Toplevel};
 use ral_core::source::FileId;
 use ral_core::test_access::{quantified, weak_residuals};
-use ral_core::ty::Var;
+use ral_core::ty::{Scheme, Var};
 use ral_core::typecheck::{Reason, TypeError, Unit};
+use std::sync::Arc;
 
 fn schemes() -> ral_core::SessionSchemes {
     crate::common::schemes_for(&ral_core::HostSurface::default())
@@ -55,24 +57,20 @@ fn refused(source: &str, code: &str, hint: Option<&str>) {
     }
 }
 
-fn elaborations(tree: &Toplevel) -> (usize, usize) {
+fn captures(tree: &Toplevel) -> usize {
     let mut captures = 0;
-    let mut splits = 0;
     for phrase in &tree.phrases {
         let (Phrase::Define { comp, .. } | Phrase::Run(comp)) = &phrase.item;
-        crate::common::walk_comp(comp, &mut |comp| match &comp.item {
-            CompKind::Capture(_) => captures += 1,
-            CompKind::Bind { pattern, .. } if matches!(pattern.as_ref(), Pattern::Name(name) if name.starts_with("%split")) =>
-            {
-                splits += 1;
+        crate::common::walk_comp(comp, &mut |comp| {
+            if let CompKind::Capture(_) = comp.item {
+                captures += 1;
             }
-            _ => {}
         });
     }
-    (captures, splits)
+    captures
 }
 
-fn defined_scheme<'a>(tree: &'a Toplevel, name: &str) -> &'a ral_core::ty::Closed {
+fn defined_scheme<'a>(tree: &'a Toplevel, name: &str) -> &'a Arc<Scheme> {
     tree.phrases
         .iter()
         .find_map(|phrase| match &phrase.item {
@@ -105,7 +103,7 @@ fn weak_env_payload_does_not_prevent_independent_producer_grade_generalisation()
             let quantified = quantified(producer);
             assert!(matches!(quantified[..], [Var::Grade(_)]), "{producer:?}");
             assert!(ral_core::test_access::has_weak_residuals(producer));
-            assert_eq!(elaborations(tree), (0, 0));
+            assert_eq!(captures(tree), 0);
         }
         assert_eq!(scheme(&before, "probe-env"), scheme(&after, "probe-env"));
         assert_eq!(
@@ -119,7 +117,7 @@ fn weak_env_payload_does_not_prevent_independent_producer_grade_generalisation()
 fn weak_from_json_producer_instances_do_not_capture_a_unit_binding_at_a_command_join() {
     let definition = "let f = { return !{from-json << \"null\"} }";
     let baseline = checked(&format!("{definition}; let x = f; to-json $x"));
-    assert_eq!(elaborations(&baseline), (0, 0));
+    assert_eq!(captures(&baseline), 0);
     assert!(ral_core::test_access::has_weak_residuals(defined_scheme(
         &baseline, "f"
     )));
@@ -129,7 +127,7 @@ fn weak_from_json_producer_instances_do_not_capture_a_unit_binding_at_a_command_
     ] {
         let source = format!("{definition}; {uses}");
         let tree = checked(&source);
-        assert_eq!(elaborations(&tree), (0, 0), "{source}");
+        assert_eq!(captures(&tree), 0, "{source}");
         assert_eq!(scheme(&tree, "x"), "Unit", "{source}");
         let producer = defined_scheme(&tree, "f");
         let grades = quantified(producer)
@@ -176,15 +174,15 @@ fn recursive_row_source_fixture_has_a_closed_recursive_scheme() {
 #[test]
 fn capture_transpositions_follow_single_pass_let_selection() {
     assert_eq!(
-        elaborations(&checked(
+        captures(&checked(
             "let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }"
         )),
-        (1, 0)
+        1
     );
     refused(
         "let g = { |f| let y = !$f; if true { !$f } else { echo a } }",
         "T0011",
-        Some("branch"),
+        Some("move a use that runs it as one above the binding"),
     );
 }
 
@@ -200,7 +198,7 @@ fn application_refuses_returning_blocks_and_accepts_explicit_splices() {
         "let g = { |f| !{!$f} 1; if true { !$f } else { return { |n| echo $n } } }",
         "let g = { |f| let k = if true { !$f } else { return { |n| echo $n } }; !{!$f} 1 }",
     ] {
-        assert_eq!(elaborations(&checked(source)), (0, 0), "{source}");
+        assert_eq!(captures(&checked(source)), 0, "{source}");
     }
 }
 
@@ -215,22 +213,47 @@ fn gate_transpositions_refuse_the_final_unit_head() {
 }
 
 #[test]
-fn default_transpositions_follow_eager_let_selection() {
-    for source in [
-        "let g = { |f| let a = !$f; let b = f 1; return $b }",
-        "let g = { |run| let a = run; let b = run 1; return $b }",
-        "let g = { |f| let a = if true { !$f } else { !$f }; let b = f 1; return $b }",
-        "let g = { |r| let a = !$r[k]; let b = $r[k] 1; return $b }",
+fn forcing_before_applying_commits_a_block_to_return() {
+    for (source, bind) in [
+        (
+            "let g = { |f| let a = !$f; let b = f 1; return $b }",
+            "if it is a function, bind it with `$f` rather than running it",
+        ),
+        (
+            "let g = { |run| let a = run; let b = run 1; return $b }",
+            "if it is a function, bind it with `$run` rather than running it",
+        ),
+        (
+            "let g = { |f| let a = if true { !$f } else { !$f }; let b = f 1; return $b }",
+            "if it is a function, bind it without running it",
+        ),
+        (
+            "let g = { |r| let a = !$r[k]; let b = $r[k] 1; return $b }",
+            "if it is a function, bind it without running it",
+        ),
     ] {
-        refused(source, "T0011", None);
+        refused(source, "T0011", Some(bind));
+        let errors = refusal(source);
+        assert!(
+            errors[0]
+                .hint()
+                .is_some_and(|hint| hint.contains("move this call above the binding")),
+            "{source}: {errors:?}"
+        );
+        let report = errors[0].report();
+        let (at, also) = (report.at.unwrap().span, report.also.unwrap().span);
+        assert!(
+            also.unwrap().end <= at.unwrap().start,
+            "{source}: the binding that decided it precedes the call"
+        );
     }
     let tree = checked("let g = { |f| let b = f 1; let a = !$f; return $b }");
-    assert_eq!(elaborations(&tree), (0, 0));
+    assert_eq!(captures(&tree), 0);
     assert!(scheme(&tree, "g").contains("{Integer → Returns"));
 }
 
 #[test]
-fn explicit_default_spellings_remain_distinct_and_accepted() {
+fn direct_and_returned_block_spellings_stay_distinct() {
     let direct = checked("let g = { |f| let a = $f; let b = f 1; return $b }");
     let returned = checked("let g = { |f| let h = !$f; let b = h 1; return $b }");
     assert!(scheme(&direct, "g").contains("{Integer → Returns"));
@@ -247,11 +270,7 @@ fn app2_sibling_regions_and_argument_order_follow_single_pass_checking() {
         let producer_first = format!(
             "let app2 = {{ |mk k| let t = !$mk; k $t }}; app2 {producer} {{ |f| let y = !$f; return $y }}"
         );
-        assert_eq!(
-            elaborations(&checked(&producer_first)),
-            (1, 0),
-            "{producer_first}"
-        );
+        assert_eq!(captures(&checked(&producer_first)), 1, "{producer_first}");
         let consumer_first = format!(
             "let app2 = {{ |k mk| let t = !$mk; k $t }}; app2 {{ |f| let y = !$f; return $y }} {producer}"
         );
@@ -260,7 +279,7 @@ fn app2_sibling_regions_and_argument_order_follow_single_pass_checking() {
 }
 
 #[test]
-fn old_unit_scrutinee_is_refused_at_the_call() {
+fn a_unit_result_bound_then_called_is_refused_at_the_call() {
     for source in [
         "let g = { |f| if true { !$f } else { return () }; let y = !$f; y 1 }",
         "let g = { |f| let y = !$f; if true { !$f } else { return () }; y 1 }",
@@ -302,7 +321,7 @@ fn unchanged_programs_and_transpositions_keep_their_verdicts() {
         "map { |f| let y = f 1; return $y } [{ |n| echo $n }]",
         "let flipped = { |fs k| map $k $fs }; flipped [{ |n| echo $n }] { |f| let y = f 1; return $y }",
     ] {
-        assert_eq!(elaborations(&checked(source)), (1, 0));
+        assert_eq!(captures(&checked(source)), 1);
     }
     for source in [
         "let g = { |f| if true { !$f } else { return () }; let y = !$f; upper $y }",
@@ -333,7 +352,7 @@ fn late_diagnostics_are_sorted_by_source_span() {
 #[test]
 fn capture_program_table_accepted_rows_have_exactly_the_written_coercions() {
     // Every accepted row of design/capture, including its "likewise" variant.
-    for (source, captures) in [
+    for (source, written) in [
         ("let h = hostname", 1),
         ("let f = { hostname }; let h = f", 1),
         ("let c = true; let x = if $c { echo a } else { warn b }", 1),
@@ -366,7 +385,7 @@ fn capture_program_table_accepted_rows_have_exactly_the_written_coercions() {
         ("cross [1, 3] [2] { |x y| echo \"$x$y\" }", 0),
         ("let us = ['a', 'b']; par { |u| curl $u } $us 4", 0),
     ] {
-        assert_eq!(elaborations(&checked(source)).0, captures, "{source}");
+        assert_eq!(captures(&checked(source)), written, "{source}");
     }
     for source in [
         "let x = map { |f| echo $f } [1, 2]",

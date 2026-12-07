@@ -2,7 +2,8 @@
 
 use super::signature::Signature;
 use crate::ir::{Binding, Env, ValClos};
-use crate::ty::Closed;
+use crate::ty::Scheme;
+use std::sync::Arc;
 
 impl Env {
     /// ρ then Σ's prelude, projecting each name on first sight.
@@ -43,7 +44,7 @@ impl Env {
         seen.extend(sig.prelude_names());
         seen.len()
     }
-    pub(crate) fn binding_schemes(&self, sig: &Signature) -> Vec<(String, Option<Closed>)> {
+    pub(crate) fn binding_schemes(&self, sig: &Signature) -> Vec<(String, Option<Arc<Scheme>>)> {
         self.fold_union(sig, |b| b.scheme.clone())
     }
 }

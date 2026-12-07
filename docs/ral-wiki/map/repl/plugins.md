@@ -221,10 +221,10 @@ earlier, or on a proper prefix wherever loaded.
   `name` (required, `String`), `handlers`, `hooks`, `keybindings`.
   `check_options` checks them key by key during generation: unknown keys
   are T0076, a missing `name` is T0081, including for `()` or an empty file.
-  A written `handlers:` map is checked arm by arm, each in its own region;
+  A written `handlers:` map is checked arm by arm;
   a bound or computed map meets `Map(U([String] → Command))` as a whole.
   A record is refused with the map spelling, `[:, name: { |args| … }]`.
-  These equations reach decoder admission sites before readback.
+  These equations reach decoder admission sites before sealing.
   Syntax guarantees the manifest result's shape and keyset; `parse` checks
   field value shapes, domains and installability, not those facts again.
   `hooks:` and `keybindings:` retain runtime shape validation; their results

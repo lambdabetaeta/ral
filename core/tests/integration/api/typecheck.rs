@@ -7,15 +7,15 @@
 //! `ral/tests/integration/corpus.rs`.  One test pins an elaborator invariant, read off the
 //! same IR.
 
+mod binding_modes;
 mod perimeter;
 mod prelude;
 mod spans;
-mod suspended;
 
 use ral_core::fact::RefusedGrantKey;
 use ral_core::ir::{CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
 use ral_core::test_helper::rc_source;
-use ral_core::ty::{CompTyNode, Grade, Ty, TyNode};
+use ral_core::ty::Ty;
 use ral_core::typecheck::table::declared;
 use ral_core::typecheck::{Form, OptionsContext, TypeErrorKind, Unit};
 use ral_core::{TypeError, elaborator::elaborate, syntax::parser::parse, typecheck};
@@ -503,7 +503,7 @@ fn a_walk_down_a_decoded_value_is_a_map_of_itself() {
     );
     assert_eq!(
         scheme_at(&top, 0),
-        "μα. Map α → [String] → Returns μα. Map α"
+        "(μα. Map α) → [String] → Returns μα. Map α"
     );
 }
 
@@ -538,17 +538,14 @@ fn a_bare_block_condition_reports_its_known_boolean_result() {
 fn a_non_function_case_arm_reports_its_known_payload_and_unknown_result() {
     let errs = raw_errors("case `a () [`a: 7]");
     assert_eq!(codes_of(&errs), ["T0010"]);
-    let TypeErrorKind::TyMismatch { expected, actual } = &errs[0].kind else {
-        panic!("expected a value type mismatch: {errs:?}")
-    };
-    assert_eq!(expected, &Ty::int());
-    let TyNode::Thunk(body) = actual.node() else {
-        panic!("expected a handler thunk: {errs:?}")
-    };
     assert!(
-        matches!(body.node(), CompTyNode::Fun(arg, result)
-            if *arg == Ty::unit() && matches!(result.node(), CompTyNode::Var(_))),
-        "coverage fixes the payload but not the result: {errs:?}"
+        matches!(errs[0].kind, TypeErrorKind::TyMismatch { .. }),
+        "expected a value type mismatch: {errs:?}"
+    );
+    assert_eq!(
+        errs[0].message(),
+        "couldn't match type Integer with type {Unit → ϕ}",
+        "coverage fixes the payload but not the result"
     );
 }
 
@@ -620,13 +617,17 @@ static REQUIRED_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
 };
 
 fn table_errors(table: &'static ral_core::typecheck::Table, src: &str) -> Vec<TypeError> {
+    unit_errors(Unit::Host(table), src)
+}
+
+fn unit_errors(unit: Unit, src: &str) -> Vec<TypeError> {
     let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
     let top = elaborate(&ast, [], None, &mut crate::common::no_modules)
         .unwrap_or_else(|e| panic!("elaborate error in {src:?}: {e:?}"));
     typecheck(
         &top,
         crate::common::schemes_for(&ral_core::HostSurface::default()),
-        Unit::Host(table),
+        unit,
     )
     .err()
     .unwrap_or_default()
@@ -634,6 +635,14 @@ fn table_errors(table: &'static ral_core::typecheck::Table, src: &str) -> Vec<Ty
 
 fn codes_of(errs: &[TypeError]) -> Vec<&'static str> {
     errs.iter().map(|e| e.kind.code()).collect()
+}
+
+/// Whether `err`'s headline is a mismatch between `a` and `b`, in either order.
+fn mismatch_between(err: &TypeError, a: &str, b: &str) -> bool {
+    let message = err.message();
+    [(a, b), (b, a)]
+        .into_iter()
+        .any(|(x, y)| message == format!("couldn't match type {x} with type {y}"))
 }
 
 fn one_error_with_hint(src: &str, code: &str, hint: &str) -> TypeError {
@@ -1570,14 +1579,20 @@ fn a_let_captures_the_command_that_produces_its_value() {
 }
 
 #[test]
-fn redirect_operands_are_inferred_without_a_string_requirement() {
+fn redirect_operands_are_scalars_without_a_string_requirement() {
     for head in ["echo hi", "!{ return () }"] {
         for redirect in ["<", "<<", ">", ">>", ">~", "2>", "2>>", "2>~"] {
             has_error(&format!("{head} {redirect} $missing"), "missing");
-            for operand in ["42", "()", "[1, 2]", "{ return () }"] {
+            for operand in ["42", "true", "#'out.txt'#"] {
                 toplevel_ok(&format!(
                     "let target = {operand}; {head} {redirect} $target"
                 ));
+            }
+            for operand in ["()", "[1, 2]", "{ return () }"] {
+                has_error(
+                    &format!("let target = {operand}; {head} {redirect} $target"),
+                    "is needed",
+                );
             }
         }
         toplevel_ok(&format!("{head} 2>&1"));
@@ -1732,10 +1747,9 @@ fn value_join_syntaxes_preserve_shape_hints_and_blame() {
             let errs = raw_errors(&src);
             assert_eq!(codes_of(&errs), ["T0011"], "{src}: {errs:?}");
             assert!(
-                matches!(&errs[0].kind, TypeErrorKind::CompTyMismatch { expected, actual }
-                    if matches!((expected.node(), actual.node()),
-                        (CompTyNode::Return(g, _), CompTyNode::Return(h, _)) if g == h)),
-                "{src}: {errs:?}"
+                matches!(&errs[0].kind, TypeErrorKind::CompTyMismatch { .. })
+                    && mismatch_between(&errs[0], "Map String", "[a: String]"),
+                "two producers of one grade show what they return: {src}: {errs:?}"
             );
             assert!(
                 errs[0]
@@ -1911,20 +1925,10 @@ fn number_kind_joins_keep_the_value_grade_in_both_orders() {
             let src = format!("let c = true; let f = {{ |n| {body} }}");
             let err = one_error_with_hint(&src, "T0011", hint);
             assert_error_in(&src, &err, later);
-            let TypeErrorKind::CompTyMismatch { expected, actual } = &err.kind else {
-                panic!("expected a producer mismatch: {err:?}");
-            };
-            let (command, value) =
-                if matches!(expected.node(), CompTyNode::Return(Grade::Output, _)) {
-                    (expected, actual)
-                } else {
-                    (actual, expected)
-                };
             assert!(
-                matches!(command.node(), CompTyNode::Return(Grade::Output, ty) if *ty == Ty::unit())
-            );
-            assert!(
-                matches!(value.node(), CompTyNode::Return(grade, ty) if *grade != Grade::Output && matches!(ty.node(), TyNode::Var(_)))
+                matches!(err.kind, TypeErrorKind::CompTyMismatch { .. })
+                    && mismatch_between(&err, "Command", "Returns α"),
+                "expected a command against a value producer: {err:?}"
             );
             toplevel_ok(&src.replace("echo done", "return 0"));
         }
@@ -1944,20 +1948,9 @@ fn rejected_producer_equations_do_not_poison_later_command_joins() {
         );
         let errs = raw_errors(&src);
         assert_eq!(codes_of(&errs), ["T0011"], "{src}: {errs:?}");
-        let TypeErrorKind::CompTyMismatch { expected, actual } = &errs[0].kind else {
-            panic!("expected a producer mismatch: {errs:?}");
-        };
-        let (CompTyNode::Return(a, ta), CompTyNode::Return(b, tb)) =
-            (expected.node(), actual.node())
-        else {
-            panic!("expected two producers: {errs:?}");
-        };
         assert!(
-            matches!(
-                (a, ta.node(), b, tb.node()),
-                (Grade::Value, TyNode::Int, Grade::Var(_), TyNode::Unit)
-                    | (Grade::Var(_), TyNode::Unit, Grade::Value, TyNode::Int)
-            ),
+            matches!(errs[0].kind, TypeErrorKind::CompTyMismatch { .. })
+                && mismatch_between(&errs[0], "Returns Integer", "Command[ν] Unit"),
             "only the Int producer's own payload entails Value: {errs:?}"
         );
     }
@@ -1973,14 +1966,24 @@ fn rejected_data_payload_equation_does_not_poison_a_later_let() {
                let x = g (); return $x }";
     let errs = raw_errors(src);
     assert_eq!(codes_of(&errs), ["T0074"], "{errs:?}");
-    assert!(matches!(
-        &errs[0].kind,
-        TypeErrorKind::KindMismatch {
-            found,
-            kind: ral_core::ty::Kind::Data,
-            ..
-        } if matches!(found.node(), TyNode::Thunk(_))
-    ));
+    let TypeErrorKind::KindMismatch {
+        kind: ral_core::ty::Kind::Data,
+        witness: Some(witness),
+        ..
+    } = &errs[0].kind
+    else {
+        panic!("expected a block where data is needed: {errs:?}");
+    };
+    assert_eq!(errs[0].kind.render_label(), "a block", "{errs:?}");
+    let text = |span: ral_core::source::Span| &src[span.start as usize..span.end as usize];
+    let span = errs[0].pos.expect("the joined application has a span");
+    let at = src.find("else { g () }").unwrap() + "else { ".len();
+    assert_eq!(
+        (span.start as usize, text(span)),
+        (at, "g ()"),
+        "the join that makes the data a block, not the later let, is reported"
+    );
+    assert_eq!(text(*witness), "to-json !{map $f []}");
 }
 
 #[test]
@@ -1999,22 +2002,13 @@ fn rejected_handle_equations_do_not_poison_a_later_await() {
         );
         let errs = raw_errors(&src);
         assert_eq!(codes_of(&errs), ["T0011"], "{src}: {errs:?}");
-        let TypeErrorKind::CompTyMismatch { expected, actual } = &errs[0].kind else {
-            panic!("expected a producer mismatch: {errs:?}");
-        };
-        let (CompTyNode::Return(_, a), CompTyNode::Return(_, b)) = (expected.node(), actual.node())
-        else {
-            panic!("expected two handle producers: {errs:?}");
-        };
-        let (TyNode::Handle(a, ta), TyNode::Handle(b, tb)) = (a.node(), b.node()) else {
-            panic!("expected two handles: {errs:?}");
-        };
         assert!(
-            matches!(
-                (a, ta.node(), b, tb.node()),
-                (Grade::Value, TyNode::Int, Grade::Var(_), TyNode::Unit)
-                    | (Grade::Var(_), TyNode::Unit, Grade::Value, TyNode::Int)
-            ),
+            matches!(errs[0].kind, TypeErrorKind::CompTyMismatch { .. })
+                && mismatch_between(
+                    &errs[0],
+                    "Handle (Returns Integer)",
+                    "Handle (Command[ν] Unit)"
+                ),
             "only the Int handle's own payload entails Value: {errs:?}"
         );
     }
@@ -2032,24 +2026,16 @@ fn numeric_spawn_handle_lists_keep_grade_type_pairing_in_both_orders() {
                  let command = spawn {{ echo done }}; return {handles} }}"
             );
             let err = one_error_with_hint(&src, "T0010", hint);
-            let TypeErrorKind::TyMismatch { expected, actual } = &err.kind else {
-                panic!("expected a handle mismatch: {err:?}");
-            };
-            let (command, value) = if matches!(expected.node(), TyNode::Handle(Grade::Output, _)) {
-                (expected.node(), actual.node())
+            let value = if variable {
+                "Handle (Returns α)"
             } else {
-                (actual.node(), expected.node())
+                "Handle (Returns Integer)"
             };
-            assert!(matches!(command, TyNode::Handle(Grade::Output, ty) if *ty == Ty::unit()));
-            let TyNode::Handle(grade, ty) = value else {
-                panic!("expected a value-producing handle: {err:?}");
-            };
-            assert_ne!(*grade, Grade::Output);
-            if variable {
-                assert!(matches!(ty.node(), TyNode::Var(_)), "{err:?}");
-            } else {
-                assert_eq!(*ty, Ty::int());
-            }
+            assert!(
+                matches!(err.kind, TypeErrorKind::TyMismatch { .. })
+                    && mismatch_between(&err, "Handle Command", value),
+                "expected a handle mismatch: {err:?}"
+            );
             toplevel_ok(&src.replace("echo done", "return 0"));
         }
     }
@@ -2115,7 +2101,7 @@ fn filter_demands_a_bool_block_without_implicit_capture() {
 fn decoder_results_cannot_join_commands_in_either_order() {
     // A boundary result has value grade, never command grade (SPEC §17.3).
     // Blame the later arm and retain the weak-boundary note.
-    let weak_note = "this type is shared by every use in its unit, and another use fixed it: what `from-json` reads has one type for the whole unit, which its door checks every use of. Write one function per shape, or decode once and bind the result";
+    let weak_note = "this type is shared by every use in its unit, and another use fixed it: what `from-json` reads has one type for the whole unit, and every value it yields is checked against that type as it arrives. Write one function per shape, or decode once and bind the result";
     for (first, later, hint) in [
         ("echo a", "from-json < f", VALUE_AFTER_COMMAND_BRANCH_HINT),
         ("from-json < f", "echo a", COMMAND_AFTER_VALUE_BRANCH_HINT),
@@ -2163,8 +2149,37 @@ fn type_nesting_too_deep_by_doubling_does_not_accuse_the_head_of_being_data() {
 }
 
 #[test]
-fn recursive_calls_keep_monomorphic_advice_at_the_narrower_argument_spans() {
-    for (src, code, argument) in [
+fn binary_record_sharing_by_doubling_checks_in_dag_size() {
+    let src = "\
+        let d0 = { |x| return [a: $x, b: $x] }\n\
+        let d1 = { |x| d0 !{d0 $x} }\n\
+        let d2 = { |x| d1 !{d1 $x} }\n\
+        let d3 = { |x| d2 !{d2 $x} }\n\
+        let d4 = { |x| d3 !{d3 $x} }\n\
+        let d5 = { |x| d4 !{d4 $x} }\n\
+        let out = d5 1\n\
+        return $[ $out == $out ]\n\
+    ";
+    let errs = raw_errors(src);
+    assert!(errs.is_empty(), "{errs:?}");
+}
+
+#[test]
+fn module_exports_through_recursive_types_are_decided_by_their_leaves() {
+    let decoded = "let d = !{to-string '[]' | from-json}";
+    let closed = format!("{decoded}; let _ = [$d, [$d]]");
+    let errs = unit_errors(Unit::Module, &closed);
+    assert!(errs.is_empty(), "{closed}: {errs:?}");
+    let open = format!(
+        "{decoded}; let _e = !{{to-string '1' | from-json}}; let _ = [$d, [v: $_e, next: $d]]"
+    );
+    let errs = unit_errors(Unit::Module, &open);
+    assert_eq!(codes_of(&errs), ["T0082"], "{open}: {errs:?}");
+}
+
+#[test]
+fn recursive_definitions_keep_monomorphic_advice_at_the_narrowest_span() {
+    for (src, code, blamed) in [
         (
             include_str!("../../../../tests/reject/inner-bind-keeps-the-enclosing-groups-join.ral"),
             "T0011",
@@ -2202,7 +2217,7 @@ fn recursive_calls_keep_monomorphic_advice_at_the_narrower_argument_spans() {
     ] {
         let errs = raw_errors(src);
         assert_eq!(codes_of(&errs), [code], "{src}: {errs:?}");
-        assert_error_in(src, &errs[0], argument);
+        assert_error_in(src, &errs[0], blamed);
         assert!(
             errs[0].hint().is_some_and(|hint| hint.contains(
                 "a definition that calls itself is checked at one single type throughout its own body"

@@ -1,12 +1,13 @@
 //! Lexical typing environment.
 
 use super::unify::SchemeId;
-use crate::ty::Closed;
+use crate::ty::Scheme;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 struct NameScope {
-    bindings: HashMap<String, (SchemeId, Option<Closed>)>,
+    bindings: HashMap<String, (SchemeId, Option<Arc<Scheme>>)>,
     recursive: HashSet<String>,
     /// For a binding `let` made of what a call returned, the callee.
     called: HashMap<String, String>,
@@ -35,7 +36,7 @@ impl TyEnv {
         }
     }
 
-    pub(crate) fn lookup_binding(&self, name: &str) -> Option<&(SchemeId, Option<Closed>)> {
+    pub(crate) fn lookup_binding(&self, name: &str) -> Option<&(SchemeId, Option<Arc<Scheme>>)> {
         self.scopes
             .iter()
             .rev()
@@ -87,7 +88,12 @@ impl TyEnv {
 
     /// # Panics
     /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn bind_seeded(&mut self, name: String, scheme: SchemeId, residual: Option<Closed>) {
+    pub(crate) fn bind_seeded(
+        &mut self,
+        name: String,
+        scheme: SchemeId,
+        residual: Option<Arc<Scheme>>,
+    ) {
         let scope = self.scopes.last_mut().unwrap();
         scope.called.remove(&name);
         scope.recursive.remove(&name);

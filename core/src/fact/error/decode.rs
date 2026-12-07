@@ -463,15 +463,58 @@ record!(RecIndex {
     members: "members"
 });
 
-/// A site's node id beyond the site's nodes.
+/// Which of a type graph's two node arrays an index names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum NodeSort {
+    Value,
+    Computation,
+}
+label!(NodeSort);
+
+/// A type graph's node index beyond its nodes of that sort.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DanglingNode {
+    pub sort: NodeSort,
     pub id: Count,
     pub nodes: Count,
 }
 record!(DanglingNode {
+    sort: "sort",
     id: "id",
     nodes: "nodes"
+});
+
+/// A node on a type cycle that passes through no list, map, record or variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnguardedCycle {
+    pub sort: NodeSort,
+    pub id: Count,
+}
+record!(UnguardedCycle {
+    sort: "sort",
+    id: "id"
+});
+
+/// The sort of a type variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum VarSort {
+    Value,
+    Computation,
+    Row,
+}
+label!(VarSort);
+
+/// A type variable a graph describes twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableConflict {
+    pub sort: VarSort,
+    pub var: Count,
+}
+record!(VariableConflict {
+    sort: "sort",
+    var: "var"
 });
 
 /// A definition whose schemes and pattern bind different names.
@@ -540,6 +583,8 @@ pub enum DecodeCause {
     UnorderedField(String),
     RecIndex(RecIndex),
     DanglingNode(DanglingNode),
+    UnguardedCycle(UnguardedCycle),
+    VariableConflict(VariableConflict),
     SchemeNames(SchemeNames),
 }
 variant!(DecodeCause {
@@ -560,7 +605,9 @@ variant!(DecodeCause {
     UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
     InvalidResidual(InvalidResidual): "invalid-residual", OpenClosure(String): "open-closure",
     TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
-    DanglingNode(DanglingNode): "dangling-node", SchemeNames(SchemeNames): "scheme-names",
+    DanglingNode(DanglingNode): "dangling-node", UnguardedCycle(UnguardedCycle): "unguarded-cycle",
+    VariableConflict(VariableConflict): "variable-conflict",
+    SchemeNames(SchemeNames): "scheme-names",
 });
 
 impl DecodeCause {
@@ -689,6 +736,8 @@ impl DecodeCause {
             ),
             Self::RecIndex(c) => c.describe(),
             Self::DanglingNode(c) => c.describe(),
+            Self::UnguardedCycle(c) => c.describe(),
+            Self::VariableConflict(c) => c.describe(),
             Self::SchemeNames(c) => c.describe(),
         }
     }
@@ -751,14 +800,53 @@ impl RecIndex {
     }
 }
 
+impl NodeSort {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::Computation => "computation",
+        }
+    }
+}
+
 impl DanglingNode {
     #[must_use]
     pub fn describe(&self) -> String {
+        let sort = self.sort.noun();
         format!(
-            "names type node {}, but its site has only {}",
+            "names {sort} node {}, but the type has only {}",
             self.id,
-            crate::text::plural(self.nodes.to_u64(), "node")
+            crate::text::plural(self.nodes.to_u64(), &format!("{sort} node"))
         )
+    }
+}
+
+impl UnguardedCycle {
+    #[must_use]
+    pub fn describe(&self) -> String {
+        format!(
+            "{} node {} lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
+            self.sort.noun(),
+            self.id
+        )
+    }
+}
+
+impl VariableConflict {
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let var = &self.var;
+        match self.sort {
+            VarSort::Value => {
+                format!("writes value variable {var} at two nodes; a variable is one node")
+            }
+            VarSort::Computation => {
+                format!("writes computation variable {var} at two nodes; a variable is one node")
+            }
+            VarSort::Row => format!(
+                "writes row variable {var} with two depths or weaknesses; every tail it ends agrees on both"
+            ),
+        }
     }
 }
 
@@ -1119,10 +1207,32 @@ mod tests {
             ),
             (
                 DecodeCause::DanglingNode(DanglingNode {
+                    sort: NodeSort::Computation,
                     id: count(5),
                     nodes: count(1),
                 }),
-                "names type node 5, but its site has only 1 node",
+                "names computation node 5, but the type has only 1 computation node",
+            ),
+            (
+                DecodeCause::UnguardedCycle(UnguardedCycle {
+                    sort: NodeSort::Value,
+                    id: count(2),
+                }),
+                "value node 2 lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
+            ),
+            (
+                DecodeCause::VariableConflict(VariableConflict {
+                    sort: VarSort::Row,
+                    var: count(3),
+                }),
+                "writes row variable 3 with two depths or weaknesses; every tail it ends agrees on both",
+            ),
+            (
+                DecodeCause::VariableConflict(VariableConflict {
+                    sort: VarSort::Value,
+                    var: count(4),
+                }),
+                "writes value variable 4 at two nodes; a variable is one node",
             ),
             (
                 DecodeCause::SchemeNames(SchemeNames {

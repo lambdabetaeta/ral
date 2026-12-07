@@ -647,20 +647,20 @@ fn open_closures_and_schemes_are_refused_at_their_binding_paths() {
         );
     }
 
-    let scheme = Arc::new(crate::ty::Scheme::new(Arc::new([]), 0));
-    let mut expected = crate::ty::Closed::new(Arc::clone(&scheme)).unwrap_err();
-    assert!(matches!(*expected.cause, DecodeCause::DanglingNode(_)));
-    wire.rows = vec![Row::Env(vec![(
-        "dangling".into(),
-        wire::Binding {
-            value: unit(),
-            scheme: Some(scheme),
-        },
-    )])];
-    let mut path = binding_path(0, 0);
-    *path.last_mut().unwrap() = DataStep::Field("scheme".into());
-    expected.path = path.into_iter().chain(expected.path).collect();
-    assert_eq!(refused(&encoded(&wire)), expected);
+    for scheme in super::malformed_schemes() {
+        let mut expected = crate::ty::Scheme::new(scheme.clone()).unwrap_err();
+        wire.rows = vec![Row::Env(vec![(
+            "malformed".into(),
+            wire::Binding {
+                value: unit(),
+                scheme: Some(scheme),
+            },
+        )])];
+        let mut path = binding_path(0, 0);
+        *path.last_mut().unwrap() = DataStep::Field("scheme".into());
+        expected.path = path.into_iter().chain(expected.path).collect();
+        assert_eq!(refused(&encoded(&wire)), expected);
+    }
 }
 
 #[test]

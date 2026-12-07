@@ -15,12 +15,15 @@ mod typed;
 use std::sync::{Arc, LazyLock};
 
 pub use exec_arg::RefusedArg;
-pub use fmt::{FmtCtx, fmt_comp_ty_ctx, fmt_ty_ctx};
+pub(crate) use fmt::show;
 pub(crate) use kind::Head;
 pub use kind::Kind;
-pub use scheme::{Binders, Closed, Scheme};
-pub(crate) use site::{Fields, Fixed, GradeShape, Id, Node, Shape, Side, Tail, UnitId};
-pub use site::{Fixings, Site};
+pub use scheme::{Binders, Scheme};
+pub use site::{
+    CompIx, CompShape, Fields, Fixings, GradeShape, Graph, Ix, Node, Nodes, Roots, Site, Tail,
+    ValIx, ValShape,
+};
+pub(crate) use site::{Fixed, MAX_UNIFY_DEPTH, RawGraph, RawSite, Side, UnitId, on_graph_stack};
 pub use typed::{
     Typed, closed_record, closed_variant, field_ty, open_record, open_variant, optional_ty,
     record_row, variant_row,

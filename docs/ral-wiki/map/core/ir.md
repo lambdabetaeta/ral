@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 25924ab9
-generated_at_date: 2026-12-06
+generated_at_commit: 6ba9cadd
+generated_at_date: 2026-12-07
 covers_paths: [core/src/ir.rs, core/src/ir/]
 ---
 
@@ -12,7 +12,7 @@ to the [[map/core/evaluator|evaluator]].
 
 A runtime program is a `Toplevel { phrases, admits }`: `admits` holds imported
 bindings' first-use contracts for readmission before execution; each
-`Phrase` — `Define` (a top-level `let`, one `Closed` scheme per name the
+`Phrase` — `Define` (a top-level `let`, one scheme per name the
 pattern binds,
 [[internals/type-inference|type-inference]]) or
 `Run` (anything else) — runs in order, extending the
@@ -26,20 +26,21 @@ take `<D: IrData = RuntimeData>` (with `Phrase<S = DefineSchemes, D: IrData =
 RuntimeData>` also parameterised by its `Define` scheme payload). Elaborator
 output (`Phrase<()>`), checked IR, and runtime IR share the same `Comp`/`Val`
 grammar; only checked IR carries sealed `Site`s on boundary `Exec`s and
-`Closed` schemes on `Phrase::Define` ([[map/core/typecheck|typecheck]]).
+schemes on `Phrase::Define` ([[map/core/typecheck|typecheck]]).
 
-`IrData` selects the byte and scheme leaves and a node's fields: `RuntimeData`
-uses `Bytes`, `Closed` and a persistent `imbl::OrdMap`, sorted and distinct by
-construction; marshal-private `RawData` uses `String`, `Arc<Scheme>` and the
-pair sequence as written, which `marshal/read/ir.rs` checks on admission.
+`IrData` selects the byte, scheme and site leaves and a node's fields:
+`RuntimeData` uses `Bytes`, `Arc<Scheme>`, `Arc<Site>` and a persistent
+`imbl::OrdMap`, sorted and distinct by construction; marshal-private `RawData`
+uses `String`, `RawGraph`, `RawSite` and the pair sequence as written, which
+`marshal/read/ir.rs` checks on admission.
 `Val<D>::Bytes` holds `D::Bytes`; `DefineSchemes<D::Scheme>` holds the
 representation's definition schemes. Serde bounds terminate at these associated
 leaves, retaining `Phrase`'s separate scheme bounds without requiring serde on
 representation markers or recursive whole-tree bounds. Marshalling writes
 runtime IR directly and structurally decodes the same grammar as raw IR.
 `marshal/read/ir.rs` admits it before `ValClos::closure`, checking base64 and
-validating every nested linked-module scheme via `Closed::new` (`DanglingNode`)
-while preserving metadata and JSON paths ([[map/core/transport|transport]]).
+checking every nested linked-module scheme with `Scheme::new` and every site
+with `Site::new`, while preserving metadata and JSON paths ([[map/core/transport|transport]]).
 
 The runtime value types, `ValClos`, `VClosRef`, `View`, `ListRef`, `MapRef`,
 `Env` and `Binding`, live in `core/src/ir/{value,env}.rs` and `ir/value/`
@@ -99,7 +100,7 @@ Values, computations and shared nodes:
 constructors are the control forms `Return`, `Force`, `Lam`, `App`, `Bind`,
 `Seq`, `Rec`, `If`, `Case`, `Try`, `Guard`, `Capture`, and the value-only
 operations in `Prim`.
-`Prim::operands` and `map_operands` are the common operand traversals.
+`Prim::operands` is the common operand traversal.
 
 - `Guard { acquire, body, release }` holds three `Val` operands.
   `Mentions` traverses all three.
@@ -128,7 +129,7 @@ operations in `Prim`.
   Elaboration links the one written path at check time; no path lookup remains
   for evaluation. The module is checked and run under Σ alone, and its public
   schemes contain no weak variables. Raw module schemes are admitted through
-  `Closed::new` recursively on child read.
+  `Scheme::new` recursively on child read.
   `Toplevel::exported_schemes` supplies the importer's record type and the
   evaluator's public-name projection. Marshalling carries the linked tree
   and origin, so a closure containing `use` reads no file when resumed.
@@ -142,8 +143,11 @@ See [[invariants/ir-pure-cbpv|the IR invariant]] for the classification rule.
 **The checker builds explicit verdicts into the IR.** Single-pass inference
 constructs checked nodes directly beside their types, inserting capture/decode
 at command bindings and stamping `Site::placeholder` on boundary calls; end-of-unit
-finalisation snapshots `Define` `Closed` schemes, builds `Toplevel.admits`, and
-seals boundary sites under one fresh `UnitId`. Site graphs may retain free weak
+finalisation snapshots `Define` schemes, builds `Toplevel.admits`, and
+seals boundary sites under one fresh `UnitId` through `SiteMap`, a rebuild of
+the tree with each `Exec` site replaced by its image under a closure the
+checker supplies; a recursive group is rebuilt once, so its projections share
+one image. Site graphs may retain free weak
 variables; they need not be ground. A stored name whose scheme reaches a weak
 residual beneath a thunk or handle is statically unusable in a later unit.
 Accepted residual occurrences are plain variables; `Toplevel.admits` checks
@@ -174,8 +178,8 @@ payloads. Every evaluated `Toplevel` has passed this check
   requires a record, list or map, respectively.
   An index chain is a sequence of these primitives joined by binds.
 - `Exec { head, argv, redirects, site }` is an external or builtin call;
-  `site` is the `Site` the checker sealed at a boundary call, which that door
-  admits its value against, and `None` for every other head.
+  `site` is the `Site` the checker sealed at a boundary call, against which
+  the boundary admits its value, and `None` for every other head.
 - `CompKind::Capture(Arc<Comp>)` is the kernel half of the checker's one
   coercion: run the body, which is `F^w Unit`, collect what it writes, and return
   those bytes exactly — total and lossless. `Prim::Decode(Val)` is the
@@ -197,8 +201,8 @@ payloads. Every evaluated `Toplevel` has passed this check
   is the union of every member's mentions, computed once when the elaborator
   builds the `GroupNode`; every `Rec` projection of one group shares that one
   `Arc`. Inference checks a group once and memoises its member `TyId`s and
-  checked group by source `Arc` identity; `SiteSealer` memoises sealed groups
-  by `Arc` identity when a unit contains boundaries.
+  checked group by source `Arc` identity; `SiteMap` memoises rebuilt groups by
+  `Arc` identity when a unit contains boundaries.
   Each rebuilt group's occ is computed from its own shape.
 
 Every verdict the evaluator needs from the checker is explicit: capture/decode,
@@ -218,7 +222,7 @@ a computation, so there is no parser syntax for elaboration to strip out
 `Phrase<S = DefineSchemes, D = RuntimeData>` keeps its scheme parameter
 independent of representation: elaboration yields `Phrase<()>` (unchecked
 terms without schemes); during inference `Phrase<LiveSchemes>` holds live
-`TyId`s until `typecheck` snapshots them into `DefineSchemes` (`Closed`).
+`SchemeId`s until `typecheck` snapshots them into `DefineSchemes`.
 Child reads reconstruct `Toplevel` only after raw IR admission, so the
 evaluator cannot be handed unchecked IR. `Exec::argv` is `Argv`, a newtype
 over list slots admitting spreads (`positional()`, `arity()`). Value

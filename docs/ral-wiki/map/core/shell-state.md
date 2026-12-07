@@ -62,7 +62,7 @@ Beside it:
   `ValClos::map` builds a map
   ([[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]]).
 - `ir/env.rs` — `Env` is ρ alone, and `Env::place` the one placement rule. A scope entry is `Binding { value, scheme:
-  Option<Closed> }`. Entries are `Empty`, a sorted `ThinArc` array of at most
+  Option<Arc<Scheme>> }`. Entries are `Empty`, a sorted `ThinArc` array of at most
   8, or a persistent hash map, so a shared write copies only the touched node.
   Session bindings always carry a scheme; block-local ones may not
   ([[internals/type-inference|type-inference]]). `Env::from_bindings` refuses
@@ -230,7 +230,7 @@ gets the parent's live sink
 - `Shell::note_define` is the one write path for session names, called only
   from `Ran::define` under `Mode::Session`. It renews the lease and queues a
   large-binding notice when `shallow_size` meets `large_binding_bytes`.
-- `Shell::set_var` binds a host value with an explicit `Closed` scheme and
+- `Shell::set_var` binds a host value with an explicit `Arc<Scheme>` and
   bypasses the ledger.
 
 **Ready boundary.** `emit_ready_boundary_notices` (`shell/run.rs`) runs after
