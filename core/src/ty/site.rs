@@ -9,7 +9,7 @@
 //! No `ValClos` or unifier lives here; runtime admission walks [`Site`] in
 //! `shell::runtime::admit`.
 
-use super::{CompTyVar, GradeVar, RowVar, TyVar, Var};
+use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
 use crate::fact::{
     DanglingNode, DecodeCause, DecodeFailure, NodeSort, UnguardedCycle, VarSort, VariableConflict,
 };
@@ -22,7 +22,7 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// The nesting ceiling of a structure the unifier binds a variable to.  A
 /// type may stack several such bindings, so no graph is bounded by it.
@@ -143,11 +143,36 @@ impl ValShape {
         }
     }
 
+    pub(crate) const fn head(&self) -> Option<Head> {
+        Some(match self {
+            Self::Unit => Head::Unit,
+            Self::Bytes => Head::Bytes,
+            Self::Bool => Head::Bool,
+            Self::Int => Head::Int,
+            Self::Float => Head::Float,
+            Self::String => Head::String,
+            Self::List(_) => Head::List,
+            Self::Map(_) => Head::Map,
+            Self::Handle(..) => Head::Handle,
+            Self::Record(_) => Head::Record,
+            Self::Variant(_) => Head::Variant,
+            Self::Thunk(_) => Head::Thunk,
+            Self::Free { .. } => return None,
+        })
+    }
+
+    pub(crate) fn excludes_unit(&self) -> bool {
+        match *self {
+            Self::Free { kind, .. } => !kind.admits(Head::Unit),
+            ref shape => shape.head() != Some(Head::Unit),
+        }
+    }
+
     /// Whether this node is data, which every type cycle passes through.
     const fn is_data(&self) -> bool {
         matches!(
-            self,
-            Self::List(_) | Self::Map(_) | Self::Record(_) | Self::Variant(_)
+            self.head(),
+            Some(Head::List | Head::Map | Head::Record | Head::Variant)
         )
     }
 }
@@ -284,12 +309,17 @@ impl<R: Roots> Graph<R> {
     /// this graph.
     pub(crate) fn reroot<S: Roots>(self, pick: impl FnOnce(R) -> S) -> Graph<S> {
         let root = pick(self.root);
-        Graph::new(RawGraph {
-            vals: self.nodes.vals,
-            comps: self.nodes.comps,
+        assert!(
+            root.each().all(|ix| match ix {
+                Ix::Val(v) => v.0 < self.nodes.vals.len(),
+                Ix::Comp(c) => c.0 < self.nodes.comps.len(),
+            }),
+            "roots drawn from a checked graph"
+        );
+        Graph {
+            nodes: self.nodes,
             root,
-        })
-        .expect("roots drawn from a checked graph")
+        }
     }
 }
 
@@ -692,20 +722,23 @@ impl Site {
     /// replaces every pending site (`ir::SiteMap` expects each), so none
     /// reaches admission; should one, its type, the empty variant, admits nothing.
     pub(crate) fn placeholder() -> Arc<Self> {
-        let raw = RawGraph {
-            vals: vec![Node {
-                shape: ValShape::Variant(Fields {
-                    labels: Vec::new(),
-                    tail: Tail::Closed,
-                }),
-                witness: None,
-            }],
-            comps: Vec::new(),
-            root: ValIx(0),
-        };
+        static EMPTY: LazyLock<Graph> = LazyLock::new(|| {
+            Graph::new(RawGraph {
+                vals: vec![Node {
+                    shape: ValShape::Variant(Fields {
+                        labels: Vec::new(),
+                        tail: Tail::Closed,
+                    }),
+                    witness: None,
+                }],
+                comps: Vec::new(),
+                root: ValIx(0),
+            })
+            .expect("the empty variant is a graph")
+        });
         Arc::new(Self {
-            graph: Graph::new(raw).expect("the empty variant is a graph"),
-            unit: UnitId::fresh(),
+            graph: EMPTY.clone(),
+            unit: UnitId { process: 0, seq: 0 },
         })
     }
 

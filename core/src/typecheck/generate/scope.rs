@@ -6,7 +6,7 @@ use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synth
 use crate::source::{Span, Spanned, WithSpan};
 use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
 use crate::typecheck::error::{OptionsContext, Reason, TypeErrorKind, Unwritten};
-use crate::typecheck::table::{Form, Holds, Key, Table, declared};
+use crate::typecheck::table::{Form, Holds, Table, declared};
 use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
@@ -152,9 +152,7 @@ impl Generator {
         opts: &FieldsNode,
         table: &'static Table,
     ) -> Arc<FieldsNode> {
-        let mut written: Vec<_> = opts.shape().iter().collect();
-        written.sort_by_key(|(_, value)| value.span.map(|span| span.start));
-        let nodes = written
+        let nodes = super::in_span_order(opts.shape())
             .into_iter()
             .map(|(label, value)| {
                 let node = self.with_span(value.span, |this| {
@@ -185,28 +183,7 @@ impl Generator {
         at: Option<Span>,
         table: &'static Table,
     ) -> Val {
-        let key = table.keys.iter().find(|key| key.label == label);
-        if let (
-            Some(Key {
-                holds: Holds::Handlers,
-                ..
-            }),
-            Val::Map(entries),
-        ) = (key, value)
-        {
-            let nodes = entries
-                .shape()
-                .iter()
-                .map(|(label, value)| {
-                    let node = self.with_span(value.span, |this| {
-                        this.install_arm(&value.item, label, value.span)
-                    });
-                    (label.clone(), Spanned::with_span(value.span, node))
-                })
-                .collect();
-            return Val::Map(FieldsNode::new(nodes));
-        }
-        let Some(key) = key else {
+        let Some(key) = table.keys.iter().find(|key| key.label == label) else {
             let (_, node) = self.val(value, at);
             self.diagnose(TypeErrorKind::UnknownKey {
                 form: table.form,
@@ -216,7 +193,7 @@ impl Generator {
             return node;
         };
         match key.holds {
-            Holds::CatchAll => self.arm(value, Arm::CatchAll, at).1,
+            Holds::CatchAll => self.arm(value, Arm::CatchAll, at),
             Holds::At(mint) => {
                 let (found, node) = self.val(value, at);
                 let declared = self.u.embed_ty(&mint());
@@ -224,10 +201,21 @@ impl Generator {
                 node
             }
             Holds::Handlers => {
-                let (found, node) = self.val(value, at);
-                let declared = self.u.embed_ty(&handlers_ty());
-                self.equate_held(declared, found, table, key);
-                node
+                if let Val::Map(entries) = value {
+                    let nodes = super::in_span_order(entries.shape())
+                        .into_iter()
+                        .map(|(label, value)| {
+                            let node = self.arm(&value.item, Arm::Named(label), value.span);
+                            (label.clone(), Spanned::with_span(value.span, node))
+                        })
+                        .collect();
+                    Val::Map(FieldsNode::new(nodes))
+                } else {
+                    let (found, node) = self.val(value, at);
+                    let declared = self.u.embed_ty(&handlers_ty());
+                    self.equate_held(declared, found, table, key);
+                    node
+                }
             }
             Holds::Table(sub) => {
                 if let Val::Record(fields) = value {
@@ -262,13 +250,13 @@ impl Generator {
     ) -> (CompId, CompKind) {
         let opts = self.check_options(opts, declared(Form::Within));
         let (cty, _, body) = self.scope(|this| {
-            for (label, value) in opts.shape() {
-                if label.as_ref() == "handlers"
-                    && let Val::Map(entries) = &value.item
-                {
-                    for (name, _) in entries.shape() {
-                        this.env.bind_handler(name.to_string());
-                    }
+            if let Some(Spanned {
+                item: Val::Map(entries),
+                ..
+            }) = opts.shape().get("handlers")
+            {
+                for name in entries.shape().keys() {
+                    this.env.bind_handler(name.to_string());
                 }
             }
             this.scope_body(body, expected)
@@ -332,7 +320,7 @@ impl Generator {
             expected,
             vec![],
             &Reason::ScopeBody,
-            Reason::ReturnShape,
+            &Reason::ReturnShape,
         )
     }
 
@@ -345,13 +333,21 @@ impl Generator {
         expected: Expected<'_>,
         params: Vec<TyId>,
         why: &Reason,
-        ready: Reason,
+        ready: &Reason,
     ) -> (CompId, (GradeId, TyId), Val) {
-        let (target, join) = self.join_target(expected, why);
-        let arm = JoinArm::in_hand(body, None, params, why.clone());
-        let node = self.check_arm(&arm, target, join);
-        let ready = self.force_return_shape(target, ready);
-        (target, ready, node)
+        let grade = self.u.fresh_grade();
+        let ty = self.u.fresh_ty();
+        let producer = self.u.ret(grade, ty);
+        let tail_why = match expected {
+            Some((exp, exp_why)) => {
+                self.equate_comp(exp, producer, exp_why.clone());
+                exp_why
+            }
+            None => ready,
+        };
+        let arm = JoinArm::with_reasons(body, None, params, why.clone(), ready.clone());
+        let node = self.check_arm(&arm, producer, tail_why);
+        (producer, (grade, ty), node)
     }
 }
 
@@ -363,6 +359,7 @@ mod tests {
     use crate::ty::Ty;
     use crate::typecheck::generate::tests::{generator, refused, shown, solved};
     use crate::typecheck::generate::{exec_node, lambda_comp};
+    use crate::typecheck::table::Key;
 
     static OPTIONAL: Table = Table {
         form: "custom",
@@ -695,7 +692,7 @@ mod tests {
         assert_eq!(entries.shape()["tool"].span, Some(at(1)));
         assert!(generator.env.is_handled("outer"));
         assert!(!generator.env.is_handled("tool"));
-        assert!(generator.env.lookup_binding("args").is_none());
+        assert!(generator.env.lookup_scheme("args").is_none());
         let u = solved(generator);
         assert_eq!(u.shown_comp(cty), "Command");
     }

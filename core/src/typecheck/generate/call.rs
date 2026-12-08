@@ -1,17 +1,18 @@
 //! Calls, argv boundaries and handler arms.
 
+use super::control::JoinArm;
 use super::{ArgvBoundary, Generator, eta_exec, exec_node, written};
 use crate::ir::{
     Argv, CommandName, CommandWord, Comp, CompKind, Exec, Redirects, ThunkNode, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{Head, Scheme};
-use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
+use crate::ty::{Head, Scheme, Site};
+use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl};
 use crate::typecheck::error::{Reason, SpreadHead, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
 use std::sync::Arc;
 
-type BuiltinCall = (CompId, Vec<Spanned<Val>>, Option<(TyId, usize)>);
+type BuiltinCall = (CompId, Vec<Spanned<Val>>, Option<Arc<Site>>);
 
 /// Literal blocks last, so each is checked against what its siblings told.
 fn argument_order<'v>(args: impl IntoIterator<Item = &'v Spanned<Val>>) -> Vec<usize> {
@@ -38,9 +39,9 @@ fn in_source_order<T>(mut generated: Vec<(usize, T)>) -> Vec<T> {
     generated.into_iter().map(|(_, node)| node).collect()
 }
 
-enum HeadClass<'m> {
+enum HeadClass {
     Binding(SchemeId, Option<Arc<Scheme>>),
-    Value(&'m Decl),
+    Value(Decl),
     BaseFrame,
     External,
 }
@@ -196,12 +197,10 @@ impl Generator {
     pub(in crate::typecheck) fn declared_spine(&mut self, entry: &Decl) -> (Vec<TyId>, CompId) {
         let scheme = self.builtin_scheme(entry);
         let declared = self.u.instantiate(scheme);
-        let body = self.u.fresh_comp();
-        let thunk = self.u.thunk(body);
-        self.u
-            .unify_ty(declared, thunk)
+        let mut tail = self
+            .u
+            .inspect_thunk(declared)
             .expect("builtin declarations have thunk types");
-        let mut tail = body;
         let mut params = Vec::new();
         while let CompHead::Fun(param, next) = self.u.inspect_comp(tail) {
             params.push(param);
@@ -243,20 +242,19 @@ impl Generator {
             self.infer_refused_args(args.iter().copied());
             return (self.u.fresh_comp(), Vec::new(), None);
         }
-        let boundary = self.note_boundary_call(entry, tail, arity - args.len());
+        let site = self.boundary_site(entry, tail);
         let rest = params.split_off(args.len());
         let typed: Vec<_> = args.iter().copied().zip(params).collect();
         let nodes = self.check_arguments(&typed, &Reason::Argument);
         let cty = self.u.arrows(rest, tail);
-        (cty, nodes, boundary)
+        (cty, nodes, site)
     }
 
-    pub(in crate::typecheck) fn note_boundary_call(
+    pub(in crate::typecheck) fn boundary_site(
         &mut self,
         entry: &Decl,
         declared_tail: CompId,
-        missing: usize,
-    ) -> Option<(TyId, usize)> {
+    ) -> Option<Arc<Site>> {
         if !entry.is_boundary() {
             return None;
         }
@@ -271,7 +269,7 @@ impl Generator {
                 span,
             },
         );
-        Some((ty, missing))
+        Some(self.pending_site(ty))
     }
 
     pub(in crate::typecheck) fn instantiate_comp(
@@ -310,9 +308,7 @@ impl Generator {
         exec: &Exec,
         redirects: Redirects<Val>,
     ) -> (CompId, CompKind) {
-        // Rows are borrowed, not cloned: a cloned row's scheme cache dies with it.
-        let builtins = self.env.builtins.clone();
-        match self.head_class(&builtins, name) {
+        match self.head_class(name) {
             HeadClass::Binding(scheme, residual) => {
                 let ty = self.u.instantiate(scheme);
                 self.note_residual_use(name, residual.as_ref(), ty);
@@ -327,10 +323,11 @@ impl Generator {
                 (cty, exec_node(&exec.head, argv, redirects, None))
             }
             HeadClass::Value(entry) => {
-                let (cty, args, boundary) = self.builtin_call(entry, name, &exec.argv);
-                let (site, missing) = match boundary {
-                    Some((ty, missing)) => (Some(self.pending_site(ty)), missing),
-                    None => (None, 0),
+                let (cty, args, site) = self.builtin_call(&entry, name, &exec.argv);
+                let missing = if site.is_some() {
+                    entry.fixed_arity() - args.len()
+                } else {
+                    0
                 };
                 let exec = Exec {
                     head: exec.head.clone(),
@@ -356,12 +353,12 @@ impl Generator {
         }
     }
 
-    fn head_class<'m>(&self, builtins: &'m Manifest, name: &str) -> HeadClass<'m> {
-        if let Some((scheme, residual)) = self.env.lookup_binding(name) {
-            HeadClass::Binding(*scheme, residual.clone())
-        } else if let Some(entry) = builtins.value(name) {
+    fn head_class(&self, name: &str) -> HeadClass {
+        if let Some((scheme, residual)) = self.env.lookup_residual(name) {
+            HeadClass::Binding(scheme, residual)
+        } else if let Some(entry) = self.builtins.value(name).map(Decl::warmed) {
             HeadClass::Value(entry)
-        } else if builtins.base_frame(name).is_some() {
+        } else if self.builtins.base_frame(name).is_some() {
             HeadClass::BaseFrame
         } else {
             HeadClass::External
@@ -408,58 +405,25 @@ impl Generator {
         in_source_order(generated).into()
     }
 
-    /// A literal block is checked against its slot directly; a failed check
-    /// leaves the slot's producer as it was, so standing in adds no second
-    /// refusal for it.
-    pub(in crate::typecheck) fn arm(
-        &mut self,
-        block: &Val,
-        arm: Arm<'_>,
-        at: Option<Span>,
-    ) -> (CompId, Val) {
-        self.with_span(at, |this| {
-            let node = match block {
-                Val::Thunk(body) => {
-                    let value = this.u.fresh_ty();
-                    let producer = this.produces(value);
-                    let wanted = arm.shape_in(&mut this.u, producer);
-                    let why = Reason::HandlerParams(arm.standing());
-                    let node = this.scope(|this| this.check(body.shape(), wanted, &why));
-                    let cmd = this.u.command();
-                    this.equate_comp(cmd, producer, Reason::StandsIn(arm.standing()));
-                    Val::thunk(Arc::new(node))
-                }
-                held => {
-                    let (found, node) = this.val(held, at);
-                    this.stands_in(found, arm);
-                    node
-                }
-            };
-            (arm.ty_in(&mut this.u), node)
-        })
-    }
-
-    pub(in crate::typecheck) fn install_arm(
-        &mut self,
-        block: &Val,
-        name: &str,
-        at: Option<Span>,
-    ) -> Val {
-        self.arm(block, Arm::Named(name), at).1
-    }
-
-    fn stands_in(&mut self, found: TyId, arm: Arm<'_>) {
-        let payload = self.u.fresh_ty();
-        let grade = self.u.fresh_grade();
-        let producer = self.u.ret(grade, payload);
-        let wanted = arm.shape_in(&mut self.u, producer);
-        let got = self.u.fresh_comp();
-        let got_thunk = self.u.thunk(got);
-        let met = self.equate(found, got_thunk, Reason::HandlerArm)
-            && self.equate_comp(wanted, got, Reason::HandlerParams(arm.standing()));
-        if met {
-            let cmd = self.u.command();
-            self.equate_comp(cmd, producer, Reason::StandsIn(arm.standing()));
+    /// Check `block` against `arm`'s parameter spine and `Command` tail.
+    pub(in crate::typecheck) fn arm(&mut self, block: &Val, arm: Arm<'_>, at: Option<Span>) -> Val {
+        let params = arm.params(&mut self.u);
+        let standing = arm.standing();
+        let params_why = Reason::HandlerParams(standing.clone());
+        let join = JoinArm::with_reasons(block, at, params, Reason::HandlerArm, params_why.clone());
+        let cmd = self.u.command();
+        let stands_in = Reason::StandsIn(standing);
+        match block {
+            Val::Thunk(_) => {
+                let value = self.u.fresh_ty();
+                let producer = self.produces(value);
+                let node = self.check_arm(&join, producer, &params_why);
+                self.with_span(at, |this| {
+                    this.equate_comp(cmd, producer, stands_in);
+                });
+                node
+            }
+            _ => self.check_arm(&join, cmd, &stands_in),
         }
     }
 }
@@ -469,10 +433,10 @@ mod tests {
     use super::*;
     use crate::path::TildePath;
     use crate::source::FileId;
-    use crate::ty::{Binders, CompTy, Grade, Ty};
+    use crate::ty::{Binders, CompTy, Ty};
     use crate::typecheck::SessionSchemes;
-    use crate::typecheck::builtins::{Convention, scheme};
-    use crate::typecheck::generate::tests::{assert_solved_comp, generator, refused, solved};
+    use crate::typecheck::builtins::{Convention, Manifest, scheme};
+    use crate::typecheck::generate::tests::{generator, refused, solved};
     use crate::typecheck::unify::Unifier;
     use std::borrow::Cow;
 
@@ -640,7 +604,7 @@ mod tests {
             "",
             true,
         );
-        generator.env.builtins.push(vec![entry].into());
+        generator.builtins.push(vec![entry].into());
         let ((), schemes) = generator.generalizing(|this| {
             let (cty, _) = this.comp(&bare(&name, Argv::default()));
             ((), vec![this.u.thunk(cty)])
@@ -668,7 +632,7 @@ mod tests {
             "",
             true,
         );
-        generator.env.builtins.push(vec![entry].into());
+        generator.builtins.push(vec![entry].into());
         let (node, schemes) = generator.generalizing(|this| {
             let (cty, node) = this.comp(&bare("decode-at", Argv::default()));
             (node, vec![this.u.thunk(cty)])
@@ -703,15 +667,15 @@ mod tests {
     }
 
     #[test]
-    fn arm_checks_its_slot_before_standing_in_and_installs_at_the_head_after_refusal() {
+    fn arm_checks_its_slot_before_standing_in() {
         let mut generator = generator();
         // This nullary block is refused at the slot, not also for its return value.
-        let (installed, _) = generator.arm(
+        generator.arm(
             &Val::thunk(Arc::new(home(1))),
             Arm::Named("tool"),
             Some(at(0)),
         );
-        let (store, errors) = refused(generator);
+        let (_, errors) = refused(generator);
         assert_eq!(errors.len(), 1);
         assert!(matches!(
             errors[0].reason,
@@ -719,11 +683,6 @@ mod tests {
                 _
             )))
         ));
-        assert_solved_comp(
-            &store,
-            installed,
-            &CompTy::arrows([Ty::argv()], CompTy::command()),
-        );
     }
 
     #[test]
@@ -733,7 +692,7 @@ mod tests {
             let expected = Arm::Named(&entry.name).ty();
             assert_eq!(*entry.scheme(), Binders::close(|_| Ty::thunk(expected)));
             let mut generator = generator();
-            generator.env.builtins = manifest.clone();
+            generator.builtins = manifest.clone();
             let source = bare(&entry.name, Argv::default());
             let (result, _) = generator.comp(&source);
             assert_eq!(solved(generator).shown_comp(result), "Command");
@@ -756,15 +715,8 @@ mod tests {
                 )),
             },
         )));
-        let (installed, _) = generator.arm(&block, Arm::CatchAll, Some(at(0)));
-        assert_solved_comp(
-            &solved(generator),
-            installed,
-            &CompTy::arrows(
-                [Ty::string(), Ty::argv()],
-                CompTy::ret(Grade::Output, Ty::unit()),
-            ),
-        );
+        generator.arm(&block, Arm::CatchAll, Some(at(0)));
+        solved(generator);
     }
 
     #[test]

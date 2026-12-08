@@ -140,7 +140,7 @@ impl std::fmt::Display for CompileError {
             Self::Parse(e) => write!(f, "{e}"),
             Self::Use { refusal, .. } => write!(f, "{refusal}"),
             Self::Types(errors) => {
-                let lines: Vec<String> = errors.iter().map(|e| e.kind.render_message()).collect();
+                let lines: Vec<String> = errors.iter().map(TypeError::message).collect();
                 f.write_str(&lines.join("\n"))
             }
         }

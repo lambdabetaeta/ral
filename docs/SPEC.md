@@ -5902,13 +5902,14 @@ computation types, rows and grades. Let-bound names are generalized by rank
 There is no value restriction.
 
 **Ranks express ownership.** Every node in the graph unifier — variables and
-constructors across all four sorts — carries a rank. The unit has rank zero;
-entering a region raises the rank in force by one, and fresh nodes take that
-rank; generalized subgraphs carry the sentinel rank `GENERIC`. Unification
-keeps the lower rank and lowers all reachable nodes to at most that rank. In a
-region of rank r, a node with rank > r is *young*; one with rank ≤ r is *old*.
-A `let` right-hand side and its pattern form a region; so does a recursive
-group. A lambda's lexical scope alone is not a region.
+constructors across all four sorts — carries a rank. Rank zero is reserved for
+weak nodes; the unit itself starts at top-level rank `1`, entering a region
+raises the rank in force by one (`2..`), and fresh nodes take that rank;
+generalized subgraphs carry the sentinel rank `GENERIC`. Unification keeps the
+lower rank and lowers all reachable nodes to at most that rank. In a region of
+rank r, a node with rank > r is *young*; one with rank ≤ r is *old*. A `let`
+right-hand side and its pattern form a region; so does a recursive group. A
+lambda's lexical scope alone is not a region.
 
 **Weak means rank zero, not a propagated mark.** A *boundary* — a place where
 a value of a shape the program did not decide enters typed code: the checked
@@ -6310,12 +6311,13 @@ node with `rank ≤ r` directly. No environment free-variable scan is needed.
 
 **Unit finish.** A unit is one `typecheck` session, or one of the one-shot
 sessions `arm_stands_in` and `binding_value_scheme`. A top-level `Run` opens no
-region: its unknowns stay at rank zero, and its result is never captured. A
-REPL phrase is a unit whose predecessors are imported as stored schemes; a
-script can therefore refuse shared boundary uses that separate REPL units
-admit (§17.3).
+region: its unknowns stay at the unit's top-level rank (`1`), and its result is
+never captured. A REPL phrase is a unit whose predecessors are imported as
+stored schemes; a script can therefore refuse shared boundary uses that separate
+REPL units admit (§17.3).
 
-A one-shot session seeds its environment at rank zero. `binding_value_scheme`
+A one-shot session seeds its environment at the unit's top-level rank (with
+imported weak and host residuals at rank zero). `binding_value_scheme`
 infers its body in a region, generalizes the thunk as the region closes,
 finishes the unit, and snapshots a scheme only on success; `arm_stands_in`
 checks the arm, finishes the unit, and returns only a verdict. A `typecheck`

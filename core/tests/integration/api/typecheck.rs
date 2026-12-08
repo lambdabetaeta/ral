@@ -2320,3 +2320,89 @@ fn elaborator_never_wraps_exec_in_redirect() {
         );
     }
 }
+
+#[test]
+fn sibling_weak_field_does_not_taint_unrelated_field_clash_while_nested_commitment_survives() {
+    let src = "\
+        let want = { |r| let _ = $r[cfg]; return $[$r[count] + 1] }\n\
+        let raw = !{to-string '1' | from-json}\n\
+        want [cfg: $raw, count: 'oops']\n\
+    ";
+    let errs = raw_errors(src);
+    assert_eq!(codes_of(&errs), ["T0010"], "{errs:?}");
+    let hint = errs[0].hint().unwrap_or_default();
+    assert!(
+        !hint.contains("from-json"),
+        "unrelated sibling weak field leaked into hint: {hint}"
+    );
+
+    let committed_thunk = "\
+        let run_with_int = { |cb| cb 1 }\n\
+        let caller = { |cb| let _ = !{cb}; run_with_int $cb }\n\
+    ";
+    let errs = raw_errors(committed_thunk);
+    assert_eq!(codes_of(&errs), ["T0011"], "{errs:?}");
+    let hint = errs[0].hint().expect("commitment guidance");
+    assert!(
+        hint.contains("marked binding"),
+        "missing commitment note: {hint}"
+    );
+}
+
+#[test]
+fn source_order_record_and_map_checking_respects_written_order() {
+    let record_order = "\
+        let probe = { |f| return [\n\
+            z: { if true { !{$f} } else { echo hi } },\n\
+            a: { let out = !{$f}; return $out }\n\
+        ] }\n\
+    ";
+    let errs = raw_errors(record_order);
+    assert!(
+        errs.is_empty(),
+        "record checked out of source order: {errs:?}"
+    );
+
+    let map_order = "let _ = [:, z: 1, a: 'two']";
+    let errs = raw_errors(map_order);
+    assert_eq!(codes_of(&errs), ["T0010"], "{errs:?}");
+    assert_error_in(map_order, &errs[0], "'two'");
+}
+
+#[test]
+fn over_parameterized_arms_and_handler_bodies_report_exact_reasons_and_spans() {
+    for src in [
+        "try { echo ok } { |e extra| echo $extra }",
+        "let h = { |e extra| echo $extra }; try { echo ok } $h",
+    ] {
+        let errs = raw_errors(src);
+        assert_eq!(codes_of(&errs), ["T0011"], "{src}: {errs:?}");
+        let hint = errs[0].hint().expect("try handler hint");
+        assert!(
+            hint.contains("a `try` handler is given the error"),
+            "{src}: {hint}"
+        );
+    }
+
+    for over_handler in [
+        "within [handlers: [:, tool: { |args extra| echo $extra }]] { tool }",
+        "let h = { |args extra| echo $extra }; within [handlers: [:, tool: $h]] { tool }",
+    ] {
+        let errs = raw_errors(over_handler);
+        assert_eq!(codes_of(&errs), ["T0011"], "{over_handler}: {errs:?}");
+        let hint = errs[0].hint().expect("handler params hint");
+        assert!(hint.contains("{ |args|"), "{over_handler}: {hint}");
+    }
+}
+
+#[test]
+fn discarded_join_and_scope_statements_push_ready_shape_to_offending_leaf() {
+    for src in [
+        "if true { upper } else { echo hi }",
+        "gather { if true { upper } else { echo hi } }",
+    ] {
+        let errs = raw_errors(src);
+        assert_eq!(codes_of(&errs), ["T0050"], "{src}: {errs:?}");
+        assert_error_in(src, &errs[0], "upper");
+    }
+}

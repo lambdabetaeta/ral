@@ -15,8 +15,20 @@ pub enum Standing {
     EveryCommand,
 }
 
+/// What a failed unification tells the generator: the structural error and the
+/// provenance of the clashing nodes themselves.
+#[derive(Debug, Clone)]
+pub(crate) struct UnifyError {
+    pub(crate) kind: TypeErrorKind,
+    pub(crate) weak: Option<super::unify::WeakSource>,
+    pub(crate) committed_at: Option<Span>,
+}
+
+/// Boxed so `Result<_, Box<UnifyError>>` stays pointer-sized on recursive stacks.
+pub(super) type UnifyResult<T = ()> = Result<T, Box<UnifyError>>;
+
 /// A failed constraint with the reason it was raised under; boxed, being large.
-pub(super) type Clash = Box<(TypeErrorKind, Reason)>;
+pub(super) type Clash = Box<(UnifyError, Reason)>;
 
 /// A builtin still waiting for arguments where a ready computation is needed.
 #[derive(Debug, Clone)]

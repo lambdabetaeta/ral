@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6ba9cadd
-generated_at_date: 2026-12-07
+generated_at_commit: 9e1ab4f5
+generated_at_date: 2026-12-08
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---
 
@@ -38,8 +38,9 @@ unrepresentable ([[invariants/schemes-leave-closed|schemes leave closed]]).
   free grade is always quantified ([[internals/type-inference|why]]).
   `Site { graph, unit }` tags a graph with a `UnitId` — an OS nonce drawn once
   per process and a sequence counter — and `Site::new` checks a `RawSite`.
-  `Site::placeholder` mints a distinct empty-variant site that sealing always
-  replaces. `Fixings` is the session's table of what each unit's weak
+  `Site::placeholder` allocates a distinct `Arc<Site>` over one shared
+  empty-variant `Graph` (with zero `UnitId`) that sealing always replaces.
+  `Fixings` is the session's table of what each unit's weak
   `comparable` variables were fixed to, keyed by `(UnitId, var)`, which a
   session's threads share and a new session snapshots
   ([[map/core/shell-state|shell-state]]). Runtime admission walks a `Site`

@@ -431,7 +431,7 @@ pub(super) fn unify_held(
         Some(Reason::Vocabulary(vocab)) => unify_vocab(u, vocab, declared, found),
         _ => u
             .unify_ty(declared, found)
-            .map_err(|kind| Box::new((kind, field_reason(table, key)))),
+            .map_err(|err| Box::new((*err, field_reason(table, key)))),
     }
 }
 
@@ -448,7 +448,7 @@ fn unify_vocab(
         }
     }
     u.unify_ty(declared, found)
-        .map_err(|kind| Box::new((kind, Reason::Vocabulary(vocab))))
+        .map_err(|err| Box::new((*err, Reason::Vocabulary(vocab))))
 }
 
 #[cfg(test)]

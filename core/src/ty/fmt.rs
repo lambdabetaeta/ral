@@ -7,7 +7,7 @@
 
 use super::scheme::Scheme;
 use super::site::{CompIx, CompShape, Fields, GradeShape, Ix, Nodes, Tail, ValIx, ValShape};
-use super::{CompTyVar, GradeVar, Head, Kind, RowVar, TAG_PREFIX, TyVar, Var, on_graph_stack};
+use super::{CompTyVar, GradeVar, Kind, RowVar, TAG_PREFIX, TyVar, Var, on_graph_stack};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -51,21 +51,7 @@ fn shown_labels(fields: &Fields) -> impl Iterator<Item = &(String, ValIx)> {
 
 /// Whether `id` can never be `Unit`, which hides a free grade over it.
 fn excludes_unit(nodes: &Nodes, id: ValIx) -> bool {
-    match nodes[id].shape {
-        ValShape::Unit => false,
-        ValShape::Free { kind, .. } => !kind.admits(Head::Unit),
-        ValShape::Bytes
-        | ValShape::Bool
-        | ValShape::Int
-        | ValShape::Float
-        | ValShape::String
-        | ValShape::List(_)
-        | ValShape::Map(_)
-        | ValShape::Handle(..)
-        | ValShape::Record(_)
-        | ValShape::Variant(_)
-        | ValShape::Thunk(_) => true,
-    }
+    nodes[id].shape.excludes_unit()
 }
 
 /// A variable met by the scan, with what its `∀` binder says of it.

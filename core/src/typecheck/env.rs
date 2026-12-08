@@ -5,21 +5,24 @@ use crate::ty::Scheme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
+pub(super) enum BindingOrigin {
+    #[default]
+    Plain,
+    Residual(Arc<Scheme>),
+    Recursive,
+    /// Bound by `let` to what calling this head returned.
+    Called(String),
+}
+
+#[derive(Default)]
 struct NameScope {
-    bindings: HashMap<String, (SchemeId, Option<Arc<Scheme>>)>,
-    recursive: HashSet<String>,
-    /// For a binding `let` made of what a call returned, the callee.
-    called: HashMap<String, String>,
+    bindings: HashMap<String, (SchemeId, BindingOrigin)>,
     handled: HashSet<String>,
 }
 
-#[derive(Clone)]
 pub(super) struct TyEnv {
     scopes: Vec<NameScope>,
-    /// The run's Σ, seeded once by `Generator::seeded`. A name resolves here
-    /// after a lexical binding; handlers do not affect typing.
-    pub(crate) builtins: super::builtins::Manifest,
 }
 
 impl Default for TyEnv {
@@ -32,42 +35,47 @@ impl TyEnv {
     pub(super) fn new() -> Self {
         Self {
             scopes: vec![NameScope::default()],
-            builtins: super::builtins::Manifest::default(),
         }
     }
 
-    pub(crate) fn lookup_binding(&self, name: &str) -> Option<&(SchemeId, Option<Arc<Scheme>>)> {
+    fn lookup(&self, name: &str) -> Option<(SchemeId, &BindingOrigin)> {
         self.scopes
             .iter()
             .rev()
             .find_map(|scope| scope.bindings.get(name))
+            .map(|(scheme, origin)| (*scheme, origin))
     }
 
-    pub(crate) fn is_recursive_binding(&self, name: &str) -> bool {
-        self.scopes
-            .iter()
-            .rev()
-            .find(|scope| scope.bindings.contains_key(name))
-            .is_some_and(|scope| scope.recursive.contains(name))
+    pub(super) fn lookup_scheme(&self, name: &str) -> Option<SchemeId> {
+        self.lookup(name).map(|(scheme, _)| scheme)
+    }
+
+    pub(super) fn lookup_residual(&self, name: &str) -> Option<(SchemeId, Option<Arc<Scheme>>)> {
+        self.lookup(name).map(|(scheme, origin)| match origin {
+            BindingOrigin::Residual(closed) => (scheme, Some(Arc::clone(closed))),
+            _ => (scheme, None),
+        })
+    }
+
+    pub(super) fn is_recursive_binding(&self, name: &str) -> bool {
+        matches!(self.lookup(name), Some((_, BindingOrigin::Recursive)))
     }
 
     /// The callee of the call the innermost binding of `name` was made of.
-    pub(crate) fn lookup_called(&self, name: &str) -> Option<&str> {
-        self.scopes
-            .iter()
-            .rev()
-            .find(|scope| scope.bindings.contains_key(name))
-            .and_then(|scope| scope.called.get(name))
-            .map(String::as_str)
+    pub(super) fn lookup_called(&self, name: &str) -> Option<&str> {
+        match self.lookup(name) {
+            Some((_, BindingOrigin::Called(callee))) => Some(callee),
+            _ => None,
+        }
     }
 
-    pub(crate) fn binding_names(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn binding_names(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .iter()
             .flat_map(|scope| scope.bindings.keys().map(String::as_str))
     }
 
-    pub(crate) fn is_handled(&self, name: &str) -> bool {
+    pub(super) fn is_handled(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.handled.contains(name))
     }
 
@@ -80,43 +88,41 @@ impl TyEnv {
         self.scopes.pop();
     }
 
-    /// # Panics
-    /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn bind(&mut self, name: String, scheme: SchemeId) {
-        self.bind_seeded(name, scheme, None);
+    fn bind_with(&mut self, name: String, scheme: SchemeId, origin: BindingOrigin) {
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .bindings
+            .insert(name, (scheme, origin));
     }
 
-    /// # Panics
-    /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn bind_seeded(
+    pub(super) fn bind(&mut self, name: String, scheme: SchemeId) {
+        self.bind_with(name, scheme, BindingOrigin::Plain);
+    }
+
+    pub(super) fn bind_seeded(
         &mut self,
         name: String,
         scheme: SchemeId,
         residual: Option<Arc<Scheme>>,
     ) {
-        let scope = self.scopes.last_mut().unwrap();
-        scope.called.remove(&name);
-        scope.recursive.remove(&name);
-        scope.bindings.insert(name, (scheme, residual));
+        let origin = residual.map_or(BindingOrigin::Plain, BindingOrigin::Residual);
+        self.bind_with(name, scheme, origin);
     }
 
-    pub(crate) fn bind_recursive(&mut self, name: String, scheme: SchemeId) {
-        self.bind(name.clone(), scheme);
-        self.scopes.last_mut().unwrap().recursive.insert(name);
+    pub(super) fn bind_recursive(&mut self, name: String, scheme: SchemeId) {
+        self.bind_with(name, scheme, BindingOrigin::Recursive);
     }
 
     /// Note that the binding of `name` in the innermost scope is what `callee`
     /// returned.
-    ///
-    /// # Panics
-    /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn note_called(&mut self, name: String, callee: String) {
-        self.scopes.last_mut().unwrap().called.insert(name, callee);
+    pub(super) fn note_called(&mut self, name: &str, callee: String) {
+        if let Some((_, origin)) = self.scopes.last_mut().unwrap().bindings.get_mut(name) {
+            *origin = BindingOrigin::Called(callee);
+        }
     }
 
-    /// # Panics
-    /// Panics if the scope stack is empty (more `pop`s than `push`es).
-    pub(crate) fn bind_handler(&mut self, name: String) {
+    pub(super) fn bind_handler(&mut self, name: String) {
         self.scopes.last_mut().unwrap().handled.insert(name);
     }
 }

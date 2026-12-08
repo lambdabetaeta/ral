@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 6ba9cadd
-verified_at_date: 2026-12-07
+verified_at_commit: 9e1ab4f5
+verified_at_date: 2026-12-08
 anchors: [Unifier, Generator, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
@@ -30,11 +30,17 @@ from every inference rule.
   `Expected`).** A lambda checked against `expected` equates it with `A → D`
   before its body; a `Bind` or `Seq` hands `expected` to its rest; `if`,
   `case`, `try`, `guard`, `within`, `grant` and `gather` make it their join
-  target. Any other computation is synthesised and then meets `expected`.
-- **Each arm meets the join as soon as it is checked (`join_arms`).** A later
-  arm, and a `let` inside it, sees what the context and the earlier arms
-  decided; arguments and handler arms unify directly without implicit
-  capture.
+  target. Discarded statements, pipeline stages, and scope bodies supply a
+  ready-producer expectation (`F^g α`) upfront so shape clashes land at the
+  offending tail leaf. Any other computation is synthesised and then meets
+  `expected`.
+- **Each arm meets the join as soon as it is checked (`join_arms`,
+  `check_arm`).** A later arm, and a `let` inside it, sees what the context and
+  the earlier arms decided; handler arms (`Generator::arm`) use the same
+  `check_arm`/`check_block` rule against a fresh producer before equating it
+  with `Command` at the arm's span (SPEC §17.7). Written record, map, option,
+  and handler fields are checked in source-span order (`in_span_order`) while
+  preserving canonical label order on record rows.
 - **Key form selects projection immediately.** A written label demands a record
   slot, a literal position a list, and a computed string a map
   ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]).
@@ -62,9 +68,10 @@ consequence live in [[design/capture|grades and capture]].
   `{ capture (force acquire) to d. decode d }`.
 - **The one guess is recorded.** When the head is still `CompHead::Free`,
   `bind_rhs` equates it with `F^p α` and records the binding's span and head
-  in `commitments`. A later shape clash on that computation finds the binding
-  through `Unifier::comp_witness` and sets `TypeError.committed`, so the
-  diagnostic cites the binding and suggests reordering.
+  in `commitments`. A later shape clash on that computation returns its
+  witness span on `UnifyError.committed_at` (even beneath arrows or thunks)
+  and sets `TypeError.committed`, so the diagnostic cites the binding and
+  suggests reordering.
 
 ## Ranked graph union-find and generalisation
 
@@ -72,10 +79,11 @@ consequence live in [[design/capture|grades and capture]].
 types, computation types, rows, and grades — is a ranked slot in one union-find
 arena.**
 
-- **Ranks govern sharing and generalisation.** Rank `0` is unit/weak, `1..` is
-  region depth, and `GENERIC` (`u32::MAX`) marks generalised subgraphs. Fresh
-  nodes take the current rank; merging keeps the minimum rank and lowers
-  reachable nodes.
+- **Ranks govern sharing and generalisation.** Rank `0` (`WEAK`) is reserved for
+  unit-scoped weak nodes, `1..` (`TOP = 1` at the unit top level, `2..` inside
+  regions) is region depth, and `GENERIC` (`u32::MAX`) marks generalised
+  subgraphs. Fresh nodes take the current rank; merging keeps the minimum rank
+  and lowers reachable non-generic nodes across all four sorts.
 - **Atomic undo trail.** `unify_ty`, `unify_comp`, and `unify_row` record slot
   writes and `grade_watchers` edits on a trail and roll back completely on
   `Err`, so a failed equation leaves the graph clean.
@@ -130,9 +138,11 @@ arena.**
 
 **A boundary result has one type per unit because `mark_weak` lowers its nodes
 to rank `0`, and no `let` generalises rank `0`.** Rank zero is the one fact of
-weakness; `provenance` (a `WeakSource`) only words messages, and a rank-zero
-node with none was made at the unit's top level (`WeakSource::TopLevel`).
-Merging lowers whatever meets a rank-zero node to rank `0`.
+weakness — top-level unknowns sit at `TOP` (`1`), so every rank-zero node comes
+from `mark_weak` or `import_scheme` and carries a `WeakSource` (`Boundary`,
+`Host`, or `Residual`) that words messages; failed equations capture weak
+provenance at the clashing nodes themselves (`UnifyError.weak`). Merging lowers
+whatever meets a rank-zero node to rank `0`.
 
 - **Schemes, sites and diagnostics are one checked `Graph`**
   ([[invariants/schemes-leave-closed|schemes leave closed]]). Snapshotting
@@ -148,9 +158,10 @@ Merging lowers whatever meets a rank-zero node to rank `0`.
 - **Diagnostics snapshot what they show.** `show_tys`/`show_comps` freeze
   every type a diagnostic prints into one multi-root `Graph`, so a variable
   they share is one node with one name; `explain.rs` matches graph shapes.
-- **Cross-unit weak admissibility.** `TyEnv` keeps `(SchemeId,
-  Option<Arc<Scheme>>)` for imported session bindings that carry weak nodes.
-  `note_residual_use` refuses a stored name once per unit if `delays_weak`
+- **Cross-unit weak admissibility.** `TyEnv` keeps `(SchemeId, BindingOrigin)`
+  in one per-scope map, recording `BindingOrigin::Residual(Arc<Scheme>)` for
+  imported session bindings that carry weak nodes (alongside `Recursive` and
+  `Called`). `note_residual_use` refuses a stored name once per unit if `delays_weak`
   reaches a weak node beneath `ValShape::Thunk` or `ValShape::Handle` (covering
   arguments, results, and shared cyclic nodes judged in both data and delayed
   contexts). Existing first-order residual data instead enters `residual_uses`,
@@ -174,11 +185,11 @@ inference pass, never unified as a record type (SPEC §15.3).**
 - All twelve rc keys and all nested `limits:` and `theme:` keys are required
   (`` `inherit `` / `` `set v ``); a manifest requires `name` and admits a
   written one-parameter factory one level deep; a grant profile requires no key.
-- `Holds::Handlers` checks a written map entry by entry through `install_arm`
-  (rc, manifest, and `within` alike); any other value meets
-  `Map(U([String] → Command))` via `Reason::Handlers`. `Holds::CatchAll` uses
-  the catch-all arm rule directly. Only a written `within` map supplies handled
-  names for body diagnostics.
+- `Holds::Handlers` checks a written map entry by entry in source-span order
+  through `Generator::arm` (rc, manifest, and `within` alike); any other value
+  meets `Map(U([String] → Command))` via `Reason::Handlers`. `Holds::CatchAll`
+  uses `Generator::arm` with `Arm::CatchAll`. Only a written `within` map
+  supplies handled names for body diagnostics.
 - Rc `prompt:`/`startup:` and manifest `hooks:`/`keybindings:` remain
   `Holds::Decoded`, vetted at installation.
 

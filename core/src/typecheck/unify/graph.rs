@@ -4,7 +4,7 @@
 
 use super::{
     CompDesc, CompId, GENERIC, GradeDesc, GradeHead, GradeId, RowDesc, RowId, SchemeId, Sort, TyId,
-    Unifier, ValDesc, WeakSource,
+    Unifier, ValDesc, WEAK, WeakSource,
 };
 use crate::source::Span;
 use crate::ty::{
@@ -23,6 +23,9 @@ struct EmbedEnv {
     comps: HashMap<CompTyVar, CompId>,
     rows: HashMap<RowVar, RowId>,
     grades: HashMap<GradeVar, GradeId>,
+    // Pointer identity stays valid while the root `Ty`/`CompTy` is borrowed.
+    ty_ptrs: HashMap<*const TyNode, TyId>,
+    comp_ptrs: HashMap<*const CompTyNode, CompId>,
 }
 
 /// The slot each node of a graph became; rows and grades have no nodes, so
@@ -38,33 +41,13 @@ impl Unifier {
     // --- Embedding ---
 
     pub(crate) fn embed_ty(&mut self, ty: &Ty) -> TyId {
-        self.embed_ty_with(ty, &[])
+        let mut env = EmbedEnv::default();
+        self.embed_ty_in(ty, &mut env)
     }
 
     #[cfg(test)]
     pub(crate) fn embed_comp(&mut self, cty: &CompTy) -> CompId {
-        self.embed_comp_with(cty, &[])
-    }
-
-    /// `ty` with each of `bindings`' variables standing for its slot.
-    pub(crate) fn embed_ty_with(&mut self, ty: &Ty, bindings: &[(TyVar, TyId)]) -> TyId {
-        let mut env = EmbedEnv {
-            tys: bindings.iter().copied().collect(),
-            ..EmbedEnv::default()
-        };
-        self.embed_ty_in(ty, &mut env)
-    }
-
-    /// `cty` with each of `bindings`' variables standing for its slot.
-    pub(crate) fn embed_comp_with(
-        &mut self,
-        cty: &CompTy,
-        bindings: &[(CompTyVar, CompId)],
-    ) -> CompId {
-        let mut env = EmbedEnv {
-            comps: bindings.iter().copied().collect(),
-            ..EmbedEnv::default()
-        };
+        let mut env = EmbedEnv::default();
         self.embed_comp_in(cty, &mut env)
     }
 
@@ -83,7 +66,14 @@ impl Unifier {
     }
 
     fn embed_ty_in(&mut self, ty: &Ty, env: &mut EmbedEnv) -> TyId {
-        match ty.node() {
+        if let TyNode::Var(v) = ty.node() {
+            return *env.tys.entry(*v).or_insert_with(|| self.fresh_ty());
+        }
+        let ptr = std::ptr::from_ref(ty.node());
+        if let Some(&id) = env.ty_ptrs.get(&ptr) {
+            return id;
+        }
+        let id = on_graph_stack(|| match ty.node() {
             TyNode::Unit => self.unit(),
             TyNode::Bytes => self.bytes(),
             TyNode::Bool => self.bool(),
@@ -115,36 +105,60 @@ impl Unifier {
                 let c = self.embed_comp_in(c, env);
                 self.thunk(c)
             }
-            TyNode::Var(v) => *env.tys.entry(*v).or_insert_with(|| self.fresh_ty()),
-        }
+            TyNode::Var(_) => unreachable!("variables are embedded above"),
+        });
+        env.ty_ptrs.insert(ptr, id);
+        id
     }
 
-    fn embed_comp_in(&mut self, cty: &CompTy, env: &mut EmbedEnv) -> CompId {
-        match cty.node() {
-            CompTyNode::Return(g, a) => {
-                let g = self.embed_grade_in(*g, env);
-                let a = self.embed_ty_in(a, env);
-                self.ret(g, a)
+    fn embed_comp_in(&mut self, mut cty: &CompTy, env: &mut EmbedEnv) -> CompId {
+        let mut arrows = Vec::new();
+        let end = loop {
+            if let CompTyNode::Var(v) = cty.node() {
+                break *env.comps.entry(*v).or_insert_with(|| self.fresh_comp());
             }
-            CompTyNode::Fun(a, b) => {
-                let a = self.embed_ty_in(a, env);
-                let b = self.embed_comp_in(b, env);
-                self.fun(a, b)
+            let ptr = std::ptr::from_ref(cty.node());
+            if let Some(&id) = env.comp_ptrs.get(&ptr) {
+                break id;
             }
-            CompTyNode::Var(v) => *env.comps.entry(*v).or_insert_with(|| self.fresh_comp()),
-        }
+            match cty.node() {
+                CompTyNode::Return(g, a) => {
+                    let g = self.embed_grade_in(*g, env);
+                    let a = self.embed_ty_in(a, env);
+                    let id = self.ret(g, a);
+                    env.comp_ptrs.insert(ptr, id);
+                    break id;
+                }
+                CompTyNode::Fun(domain, rest) => {
+                    arrows.push((ptr, self.embed_ty_in(domain, env)));
+                    cty = rest;
+                }
+                CompTyNode::Var(_) => unreachable!("variables are embedded above"),
+            }
+        };
+        arrows.into_iter().rev().fold(end, |rest, (ptr, domain)| {
+            let id = self.fun(domain, rest);
+            env.comp_ptrs.insert(ptr, id);
+            id
+        })
     }
 
-    fn embed_row_in(&mut self, row: &Row, env: &mut EmbedEnv) -> RowId {
-        match row.node() {
-            RowNode::Empty => self.empty_row(),
-            RowNode::Extend(label, ty, rest) => {
-                let ty = self.embed_ty_in(ty, env);
-                let rest = self.embed_row_in(rest, env);
-                self.extend_row(label.clone(), ty, rest)
+    fn embed_row_in(&mut self, mut row: &Row, env: &mut EmbedEnv) -> RowId {
+        let mut fields = Vec::new();
+        let tail = loop {
+            match row.node() {
+                RowNode::Empty => break self.empty_row(),
+                RowNode::Var(v) => break *env.rows.entry(*v).or_insert_with(|| self.fresh_row()),
+                RowNode::Extend(label, ty, rest) => {
+                    fields.push((label.clone(), self.embed_ty_in(ty, env)));
+                    row = rest;
+                }
             }
-            RowNode::Var(v) => *env.rows.entry(*v).or_insert_with(|| self.fresh_row()),
-        }
+        };
+        fields
+            .into_iter()
+            .rev()
+            .fold(tail, |rest, (label, ty)| self.extend_row(label, ty, rest))
     }
 
     fn embed_grade_in(&mut self, grade: Grade, env: &mut EmbedEnv) -> GradeId {
@@ -167,10 +181,10 @@ impl Unifier {
         SchemeId(self.import_val(scheme, scheme.root(), &mut env))
     }
 
-    /// Weak variables land at rank 0, quantified ones at `GENERIC`.
+    /// Weak variables land at `WEAK`, quantified ones at `GENERIC`.
     fn import_var<I: Sort>(&mut self, weak: bool, desc: I::Desc) -> I {
         if weak {
-            self.alloc_raw(0, Some(WeakSource::Residual), None, desc)
+            self.alloc_raw(WEAK, Some(WeakSource::Residual), None, desc)
         } else {
             self.alloc_raw(GENERIC, None, None, desc)
         }
@@ -395,7 +409,7 @@ impl GraphBuilder<'_> {
     }
 
     fn weak<I: Sort>(&self, r: I) -> bool {
-        self.u.root_slot(r).rank == 0
+        self.u.root_slot(r).rank == WEAK
     }
 
     fn grade(&self, g: GradeId) -> GradeShape {

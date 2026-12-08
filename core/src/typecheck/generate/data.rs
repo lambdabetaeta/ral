@@ -10,6 +10,7 @@ use crate::ty::{Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
 use crate::typecheck::unify::{RowId, TyId};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 fn spell_literal(v: &Val) -> Option<String> {
@@ -58,13 +59,17 @@ impl Generator {
     }
 
     fn record_val(&mut self, entries: &Fields) -> (TyId, Arc<FieldsNode>) {
-        let (fields, nodes): (Vec<_>, Fields) = entries
-            .iter()
-            .map(|(key, value)| {
-                let (ty, node) = self.field_val(value);
-                ((key.to_string(), ty), (key.clone(), node))
-            })
-            .unzip();
+        let mut tys = HashMap::with_capacity(entries.len());
+        let mut nodes = Fields::new();
+        for (key, value) in super::in_span_order(entries) {
+            let (ty, node) = self.field_val(value);
+            tys.insert(key.as_ref(), ty);
+            nodes.insert(key.clone(), node);
+        }
+        let fields = entries
+            .keys()
+            .map(|key| (key.to_string(), tys[key.as_ref()]))
+            .collect();
         let empty = self.u.empty_row();
         let row = self.fields_row(fields, empty);
         (self.u.record(row), FieldsNode::new(nodes))
@@ -109,8 +114,8 @@ impl Generator {
 
     fn map_val(&mut self, entries: &Fields) -> (TyId, Arc<FieldsNode>) {
         let elem = self.u.fresh_ty();
-        let nodes = entries
-            .iter()
+        let nodes = super::in_span_order(entries)
+            .into_iter()
             .map(|(key, value)| {
                 let (value_ty, node) = self.field_val(value);
                 self.with_span(value.span, |this| {
@@ -200,15 +205,15 @@ impl Generator {
         let candidates = self
             .env
             .binding_names()
-            .chain(self.env.builtins.value_names())
+            .chain(self.builtins.value_names())
             .chain(LANGUAGE_CONSTANTS.iter().map(|&(name, _)| name));
         let suggestions = crate::text::near_names(name, candidates, 3)
             .into_iter()
             .map(str::to_string)
             .collect();
         let boundary = crate::typecheck::explain::hyphen_boundary(name, |p| {
-            self.env.lookup_binding(p).is_some()
-                || self.env.builtins.value_names().any(|n| n == p)
+            self.env.lookup_scheme(p).is_some()
+                || self.builtins.value_names().any(|n| n == p)
                 || LANGUAGE_CONSTANTS.iter().any(|&(c, _)| c == p)
         })
         .map(str::to_string);
@@ -222,17 +227,17 @@ impl Generator {
     fn builtin_value(&mut self, entry: &Decl, at: Option<Span>) -> (TyId, Val) {
         if entry.is_boundary() {
             let (params, tail) = self.declared_spine(entry);
-            let boundary = self.note_boundary_call(entry, tail, entry.fixed_arity());
+            let site = self.boundary_site(entry, tail);
             let body = self.u.arrows(params, tail);
             let ty = self.u.thunk(body);
-            if let Some((result, missing)) = boundary {
+            if let Some(site) = site {
                 let exec = Exec {
                     head: CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
                     argv: Argv::default(),
                     redirects: Redirects::default(),
-                    site: Some(self.pending_site(result)),
+                    site: Some(site),
                 };
-                let block = eta_exec(exec, missing, at, &mut self.synth_counter);
+                let block = eta_exec(exec, entry.fixed_arity(), at, &mut self.synth_counter);
                 return (ty, Val::thunk(Arc::new(block)));
             }
             return (ty, Val::Variable(entry.name.clone().into()));
@@ -273,39 +278,28 @@ impl Generator {
                         name: name.to_string(),
                     });
                     (self.u.fresh_ty(), Val::Unit)
+                } else if let Some((scheme, residual)) = self.env.lookup_residual(name) {
+                    let ty = self.u.instantiate(scheme);
+                    self.note_residual_use(name, residual.as_ref(), ty);
+                    self.note_unit_read(name, ty);
+                    (ty, Val::Variable(name.clone()))
+                } else if let Some(entry) = self.builtins.value(name).map(Decl::warmed) {
+                    self.builtin_value(&entry, at)
+                } else if self.builtins.get(name).is_some() {
+                    self.diagnose(TypeErrorKind::BuiltinNotFirstClass {
+                        name: name.to_string(),
+                    });
+                    (self.u.fresh_ty(), Val::Unit)
+                } else if self.env.is_handled(name) {
+                    self.diagnose(TypeErrorKind::HandlerNotFirstClass {
+                        name: name.to_string(),
+                    });
+                    (self.u.fresh_ty(), Val::Unit)
+                } else if LANGUAGE_CONSTANTS.iter().any(|&(c, _)| c == &**name) {
+                    (self.u.bool(), Val::Variable(name.clone()))
                 } else {
-                    match self.env.lookup_binding(name).cloned() {
-                        Some((scheme, residual)) => {
-                            let ty = self.u.instantiate(scheme);
-                            self.note_residual_use(name, residual.as_ref(), ty);
-                            self.note_unit_read(name, ty);
-                            (ty, Val::Variable(name.clone()))
-                        }
-                        // Rows are borrowed, not cloned: a cloned row's scheme cache dies with it.
-                        None => match self.env.builtins.clone().value(name) {
-                            Some(entry) => self.builtin_value(entry, at),
-                            // A base frame has no first-class value.
-                            None if self.env.builtins.get(name).is_some() => {
-                                self.diagnose(TypeErrorKind::BuiltinNotFirstClass {
-                                    name: name.to_string(),
-                                });
-                                (self.u.fresh_ty(), Val::Unit)
-                            }
-                            None if self.env.is_handled(name) => {
-                                self.diagnose(TypeErrorKind::HandlerNotFirstClass {
-                                    name: name.to_string(),
-                                });
-                                (self.u.fresh_ty(), Val::Unit)
-                            }
-                            None if LANGUAGE_CONSTANTS.iter().any(|&(c, _)| c == &**name) => {
-                                (self.u.bool(), Val::Variable(name.clone()))
-                            }
-                            None => {
-                                self.diagnose_unbound(name);
-                                (self.u.fresh_ty(), Val::Unit)
-                            }
-                        },
-                    }
+                    self.diagnose_unbound(name);
+                    (self.u.fresh_ty(), Val::Unit)
                 }
             }
             Val::Thunk(comp) => {
@@ -515,7 +509,7 @@ mod tests {
             bindings: vec![("imported".into(), Some(stored))],
             ..SessionSchemes::new(Manifest::default())
         });
-        let seeded = generator.env.lookup_binding("imported").unwrap().0;
+        let seeded = generator.env.lookup_scheme("imported").unwrap();
         let (first, node) = generator.val(&Val::Variable("imported".into()), None);
         assert_eq!(node, Val::Variable("imported".into()));
         let (second, _) = generator.val(&Val::Variable("imported".into()), None);
@@ -542,7 +536,7 @@ mod tests {
             "",
             true,
         );
-        generator.env.builtins.push(vec![entry].into());
+        generator.builtins.push(vec![entry].into());
         let (node, schemes) = generator.generalizing(|this| {
             let (ty, node) = this.val(&Val::Variable("decode-at".into()), Some(at(7)));
             (node, vec![ty])
@@ -610,7 +604,7 @@ mod tests {
         let mut generator = generator();
         let ty = generator.u.fresh_ty();
         generator.bind_mono("result".into(), ty);
-        generator.env.note_called("result".into(), "f".into());
+        generator.env.note_called("result", "f".into());
         generator.with_span(Some(at(3)), |this| {
             let (read, _) = this.val(&Val::Variable("result".into()), None);
             this.gate(read, ArgvBoundary::InShell("echo".into()));

@@ -4,18 +4,19 @@ use super::{BindMode, Expected, Generator, called_head, captured_string};
 use crate::fact::{ErrorRecord, ExitCase};
 use crate::ir::{CaseArm, Comp, CompKind, Redirects, StdinSource, Val};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{Kind, Label, Typed as _};
+use crate::ty::{Head, Kind, Label, Typed as _};
 use crate::typecheck::builtins::BuiltinDiagnostic;
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
-use crate::typecheck::unify::{CompId, GradeId, TyId};
+use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
 
-/// A block a join runs, given `params`; a refused shape is reported under `why`.
+/// A block a join or handler slot runs, given `params`.
 pub(super) struct JoinArm<'a> {
     value: &'a Val,
     span: Option<Span>,
     params: Vec<TyId>,
-    why: Reason,
+    thunk_why: Reason,
+    params_why: Option<Reason>,
 }
 
 impl<'a> JoinArm<'a> {
@@ -29,11 +30,29 @@ impl<'a> JoinArm<'a> {
         params: Vec<TyId>,
         why: Reason,
     ) -> Self {
+        let params_why = (!params.is_empty()).then(|| why.clone());
         Self {
             value,
             span,
             params,
-            why,
+            thunk_why: why,
+            params_why,
+        }
+    }
+
+    pub(super) fn with_reasons(
+        value: &'a Val,
+        span: Option<Span>,
+        params: Vec<TyId>,
+        thunk_why: Reason,
+        params_why: Reason,
+    ) -> Self {
+        Self {
+            value,
+            span,
+            params,
+            thunk_why,
+            params_why: Some(params_why),
         }
     }
 }
@@ -71,34 +90,63 @@ impl Generator {
         self.with_span(arm.span, |this| match arm.value {
             Val::Thunk(block) => {
                 let node = this.scope(|this| {
-                    this.check_block(block.shape(), &arm.params, &arm.why, target, why)
+                    this.check_block(
+                        block.shape(),
+                        &arm.params,
+                        arm.params_why.as_ref(),
+                        target,
+                        why,
+                    )
                 });
                 Val::thunk(Arc::new(node))
             }
             held => {
                 let (ty, node) = this.val(held, arm.span);
-                let tail = this.u.fresh_comp();
-                let shape = this.u.arrows(arm.params.iter().copied(), tail);
-                let thunk = this.u.thunk(shape);
-                this.equate(ty, thunk, arm.why.clone());
-                this.equate_comp(target, tail, why.clone());
+                if this.u.inspect_ty_head(ty).is_some_and(|h| h != Head::Thunk) {
+                    let tail = this.u.fresh_comp();
+                    let shape = this.u.arrows(arm.params.iter().copied(), tail);
+                    let thunk = this.u.thunk(shape);
+                    this.equate(ty, thunk, arm.thunk_why.clone());
+                } else {
+                    let got = this.u.fresh_comp();
+                    let got_thunk = this.u.thunk(got);
+                    this.equate(ty, got_thunk, arm.thunk_why.clone());
+                    let tail = if arm.params_why.is_some()
+                        && matches!(this.u.inspect_comp(target), CompHead::Return(..))
+                    {
+                        let payload = this.u.fresh_ty();
+                        this.produces(payload)
+                    } else {
+                        this.u.fresh_comp()
+                    };
+                    let shape = this.u.arrows(arm.params.iter().copied(), tail);
+                    let shape_why = arm.params_why.as_ref().unwrap_or(why);
+                    if this.equate_comp(shape, got, shape_why.clone()) {
+                        this.equate_comp(target, tail, why.clone());
+                    }
+                }
                 node
             }
         })
     }
 
     /// `block` against `params → tail`: its written parameters bound to
-    /// `params`, its tail checked under `why`, and an arrow it lacks refused
-    /// under `shape`.
+    /// `params`, its tail checked under `why`, and a parameter arity mismatch
+    /// refused under `shape`.
     fn check_block(
         &mut self,
         block: &Comp,
         params: &[TyId],
-        shape: &Reason,
+        shape: Option<&Reason>,
         tail: CompId,
         why: &Reason,
     ) -> Comp {
         match (params.split_first(), &block.item) {
+            (None, CompKind::Lam { .. })
+                if shape.is_some() && matches!(self.u.inspect_comp(tail), CompHead::Return(..)) =>
+            {
+                self.check(block, tail, shape.unwrap())
+            }
             (None, _) => self.check(block, tail, why),
             (Some((&param_ty, rest)), CompKind::Lam { param, body }) => {
                 let ((), item) = self.lam(param, param_ty, |this| {
@@ -108,7 +156,7 @@ impl Generator {
             }
             (Some(_), _) => {
                 let expected = self.u.arrows(params.iter().copied(), tail);
-                self.check(block, expected, shape)
+                self.check(block, expected, shape.unwrap_or(why))
             }
         }
     }
@@ -246,7 +294,7 @@ impl Generator {
             expected,
             vec![resource],
             &Reason::GuardBody,
-            Reason::GuardBody,
+            &Reason::GuardBody,
         );
         let exit_case = self.u.embed_ty(&ExitCase::<ErrorRecord>::ty());
         let (_, _, release) = self.body_block(
@@ -254,7 +302,7 @@ impl Generator {
             None,
             vec![resource, exit_case],
             &Reason::GuardRelease,
-            Reason::GuardRelease,
+            &Reason::GuardRelease,
         );
         (
             target,
@@ -278,16 +326,15 @@ impl Generator {
                     this.diagnose(TypeErrorKind::DeadPipeEdge { feed });
                 });
             }
-            let (cty, node) = self.comp(stage);
             let grade = self.u.fresh_grade();
             let ty = self.u.fresh_ty();
             let producer = self.u.ret(grade, ty);
-            let tail = Self::discard_tail(stage);
-            let why = Reason::PipelineStageShape {
-                builtin: self.discarded_builtin_arity(tail),
-            };
-            let ready = self.with_span(tail.span, |this| this.equate_comp(cty, producer, why));
-            if ready && let Some(next) = stages.get(position + 1) {
+            let why = Reason::PipelineStageShape { builtin: None };
+            let before = self.errors.len();
+            let node = self.check(stage, producer, &why);
+            if self.errors.len() == before
+                && let Some(next) = stages.get(position + 1)
+            {
                 self.with_span(stage.span, |this| {
                     this.stage_writes(stage, next, grade, producer);
                 });
@@ -453,7 +500,7 @@ mod tests {
         let (cty, item) = generator.if_(&cond, &then, &else_, None);
         let (bound, mode) = generator.bind_rhs(cty, None);
         assert!(matches!(item, CompKind::If { .. }));
-        assert!(generator.env.lookup_binding("payload").is_none());
+        assert!(generator.env.lookup_scheme("payload").is_none());
         let u = solved(generator);
         assert_eq!(producer(&u, cty), "Command");
         assert_eq!(u.shown_ty(bound), "String");
@@ -478,7 +525,7 @@ mod tests {
             )],
             None,
         );
-        assert!(generator.env.lookup_binding("payload").is_none());
+        assert!(generator.env.lookup_scheme("payload").is_none());
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].kind.code(), "T0072");
@@ -574,7 +621,7 @@ mod tests {
         .item;
         let (cty, item) = generator.try_(&body, &handler, None);
         assert!(matches!(item, CompKind::Try { .. }));
-        assert!(generator.env.lookup_binding("error").is_none());
+        assert!(generator.env.lookup_scheme("error").is_none());
         assert_eq!(producer(&solved(generator), cty), "Returns String");
     }
 
@@ -607,7 +654,7 @@ mod tests {
     fn pipeline_failed_shape_leaves_its_value_unknown_and_reports_builtin_context() {
         for final_stage in [false, true] {
             let mut generator = generator();
-            generator.env.builtins.push(
+            generator.builtins.push(
                 vec![Decl::new(
                     Cow::Borrowed("decode-at"),
                     Convention::Value(scheme::from_json_at),
@@ -658,7 +705,7 @@ mod tests {
                 true,
             );
             decl.diagnostic = BuiltinDiagnostic::Decoder;
-            generator.env.builtins.push(vec![decl].into());
+            generator.builtins.push(vec![decl].into());
             if shadow {
                 let cmd = generator.u.command();
                 let thunk = generator.u.thunk(cmd);

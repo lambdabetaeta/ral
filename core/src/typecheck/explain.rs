@@ -35,7 +35,6 @@ impl TypeErrorKind {
                     WeakSource::Boundary { name, .. } => format!("`{name}`"),
                     WeakSource::Host(name) => format!("the host binding `${name}`"),
                     WeakSource::Residual => "an earlier unit".into(),
-                    WeakSource::TopLevel => "this unit's top level".into(),
                 };
                 format!(
                     "`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this module decides it"
@@ -673,10 +672,6 @@ fn weak_note(source: &WeakSource) -> String {
         WeakSource::Residual => format!(
             "{SHARED}data of a shape the program did not decide keeps its type across units. \
              Write one function per shape, or decode once and bind the result"
-        ),
-        WeakSource::TopLevel => format!(
-            "{SHARED}it was made at this unit's top level, outside every `let`, so it has one \
-             type for the whole unit"
         ),
     }
 }

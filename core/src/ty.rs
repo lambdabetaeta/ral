@@ -43,22 +43,16 @@ impl From<Side> for crate::fact::NumberOrText {
 pub const TAG_PREFIX: char = '`';
 
 /// Unification variable for value types.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct TyVar(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TyVar(pub(crate) u32);
 
 /// Unification variable for row tails, in records and in variants alike.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct RowVar(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RowVar(pub(crate) u32);
 
 /// Unification variable for computation types.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct CompTyVar(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CompTyVar(pub(crate) u32);
 
 /// A variable of any of the four sorts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -73,8 +67,7 @@ pub enum Var {
 macro_rules! handle {
     ($(#[$doc:meta])* $handle:ident over $node:ident) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-        #[serde(transparent)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $handle(Arc<$node>);
 
         impl $handle {
@@ -108,7 +101,7 @@ handle! {
 
 /// One layer of a value type, whose children are handles.  `Var` is a
 /// unification variable, gone by the end of inference.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyNode {
     Unit,
     Bytes,
@@ -206,7 +199,7 @@ impl Ty {
 /// leftovers over one shared fresh tail.
 ///
 /// `Empty` says *every label not on the spine is absent*.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RowNode {
     Empty,
     Extend(Label, Ty, Row),
@@ -262,9 +255,7 @@ impl Row {
 ///
 /// A record's field names and a variant's constructors are different labels
 /// however they are spelled, so no spelling of one can pass for the other.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
     Field(String),
     Case(String),
@@ -290,19 +281,15 @@ impl std::fmt::Display for Label {
 }
 
 /// Unification variable for grades.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct GradeVar(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GradeVar(pub(crate) u32);
 
 /// What an `F` produces: a value, or its output.  Atomic — a variable binds
 /// only to `Value` or `Output` — so grades need no occurs check and no kind.
 ///
 /// Invariant, kept by the rules rather than the representation: `Output` is
 /// only ever paired with `Unit`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Grade {
     Value,
     Output,
@@ -310,7 +297,7 @@ pub enum Grade {
 }
 
 /// One layer of a computation type, whose children are handles.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CompTyNode {
     /// `F A` under a grade: `F^p A` returns a value `A`; `F^w Unit` is a
     /// command, whose value is its output.

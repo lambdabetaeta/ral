@@ -8,13 +8,13 @@
 //! independent of any inference session.
 
 use super::error::Standing;
-use super::unify::{CompId, TyId, Unifier};
+use super::unify::{TyId, Unifier};
 use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{ErrorRecord, Io, Observation, Receipt};
 use crate::protocol::probe::WorkerRow;
 use crate::ty::{
-    Binders, CompShape, CompTy, CompTyNode, CompTyVar, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar,
-    Typed, ValShape, closed_record, closed_variant,
+    Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Label, Row, Scheme, Ty, TyNode, Typed,
+    ValShape, closed_record, closed_variant,
 };
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
@@ -57,25 +57,21 @@ fn command_shape(body: CompTy) -> CompTy {
 }
 
 impl Arm<'_> {
-    pub(crate) fn shape(self, body: CompTy) -> CompTy {
+    pub(crate) fn ty(self) -> CompTy {
+        let cmd = command_shape(CompTy::command());
         match self {
-            Self::Named(_) => command_shape(body),
-            Self::CatchAll => CompTy::fun(Ty::string(), command_shape(body)),
+            Self::Named(_) => cmd,
+            Self::CatchAll => CompTy::fun(Ty::string(), cmd),
         }
     }
 
-    pub(crate) fn ty(self) -> CompTy {
-        self.shape(CompTy::command())
-    }
-
-    pub(crate) fn shape_in(self, u: &mut Unifier, body: CompId) -> CompId {
-        let rest = CompTyVar(0);
-        u.embed_comp_with(&self.shape(CompTy::var(rest)), &[(rest, body)])
-    }
-
-    pub(crate) fn ty_in(self, u: &mut Unifier) -> CompId {
-        let cmd = u.command();
-        self.shape_in(u, cmd)
+    pub(crate) fn params(self, u: &mut Unifier) -> Vec<TyId> {
+        let string = u.string();
+        let argv = u.list(string);
+        match self {
+            Self::Named(_) => vec![argv],
+            Self::CatchAll => vec![string, argv],
+        }
     }
 
     pub(crate) fn standing(self) -> Standing {
@@ -134,8 +130,7 @@ pub struct Decl {
     /// Set only by the boundary constructor: a call of the row carries a
     /// [`crate::ty::Site`].
     pub(crate) boundary: bool,
-    scheme: OnceLock<Arc<Scheme>>,
-    spine: OnceLock<Spine>,
+    cached: OnceLock<(Arc<Scheme>, Spine)>,
 }
 
 impl Decl {
@@ -151,8 +146,7 @@ impl Decl {
             doc,
             diagnostic: BuiltinDiagnostic::None,
             boundary,
-            scheme: OnceLock::new(),
-            spine: OnceLock::new(),
+            cached: OnceLock::new(),
         }
     }
 
@@ -160,9 +154,8 @@ impl Decl {
         self.boundary
     }
 
-    /// The row's closed type; value rows quantify ordinary result grades.
-    pub fn scheme(&self) -> &Arc<Scheme> {
-        self.scheme.get_or_init(|| {
+    fn cached(&self) -> &(Arc<Scheme>, Spine) {
+        self.cached.get_or_init(|| {
             /// `body` with a `Value` grade past its arrows made a fresh grade
             /// variable.
             fn quantified(body: &CompTy, binders: &mut Binders) -> CompTy {
@@ -176,7 +169,7 @@ impl Decl {
                     CompTyNode::Return(..) | CompTyNode::Var(_) => body.clone(),
                 }
             }
-            Binders::close(|binders| match self.convention {
+            let scheme = Binders::close(|binders| match self.convention {
                 Convention::Argv => Ty::thunk(Arm::Named(&self.name).ty()),
                 Convention::Value(rule) => {
                     let ty = rule(binders);
@@ -187,12 +180,25 @@ impl Decl {
                         _ => ty,
                     }
                 }
-            })
+            });
+            let spine = Spine::of(&scheme);
+            (scheme, spine)
         })
     }
 
+    /// The row's closed type; value rows quantify ordinary result grades.
+    pub fn scheme(&self) -> &Arc<Scheme> {
+        &self.cached().0
+    }
+
     fn spine(&self) -> Spine {
-        *self.spine.get_or_init(|| Spine::of(self.scheme()))
+        self.cached().1
+    }
+
+    /// A clone whose scheme cache is already shared with `self`.
+    pub(super) fn warmed(&self) -> Self {
+        let _ = self.cached();
+        self.clone()
     }
 
     /// The curry depth of the row's type: the argument count a `$name`
@@ -349,13 +355,19 @@ macro_rules! scheme {
 /// is read by `case` rather than by comparing a status against 0; the
 /// `` `err `` payload is the very record `try` hands its handler.
 pub(super) fn audit_record(u: &mut Unifier, value_ty: TyId) -> TyId {
-    // The declared types around it are closed, so `value` is the one variable.
-    let value = TyVar(0);
-    let record = closed_record(&[
-        ("outcome", outcome_ty(Ty::var(value))),
-        ("trail", Vec::<Observation>::ty()),
-    ]);
-    u.embed_ty_with(&record, &[(value, value_ty)])
+    let err_ty = u.embed_ty(&ErrorRecord::ty());
+    let empty = u.empty_row();
+    let outcome_row = u.extend_row(Label::Case(crate::fact::tag::ERR.into()), err_ty, empty);
+    let outcome_row = u.extend_row(
+        Label::Case(crate::fact::tag::OK.into()),
+        value_ty,
+        outcome_row,
+    );
+    let outcome = u.variant(outcome_row);
+    let trail = u.embed_ty(&Vec::<Observation>::ty());
+    let row = u.extend_row(Label::Field("trail".into()), trail, empty);
+    let row = u.extend_row(Label::Field("outcome".into()), outcome, row);
+    u.record(row)
 }
 
 /// The `` `ok α | `err `` a body's outcome is read as: the failure is the
@@ -744,10 +756,11 @@ mod tests {
     fn a_manifest_handle_shares_its_rows_and_their_cached_schemes() {
         let mut manifest = Manifest::default();
         manifest.push(set(&["a"]));
+        assert!(manifest.value("a").expect("row").cached.get().is_none());
         let handle = manifest.clone();
         let warmed = handle.value("a").expect("row").scheme();
-        let cached = manifest.value("a").expect("row").scheme.get();
-        assert!(cached.is_some_and(|cached| std::ptr::eq(cached, warmed)));
+        let cached = manifest.value("a").expect("row").cached.get();
+        assert!(cached.is_some_and(|(cached, _)| Arc::ptr_eq(cached, warmed)));
     }
 
     /// A `[arg]` in a doc synopsis (before the em dash) reads as optional, and
