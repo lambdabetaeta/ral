@@ -1925,7 +1925,7 @@ mod tests {
         });
 
         let generalized = u.generalize(scheme_ty);
-        // Two instantiations share `weak` (rank 0) but get independent `poly` and cyclic nodes.
+        // Two instantiations share the weak node but get independent `poly` and cyclic nodes.
         let i1 = u.instantiate(generalized);
         let i2 = u.instantiate(generalized);
         let (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) =

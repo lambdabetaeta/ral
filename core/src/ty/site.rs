@@ -738,7 +738,7 @@ impl Site {
         });
         Arc::new(Self {
             graph: EMPTY.clone(),
-            unit: UnitId { process: 0, seq: 0 },
+            unit: UnitId::fresh(),
         })
     }
 

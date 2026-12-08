@@ -5,11 +5,12 @@ use crate::ty::Scheme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Default)]
+/// What a binding was made of, beyond its scheme.
 pub(super) enum BindingOrigin {
-    #[default]
     Plain,
+    /// Seeded from an earlier unit's stored scheme.
     Residual(Arc<Scheme>),
+    /// A recursive group's member, while the group is checked.
     Recursive,
     /// Bound by `let` to what calling this head returned.
     Called(String),

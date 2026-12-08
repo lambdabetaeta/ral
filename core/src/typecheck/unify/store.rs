@@ -1,6 +1,8 @@
-//! Generic trailed ranked union-find store.
+//! The unifier's trailed state: one ranked union-find arena per sort, the
+//! grade watch table, the region depth, and the undo trail that rolls a
+//! failed unification back.
 
-use super::{AnyId, CompId, GradeId, RowId, TOP, TyId, Unifier, WeakSource};
+use super::{AnyId, CompId, GradeId, RowId, TyId, Unifier, WeakSource};
 use crate::source::Span;
 use std::hash::Hash;
 use std::num::NonZeroU32;
@@ -119,8 +121,8 @@ impl Unifier {
     }
 
     pub(crate) fn exit(&mut self) {
-        assert!(self.rank > TOP, "no region to exit");
-        self.rank = NonZeroU32::new(self.rank.get() - 1).expect("rank > TOP");
+        // `TOP` is the least `NonZeroU32`, so exiting it fails.
+        self.rank = NonZeroU32::new(self.rank.get() - 1).expect("no region to exit");
     }
 
     #[cfg(test)]

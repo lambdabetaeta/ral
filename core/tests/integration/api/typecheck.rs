@@ -2322,7 +2322,7 @@ fn elaborator_never_wraps_exec_in_redirect() {
 }
 
 #[test]
-fn sibling_weak_field_does_not_taint_unrelated_field_clash_while_nested_commitment_survives() {
+fn a_weak_sibling_field_does_not_taint_an_unrelated_clash() {
     let src = "\
         let want = { |r| let _ = $r[cfg]; return $[$r[count] + 1] }\n\
         let raw = !{to-string '1' | from-json}\n\
@@ -2331,22 +2331,38 @@ fn sibling_weak_field_does_not_taint_unrelated_field_clash_while_nested_commitme
     let errs = raw_errors(src);
     assert_eq!(codes_of(&errs), ["T0010"], "{errs:?}");
     let hint = errs[0].hint().unwrap_or_default();
-    assert!(
-        !hint.contains("from-json"),
-        "unrelated sibling weak field leaked into hint: {hint}"
-    );
+    assert!(!hint.contains("from-json"), "{hint}");
+}
 
-    let committed_thunk = "\
+#[test]
+fn a_weak_use_of_one_declared_field_does_not_taint_its_siblings() {
+    // `frame` and `message` are both `String` in the declared error record.
+    let src = "\
+        let raw = !{to-string '1' | from-json}\n\
+        try { fail 'boom' } { |e| let _ = [$e[frame], $raw]; return $[$e[message] + 1] }\n\
+    ";
+    let errs = raw_errors(src);
+    assert_eq!(codes_of(&errs), ["T0074"], "{errs:?}");
+    let hint = errs[0].hint().unwrap_or_default();
+    assert!(!hint.contains("from-json"), "{hint}");
+}
+
+#[test]
+fn a_shape_clash_under_a_commitment_cites_the_committing_binding() {
+    let src = "\
         let run_with_int = { |cb| cb 1 }\n\
         let caller = { |cb| let _ = !{cb}; run_with_int $cb }\n\
     ";
-    let errs = raw_errors(committed_thunk);
+    let errs = raw_errors(src);
     assert_eq!(codes_of(&errs), ["T0011"], "{errs:?}");
     let hint = errs[0].hint().expect("commitment guidance");
-    assert!(
-        hint.contains("marked binding"),
-        "missing commitment note: {hint}"
-    );
+    assert!(hint.contains("marked binding"), "{hint}");
+}
+
+#[test]
+fn an_inner_refusal_does_not_hide_what_a_stage_writes() {
+    let errs = raw_errors("return [a: $[1 + 'x']] | upper");
+    assert_eq!(codes_of(&errs), ["T0011", "T0010", "T0050"], "{errs:?}");
 }
 
 #[test]

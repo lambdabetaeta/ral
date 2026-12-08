@@ -41,15 +41,14 @@ Live `SchemeId`s exist only inside a unit:
   persistent handler and returns only a verdict; handler entries carry no
   schemes.
 - Every session binding carries a scheme; captured block locals in hook or
-  handler closure re-inference may lack one and receive a fresh rank-zero
+  handler closure re-inference may lack one and receive a fresh weak
   monomorphic node (`WeakSource::Host`).
 
 **Importing a scheme preserves ranks, kinds, and sharing without aliasing.**
-`Unifier::import_scheme` allocates every `weak` node at rank `0` (with
-`WeakSource::Residual`) and every other node — constructors and grades
-included — at `GENERIC`, preserving sharing and cycles through a per-import
+`Unifier::import_scheme` allocates every `weak` node at `Rank::Weak(Residual)`
+and every other node — constructors and grades included — at `Rank::Generic`, preserving sharing and cycles through a per-import
 map from node index to slot. When a use site calls `instantiate`, only the
-`GENERIC` subgraph is copied at the current rank; rank-zero weak nodes stay
+`Rank::Generic` subgraph is copied at the current rank; weak nodes stay
 shared directly across the unit
 ([[decisions/260930_a-let-generalises-what-is-not-weak|a let generalises what is not weak]]).
 Free grades are always quantified

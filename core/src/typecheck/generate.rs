@@ -437,7 +437,16 @@ impl Generator {
         let Some((expected, why)) = expected else {
             return found;
         };
-        let why = match why {
+        let outcome = self.u.unify_comp(expected, found);
+        let outcome = outcome.map_err(|err| Box::new((*err, self.refused_at(comp, why))));
+        self.held(outcome);
+        expected
+    }
+
+    /// `why`, naming the builtin `comp` leaves waiting for arguments when
+    /// `why` refuses a non-producer.
+    fn refused_at(&self, comp: &Comp, why: &Reason) -> Reason {
+        match why {
             Reason::DiscardedValueShape { builtin: None } => Reason::DiscardedValueShape {
                 builtin: self.discarded_builtin_arity(comp),
             },
@@ -445,9 +454,7 @@ impl Generator {
                 builtin: self.discarded_builtin_arity(comp),
             },
             other => other.clone(),
-        };
-        self.equate_comp(expected, found, why);
-        expected
+        }
     }
 
     /// The forms without a tail position.
@@ -903,7 +910,7 @@ mod tests {
     use crate::path::TildePath;
     use crate::source::FileId;
     use crate::syntax::parser::parse;
-    use crate::ty::{CompTy, Grade, Ty};
+    use crate::ty::{CompTy, Ty};
     use crate::typecheck::Manifest;
     use crate::{elaborator::elaborate, typecheck};
 
@@ -956,12 +963,6 @@ mod tests {
 
     pub(super) fn assert_solved_type(u: &Unifier, actual: TyId, expected: &Ty) {
         assert_eq!(u.shown_ty(actual), shown(expected));
-    }
-
-    pub(super) fn assert_solved_comp(u: &Unifier, actual: CompId, expected: &CompTy) {
-        let mut declared = Unifier::new();
-        let id = declared.embed_comp(expected);
-        assert_eq!(u.shown_comp(actual), declared.shown_comp(id));
     }
 
     pub(super) fn generator() -> Generator {
@@ -1160,21 +1161,6 @@ mod tests {
         )));
         assert!(generator.equate(other, expected, Reason::LetRecSelf));
         solved(generator);
-    }
-
-    #[test]
-    fn forced_and_producer_shapes_are_equations_with_fresh_parts() {
-        let mut generator = generator();
-        let ty = generator.u.fresh_ty();
-        let body = generator.forced_name("f", ty);
-        let cmd = generator.u.command();
-        generator.equate_comp(body, cmd, Reason::Argument);
-        let (grade, ret_ty) = generator.force_return_shape(body, Reason::ReturnShape);
-        let producer = generator.u.ret(grade, ret_ty);
-        let u = solved(generator);
-        assert_solved_type(&u, ty, &Ty::thunk(CompTy::command()));
-        assert_eq!(u.shown_ty(ret_ty), "Unit");
-        assert_solved_comp(&u, producer, &CompTy::ret(Grade::Output, Ty::unit()));
     }
 
     #[test]

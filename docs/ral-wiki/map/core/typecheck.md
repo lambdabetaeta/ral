@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 825ad0e7
+generated_at_commit: fb2685ab
 generated_at_date: 2026-12-08
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -21,7 +21,7 @@ end-of-unit site sealing.
   gates and sort errors. `Unit::{Script, Host(&'static Table), Module}` states
   the unit's purpose: `Host` checks its tail as written options inline (SPEC
   §15.3); `Module` runs `undecided_exports` after `finish`, refusing any public
-  definition reaching a free rank-zero node (`UndecidedExport { name, scheme,
+  definition reaching a free weak node (`UndecidedExport { name, scheme,
   source }`). Only on success does `typecheck` mint one `UnitId`, snapshot
   `Define` schemes (`snapshot_scheme`), snapshot `residual_uses` into
   `Toplevel.admits` (`snapshot_site`), and — when `pending_sites` is non-empty —
@@ -35,7 +35,7 @@ end-of-unit site sealing.
   `handled: Vec<String>` for diagnostics only, and the host's `Manifest`.
   `Generator::seeded` imports every binding via `Unifier::import_scheme`;
   scheme-less captured block locals during hook or handler closure
-  re-inference receive one rank-zero monomorphic node (`WeakSource::Host`).
+  re-inference receive one weak monomorphic node (`WeakSource::Host`).
 - `bake_prelude` checks against the manifest and returns the annotated prelude,
   whose definitions carry their schemes; there is no separate scheme blob.
 - `arm_stands_in(name, comp, schemes)` checks a persistent handler against
@@ -80,11 +80,13 @@ their `CompId`/`TyId` nodes in `Unifier`.
   `argument_order` and restoring source order). `head_class` follows binding →
   value builtin → base frame → external, consulting Σ (`self.builtins`) and
   lexical bindings alone. A bound head emits `Exec` directly (refusing spread
-  with `SpreadHead::Applied`); a base-frame call has result `Command`; boundary
-  `Exec`s and first-class boundary values share `eta_boundary_exec` over
-  `boundary_site`. `argv` queues single-element gates; `arm` delegates to
-  `check_arm` against a fresh producer before equating with `Command` at the
-  arm's span.
+  with `SpreadHead::Applied`); a base-frame call has result `Command`. A
+  boundary row yields a `Boundary` (its pending site and the arguments still
+  awaited), and `builtin_exec` builds every builtin call from it, η-expanding a
+  partial boundary. `head_class` borrows rows from a manifest clone, which
+  shares them and their scheme caches. `argv` queues single-element gates;
+  `arm` checks a handler against `Arm::params` and a fresh producer before
+  equating with `Command` at the arm's span.
 - `generate/data.rs`: values, records, maps, primitives, updates, and indexing.
   Written record and map literals check fields in source-span order
   (`in_span_order`) while `record_val` builds its row in canonical label order.
@@ -101,7 +103,8 @@ their `CompId`/`TyId` nodes in `Unifier`.
   `{ captured_string(Force(acquire)) }`), checks body against the join target,
   and checks release against `resource` plus `ExitCase::<ErrorRecord>::ty()`.
   Pipelines check each stage against a ready producer (`PipelineStageShape`),
-  require non-final stages to write, and refuse decoders mid-pipeline; stdout
+  require non-final stages to write (a refused tail leaves the producer fresh,
+  so this demand adds no second refusal), and refuse decoders mid-pipeline; stdout
   redirects retain payload at a fresh grade; `redirect_operands` holds each
   operand to kind `scalar` (`Reason::RedirectOperand`).
 - `generate/scope.rs`: `within`, `grant`, options, audit, spawn, and gather.
@@ -120,8 +123,9 @@ their `CompId`/`TyId` nodes in `Unifier`.
 
 ## Graph unifier, builtins, tables, and diagnostics
 
-- `unify/store.rs`: the generic trailed ranked union-find store (`Rank`,
-  `Root<D>`, `Slot<I>`, `Sort`, `Undo`), uniting classes by size under a
+- `unify/store.rs`: the unifier's trailed state — one ranked union-find arena
+  per sort (`Rank`, `Root<D>`, `Slot<I>`, `Sort`), the grade watch table, the
+  region depth, and the undo trail (`Undo`) — uniting classes by size under a
   path-compressing `find` and rolling back slot writes and `grade_watchers`
   edits atomically on `Err` (`transactional`). `Rank` (`Weak(WeakSource)`,
   `Region(NonZeroU32)` starting at `TOP = 1`, `Generic`) couples weak status and
@@ -143,20 +147,20 @@ their `CompId`/`TyId` nodes in `Unifier`.
   `import_scheme` and `generalize` mint them; `instantiate` copies only
   `Rank::Generic` subgraphs, looping over curried arrow spines.
   `undecided_source_in_scheme` matches the first `Rank::Weak(source)` free node.
-- `unify/graph.rs`: the representation boundary. `embed_*` lower finite closed
-  `Ty`/`CompTy` in production (gating open-variable maps to
-  `cfg(any(test, feature = "test-util"))`, memoising shared `Arc` DAG pointers
-  across types, computations, and rows, and looping over arrow and row spines
-  under `on_graph_stack`); `import_scheme` loads a `Scheme`; `GraphBuilder`
+- `unify/graph.rs`: the representation boundary. `embed_ty` lowers a `Ty`
+  (`embed_ty_with` binds some of its variables to slots; an unbound one is
+  fresh), giving every occurrence its own slot even of a shared `Arc`, since a
+  slot carries its occurrence's rank and witness, and looping over arrow and row
+  spines under `on_graph_stack`; `import_scheme` loads a `Scheme`; `GraphBuilder`
   backs `snapshot_scheme`, `snapshot_site` (keeping witnesses) and the
   diagnostic snapshots `show_tys`/`show_comps`, which freeze several roots into
   one `Graph<[_; N]>`.
 - `builtins.rs`: `Decl`, `Manifest`, `Convention::{Value(BuiltinTypeRule),
   Argv}`, and one cached `(Arc<Scheme>, Spine)` per row closed by
-  `Binders::close` without a live unifier (`Decl::warmed` shares the row's
-  warmed cache across clones). `Argv` derives `U([String] → Command)` from
-  `Arm::Named(name).ty()`; `audit_record` builds the outcome record directly in
-  `Unifier`. Every registered boundary's declared result carries
+  `Binders::close` without a live unifier. `Argv` derives `U([String] →
+  Command)` from `Arm::Named(name).ty()`, and `Arm::params` embeds that type's
+  parameters; `audit_record` embeds the declared report around the body's value
+  type with `embed_ty_with`. Every registered boundary's declared result carries
   data-constrained type variables and deep row variables
   ([[invariants/fixed-arity|fixed arity]], [[map/core/builtins|builtins]]).
 - `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`,

@@ -13,7 +13,7 @@ use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{ErrorRecord, Io, Observation, Receipt};
 use crate::protocol::probe::WorkerRow;
 use crate::ty::{
-    Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Label, Row, Scheme, Ty, TyNode, Typed,
+    Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar, Typed,
     ValShape, closed_record, closed_variant,
 };
 use std::borrow::Cow;
@@ -51,27 +51,29 @@ pub(crate) enum Arm<'a> {
     CatchAll,
 }
 
-/// A named command's handler type, ending in `body`.
-fn command_shape(body: CompTy) -> CompTy {
-    CompTy::fun(Ty::argv(), body)
+/// A named command's handler type: `[String] → Command`.
+fn command_handler() -> CompTy {
+    CompTy::fun(Ty::argv(), CompTy::command())
 }
 
 impl Arm<'_> {
     pub(crate) fn ty(self) -> CompTy {
-        let cmd = command_shape(CompTy::command());
         match self {
-            Self::Named(_) => cmd,
-            Self::CatchAll => CompTy::fun(Ty::string(), cmd),
+            Self::Named(_) => command_handler(),
+            Self::CatchAll => CompTy::fun(Ty::string(), command_handler()),
         }
     }
 
+    /// The parameters of [`Self::ty`], embedded in `u`.
     pub(crate) fn params(self, u: &mut Unifier) -> Vec<TyId> {
-        let string = u.string();
-        let argv = u.list(string);
-        match self {
-            Self::Named(_) => vec![argv],
-            Self::CatchAll => vec![string, argv],
+        let ty = self.ty();
+        let mut params = Vec::new();
+        let mut at = &ty;
+        while let CompTyNode::Fun(param, rest) = at.node() {
+            params.push(u.embed_ty(param));
+            at = rest;
         }
+        params
     }
 
     pub(crate) fn standing(self) -> Standing {
@@ -83,7 +85,7 @@ impl Arm<'_> {
 }
 
 pub(super) fn handlers_ty() -> Ty {
-    Ty::map(Ty::thunk(command_shape(CompTy::command())))
+    Ty::map(Ty::thunk(command_handler()))
 }
 
 /// `true` and `false` — language-given names in every base scope, live and
@@ -193,12 +195,6 @@ impl Decl {
 
     fn spine(&self) -> Spine {
         self.cached().1
-    }
-
-    /// A clone whose scheme cache is already shared with `self`.
-    pub(super) fn warmed(&self) -> Self {
-        let _ = self.cached();
-        self.clone()
     }
 
     /// The curry depth of the row's type: the argument count a `$name`
@@ -355,19 +351,13 @@ macro_rules! scheme {
 /// is read by `case` rather than by comparing a status against 0; the
 /// `` `err `` payload is the very record `try` hands its handler.
 pub(super) fn audit_record(u: &mut Unifier, value_ty: TyId) -> TyId {
-    let err_ty = u.embed_ty(&ErrorRecord::ty());
-    let empty = u.empty_row();
-    let outcome_row = u.extend_row(Label::Case(crate::fact::tag::ERR.into()), err_ty, empty);
-    let outcome_row = u.extend_row(
-        Label::Case(crate::fact::tag::OK.into()),
-        value_ty,
-        outcome_row,
-    );
-    let outcome = u.variant(outcome_row);
-    let trail = u.embed_ty(&Vec::<Observation>::ty());
-    let row = u.extend_row(Label::Field("trail".into()), trail, empty);
-    let row = u.extend_row(Label::Field("outcome".into()), outcome, row);
-    u.record(row)
+    // The declared types around it are closed, so `value` is the only variable.
+    let value = TyVar(0);
+    let record = closed_record(&[
+        ("outcome", outcome_ty(Ty::var(value))),
+        ("trail", Vec::<Observation>::ty()),
+    ]);
+    u.embed_ty_with(&record, &[(value, value_ty)])
 }
 
 /// The `` `ok α | `err `` a body's outcome is read as: the failure is the

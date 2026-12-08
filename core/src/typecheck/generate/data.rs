@@ -227,16 +227,15 @@ impl Generator {
     fn builtin_value(&mut self, entry: &Decl, at: Option<Span>) -> (TyId, Val) {
         if entry.is_boundary() {
             let (params, tail) = self.declared_spine(entry);
-            let site = self.boundary_site(entry, tail);
+            let boundary = self.boundary(entry, tail, entry.fixed_arity());
             let body = self.u.arrows(params, tail);
             let ty = self.u.thunk(body);
-            if let Some(site) = site {
-                let block = self.eta_boundary_exec(
+            if let Some(boundary) = boundary {
+                let block = self.builtin_exec(
                     CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
                     Vec::new(),
                     Redirects::default(),
-                    Some(site),
-                    entry.fixed_arity(),
+                    Some(boundary),
                     at,
                 );
                 return (ty, Val::thunk(Arc::new(block)));
@@ -284,8 +283,9 @@ impl Generator {
                     self.note_residual_use(name, residual.as_ref(), ty);
                     self.note_unit_read(name, ty);
                     (ty, Val::Variable(name.clone()))
-                } else if let Some(entry) = self.builtins.value(name).map(Decl::warmed) {
-                    self.builtin_value(&entry, at)
+                } else if let Some(entry) = self.builtins.clone().value(name) {
+                    // A manifest clone shares its rows, and so their scheme caches.
+                    self.builtin_value(entry, at)
                 } else if self.builtins.get(name).is_some() {
                     self.diagnose(TypeErrorKind::BuiltinNotFirstClass {
                         name: name.to_string(),
@@ -766,7 +766,12 @@ mod tests {
             Val::Float(2.into()),
         ));
         let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind.code(), "T0010");
+        assert!(matches!(
+            errors[0].reason,
+            Some(Reason::BinaryOperands(BinaryOp::Arith(ArithOp::Mod)))
+        ));
     }
 
     #[test]

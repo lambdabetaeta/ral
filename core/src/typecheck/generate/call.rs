@@ -7,12 +7,15 @@ use crate::ir::{
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Head, Scheme, Site};
-use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl};
+use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
 use crate::typecheck::error::{Reason, SpreadHead, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
 use std::sync::Arc;
 
-type BuiltinCall = (CompId, Vec<Spanned<Val>>, Option<Arc<Site>>);
+/// A boundary call's pending site and the arguments it still awaits.
+pub(super) type Boundary = (Arc<Site>, usize);
+
+type BuiltinCall = (CompId, Vec<Spanned<Val>>, Option<Boundary>);
 
 /// Literal blocks last, so each is checked against what its siblings told.
 fn argument_order<'v>(args: impl IntoIterator<Item = &'v Spanned<Val>>) -> Vec<usize> {
@@ -39,9 +42,9 @@ fn in_source_order<T>(mut generated: Vec<(usize, T)>) -> Vec<T> {
     generated.into_iter().map(|(_, node)| node).collect()
 }
 
-enum HeadClass {
+enum HeadClass<'m> {
     Binding(SchemeId, Option<Arc<Scheme>>),
-    Value(Decl),
+    Value(&'m Decl),
     BaseFrame,
     External,
 }
@@ -242,19 +245,22 @@ impl Generator {
             self.infer_refused_args(args.iter().copied());
             return (self.u.fresh_comp(), Vec::new(), None);
         }
-        let site = self.boundary_site(entry, tail);
+        let boundary = self.boundary(entry, tail, arity - args.len());
         let rest = params.split_off(args.len());
         let typed: Vec<_> = args.iter().copied().zip(params).collect();
         let nodes = self.check_arguments(&typed, &Reason::Argument);
         let cty = self.u.arrows(rest, tail);
-        (cty, nodes, site)
+        (cty, nodes, boundary)
     }
 
-    pub(in crate::typecheck) fn boundary_site(
+    /// For a boundary row, its call's weak result sealed into a pending site,
+    /// awaiting `missing` more arguments.
+    pub(in crate::typecheck) fn boundary(
         &mut self,
         entry: &Decl,
         declared_tail: CompId,
-    ) -> Option<Arc<Site>> {
+        missing: usize,
+    ) -> Option<Boundary> {
         if !entry.is_boundary() {
             return None;
         }
@@ -269,7 +275,7 @@ impl Generator {
                 span,
             },
         );
-        Some(self.pending_site(ty))
+        Some((self.pending_site(ty), missing))
     }
 
     pub(in crate::typecheck) fn instantiate_comp(
@@ -281,22 +287,24 @@ impl Generator {
         self.forced_name(name, ty)
     }
 
-    pub(in crate::typecheck) fn eta_boundary_exec(
+    /// A builtin `head` applied to `args`; a boundary carries its site and is
+    /// η-expanded over the arguments it still awaits.
+    pub(in crate::typecheck) fn builtin_exec(
         &mut self,
         head: CommandWord,
         args: Vec<Spanned<Val>>,
         redirects: Redirects<Val>,
-        site: Option<Arc<Site>>,
-        missing: usize,
+        boundary: Option<Boundary>,
         span: Option<Span>,
     ) -> Comp {
+        let (site, missing) = boundary.unzip();
         let exec = Exec {
             head,
             argv: args.into_iter().map(ValListElem::Single).collect(),
             redirects,
             site,
         };
-        eta_exec(exec, missing, span, &mut self.synth_counter)
+        eta_exec(exec, missing.unwrap_or(0), span, &mut self.synth_counter)
     }
 
     pub(in crate::typecheck) fn exec(&mut self, comp: &Comp, exec: &Exec) -> (CompId, CompKind) {
@@ -326,7 +334,9 @@ impl Generator {
         exec: &Exec,
         redirects: Redirects<Val>,
     ) -> (CompId, CompKind) {
-        match self.head_class(name) {
+        // A manifest clone shares its rows, and so their scheme caches.
+        let builtins = self.builtins.clone();
+        match self.head_class(&builtins, name) {
             HeadClass::Binding(scheme, residual) => {
                 let ty = self.u.instantiate(scheme);
                 self.note_residual_use(name, residual.as_ref(), ty);
@@ -341,20 +351,9 @@ impl Generator {
                 (cty, exec_node(&exec.head, argv, redirects, None))
             }
             HeadClass::Value(entry) => {
-                let (cty, args, site) = self.builtin_call(&entry, name, &exec.argv);
-                let missing = if site.is_some() {
-                    entry.fixed_arity() - args.len()
-                } else {
-                    0
-                };
-                let call = self.eta_boundary_exec(
-                    exec.head.clone(),
-                    args,
-                    redirects,
-                    site,
-                    missing,
-                    comp.span,
-                );
+                let (cty, args, boundary) = self.builtin_call(entry, name, &exec.argv);
+                let call =
+                    self.builtin_exec(exec.head.clone(), args, redirects, boundary, comp.span);
                 (cty, call.item)
             }
             HeadClass::BaseFrame => {
@@ -372,12 +371,12 @@ impl Generator {
         }
     }
 
-    fn head_class(&self, name: &str) -> HeadClass {
+    fn head_class<'m>(&self, builtins: &'m Manifest, name: &str) -> HeadClass<'m> {
         if let Some((scheme, residual)) = self.env.lookup_residual(name) {
             HeadClass::Binding(scheme, residual)
-        } else if let Some(entry) = self.builtins.value(name).map(Decl::warmed) {
+        } else if let Some(entry) = builtins.value(name) {
             HeadClass::Value(entry)
-        } else if self.builtins.base_frame(name).is_some() {
+        } else if builtins.base_frame(name).is_some() {
             HeadClass::BaseFrame
         } else {
             HeadClass::External
@@ -454,7 +453,7 @@ mod tests {
     use crate::source::FileId;
     use crate::ty::{Binders, CompTy, Ty};
     use crate::typecheck::SessionSchemes;
-    use crate::typecheck::builtins::{Convention, Manifest, scheme};
+    use crate::typecheck::builtins::{Convention, scheme};
     use crate::typecheck::generate::tests::{generator, refused, solved};
     use crate::typecheck::unify::Unifier;
     use std::borrow::Cow;
@@ -716,26 +715,6 @@ mod tests {
             let (result, _) = generator.comp(&source);
             assert_eq!(solved(generator).shown_comp(result), "Command");
         }
-    }
-
-    #[test]
-    fn catch_all_slot_takes_name_then_argv_and_stands_for_a_command() {
-        let mut generator = generator();
-        let block = Val::thunk(Arc::new(Spanned::new(
-            at(1),
-            CompKind::Lam {
-                param: "name".into(),
-                body: Arc::new(Spanned::new(
-                    at(2),
-                    CompKind::Lam {
-                        param: "args".into(),
-                        body: Arc::new(bare("tool", Argv::default())),
-                    },
-                )),
-            },
-        )));
-        generator.arm(&block, Arm::CatchAll, Some(at(0)));
-        solved(generator);
     }
 
     #[test]

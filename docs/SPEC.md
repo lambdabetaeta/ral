@@ -5902,26 +5902,26 @@ computation types, rows and grades. Let-bound names are generalized by rank
 There is no value restriction.
 
 **Ranks express ownership.** Every node in the graph unifier — variables and
-constructors across all four sorts — carries a rank. Rank zero is reserved for
-weak nodes; the unit itself starts at top-level rank `1`, entering a region
-raises the rank in force by one (`2..`), and fresh nodes take that rank;
-generalized subgraphs carry the sentinel rank `GENERIC`. Unification keeps the
-lower rank and lowers all reachable nodes to at most that rank. In a region of
-rank r, a node with rank > r is *young*; one with rank ≤ r is *old*. A `let`
-right-hand side and its pattern form a region; so does a recursive group. A
-lambda's lexical scope alone is not a region.
+constructors across all four sorts — carries a rank: `Weak`, below every
+region; a region depth, the unit's own being `1` and each entered region one
+deeper; or `Generic`, above every region, for generalized subgraphs. Fresh
+nodes take the depth in force. Unification keeps the lower rank and lowers all
+reachable nodes to at most that rank. In a region of rank r, a node with
+rank > r is *young*; one with rank ≤ r is *old*. A `let` right-hand side and
+its pattern form a region; so does a recursive group. A lambda's lexical scope
+alone is not a region.
 
-**Weak means rank zero, not a propagated mark.** A *boundary* — a place where
+**Weak is the least rank, not a propagated mark.** A *boundary* — a place where
 a value of a shape the program did not decide enters typed code: the checked
 JSON/CSV decoders, `env`, the exarch host's answers, `_ed-state` — lowers
-its result's nodes to rank zero and stamps a pending boundary site on the call.
-No `let` generalizes rank zero, and unification lowers whatever meets it to
-zero. The result therefore has **one type per unit**. `WeakSource` retains
-provenance for mismatch notes; in a serialized type graph (`Scheme` or `Site`),
-each free type, computation, or open-row node carries an inline `weak` bit
-(`rank == 0`). Grades also have ranks, but a free grade in a snapshotted
-scheme is always quantified, weak or not: it sits over a payload that admits
-`Unit`, where either grade is sound, so each use may choose its own.
+its result's nodes to `Weak` and stamps a pending boundary site on the call.
+No `let` generalizes a weak node, and unification lowers whatever meets one to
+`Weak`. The result therefore has **one type per unit**. The rank carries the
+node's `WeakSource` for mismatch notes; in a serialized type graph (`Scheme` or
+`Site`), each free type, computation, or open-row node carries an inline `weak`
+bit. Grades also have ranks, but a free grade in a snapshotted scheme is always
+quantified, weak or not: it sits over a payload that admits `Unit`, where
+either grade is sound, so each use may choose its own.
 
 Once the unit checks cleanly, each boundary's type is sealed as a *site* on the
 call, which admits the value against each position's head, each free
@@ -5933,7 +5933,7 @@ host. Admission checks the environment supplied to that unit, not necessarily
 the session environment. A refusal runs no phrase and names the use that
 imposed the type, in the loaded file when that is where it was written.
 Importing a stored scheme into the next unit allocates its `weak` nodes at
-rank zero and its quantified subgraph at `GENERIC`, preserving kinds, deep bits
+`Weak` and its quantified subgraph at `Generic`, preserving kinds, deep bits
 and sharing directly. **A stored name cannot be used in a later unit if its
 scheme reaches a weak residual beneath a thunk or a handle.** This includes
 a function's argument and result types, a handle's payload, and weak type,
@@ -6293,7 +6293,7 @@ forced or bound explicitly:
 rank r+1, infers `M : C`, runs `bind_rhs` (wrapping `M` in `⌈M⌉` if capture is
 chosen), constrains the pattern `q` against `τ` (collecting each pattern
 binder's node), and exits back to rank r. It then generalizes every collected
-binder `A` by marking every reachable node with `rank > r` as `GENERIC`:
+binder `A` by marking every reachable node with `rank > r` as `Generic`:
 
 ```text
 Γ ⊢c M ⇝ M' : C    bind_rhs(C) = (τ, mode)    Γ ⊢p q : τ ⇒ Δ
@@ -6303,9 +6303,9 @@ binder `A` by marking every reachable node with `rank > r` as `GENERIC`:
 ```
 
 Here `Gen_r(A)` traverses the graph reachable from `A` and rewrites every node
-whose rank exceeds `r` to `GENERIC`; nodes of rank ≤ r (including rank-zero
-weak nodes and enclosing-lambda parameters) stay shared at their existing ranks.
-At each use site, `instantiate` copies the `GENERIC` subgraph at the current
+whose rank exceeds `r` to `Generic`; nodes of rank ≤ r (including weak nodes
+and enclosing-lambda parameters) stay shared at their existing ranks.
+At each use site, `instantiate` copies the `Generic` subgraph at the current
 rank (registering fresh grade watchers on copied producers) while sharing every
 node with `rank ≤ r` directly. No environment free-variable scan is needed.
 
@@ -6317,7 +6317,7 @@ stored schemes; a script can therefore refuse shared boundary uses that separate
 REPL units admit (§17.3).
 
 A one-shot session seeds its environment at the unit's top-level rank (with
-imported weak and host residuals at rank zero). `binding_value_scheme`
+imported weak and host residuals at `Weak`). `binding_value_scheme`
 infers its body in a region, generalizes the thunk as the region closes,
 finishes the unit, and snapshots a scheme only on success; `arm_stands_in`
 checks the arm, finishes the unit, and returns only a verdict. A `typecheck`
@@ -6328,7 +6328,7 @@ unit runs in three steps:
    stamping pending site placeholders on boundary `Exec`s.
 2. Call `finish`: check deferred argv gates (§17.3) and attach `()` notes on
    error. For `Unit::Module`, then refuse any public export reaching a weak
-   rank-zero variable (§10.3).
+   variable (§10.3).
 3. Only if the unit is error-free: snapshot each `Define`'s schemes, snapshot
    `Toplevel.admits` sites for imported residual data, and (if the unit
    contains any boundary `Exec`) seal every pending site under one fresh

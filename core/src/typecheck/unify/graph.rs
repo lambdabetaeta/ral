@@ -8,12 +8,10 @@ use super::{
 };
 use crate::source::Span;
 use crate::ty::{
-    CompIx, CompShape, CompTy, CompTyNode, Fields, Grade, GradeShape, Graph, Label, Node, Nodes,
-    RawGraph, Roots, Row, RowNode, Scheme, Site, Tail, Ty, TyNode, UnitId, ValIx, ValShape,
-    on_graph_stack,
+    CompIx, CompShape, CompTy, CompTyNode, CompTyVar, Fields, Grade, GradeShape, GradeVar, Graph,
+    Label, Node, Nodes, RawGraph, Roots, Row, RowNode, RowVar, Scheme, Site, Tail, Ty, TyNode,
+    TyVar, UnitId, ValIx, ValShape, on_graph_stack,
 };
-#[cfg(any(test, feature = "test-util"))]
-use crate::ty::{CompTyVar, GradeVar, RowVar, TyVar};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -21,18 +19,10 @@ use std::sync::Arc;
 /// variable bound nowhere becomes fresh.
 #[derive(Default)]
 struct EmbedEnv {
-    #[cfg(any(test, feature = "test-util"))]
-    ty_vars: HashMap<TyVar, TyId>,
-    #[cfg(any(test, feature = "test-util"))]
-    comp_vars: HashMap<CompTyVar, CompId>,
-    #[cfg(any(test, feature = "test-util"))]
-    row_vars: HashMap<RowVar, RowId>,
-    #[cfg(any(test, feature = "test-util"))]
-    grade_vars: HashMap<GradeVar, GradeId>,
-    // Pointer identity stays valid while the root `Ty`/`CompTy` is borrowed.
-    tys: HashMap<*const TyNode, TyId>,
-    comps: HashMap<*const CompTyNode, CompId>,
-    rows: HashMap<*const RowNode, RowId>,
+    tys: HashMap<TyVar, TyId>,
+    comps: HashMap<CompTyVar, CompId>,
+    rows: HashMap<RowVar, RowId>,
+    grades: HashMap<GradeVar, GradeId>,
 }
 
 /// The slot each node of a graph became; rows and grades have no nodes, so
@@ -46,16 +36,26 @@ struct ImportEnv {
 
 impl Unifier {
     // --- Embedding ---
+    //
+    // Every occurrence gets its own slot, even of a shared `Arc`: a slot
+    // carries its occurrence's rank and witness.
 
     pub(crate) fn embed_ty(&mut self, ty: &Ty) -> TyId {
-        let mut env = EmbedEnv::default();
+        self.embed_ty_with(ty, &[])
+    }
+
+    /// `ty` with each of `bindings`' variables standing for its slot.
+    pub(crate) fn embed_ty_with(&mut self, ty: &Ty, bindings: &[(TyVar, TyId)]) -> TyId {
+        let mut env = EmbedEnv {
+            tys: bindings.iter().copied().collect(),
+            ..EmbedEnv::default()
+        };
         self.embed_ty_in(ty, &mut env)
     }
 
     #[cfg(test)]
     pub(crate) fn embed_comp(&mut self, cty: &CompTy) -> CompId {
-        let mut env = EmbedEnv::default();
-        self.embed_comp_in(cty, &mut env)
+        self.embed_comp_in(cty, &mut EmbedEnv::default())
     }
 
     /// `tys` under one environment, so a variable they share is one slot.
@@ -73,18 +73,7 @@ impl Unifier {
     }
 
     fn embed_ty_in(&mut self, ty: &Ty, env: &mut EmbedEnv) -> TyId {
-        match ty.node() {
-            #[cfg(any(test, feature = "test-util"))]
-            TyNode::Var(v) => return *env.ty_vars.entry(*v).or_insert_with(|| self.fresh_ty()),
-            #[cfg(not(any(test, feature = "test-util")))]
-            TyNode::Var(_) => unreachable!("production embed_ty only lowers closed types"),
-            _ => {}
-        }
-        let ptr = std::ptr::from_ref(ty.node());
-        if let Some(&id) = env.tys.get(&ptr) {
-            return id;
-        }
-        let id = on_graph_stack(|| match ty.node() {
+        on_graph_stack(|| match ty.node() {
             TyNode::Unit => self.unit(),
             TyNode::Bytes => self.bytes(),
             TyNode::Bool => self.bool(),
@@ -116,110 +105,56 @@ impl Unifier {
                 let c = self.embed_comp_in(c, env);
                 self.thunk(c)
             }
-            TyNode::Var(_) => unreachable!("variables are embedded above"),
-        });
-        env.tys.insert(ptr, id);
-        id
-    }
-
-    fn embed_comp_in(&mut self, mut cty: &CompTy, env: &mut EmbedEnv) -> CompId {
-        let mut arrows = Vec::new();
-        let end = loop {
-            match cty.node() {
-                #[cfg(any(test, feature = "test-util"))]
-                CompTyNode::Var(v) => {
-                    break *env.comp_vars.entry(*v).or_insert_with(|| self.fresh_comp());
-                }
-                #[cfg(not(any(test, feature = "test-util")))]
-                CompTyNode::Var(_) => unreachable!("production embed_ty only lowers closed types"),
-                _ => {}
-            }
-            let ptr = std::ptr::from_ref(cty.node());
-            if let Some(&id) = env.comps.get(&ptr) {
-                break id;
-            }
-            match cty.node() {
-                CompTyNode::Return(g, a) => {
-                    let g = self.embed_grade_in(*g, env);
-                    let a = self.embed_ty_in(a, env);
-                    let id = self.ret(g, a);
-                    env.comps.insert(ptr, id);
-                    break id;
-                }
-                CompTyNode::Fun(domain, rest) => {
-                    arrows.push((ptr, self.embed_ty_in(domain, env)));
-                    cty = rest;
-                }
-                CompTyNode::Var(_) => unreachable!("variables are embedded above"),
-            }
-        };
-        arrows.into_iter().rev().fold(end, |rest, (ptr, domain)| {
-            let id = self.fun(domain, rest);
-            env.comps.insert(ptr, id);
-            id
+            TyNode::Var(v) => *env.tys.entry(*v).or_insert_with(|| self.fresh_ty()),
         })
     }
 
+    /// A curried arrow's tail is width, so the spine is a loop.
+    fn embed_comp_in(&mut self, mut cty: &CompTy, env: &mut EmbedEnv) -> CompId {
+        let mut domains = Vec::new();
+        let end = loop {
+            match cty.node() {
+                CompTyNode::Fun(domain, rest) => {
+                    domains.push(self.embed_ty_in(domain, env));
+                    cty = rest;
+                }
+                CompTyNode::Return(g, a) => {
+                    let g = self.embed_grade_in(*g, env);
+                    let a = self.embed_ty_in(a, env);
+                    break self.ret(g, a);
+                }
+                CompTyNode::Var(v) => {
+                    break *env.comps.entry(*v).or_insert_with(|| self.fresh_comp());
+                }
+            }
+        };
+        self.arrows(domains, end)
+    }
+
+    /// A row's rest is width, so the spine is a loop.
     fn embed_row_in(&mut self, mut row: &Row, env: &mut EmbedEnv) -> RowId {
         let mut fields = Vec::new();
         let tail = loop {
             match row.node() {
-                #[cfg(any(test, feature = "test-util"))]
-                RowNode::Var(v) => {
-                    break *env.row_vars.entry(*v).or_insert_with(|| self.fresh_row());
-                }
-                #[cfg(not(any(test, feature = "test-util")))]
-                RowNode::Var(_) => unreachable!("production embed_ty only lowers closed types"),
-                _ => {}
-            }
-            let ptr = std::ptr::from_ref(row.node());
-            if let Some(&id) = env.rows.get(&ptr) {
-                break id;
-            }
-            match row.node() {
-                RowNode::Empty => {
-                    let id = self.empty_row();
-                    env.rows.insert(ptr, id);
-                    break id;
-                }
                 RowNode::Extend(label, ty, rest) => {
-                    fields.push((ptr, label.clone(), self.embed_ty_in(ty, env)));
+                    fields.push((label.clone(), self.embed_ty_in(ty, env)));
                     row = rest;
                 }
-                RowNode::Var(_) => unreachable!("variables are embedded above"),
+                RowNode::Empty => break self.empty_row(),
+                RowNode::Var(v) => break *env.rows.entry(*v).or_insert_with(|| self.fresh_row()),
             }
         };
         fields
             .into_iter()
             .rev()
-            .fold(tail, |rest, (ptr, label, ty)| {
-                let id = self.extend_row(label, ty, rest);
-                env.rows.insert(ptr, id);
-                id
-            })
+            .fold(tail, |rest, (label, ty)| self.extend_row(label, ty, rest))
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     fn embed_grade_in(&mut self, grade: Grade, env: &mut EmbedEnv) -> GradeId {
-        match grade {
-            Grade::Var(v) => *env
-                .grade_vars
-                .entry(v)
-                .or_insert_with(|| self.fresh_grade()),
-            _ => self.embed_closed_grade(grade),
-        }
-    }
-
-    #[cfg(not(any(test, feature = "test-util")))]
-    fn embed_grade_in(&mut self, grade: Grade, _env: &EmbedEnv) -> GradeId {
-        self.embed_closed_grade(grade)
-    }
-
-    fn embed_closed_grade(&mut self, grade: Grade) -> GradeId {
         match grade {
             Grade::Value => self.value_grade(),
             Grade::Output => self.output_grade(),
-            Grade::Var(_) => unreachable!("production embed_ty only lowers closed types"),
+            Grade::Var(v) => *env.grades.entry(v).or_insert_with(|| self.fresh_grade()),
         }
     }
 

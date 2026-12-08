@@ -49,7 +49,7 @@ remaining coercion does not pay for a second IR phase and deferred solver.**
   a pending IR phase, holes, a suspended-match queue, and defaulting conflict
   diagnostics.
 - **Integer ranks suffice.** Every `let` closes and generalises cleanly at exit
-  of its region (`rank > current_rank` marked `GENERIC`). Regions form a stack,
+  of its region (`rank > current_rank` marked `Rank::Generic`). Regions form a stack,
   schemes leave closed as checked type graphs
   ([[invariants/schemes-leave-closed|schemes leave closed]]), and each
   definition has one elaborated body before execution.

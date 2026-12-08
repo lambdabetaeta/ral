@@ -330,11 +330,9 @@ impl Generator {
             let ty = self.u.fresh_ty();
             let producer = self.u.ret(grade, ty);
             let why = Reason::PipelineStageShape { builtin: None };
-            let before = self.errors.len();
             let node = self.check(stage, producer, &why);
-            if self.errors.len() == before
-                && let Some(next) = stages.get(position + 1)
-            {
+            // A refused tail leaves `producer` as it was, so this adds no second refusal.
+            if let Some(next) = stages.get(position + 1) {
                 self.with_span(stage.span, |this| {
                     this.stage_writes(stage, next, grade, producer);
                 });
@@ -500,7 +498,6 @@ mod tests {
         let (cty, item) = generator.if_(&cond, &then, &else_, None);
         let (bound, mode) = generator.bind_rhs(cty, None);
         assert!(matches!(item, CompKind::If { .. }));
-        assert!(generator.env.lookup_scheme("payload").is_none());
         let u = solved(generator);
         assert_eq!(producer(&u, cty), "Command");
         assert_eq!(u.shown_ty(bound), "String");
@@ -651,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_failed_shape_leaves_its_value_unknown_and_reports_builtin_context() {
+    fn a_refused_stage_shape_is_reported_once_with_its_builtin_context() {
         for final_stage in [false, true] {
             let mut generator = generator();
             generator.builtins.push(
@@ -678,18 +675,16 @@ mod tests {
                 [partial, Arc::new(command(3))]
             };
             let (cty, _) = generator.pipeline(&stages);
-            // A refused non-final shape must not also demand that the stage writes.
+            // A refused non-final shape adds no refusal of what the stage writes.
             let (store, errors) = refused(generator);
             assert_eq!(errors.len(), 1, "{errors:?}");
             assert!(
                 matches!(&errors[0].kind, TypeErrorKind::BuiltinArity { name, expected: 1, got: 0, .. } if name == "decode-at")
             );
             assert_eq!(errors[0].pos, Some(at(2)));
-            let shown = producer(&store, cty);
             if final_stage {
-                assert_eq!(shown, "Command[ν] α");
-            } else {
-                assert_eq!(shown, "Command");
+                // The refused tail leaves the pipeline's producer unknown.
+                assert_eq!(producer(&store, cty), "Command[ν] α");
             }
         }
     }

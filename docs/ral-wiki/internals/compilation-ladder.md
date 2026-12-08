@@ -70,7 +70,7 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
 
   Generalisation happens at each `Bind`, not `Seq`, along the SCC structure the
   elaborator already found. A non-recursive group generalises at its own
-  binding point by marking nodes with `rank > current_rank` as `GENERIC`. A
+  binding point by marking nodes with `rank > current_rank` as `Rank::Generic`. A
   mutually recursive group is checked once, monomorphic within itself, and
   generalised as its region closes.
 
@@ -110,7 +110,7 @@ environment to find the written tail (SPEC §15.3).
 
 After `Generator::finish` succeeds, a module's public definitions are judged by
 `undecided_exports` **before snapshotting schemes**. A public type reaching any
-weak rank-zero variable, data included, is refused at its definition, with the
+weak variable, data included, is refused at its definition, with the
 boundary call's provenance. Finish errors take precedence. The importer
 instantiates each accepted public scheme into a closed record; an importing
 `let` generalises normally.

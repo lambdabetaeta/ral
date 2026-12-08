@@ -173,7 +173,7 @@ A `()`-returning stub is admitted when its grade is free and captures `""`.
 A call through the arm types as its head does; no handler scheme is persisted.
 A mismatch is `Reason::StandsIn`; the name supplies diagnostic wording only.
 `within`, rc and manifest options check a written `handlers:` map entry by
-entry through `stands_in`, with a name and site for each diagnostic. A bound or computed map is held by one equation against
+entry through `arm`, with a name and site for each diagnostic. A bound or computed map is held by one equation against
 `Map(U([String] → Command))`; a record is refused, with the map spelling.
 The catch-all also uses the arm rule. Only persistent handlers retain the
 run-time vet (`arm_stands_in`), which yields a verdict, not a scheme. Imported arms retain their module's

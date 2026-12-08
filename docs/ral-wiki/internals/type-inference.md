@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 825ad0e7
+verified_at_commit: fb2685ab
 verified_at_date: 2026-12-08
 anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
@@ -123,12 +123,12 @@ arena.**
 - **Rank-based `generalize` and `instantiate`.** The `generalizing` combinator
   enters a region (`rank + 1`), runs its body, exits back to `rank`, and calls
   `generalize` on each type the body names, marking every reachable node with
-  `rank > current_rank` as `GENERIC` and returning a `SchemeId`; no region
+  `rank > current_rank` as `Rank::Generic` and returning a `SchemeId`; no region
   exists without its generalisation. `let_` runs `bind_rhs` and
   `collect_pattern` inside it.
   Non-generalisable binders (such as lambda parameters) wrap their `TyId` via
   `monomorphic`. At use sites, `instantiate` takes a `SchemeId` and copies only
-  the `GENERIC` subgraph at the current rank (registering fresh grade watchers
+  the `Rank::Generic` subgraph at the current rank (registering fresh grade watchers
   on copied producers) while sharing `rank <= current_rank` nodes directly.
   There is no value restriction and no environment free-variable scan.
 - **Recursive groups.** `rec_group` checks a mutually recursive group once
@@ -149,12 +149,12 @@ meets a weak node to `Rank::Weak`.
 
 - **Schemes, sites and diagnostics are one checked `Graph`**
   ([[invariants/schemes-leave-closed|schemes leave closed]]). Snapshotting
-  writes `weak` exactly for rank-zero free nodes. A free grade stays
+  writes `weak` exactly for `Rank::Weak` free nodes. A free grade stays
   quantified, weak or not: it sits over a payload admitting `Unit`, where
   either grade is sound, so each use may choose its own.
 - **Importing schemes.** `import_scheme` loads a `Scheme` into the live
-  `Unifier` as a `SchemeId`, allocating `weak` nodes at rank `0` (with
-  `WeakSource::Residual`) and everything else at `GENERIC`, preserving kinds,
+  `Unifier` as a `SchemeId`, allocating `weak` nodes at `Rank::Weak(Residual)` and
+  everything else at `Rank::Generic`, preserving kinds,
   deep bits, and sharing; a curried arrow spine is imported by a loop.
   `Generator` imports each builtin's declared scheme once per unit
   (`builtin_scheme`).
@@ -203,7 +203,7 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
 
 - **Seeding.** `Generator::seeded` imports `SessionSchemes` bindings via
   `import_scheme` (scheme-less captured block locals in hook/handler closure
-  re-inference receive fresh rank-zero nodes with `WeakSource::Host`), handled
+  re-inference receive fresh nodes at `Rank::Weak(Host)`), handled
   names for diagnostics only, and the host's `Manifest`.
 - **Unit finish (`Generator::finish`).** Consumes `Generator` by value into
   `Result<SolvedUnit, Vec<TypeError>>`, checking deferred argv `gates` against
@@ -213,7 +213,7 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
   returning errors stably sorted by span. Because `SolvedUnit` is produced only
   on `Ok`, a failed unit cannot be snapshotted or sealed.
 - **Module exports.** For `Unit::Module`, `undecided_exports` refuses any public
-  definition reaching a free rank-zero node (`UndecidedExport`), naming its
+  definition reaching a free weak node (`UndecidedExport`), naming its
   provenance.
 - **Snapshotting and sealing.** On success, `typecheck` mints one `UnitId`,
   snapshots each `Phrase::Define`'s live `SchemeId`s with `snapshot_scheme`,
