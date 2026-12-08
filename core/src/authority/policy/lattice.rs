@@ -521,11 +521,9 @@ impl GrantStack {
     /// is unheld: what a test asks of a receiver's `rehold`.
     #[cfg(all(test, unix))]
     pub(crate) fn held_ids(&self) -> Vec<Option<crate::path::ObjectId>> {
-        let denies = self
-            .fs()
-            .flat_map(|fs| fs.table(super::FsOp::Read).denies());
-        denies
-            .flat_map(|deny| deny.grant().real.held_ids())
+        self.fs()
+            .flat_map(|fs| fs.wire().denies)
+            .flat_map(|deny| deny.real.held_ids())
             .collect()
     }
 

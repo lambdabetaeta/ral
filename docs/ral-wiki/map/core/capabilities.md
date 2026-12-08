@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a6493c0a
-generated_at_date: 2026-11-24
+generated_at_commit: ce48e536
+generated_at_date: 2026-12-08
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
 
@@ -67,14 +67,19 @@ Submodules:
   `Denies` (`matches`, answering a `MatchedBy`), `supports`, `excludes`,
   `evidence` (computed, never stored), `live`, `withheld` (a `Withheld`:
   `MissingAllowance`, or `Excluded` citing the exclusion that matches the least
-  way), `rehold_with`, and `Meet`/`Join for Table`, exclusions joining and
+  way), `rehold_with` (over `rehold_each`, which the fs layer shares), and
+  `Meet`/`Join for Table`, exclusions joining and
   allowances meeting at their own subjects; the meet's obligations and the
   generic law test are its property tests;
 - `fs.rs` — the fs instance: `FsOp`, `FsAllow { Prefix(GrantPath<Extent>),
   RunPlace(RealPath) }`, `FsDeny(GrantPath<Excluded>)`, `FsRules = Table<FsAllow,
-  FsDeny>`, and `FsLayer { read, write }`, the two tables a layer holds, each
-  with every exclusion; `region(stack, op, baseline)`, each supplying layer's
-  tables met (writing reads) and the system reads from `Baseline` joined;
+  FsDeny>`, and `FsLayer`, holding each allowed `GrantPath<Extent>` at its
+  greatest `FsOp` (`Read < Write`, so writing reads) against one shared set of
+  exclusions; `FsWire<P, D>`, its one wire shape (`read` beyond `write`,
+  `write`, `denies`), which serde and the raw mirror of `json.rs` both
+  instantiate, refusing unknown fields as `Table` does; `region(stack, op, baseline)`
+  materializes each supplying layer's table for `op`, meets them, and joins the
+  system reads from `Baseline`;
   `Baseline` also supplies the bundled-tool image and protected boot identities,
   assembled in `authority.rs`, without a policy-to-sandbox dependency;
   `ReadRegion`, the one read table

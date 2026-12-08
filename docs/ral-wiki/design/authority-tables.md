@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3e3fbc84
+generated_at_commit: ce48e536
 ---
 
 # Authority is a table of scoped rules
@@ -265,7 +265,7 @@ where omission loses nothing) and `is_top` (denotes `t`):
 | Axis | `join` | `join_top` | `is_top` |
 |---|---|---|---|
 | `ExecRules` | union of the tables | `None` for an empty table; otherwise the same rules with `Any` among the allows, whose other allowances still name run places | `Any` and no exclusion |
-| `FsLayer` | union each table | `None` without exclusions; otherwise `Everywhere` among the read and write allows, the same exclusions | `Everywhere` among the write allows, no exclusions |
+| `FsLayer` | join allowances by max op (`Read < Write`), union exclusions | `None` without exclusions; otherwise `Everywhere` at `Write`, the same exclusions | `Everywhere` at `Write`, no exclusions |
 | `Net` | `Offline` | `Some(Offline)` | never |
 | `Gpu` | `Withheld` | `Some(Withheld)` | never |
 | verb sets | union | `None` | every verb listed |
@@ -378,7 +378,7 @@ layers. An `every` table with exclusions activates.
 | `k̂` | the position; everywhere for `Everywhere` | `Any`, the directory's inside, the file itself, the tool's name |
 | an allowance holds | by position, `RealPath::contains`; a place reads as a prefix whether exec runs it as file or directory | by position; a file by mutual containment; a tool by name; `Any` holds everything |
 | an exclusion matches | `Excluded::matches` within: position under `collision_key`, or the object | the same, within for a directory and exactly for a file; a name by `command_name_key` |
-| where the exclusions live | each layer's read and write tables both hold every exclusion | in the table, beside the allowances |
+| where the exclusions live | one shared set on each `FsLayer`, materialized into both per-op tables by `region` | in the table, beside the allowances |
 | tables per stack | two, one per `FsOp`, `None` when no layer holds an fs opinion | one, `None` when no layer holds an exec opinion |
 | resolved | where the layer is decoded: allowances to a position, exclusions to the objects held; never again | the same; a bare name on the decoding environment's `PATH` |
 | extra scopes | places of exec's run allowances; the platform floor and live support, joined as positives | support files, joined by `KernelRules::with_support` |

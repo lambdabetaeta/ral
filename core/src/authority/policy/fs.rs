@@ -22,7 +22,7 @@
 
 use super::exec::ExecRules;
 use super::lattice::{Extent, GrantPath};
-use super::table::{Allows, Denies, Table, Withheld};
+use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{GrantLayer, GrantStack, Join, Meet};
 use crate::authority::grant::freeze::Place;
 use crate::authority::grant::value::FsTable;
@@ -30,13 +30,14 @@ use crate::path::{
     Depth, DirEntry, Excluded, FrozenPath, Handle, LexicalPath, MatchedBy, ObjectId, Op, Reading,
     RealPath, Subject, Trace, Writing, failure_trace,
 };
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::marker::PhantomData;
 use strum::IntoStaticStr;
 
-/// Which fs table a check consults: the read or the write one.
+/// Which fs table a check consults.  The order is load-bearing: `Write`
+/// grants `Read` too, and [`FsLayer`] keeps each prefix at its greatest op.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FsOp {
@@ -55,14 +56,14 @@ pub struct Verdict<O: Op>(PhantomData<O>);
 /// or a place exec runs.  Both are positions, so a place reads as a prefix
 /// whether exec runs it as a file or a directory, and containment is
 /// transitive across every pair.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FsAllow {
     Prefix(GrantPath<Extent>),
     RunPlace(RealPath),
 }
 
 /// An exclusion of an fs table: a spelling and the objects its walk held.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FsDeny(pub(crate) GrantPath<Excluded>);
 
 impl std::fmt::Display for FsDeny {
@@ -75,62 +76,75 @@ impl std::fmt::Display for FsDeny {
 /// read table holds a place.
 pub(crate) type FsRules = Table<FsAllow, FsDeny>;
 
-/// A layer's fs opinion: what it reads and what it writes, each against every
-/// exclusion.  The read table holds the read and the write allowances, the
-/// write table the write allowances, so nothing can say "read `/work`, do not
-/// write it" and survive a meet with a layer that only reads it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A layer's fs opinion: each allowed prefix at its highest op (`Read < Write`,
+/// so writing implies reading) against one shared set of exclusions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FsLayer {
-    pub(super) read: FsRules,
-    pub(super) write: FsRules,
+    allows: BTreeMap<GrantPath<Extent>, FsOp>,
+    denies: BTreeSet<FsDeny>,
 }
 
 impl FsLayer {
-    /// The two tables `read`, `write` and `deny` make.
+    /// Resolve `read`, `write` and `deny` into one layer; a prefix in both
+    /// `read` and `write` collapses to `Write`.
     pub(crate) fn new(
         read: impl IntoIterator<Item = GrantPath<Extent>>,
         write: impl IntoIterator<Item = GrantPath<Extent>>,
         deny: impl IntoIterator<Item = GrantPath<Excluded>>,
     ) -> Self {
-        let write: Vec<_> = write.into_iter().map(FsAllow::Prefix).collect();
-        let denies: Vec<_> = deny.into_iter().map(FsDeny).collect();
-        let reads = read.into_iter().map(FsAllow::Prefix).chain(write.clone());
+        let mut allows: BTreeMap<_, _> = read.into_iter().map(|p| (p, FsOp::Read)).collect();
+        allows.extend(write.into_iter().map(|p| (p, FsOp::Write)));
         Self {
-            read: Table::new(reads, denies.clone()),
-            write: Table::new(write, denies),
+            allows,
+            denies: deny.into_iter().map(FsDeny).collect(),
         }
     }
 
     /// Take hold again of every exclusion's objects.
     pub(super) fn rehold(&mut self) {
-        self.read.rehold_with(FsDeny::rehold);
-        self.write.rehold_with(FsDeny::rehold);
+        rehold_each(&mut self.denies, FsDeny::rehold);
     }
 
-    pub(crate) fn table(&self, op: FsOp) -> &FsRules {
-        match op {
-            FsOp::Read => &self.read,
-            FsOp::Write => &self.write,
+    /// Prefixes granted for `op`: `Write` entries are also granted for `Read`.
+    pub(crate) fn allows(&self, op: FsOp) -> impl Iterator<Item = &GrantPath<Extent>> {
+        self.allows
+            .iter()
+            .filter_map(move |(prefix, &granted)| (granted >= op).then_some(prefix))
+    }
+
+    /// Prefixes whose greatest granted op is `op`.
+    fn only(&self, op: FsOp) -> impl Iterator<Item = &GrantPath<Extent>> {
+        self.allows
+            .iter()
+            .filter_map(move |(prefix, &granted)| (granted == op).then_some(prefix))
+    }
+
+    /// The layer as it crosses the wire, borrowed.
+    pub(super) fn wire(&self) -> FsWire<&GrantPath<Extent>, &GrantPath<Excluded>> {
+        FsWire {
+            read: self.only(FsOp::Read).collect(),
+            write: self.only(FsOp::Write).collect(),
+            denies: self.denies.iter().map(FsDeny::grant).collect(),
         }
+    }
+
+    fn table(&self, op: FsOp) -> FsRules {
+        FsRules::new(
+            self.allows(op).cloned().map(FsAllow::Prefix),
+            self.denies.iter().cloned(),
+        )
     }
 
     /// The lists a grant writes, resolved: what it reads beyond what it
     /// writes, what it writes, and what it excludes.
     pub(super) fn written(&self) -> FsTable {
-        fn prefixes(table: &FsRules) -> BTreeSet<&FrozenPath> {
-            (table.allows())
-                .filter_map(|a| match a {
-                    FsAllow::Prefix(prefix) => Some(&prefix.written),
-                    // Only `region` joins a run place, never a layer.
-                    FsAllow::RunPlace(_) => None,
-                })
-                .collect()
-        }
         fn places<'a>(written: impl IntoIterator<Item = &'a FrozenPath>) -> Vec<Place> {
             written.into_iter().map(Place::from).collect()
         }
-        let (read, write) = (prefixes(&self.read), prefixes(&self.write));
-        let denies: BTreeSet<_> = self.read.denies().map(|d| &d.0.written).collect();
+        let read: BTreeSet<_> = self.only(FsOp::Read).map(|p| &p.written).collect();
+        let write: BTreeSet<_> = self.only(FsOp::Write).map(|p| &p.written).collect();
+        let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.0.written).collect();
+        // A joined fragment may resolve a spelling elsewhere, so one can be in both.
         FsTable {
             read: places(read.difference(&write).copied()),
             write: places(write),
@@ -139,32 +153,64 @@ impl FsLayer {
     }
 }
 
+/// An fs layer on the wire: the prefixes it only reads, those it writes, and
+/// its exclusions, each in the form `P` or `D` its encoder holds them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FsWire<P, D> {
+    pub(super) read: Vec<P>,
+    pub(super) write: Vec<P>,
+    pub(super) denies: Vec<D>,
+}
+
+impl Serialize for FsLayer {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.wire().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for FsLayer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let FsWire {
+            read,
+            write,
+            denies,
+        } = FsWire::deserialize(d)?;
+        Ok(Self::new(read, write, denies))
+    }
+}
+
 impl Join for FsLayer {
-    fn join(self, other: Self) -> Self {
-        Self {
-            read: self.read.join(other.read),
-            write: self.write.join(other.write),
+    fn join(mut self, other: Self) -> Self {
+        for (prefix, op) in other.allows {
+            self.allows
+                .entry(prefix)
+                .and_modify(|held| *held = (*held).max(op))
+                .or_insert(op);
         }
+        self.denies.extend(other.denies);
+        self
     }
 }
 
 impl super::Axis for FsLayer {
     /// A fragment of exclusions, over the omitted `t`: everywhere, less them.
-    fn join_top(self) -> Option<Self> {
-        self.write.denies().next()?;
-        let everywhere = || FsRules::new([FsAllow::Prefix(GrantPath::everywhere())], []);
-        Some(Self {
-            read: self.read.join(everywhere()),
-            write: self.write.join(everywhere()),
-        })
+    fn join_top(mut self) -> Option<Self> {
+        if self.denies.is_empty() {
+            return None;
+        }
+        self.allows.insert(GrantPath::everywhere(), FsOp::Write);
+        Some(self)
     }
 
     /// Writing reads, so writing everywhere reads everywhere too; everywhere
     /// is what a spelling that walked to the root also is.
     fn is_top(&self) -> bool {
-        self.write.denies().next().is_none()
-            && (self.write.allows())
-                .any(|a| matches!(a, FsAllow::Prefix(p) if p.real == Extent::Everywhere))
+        self.denies.is_empty()
+            && self
+                .allows
+                .iter()
+                .any(|(p, &op)| op == FsOp::Write && p.real == Extent::Everywhere)
     }
 }
 
@@ -290,7 +336,7 @@ pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Opti
                 });
             }
             Some(layer.fs().map(|fs| {
-                let table = fs.table(op).clone();
+                let table = fs.table(op);
                 match op {
                     FsOp::Read => {
                         table.join(Table::new(run.iter().flat_map(ExecRules::places), []))

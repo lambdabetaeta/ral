@@ -521,7 +521,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::authority::policy::{Baseline, ExecDenial, Program, Withheld};
-    use crate::authority::policy::{ExecAllow, ExecDeny, FsAllow, FsOp, Veto};
+    use crate::authority::policy::{ExecAllow, ExecDeny, FsOp, Veto};
     use crate::environ::EnvVars;
     use crate::fact::{Found, TextPreview};
     use crate::path::utf8;
@@ -628,12 +628,8 @@ mod tests {
         layer
             .fs()
             .expect("an fs layer")
-            .table(FsOp::Read)
-            .allows()
-            .map(|a| match a {
-                FsAllow::Prefix(prefix) => prefix.written.as_str(),
-                FsAllow::RunPlace(_) => panic!("a decoded fs list holds no run place"),
-            })
+            .allows(FsOp::Read)
+            .map(|prefix| prefix.written.as_str())
             .collect()
     }
 
@@ -1236,9 +1232,9 @@ mod tests {
     fn an_authored_root_allowance_is_everywhere() {
         let root = tagged("absolute", "/");
         let layer = decode(&rec(&[("fs", rec(&[("read", list(vec![root.clone()]))]))])).unwrap();
-        let everywhere = FsAllow::Prefix(GrantPath::everywhere());
-        let fs = layer.fs().expect("an fs layer").table(FsOp::Read);
-        assert!(fs.allows().any(|a| *a == everywhere), "{fs:?}");
+        let everywhere = GrantPath::everywhere();
+        let fs = layer.fs().expect("an fs layer");
+        assert!(fs.allows(FsOp::Read).any(|a| *a == everywhere), "{fs:?}");
         let rules = rules_of(exec(vec![dir(root.clone())], vec![])).unwrap();
         let everywhere = ExecAllow::Dir(GrantPath::everywhere());
         assert!(rules.allows().any(|a| *a == everywhere), "{rules:?}");

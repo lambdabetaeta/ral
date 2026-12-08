@@ -126,7 +126,7 @@ impl crate::data::json::JsonEncode for SpawnGrant {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{FsAllow, FsOp};
+    use crate::authority::policy::FsOp;
     use crate::environ::EnvVars;
     use crate::fact::{
         ExarchFailure, HostFailure, PolicyFailure, PolicyFailureUnknownBase, Reason,
@@ -163,11 +163,9 @@ mod tests {
             .layer(unreachable_narrower, &cwd("/work/proj"))
             .expect("a well-formed restriction record");
         let fs = layer.fs().expect("an fs policy");
-        let read: Vec<_> = (fs.table(FsOp::Read).allows())
-            .map(|allow| match allow {
-                FsAllow::Prefix(gp) => gp.written.as_str(),
-                FsAllow::RunPlace(_) => panic!("a restriction names no run place"),
-            })
+        let read: Vec<_> = fs
+            .allows(FsOp::Read)
+            .map(|gp| gp.written.as_str())
             .collect();
         assert_eq!(
             read,

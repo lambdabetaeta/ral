@@ -467,8 +467,8 @@ fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
         read_prefixes: vec![FrozenPath::from_surface(r"C:\x")],
         ..FsPolicy::default()
     });
-    let reads = foreign.fs().expect("an fs grant").table(FsOp::Read);
-    assert_eq!(reads.allows().count(), 0, "{foreign:?}");
+    let fs = foreign.fs().expect("an fs grant");
+    assert_eq!(fs.allows(FsOp::Read).count(), 0, "{foreign:?}");
 }
 
 /// A stack with `Offline` and partial verb sets crosses the engine protocol
@@ -587,11 +587,11 @@ fn decode_rewrites_places_to_concrete_paths() {
     assert!(allowed.contains(&"/h/.local/bin"));
     assert!(allowed.contains(&"/usr/bin"));
     // A list is a set, so it freezes in the written paths' own order.
-    let reads: Vec<&str> = (layer.fs().unwrap().table(FsOp::Read).allows())
-        .filter_map(|a| match a {
-            FsAllow::Prefix(prefix) => Some(prefix.written.as_str()),
-            FsAllow::RunPlace(_) => None,
-        })
+    let reads: Vec<&str> = layer
+        .fs()
+        .unwrap()
+        .allows(FsOp::Read)
+        .map(|prefix| prefix.written.as_str())
         .collect();
     assert_eq!(reads, ["/etc", "/h/notes"]);
 }
@@ -1604,11 +1604,11 @@ fn the_root_key_resolves_with_no_walk() {
     let before = crate::test_access::walk_steps();
     let read = decode_capability_map(&fs("read"), "test", &ctx).unwrap();
     assert_eq!(crate::test_access::walk_steps(), before);
-    let reads: Vec<_> = (read.fs().unwrap().table(FsOp::Read).allows())
-        .map(|a| match a {
-            FsAllow::Prefix(prefix) => &prefix.real,
-            FsAllow::RunPlace(_) => panic!("a decoded fs list holds no run place"),
-        })
+    let reads: Vec<_> = read
+        .fs()
+        .unwrap()
+        .allows(FsOp::Read)
+        .map(|prefix| &prefix.real)
         .collect();
     assert_eq!(reads, [&Extent::Everywhere]);
     assert!(decode_capability_map(&fs("deny"), "test", &ctx).is_err());

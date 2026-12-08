@@ -1,7 +1,7 @@
 //! Raw policy mirrors validate paths without resolving or reholding them.
 
 use super::exec::{ExecAllow, ExecDeny, Veto};
-use super::fs::{FsAllow, FsDeny, FsLayer};
+use super::fs::{FsLayer, FsWire};
 use super::lattice::{EditorVerb, Extent, Gpu, GrantLayer, GrantPath, GrantStack, Net, ShellVerb};
 use super::table::Table;
 use crate::data::json::{
@@ -29,15 +29,12 @@ struct RawGrantLayer {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTable<A, D> {
     allows: Vec<A>,
     denies: Vec<D>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RawFsLayer {
-    read: RawTable<RawFsAllow, RawFsDeny>,
-    write: RawTable<RawFsAllow, RawFsDeny>,
-}
+type RawFsLayer = FsWire<RawGrantPath<RawExtent>, RawGrantPath<RawExcluded>>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RawGrantPath<R> {
     written: FrozenPath,
@@ -68,13 +65,18 @@ enum RawExecDeny {
     Dir(RawGrantPath<RawExcluded>),
     File(RawGrantPath<RawExcluded>),
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
-enum RawFsAllow {
-    Prefix(RawGrantPath<RawExtent>),
-    RunPlace(RawOsString),
+
+fn validate_list<A, B>(
+    items: Vec<A>,
+    field: &'static str,
+    validate: impl Fn(A) -> Result<B, DecodeFailure>,
+) -> Result<Vec<B>, DecodeFailure> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| validate(item).map_err(|e| e.index(i.into()).field(field)))
+        .collect()
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RawFsDeny(RawGrantPath<RawExcluded>);
 
 impl RawExtent {
     fn validate(self) -> Result<Extent, DecodeFailure> {
@@ -84,14 +86,8 @@ impl RawExtent {
                 position: position
                     .real()
                     .map_err(|e| e.field("position").payload("Under"))?,
-                passed: passed
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        p.real()
-                            .map_err(|e| e.index(i.into()).field("passed").payload("Under"))
-                    })
-                    .collect::<Result<_, _>>()?,
+                passed: validate_list(passed, "passed", RawOsString::real)
+                    .map_err(|e| e.payload("Under"))?,
             }),
         }
     }
@@ -196,56 +192,16 @@ impl From<&ExecDeny> for RawExecDeny {
         }
     }
 }
-impl RawFsAllow {
-    fn validate(self) -> Result<FsAllow, DecodeFailure> {
-        Ok(match self {
-            Self::Prefix(path) => FsAllow::Prefix(
-                path.validate(RawExtent::validate)
-                    .map_err(|e| e.payload("Prefix"))?,
-            ),
-            Self::RunPlace(path) => {
-                FsAllow::RunPlace(path.real().map_err(|e| e.payload("RunPlace"))?)
-            }
-        })
-    }
-}
-impl From<&FsAllow> for RawFsAllow {
-    fn from(value: &FsAllow) -> Self {
-        match value {
-            FsAllow::Prefix(path) => Self::Prefix(extent(path)),
-            FsAllow::RunPlace(path) => Self::RunPlace(path.as_path().as_os_str().into()),
-        }
-    }
-}
-impl RawFsDeny {
-    fn validate(self) -> Result<FsDeny, DecodeFailure> {
-        self.0.validate(RawExcluded::validate).map(FsDeny)
-    }
-}
-impl From<&FsDeny> for RawFsDeny {
-    fn from(value: &FsDeny) -> Self {
-        Self(excluded(&value.0))
-    }
-}
 impl<A, D> RawTable<A, D> {
     fn validate<B: Ord, E: Ord>(
         self,
         allow: impl Fn(A) -> Result<B, DecodeFailure>,
         deny: impl Fn(D) -> Result<E, DecodeFailure>,
     ) -> Result<Table<B, E>, DecodeFailure> {
-        let allows = self
-            .allows
-            .into_iter()
-            .enumerate()
-            .map(|(i, a)| allow(a).map_err(|e| e.index(i.into()).field("allows")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let denies = self
-            .denies
-            .into_iter()
-            .enumerate()
-            .map(|(i, d)| deny(d).map_err(|e| e.index(i.into()).field("denies")))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Table::new(allows, denies))
+        Ok(Table::new(
+            validate_list(self.allows, "allows", allow)?,
+            validate_list(self.denies, "denies", deny)?,
+        ))
     }
 }
 fn table<'a, A: Ord + 'a, D: Ord + 'a, B, E>(
@@ -258,26 +214,30 @@ fn table<'a, A: Ord + 'a, D: Ord + 'a, B, E>(
         denies: value.denies().map(deny).collect(),
     }
 }
-impl RawFsLayer {
-    fn validate(self) -> Result<FsLayer, DecodeFailure> {
-        Ok(FsLayer {
-            read: self
-                .read
-                .validate(RawFsAllow::validate, RawFsDeny::validate)
-                .map_err(|e| e.field("read"))?,
-            write: self
-                .write
-                .validate(RawFsAllow::validate, RawFsDeny::validate)
-                .map_err(|e| e.field("write"))?,
-        })
-    }
+fn fs_layer(
+    FsWire {
+        read,
+        write,
+        denies,
+    }: RawFsLayer,
+) -> Result<FsLayer, DecodeFailure> {
+    let prefix = |p: RawGrantPath<RawExtent>| p.validate(RawExtent::validate);
+    Ok(FsLayer::new(
+        validate_list(read, "read", prefix)?,
+        validate_list(write, "write", prefix)?,
+        validate_list(denies, "denies", |p| p.validate(RawExcluded::validate))?,
+    ))
 }
-impl From<&FsLayer> for RawFsLayer {
-    fn from(value: &FsLayer) -> Self {
-        Self {
-            read: table(&value.read, RawFsAllow::from, RawFsDeny::from),
-            write: table(&value.write, RawFsAllow::from, RawFsDeny::from),
-        }
+fn raw_fs_layer(value: &FsLayer) -> RawFsLayer {
+    let FsWire {
+        read,
+        write,
+        denies,
+    } = value.wire();
+    FsWire {
+        read: read.into_iter().map(extent).collect(),
+        write: write.into_iter().map(extent).collect(),
+        denies: denies.into_iter().map(excluded).collect(),
     }
 }
 impl RawGrantLayer {
@@ -290,7 +250,7 @@ impl RawGrantLayer {
                 .map_err(|e| e.field("exec"))?,
             fs: self
                 .fs
-                .map(RawFsLayer::validate)
+                .map(fs_layer)
                 .transpose()
                 .map_err(|e| e.field("fs"))?,
             net: self.net,
@@ -307,7 +267,7 @@ impl From<&GrantLayer> for RawGrantLayer {
                 .exec
                 .as_ref()
                 .map(|t| table(t, RawExecAllow::from, RawExecDeny::from)),
-            fs: value.fs.as_ref().map(Into::into),
+            fs: value.fs.as_ref().map(raw_fs_layer),
             net: value.net,
             gpu: value.gpu,
             editor: value.editor.clone(),
@@ -346,24 +306,115 @@ mod tests {
     use super::*;
     use crate::data::json;
 
+    fn layer(fs: RawFsLayer) -> RawGrantStack {
+        RawGrantStack(vec![RawGrantLayer {
+            exec: None,
+            fs: Some(fs),
+            net: None,
+            gpu: None,
+            editor: None,
+            shell: None,
+        }])
+    }
+
+    fn walked(p: &str) -> GrantPath<Extent> {
+        let nowhere = crate::test_helper::Tree::nowhere();
+        GrantPath::<crate::path::Trace>::walk(FrozenPath::from_surface(&nowhere.at(p))).unwrap()
+    }
+
     #[test]
-    fn raw_grant_stack_preserves_the_existing_serialized_shape() {
-        let stack = GrantStack::root();
+    fn json_and_serde_encode_a_grant_stack_alike() {
+        let nowhere = crate::test_helper::Tree::nowhere();
+        let secret = FrozenPath::from_surface(&nowhere.at("/both/secret"));
+        let populated = GrantStack(vec![GrantLayer {
+            fs: Some(FsLayer::new(
+                [walked("/read-only"), walked("/both")],
+                [walked("/both")],
+                [GrantPath::<Excluded>::walk(secret).unwrap()],
+            )),
+            ..GrantLayer::root()
+        }]);
+        for stack in [GrantStack::root(), populated] {
+            assert_eq!(
+                json::to_vec(&stack).unwrap(),
+                serde_json::to_vec(&stack).unwrap()
+            );
+            assert_eq!(
+                json::from_slice::<GrantStack>(&json::to_vec(&stack).unwrap()).unwrap(),
+                stack
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_both_read_and_written_decodes_as_written() {
+        let prefix = walked("/work");
+        let bytes = serde_json::to_vec(&layer(FsWire {
+            read: vec![extent(&prefix)],
+            write: vec![extent(&prefix)],
+            denies: vec![],
+        }))
+        .unwrap();
+        let written = GrantStack(vec![GrantLayer {
+            fs: Some(FsLayer::new([], [prefix], [])),
+            ..GrantLayer::root()
+        }]);
+        assert_eq!(json::from_slice::<GrantStack>(&bytes).unwrap(), written);
         assert_eq!(
-            json::to_vec(&stack).unwrap(),
-            serde_json::to_vec(&stack).unwrap()
-        );
-        assert_eq!(
-            json::from_slice::<GrantStack>(&json::to_vec(&stack).unwrap()).unwrap(),
-            stack
+            serde_json::from_slice::<GrantStack>(&bytes).unwrap(),
+            written
         );
     }
 
     #[test]
-    fn raw_grant_stack_keeps_deny_unknown_fields() {
-        let error = json::from_slice::<GrantStack>(br#"[{"unknown":true}]"#).unwrap_err();
-        assert!(matches!(error, crate::fact::JsonInputFailure::Decode(_)));
+    fn raw_fs_layer_validates_paths_with_the_logical_field_path() {
+        let failure = layer(FsWire {
+            read: vec![],
+            write: vec![RawGrantPath {
+                written: FrozenPath::from_surface("relative"),
+                real: RawExtent::Under {
+                    position: std::ffi::OsStr::new("relative").into(),
+                    passed: vec![],
+                },
+            }],
+            denies: vec![],
+        })
+        .validate()
+        .unwrap_err();
+        assert_eq!(
+            failure.path,
+            vec![
+                crate::fact::DataStep::Index(0usize.into()),
+                crate::fact::DataStep::Field("fs".into()),
+                crate::fact::DataStep::Field("write".into()),
+                crate::fact::DataStep::Index(0usize.into()),
+                crate::fact::DataStep::Field("real".into()),
+                crate::fact::DataStep::Payload("Under".into()),
+                crate::fact::DataStep::Field("position".into()),
+            ]
+        );
+        assert!(matches!(*failure.cause, crate::fact::DecodeCause::Path(_)));
     }
+
+    #[test]
+    fn both_decoders_refuse_an_unknown_field_on_a_layer_and_on_each_axis() {
+        for unknown in [
+            &br#"[{"unknown":true}]"#[..],
+            br#"[{"exec":{"allows":[],"denies":[],"unknown":true}}]"#,
+            br#"[{"fs":{"read":[],"write":[],"denies":[],"unknown":true}}]"#,
+        ] {
+            assert!(
+                matches!(
+                    json::from_slice::<GrantStack>(unknown),
+                    Err(crate::fact::JsonInputFailure::Decode(_))
+                ),
+                "{}",
+                String::from_utf8_lossy(unknown)
+            );
+            assert!(serde_json::from_slice::<GrantStack>(unknown).is_err());
+        }
+    }
+
     #[test]
     fn raw_grant_stack_validates_nested_paths_with_the_logical_field_path() {
         let raw = RawGrantStack(vec![RawGrantLayer {
@@ -397,14 +448,12 @@ mod tests {
     }
 
     #[test]
-    fn raw_grant_stack_accepts_positional_layers_and_ignores_unknown_table_fields() {
+    fn raw_grant_stack_accepts_positional_layers_and_refuses_duplicate_fields() {
         let positional = br"[[null,null,null,null,null,null]]";
         assert_eq!(
             json::from_slice::<GrantStack>(positional).unwrap(),
             GrantStack::root()
         );
-        let table = br#"[{"exec":{"allows":[],"denies":[],"ignored":true}}]"#;
-        assert!(json::from_slice::<GrantStack>(table).is_ok());
         let duplicate = br#"[{"exec":null,"exec":null}]"#;
         assert!(matches!(
             json::from_slice::<GrantStack>(duplicate),

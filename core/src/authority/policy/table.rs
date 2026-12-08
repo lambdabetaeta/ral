@@ -58,6 +58,7 @@ pub enum Withheld<D> {
 /// Allowances and exclusions, each a set.  Bounds sit on the impls, not the
 /// struct, so the derives bound nothing but the keys.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Table<A: Ord, D: Ord> {
     allows: BTreeSet<A>,
     denies: BTreeSet<D>,
@@ -93,14 +94,19 @@ impl<A: Ord, D: Ord> Table<A, D> {
 
     /// Every exclusion taken hold of again by `rehold`.
     pub(crate) fn rehold_with(&mut self, rehold: impl Fn(&mut D)) {
-        self.denies = std::mem::take(&mut self.denies)
-            .into_iter()
-            .map(|mut deny| {
-                rehold(&mut deny);
-                deny
-            })
-            .collect();
+        rehold_each(&mut self.denies, rehold);
     }
+}
+
+/// Every exclusion in `denies` taken hold of again by `rehold`, then re-sorted.
+pub(crate) fn rehold_each<D: Ord>(denies: &mut BTreeSet<D>, rehold: impl Fn(&mut D)) {
+    *denies = std::mem::take(denies)
+        .into_iter()
+        .map(|mut deny| {
+            rehold(&mut deny);
+            deny
+        })
+        .collect();
 }
 
 impl<A: Allows, D: Denies<A>> Table<A, D> {

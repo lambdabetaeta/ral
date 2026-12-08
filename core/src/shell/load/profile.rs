@@ -153,7 +153,7 @@ pub fn apply_session_profiles(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{ExecAllow, FsAllow, FsOp};
+    use crate::authority::policy::{ExecAllow, FsOp};
     use crate::environ::EnvVars;
 
     fn shell() -> Shell {
@@ -319,8 +319,9 @@ mod tests {
         let expected = home.path().join("data");
         let pushed = shell.context.grants.layers().last().unwrap();
         let fs = pushed.fs().expect("fs dimension present");
-        assert!(fs.table(FsOp::Read).allows().any(
-            |a| matches!(a, FsAllow::Prefix(gp) if Path::new(gp.written.as_str()) == expected)
-        ));
+        assert!(
+            fs.allows(FsOp::Read)
+                .any(|gp| Path::new(gp.written.as_str()) == expected)
+        );
     }
 }

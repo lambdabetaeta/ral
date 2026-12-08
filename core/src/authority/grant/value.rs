@@ -250,8 +250,8 @@ mod tests {
         let layer = decode_grant(value.as_ref(), "test", &ctx).unwrap();
         let exec = layer.exec().expect("an exec axis");
         assert_eq!((exec.allows().count(), exec.denies().count()), (1, 1));
-        let reads = layer.fs().expect("an fs axis").table(FsOp::Read);
-        assert_eq!(reads.allows().count(), 1);
+        let fs = layer.fs().expect("an fs axis");
+        assert_eq!(fs.allows(FsOp::Read).count(), 1);
         let stack = crate::test_helper::stack([layer]);
         assert_eq!(stack.net(), Some(Net::Offline));
         assert_eq!(stack.gpu(), Some(Gpu::Withheld));
