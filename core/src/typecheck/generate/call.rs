@@ -55,7 +55,7 @@ impl Generator {
         let (head_ty, head_node) = self.with_span(head.span, |this| match &head.item {
             CompKind::Force(value) => {
                 let (ty, node) = this.val(value, None);
-                let cty = this.forced(written(value), ty, Reason::Head { name: None });
+                let cty = this.forced(value, ty, Reason::Head { name: None });
                 (cty, Spanned::with_span(head.span, CompKind::Force(node)))
             }
             _ => this.comp(head),
@@ -278,7 +278,25 @@ impl Generator {
         scheme: SchemeId,
     ) -> CompId {
         let ty = self.u.instantiate(scheme);
-        self.forced(Some(name), ty, Reason::Head { name: None })
+        self.forced_name(name, ty)
+    }
+
+    pub(in crate::typecheck) fn eta_boundary_exec(
+        &mut self,
+        head: CommandWord,
+        args: Vec<Spanned<Val>>,
+        redirects: Redirects<Val>,
+        site: Option<Arc<Site>>,
+        missing: usize,
+        span: Option<Span>,
+    ) -> Comp {
+        let exec = Exec {
+            head,
+            argv: args.into_iter().map(ValListElem::Single).collect(),
+            redirects,
+            site,
+        };
+        eta_exec(exec, missing, span, &mut self.synth_counter)
     }
 
     pub(in crate::typecheck) fn exec(&mut self, comp: &Comp, exec: &Exec) -> (CompId, CompKind) {
@@ -312,7 +330,7 @@ impl Generator {
             HeadClass::Binding(scheme, residual) => {
                 let ty = self.u.instantiate(scheme);
                 self.note_residual_use(name, residual.as_ref(), ty);
-                let head_ty = self.forced(Some(name), ty, Reason::Head { name: None });
+                let head_ty = self.forced_name(name, ty);
                 let Some(args) = exec.argv.positional() else {
                     self.infer_refused_args(exec.argv.iter().map(ValListElem::slot));
                     self.refuse_spread(&exec.argv, SpreadHead::Applied);
@@ -329,13 +347,14 @@ impl Generator {
                 } else {
                     0
                 };
-                let exec = Exec {
-                    head: exec.head.clone(),
-                    argv: args.into_iter().map(ValListElem::Single).collect(),
+                let call = self.eta_boundary_exec(
+                    exec.head.clone(),
+                    args,
                     redirects,
                     site,
-                };
-                let call = eta_exec(exec, missing, comp.span, &mut self.synth_counter);
+                    missing,
+                    comp.span,
+                );
                 (cty, call.item)
             }
             HeadClass::BaseFrame => {
@@ -534,7 +553,7 @@ mod tests {
         };
         assert_eq!(exec.head, CommandWord::Name(CommandName::Bare("f".into())));
         assert_eq!(exec.argv.arity(), Some(1));
-        assert_eq!(generator.residual_uses, []);
+        assert_eq!(generator.residual_use_count(), 0);
         solved(generator);
 
         let mut scratch = Unifier::new();
@@ -552,7 +571,7 @@ mod tests {
             ..SessionSchemes::new(Manifest::default())
         });
         generator.comp(&source);
-        assert_eq!(generator.residual_uses.len(), 1);
+        assert_eq!(generator.residual_use_count(), 1);
         let errors = refused(generator).1;
         assert!(matches!(
             errors[0].kind,
@@ -727,7 +746,9 @@ mod tests {
             this.statement(&bare("tool", vec![ValListElem::Single(block(1))].into()));
         });
         assert!(!generator.env.is_handled("tool"));
-        let errors = generator.finish().expect_err("external gate refusal");
+        let Err(errors) = generator.finish() else {
+            panic!("external gate refusal");
+        };
         assert_eq!(errors.len(), 1);
         assert!(matches!(
             errors[0].kind,
@@ -765,7 +786,9 @@ mod tests {
                 ),
             );
             generator.statement(&source);
-            let errors = generator.finish().expect_err("external gate refusal");
+            let Err(errors) = generator.finish() else {
+                panic!("external gate refusal");
+            };
             assert_eq!(errors.len(), 1);
             assert!(matches!(
                 errors[0].kind,

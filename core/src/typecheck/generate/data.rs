@@ -1,9 +1,9 @@
 //! Values and primitives.
 
-use super::{Generator, eta_exec, written};
+use super::{Generator, written};
 use crate::ir::{
-    Argv, ArithOp, BinaryOp, CommandName, CommandWord, Exec, Fields, FieldsNode, Key, MapEntryV,
-    Prim, Redirects, UpdateFields, Val, ValListElem,
+    ArithOp, BinaryOp, CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim,
+    Redirects, UpdateFields, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Kind, Label};
@@ -231,13 +231,14 @@ impl Generator {
             let body = self.u.arrows(params, tail);
             let ty = self.u.thunk(body);
             if let Some(site) = site {
-                let exec = Exec {
-                    head: CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
-                    argv: Argv::default(),
-                    redirects: Redirects::default(),
-                    site: Some(site),
-                };
-                let block = eta_exec(exec, entry.fixed_arity(), at, &mut self.synth_counter);
+                let block = self.eta_boundary_exec(
+                    CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
+                    Vec::new(),
+                    Redirects::default(),
+                    Some(site),
+                    entry.fixed_arity(),
+                    at,
+                );
                 return (ty, Val::thunk(Arc::new(block)));
             }
             return (ty, Val::Variable(entry.name.clone().into()));
@@ -513,7 +514,7 @@ mod tests {
         let (first, node) = generator.val(&Val::Variable("imported".into()), None);
         assert_eq!(node, Val::Variable("imported".into()));
         let (second, _) = generator.val(&Val::Variable("imported".into()), None);
-        assert_eq!(generator.residual_uses.len(), 1);
+        assert_eq!(generator.residual_use_count(), 1);
         let string = generator.u.string();
         generator.equate(first, string, Reason::Argument);
         let bool_ = generator.u.bool();

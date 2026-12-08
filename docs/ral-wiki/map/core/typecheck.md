@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9e1ab4f5
+generated_at_commit: 825ad0e7
 generated_at_date: 2026-12-08
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -69,8 +69,10 @@ their `CompId`/`TyId` nodes in `Unifier`.
   name once per unit if its scheme's `delays_weak` reaches a weak node beneath a
   thunk or handle; accepted data residuals enter `residual_uses` for
   `Toplevel.admits` ([[invariants/schemes-leave-closed|scheme invariants]]).
-  `finish` asserts `rank == TOP`, checks deferred argv `gates`, attaches
-  `unit_reads` notes on error, and sorts errors stably by span.
+  `finish` consumes `Generator` by value into `Result<SolvedUnit,
+  Vec<TypeError>>` (asserting `rank == TOP`, checking deferred argv `gates`,
+  attaching `unit_reads` notes on error, and sorting errors stably by span),
+  exposing `u`, `pending_sites`, and `residual_uses` only on an error-free unit.
 - `generate/call.rs`: plain CBPV `C-App` (`apply_args` chains `head ≐ param_ty
   → res` left-to-right under `Reason::Call`, `Reason::LetRecSelf` for a
   recursive call, or `Reason::CallsReturnedBlock` when the head returns a
@@ -79,9 +81,10 @@ their `CompId`/`TyId` nodes in `Unifier`.
   value builtin → base frame → external, consulting Σ (`self.builtins`) and
   lexical bindings alone. A bound head emits `Exec` directly (refusing spread
   with `SpreadHead::Applied`); a base-frame call has result `Command`; boundary
-  `Exec`s stamp `boundary_site`, partial ones under one η-expansion. `argv`
-  queues single-element gates; `arm` delegates to `check_arm` against `Command`
-  for `U([String] → Command)` and catch-all `U(String → [String] → Command)`.
+  `Exec`s and first-class boundary values share `eta_boundary_exec` over
+  `boundary_site`. `argv` queues single-element gates; `arm` delegates to
+  `check_arm` against a fresh producer before equating with `Command` at the
+  arm's span.
 - `generate/data.rs`: values, records, maps, primitives, updates, and indexing.
   Written record and map literals check fields in source-span order
   (`in_span_order`) while `record_val` builds its row in canonical label order.
@@ -117,36 +120,37 @@ their `CompId`/`TyId` nodes in `Unifier`.
 
 ## Graph unifier, builtins, tables, and diagnostics
 
-- `unify.rs`: `Unifier` is a single-arena first-order union-find (`Vec<Slot>`)
-  covering `TyId`, `CompId`, `RowId`, and `GradeId`, united by size under a
-  path-compressing `find`. Every `Root` carries a `rank` (`WEAK = 0` for weak,
-  `TOP = 1` at the unit top level, `2..` for region depths, `GENERIC =
-  u32::MAX`), `size`, `provenance: Option<WeakSource>` (messages only), one
-  `witness` span (what narrowed its kind while free, what fixed it once fixed),
-  and `Desc`. Failed equations return `Box<UnifyError>` (`UnifyResult`) carrying
-  `TypeErrorKind`, `weak`, and `committed_at` from the clashing roots. An `Undo`
-  trail rolls back slot writes and `grade_watchers` edits atomically on `Err` in
-  `unify_ty`, `unify_comp`, and `unify_row`. Compound constructors unify by
-  Hopcroft–Karp / Huet union-before-recurse; `refuse_data_free_cycle` (at binds)
-  and `refuse_data_free_merge` (before two non-data constructors merge) enforce
-  data-guarded recursion; one-pass Leijen `unify_row` (`row_spine`, `align`,
-  `leftover`) enforces finite row spines (`RecursiveRow`) and scoped-label order
-  ([[design/row-types|row types]]); `dag_height` (`Option<u32>`, memoising spine
-  tails too) and `MAX_UNIFY_DEPTH` (512) bound depth (`TypeTooDeep`); `admit` /
-  `admit_row` enforce the kind chain and deep data; `unify_producers` and
-  `grade_watchers` (`fire_grade_watches`) enforce `F^w A ⇒ A = Unit`
-  ([[design/capture|capture]]). `SchemeId` distinguishes
-  environment/generalised schemes from raw `TyId`s: `monomorphic`,
+- `unify/store.rs`: the generic trailed ranked union-find store (`Rank`,
+  `Root<D>`, `Slot<I>`, `Sort`, `Undo`), uniting classes by size under a
+  path-compressing `find` and rolling back slot writes and `grade_watchers`
+  edits atomically on `Err` (`transactional`). `Rank` (`Weak(WeakSource)`,
+  `Region(NonZeroU32)` starting at `TOP = 1`, `Generic`) couples weak status and
+  its provenance in one sum type.
+- `unify.rs`: CBPV, row, kind, and grade unification over `Unifier`. Failed
+  equations return `Box<UnifyError>` (`UnifyResult`) carrying `TypeErrorKind`,
+  `weak`, and `committed_at` from the clashing roots. Compound constructors
+  unify by Hopcroft–Karp / Huet union-before-recurse; `refuse_data_free_cycle`
+  (at binds) and `refuse_data_free_merge` (before two non-data constructors
+  merge) enforce data-guarded recursion; one-pass Leijen `unify_row`
+  (`row_spine`, `align`, `leftover`) enforces finite row spines (`RecursiveRow`)
+  and scoped-label order ([[design/row-types|row types]]); `dag_height`
+  (`Option<u32>`) and `MAX_UNIFY_DEPTH` (512) bound depth (`TypeTooDeep`), and
+  `admit` / `admit_row` enforce the kind chain and deep data, both backed by
+  untrailed generation-stamped dense per-sort scratch tables (`HeightScratch`,
+  `DataScratch`); `unify_producers` and `grade_watchers` (`fire_grade_watches`)
+  enforce `F^w A ⇒ A = Unit` ([[design/capture|capture]]). `SchemeId`
+  distinguishes environment/generalised schemes from raw `TyId`s: `monomorphic`,
   `import_scheme` and `generalize` mint them; `instantiate` copies only
-  `GENERIC` subgraphs, looping over curried arrow spines.
-  `undecided_source_in_scheme` returns the `WeakSource` of the first rank-zero
-  free node.
-- `unify/graph.rs`: the representation boundary. `embed_*` lower finite
-  `Ty`/`CompTy` (memoising shared `Arc` DAG pointers and looping over arrow and
-  row spines under `on_graph_stack`); `import_scheme` loads a `Scheme`;
-  `GraphBuilder` backs `snapshot_scheme`, `snapshot_site` (keeping witnesses)
-  and the diagnostic snapshots `show_tys`/`show_comps`, which freeze several
-  roots into one `Graph<[_; N]>`.
+  `Rank::Generic` subgraphs, looping over curried arrow spines.
+  `undecided_source_in_scheme` matches the first `Rank::Weak(source)` free node.
+- `unify/graph.rs`: the representation boundary. `embed_*` lower finite closed
+  `Ty`/`CompTy` in production (gating open-variable maps to
+  `cfg(any(test, feature = "test-util"))`, memoising shared `Arc` DAG pointers
+  across types, computations, and rows, and looping over arrow and row spines
+  under `on_graph_stack`); `import_scheme` loads a `Scheme`; `GraphBuilder`
+  backs `snapshot_scheme`, `snapshot_site` (keeping witnesses) and the
+  diagnostic snapshots `show_tys`/`show_comps`, which freeze several roots into
+  one `Graph<[_; N]>`.
 - `builtins.rs`: `Decl`, `Manifest`, `Convention::{Value(BuiltinTypeRule),
   Argv}`, and one cached `(Arc<Scheme>, Spine)` per row closed by
   `Binders::close` without a live unifier (`Decl::warmed` shares the row's

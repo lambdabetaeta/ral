@@ -104,9 +104,9 @@ pub fn typecheck(
         Unit::Script | Unit::Module => None,
     };
     let pending = generator.phrases(phrases, options);
-    generator.finish()?;
+    let solved = generator.finish()?;
     if matches!(unit, Unit::Module) {
-        let mut errors = undecided_exports(&generator.u, &pending);
+        let mut errors = undecided_exports(&solved.u, &pending);
         if !errors.is_empty() {
             sort_errors(&mut errors);
             return Err(errors);
@@ -114,14 +114,14 @@ pub fn typecheck(
     }
     let unit_id = UnitId::fresh();
     let seal = |site: &Arc<Site>| {
-        let (_, ty) = generator
+        let (_, ty) = solved
             .pending_sites
             .get(&Arc::as_ptr(site))
             .expect("every checked `Exec` site is a placeholder `Generator::pending_site` minted");
-        Arc::new(generator.u.snapshot_site(*ty, unit_id))
+        Arc::new(solved.u.snapshot_site(*ty, unit_id))
     };
     // No placeholder means no site, so the tree is shared as is.
-    let mut sites = (!generator.pending_sites.is_empty()).then(|| SiteMap::new(seal));
+    let mut sites = (!solved.pending_sites.is_empty()).then(|| SiteMap::new(seal));
     let mut sealed = |comp: &Arc<Comp>| match &mut sites {
         Some(sites) => Arc::new(sites.comp(comp)),
         None => Arc::clone(comp),
@@ -139,7 +139,7 @@ pub fn typecheck(
                     comp: sealed(comp),
                     schemes: schemes
                         .iter()
-                        .map(|(name, scheme)| (name.clone(), generator.u.snapshot_scheme(*scheme)))
+                        .map(|(name, scheme)| (name.clone(), solved.u.snapshot_scheme(*scheme)))
                         .collect(),
                 },
                 Phrase::Run(comp) => Phrase::Run(sealed(comp)),
@@ -147,10 +147,10 @@ pub fn typecheck(
             Spanned::with_span(phrase.span, item)
         })
         .collect();
-    let admits = generator
+    let admits = solved
         .residual_uses
         .into_iter()
-        .map(|(name, ty)| (name, Arc::new(generator.u.snapshot_site(ty, unit_id))))
+        .map(|(name, ty)| (name, Arc::new(solved.u.snapshot_site(ty, unit_id))))
         .collect();
     Ok(Toplevel { phrases, admits })
 }
@@ -208,7 +208,7 @@ pub(crate) fn arm_stands_in(
 ) -> Result<(), Vec<TypeError>> {
     let mut generator = Generator::seeded(schemes);
     generator.arm(&Val::thunk(Arc::clone(comp)), Arm::Named(name), None);
-    generator.finish()
+    generator.finish().map(|_| ())
 }
 
 /// The scheme for a hook's captured closure (`Shell::register_hook`):
@@ -222,8 +222,8 @@ pub(crate) fn binding_value_scheme(
         let (cty, _) = this.scope(|this| this.comp(body));
         ((), vec![this.u.thunk(cty)])
     });
-    generator.finish()?;
-    Ok(generator.u.snapshot_scheme(schemes[0]))
+    let solved = generator.finish()?;
+    Ok(solved.u.snapshot_scheme(schemes[0]))
 }
 
 /// Whether a block of `scheme` takes `n` arguments and then produces: its

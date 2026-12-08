@@ -141,20 +141,20 @@ impl Generator {
         tail: CompId,
         why: &Reason,
     ) -> Comp {
-        match (params.split_first(), &block.item) {
-            (None, CompKind::Lam { .. })
-                if shape.is_some() && matches!(self.u.inspect_comp(tail), CompHead::Return(..)) =>
+        match (params.split_first(), &block.item, shape) {
+            (None, CompKind::Lam { .. }, Some(shape))
+                if matches!(self.u.inspect_comp(tail), CompHead::Return(..)) =>
             {
-                self.check(block, tail, shape.unwrap())
+                self.check(block, tail, shape)
             }
-            (None, _) => self.check(block, tail, why),
-            (Some((&param_ty, rest)), CompKind::Lam { param, body }) => {
+            (None, _, _) => self.check(block, tail, why),
+            (Some((&param_ty, rest)), CompKind::Lam { param, body }, _) => {
                 let ((), item) = self.lam(param, param_ty, |this| {
                     ((), this.check_block(body, rest, shape, tail, why))
                 });
                 Spanned::with_span(block.span, item)
             }
-            (Some(_), _) => {
+            (Some(_), _, _) => {
                 let expected = self.u.arrows(params.iter().copied(), tail);
                 self.check(block, expected, shape.unwrap_or(why))
             }

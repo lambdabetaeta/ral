@@ -141,6 +141,13 @@ pub(super) fn called_head(comp: &Comp) -> Option<String> {
     }
 }
 
+/// The unifier and deferred artifacts of a unit that checked without errors.
+pub(super) struct SolvedUnit {
+    pub(super) u: Unifier,
+    pub(super) pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
+    pub(super) residual_uses: Vec<(String, TyId)>,
+}
+
 // ── Single-pass inferencer ──────────────────────────────────────────────
 
 pub(super) struct Generator {
@@ -156,11 +163,11 @@ pub(super) struct Generator {
     /// with the head it ran.
     commitments: HashMap<Span, Option<String>>,
     /// Each boundary placeholder by address, held so the address stays its own.
-    pub(super) pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
+    pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
     /// Builtin names are unique in a manifest, so a name keys its import.
     builtin_schemes: HashMap<Cow<'static, str>, SchemeId>,
-    pub(super) residual_uses: Vec<(String, TyId)>,
+    residual_uses: Vec<(String, TyId)>,
     pub(super) synth_counter: usize,
 }
 
@@ -245,6 +252,11 @@ impl Generator {
         self.pending_sites
             .get(&Arc::as_ptr(site))
             .map(|&(_, ty)| ty)
+    }
+
+    #[cfg(test)]
+    pub(super) fn residual_use_count(&self) -> usize {
+        self.residual_uses.len()
     }
 
     // ── Constraints & diagnostics ───────────────────────────────────────
@@ -332,7 +344,7 @@ impl Generator {
     }
 
     /// Check deferred argv gates and return any collected errors sorted by span.
-    pub(super) fn finish(&mut self) -> Result<(), Vec<TypeError>> {
+    fn check_gates_and_errors(&mut self) -> Result<(), Vec<TypeError>> {
         assert_eq!(self.u.rank(), TOP, "unit closed inside a region");
         for (pos, ty, boundary) in std::mem::take(&mut self.gates) {
             let Some(refused) = self.u.inspect_ty_head(ty).and_then(RefusedArg::of_head) else {
@@ -365,6 +377,15 @@ impl Generator {
             return Err(std::mem::take(&mut self.errors));
         }
         Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<SolvedUnit, Vec<TypeError>> {
+        self.check_gates_and_errors()?;
+        Ok(SolvedUnit {
+            u: self.u,
+            pending_sites: self.pending_sites,
+            residual_uses: self.residual_uses,
+        })
     }
 
     // ── Computations & bindings ─────────────────────────────────────────
@@ -439,7 +460,7 @@ impl Generator {
             CompKind::Force(value) => {
                 let (ty, node) = self.val(value, None);
                 (
-                    self.forced(written(value), ty, Reason::ForceOperand),
+                    self.forced(value, ty, Reason::ForceOperand),
                     CompKind::Force(node),
                 )
             }
@@ -772,16 +793,30 @@ impl Generator {
         self.u.ret(grade, ty)
     }
 
-    /// The computation a thunk of type `ty` runs; a refusal names the written
-    /// variable `name` when there is one, and is `why` otherwise.
-    pub(super) fn forced(&mut self, name: Option<&str>, ty: TyId, why: Reason) -> CompId {
-        let why = name.map_or(why, |name| Reason::Head {
-            name: Some(name.to_owned()),
-        });
+    fn forced_under(&mut self, ty: TyId, why: Reason) -> CompId {
         let body = self.u.fresh_comp();
         let thunk = self.u.thunk(body);
         self.equate(ty, thunk, why);
         body
+    }
+
+    /// The computation a thunk of type `ty` runs, naming `name` on refusal.
+    pub(super) fn forced_name(&mut self, name: &str, ty: TyId) -> CompId {
+        self.forced_under(
+            ty,
+            Reason::Head {
+                name: Some(name.to_owned()),
+            },
+        )
+    }
+
+    /// The computation a thunk of type `ty` runs; a refusal names the written
+    /// variable in `value` when there is one, and uses `unnamed` otherwise.
+    pub(super) fn forced(&mut self, value: &Val, ty: TyId, unnamed: Reason) -> CompId {
+        match written(value) {
+            Some(name) => self.forced_name(name, ty),
+            None => self.forced_under(ty, unnamed),
+        }
     }
 
     pub(super) fn force_return_shape(&mut self, cty: CompId, why: Reason) -> (GradeId, TyId) {
@@ -898,15 +933,15 @@ mod tests {
             .collect()
     }
 
-    pub(super) fn solved(mut generator: Generator) -> Unifier {
+    pub(super) fn solved(generator: Generator) -> Unifier {
         generator
             .finish()
-            .unwrap_or_else(|errors| panic!("{errors:?}"));
-        generator.u
+            .unwrap_or_else(|errors| panic!("{errors:?}"))
+            .u
     }
 
     pub(super) fn refused(mut generator: Generator) -> (Unifier, Vec<TypeError>) {
-        let Err(errors) = generator.finish() else {
+        let Err(errors) = generator.check_gates_and_errors() else {
             panic!("the unit must be refused")
         };
         (generator.u, errors)
@@ -1131,7 +1166,7 @@ mod tests {
     fn forced_and_producer_shapes_are_equations_with_fresh_parts() {
         let mut generator = generator();
         let ty = generator.u.fresh_ty();
-        let body = generator.forced(Some("f"), ty, Reason::ForceOperand);
+        let body = generator.forced_name("f", ty);
         let cmd = generator.u.command();
         generator.equate_comp(body, cmd, Reason::Argument);
         let (grade, ret_ty) = generator.force_return_shape(body, Reason::ReturnShape);
@@ -1147,7 +1182,7 @@ mod tests {
         let mut generator = generator();
         generator.with_span(Some(at(3)), |this| {
             let s = this.u.string();
-            this.forced(Some("f"), s, Reason::ForceOperand);
+            this.forced_name("f", s);
         });
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 1);

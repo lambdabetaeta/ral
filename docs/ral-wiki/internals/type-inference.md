@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 9e1ab4f5
+verified_at_commit: 825ad0e7
 verified_at_date: 2026-12-08
-anchors: [Unifier, Generator, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
+anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -79,11 +79,12 @@ consequence live in [[design/capture|grades and capture]].
 types, computation types, rows, and grades — is a ranked slot in one union-find
 arena.**
 
-- **Ranks govern sharing and generalisation.** Rank `0` (`WEAK`) is reserved for
-  unit-scoped weak nodes, `1..` (`TOP = 1` at the unit top level, `2..` inside
-  regions) is region depth, and `GENERIC` (`u32::MAX`) marks generalised
-  subgraphs. Fresh nodes take the current rank; merging keeps the minimum rank
-  and lowers reachable non-generic nodes across all four sorts.
+- **Ranks govern sharing and generalisation.** Every root carries a `Rank` sum
+  (`Weak(WeakSource)`, `Region(NonZeroU32)` starting at `TOP = 1` at the unit
+  top level and `2..` inside regions, or `Generic`), coupling weak status with
+  its provenance by type. Fresh nodes take `Rank::Region(self.rank)`; merging
+  takes `Rank::meet` (keeping the left `WeakSource` when both are weak) and
+  lowers reachable `Region` nodes across all four sorts.
 - **Atomic undo trail.** `unify_ty`, `unify_comp`, and `unify_row` record slot
   writes and `grade_watchers` edits on a trail and roll back completely on
   `Err`, so a failed equation leaves the graph clean.
@@ -115,8 +116,10 @@ arena.**
   entail `Value` as soon as a payload's head or kind excludes `Unit` (lowering
   the payload to the grade's rank, never conversely). `unify_producers` unifies
   payloads, re-checks the clash, then joins grades. `MAX_UNIFY_DEPTH` (512)
-  bounds unification depth (`TypeTooDeep`); `dag_height` memoises every node,
-  counting a back-edge as a leaf, so a shared DAG is measured in linear time.
+  bounds unification depth (`TypeTooDeep`); `dag_height` and deep-kind
+  `DataWalk` use untrailed generation-stamped dense per-sort scratch vectors on
+  `Unifier` (`O(1)` stamp advance, `O(|subgraph|)` work, counting back-edges as
+  leaves).
 - **Rank-based `generalize` and `instantiate`.** The `generalizing` combinator
   enters a region (`rank + 1`), runs its body, exits back to `rank`, and calls
   `generalize` on each type the body names, marking every reachable node with
@@ -134,15 +137,15 @@ arena.**
   group's member `SchemeId`s and checked `Arc<GroupNode>` by source `Arc`
   identity; every projection instantiates its member's `SchemeId`.
 
-## Weakness is rank zero; types leave as checked graphs
+## Weakness is `Rank::Weak`; types leave as checked graphs
 
 **A boundary result has one type per unit because `mark_weak` lowers its nodes
-to rank `0`, and no `let` generalises rank `0`.** Rank zero is the one fact of
-weakness — top-level unknowns sit at `TOP` (`1`), so every rank-zero node comes
-from `mark_weak` or `import_scheme` and carries a `WeakSource` (`Boundary`,
-`Host`, or `Residual`) that words messages; failed equations capture weak
-provenance at the clashing nodes themselves (`UnifyError.weak`). Merging lowers
-whatever meets a rank-zero node to rank `0`.
+to `Rank::Weak(source)`, and no `let` generalises `Rank::Weak`.** Top-level
+unknowns sit at `Rank::Region(TOP)` (`1`), so every weak node comes from
+`mark_weak` or `import_scheme` and carries its `WeakSource` (`Boundary`, `Host`,
+or `Residual`) inline in `Rank::Weak`; failed equations capture weak provenance
+at the clashing nodes themselves (`UnifyError.weak`). Merging lowers whatever
+meets a weak node to `Rank::Weak`.
 
 - **Schemes, sites and diagnostics are one checked `Graph`**
   ([[invariants/schemes-leave-closed|schemes leave closed]]). Snapshotting
@@ -202,12 +205,13 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
   `import_scheme` (scheme-less captured block locals in hook/handler closure
   re-inference receive fresh rank-zero nodes with `WeakSource::Host`), handled
   names for diagnostics only, and the host's `Manifest`.
-- **Unit finish (`Generator::finish`).** Checks deferred argv `gates` against
+- **Unit finish (`Generator::finish`).** Consumes `Generator` by value into
+  `Result<SolvedUnit, Vec<TypeError>>`, checking deferred argv `gates` against
   final resolved heads (refusing `Unit` at base-frame boundaries and every
   `RefusedArg` at external boundaries, handled or not; still-free heads stay a
-  runtime check), attaches `unit_reads` notes to matching-span errors, and
-  returns errors stably sorted by span. A unit with errors is discarded whole
-  without snapshotting or sealing.
+  runtime check), attaching `unit_reads` notes to matching-span errors, and
+  returning errors stably sorted by span. Because `SolvedUnit` is produced only
+  on `Ok`, a failed unit cannot be snapshotted or sealed.
 - **Module exports.** For `Unit::Module`, `undecided_exports` refuses any public
   definition reaching a free rank-zero node (`UndecidedExport`), naming its
   provenance.
