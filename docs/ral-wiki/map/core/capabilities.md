@@ -1,5 +1,5 @@
 ---
-generated_at_commit: c68edaf1
+generated_at_commit: 30a5ec5f
 generated_at_date: 2026-12-09
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
@@ -389,8 +389,8 @@ are named through them and re-exported nowhere.
   target (the user's own path keeps its logical fold); the splice count is
   bounded by `MAX_HOPS`. `handle/error.rs::failure_trace`, exported by `handle.rs`,
   takes `loop_trace`'s actual failed-link transcript from a spent-budget error,
-  else walks the name leniently with `LeafMode::Follow`. The fs doors judge it
-  for their operation, heads for running, before disclosing the error. Every
+  else walks the name leniently with `LeafMode::Follow`. Each fs operation judges it
+  for itself, heads for running, before disclosing the error. Every
   restart, the given name and each splice alike, is put to one `rooted` check, so a link target relative to a drive's current
   directory or with an unparsed head is refused as the name itself would be.
   `walk_dir`, `walk_lenient` (a grant spelling's transcript, as far as the disk
@@ -452,7 +452,7 @@ for sigil heads, and the grant then in force. No surrounding `within` or
 still governs the module's runtime effects. A denial is stamped at `use` and
 survives in the dispatch trail on static refusal. `--check` boots and applies
 profiles before taking this same compile path. ral reads no `RAL_PATH`;
-plugins likewise name one file ([[map/repl/plugins|plugins]]).
+a plugin is a module the rc links this way ([[map/repl/plugins|plugins]]).
 
 `tree.rs` is the one directory-tree walk, `tree::Walk`: ral enumerates, with
 `Dir::read_dir` and `Dir::open_dir`, depth first in name order, and `ignore` only

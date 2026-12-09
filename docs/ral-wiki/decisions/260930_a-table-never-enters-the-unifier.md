@@ -1,8 +1,27 @@
 ---
 status: accepted
-generated_at_commit: 933726fc
+generated_at_commit: 30a5ec5f
 generated_at_date: 2026-12-09
 ---
+
+> **Amended 2026-12-09 — A total table is a type.** A table is *total*,
+> every key present, or *partial*, every key optional and its absence
+> meaningful to its form. A row slot is a label and a type, and a total table
+> needs nothing more, so it is a closed record type (`Table::ty`). The rc's
+> tail, and its nested `limits:` and `theme:`, may be any expression of their
+> type: the tail is checked by `comp_in` against the rc's type, and a record
+> literal there is checked key by key, which changes blame and not
+> acceptance. A clash is worded by the key that clashed (`table_clash`);
+> `Reason::Declared` words only a clash of the label set. The plugin manifest
+> is total, used only as the element type of the rc's `plugins:`
+> (`Holds::Each`), and its events are a list of the hook-event vocabulary,
+> not a table. One instance types every element of a list, so each event
+> fixes its handler's result and the manifest's type is ground up to grades.
+> Partial tables (`within`, `grant`, `exec:`, `fs:`, a capability profile)
+> keep this decision's rule: written, checked key by key, never unified as a
+> record type. For total tables this supersedes "the table itself still never
+> becomes a unified record type" below, the manifest factory,
+> `Holds::Decoded` and the `hooks:` table.
 
 > **Amended 2026-12-09 — every key has a type.** A key's type is a
 > `TypeRule`, `fn(&mut Binders) -> Ty`, closed and instantiated at each

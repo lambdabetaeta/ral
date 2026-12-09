@@ -3,7 +3,11 @@
 # Registers a buffer-change hook that sets ghost text to the suffix of the
 # most recent history entry that starts with the current buffer contents.
 # The ghost text is a display artifact only; pressing the right-arrow key
-# at end-of-line accepts it.
+# at end-of-line accepts it.  It takes no options.
+#
+# Load in rc:
+#   let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
+#   plugins: [!{$_autosuggestion[plugin] [:]}],
 
 let _handler = { |_|
     let [text: buf, cursor: c] = _ed-get
@@ -17,8 +21,9 @@ let _handler = { |_|
     }
 }
 
-return [
-    name: "autosuggestion",
-    hooks: [buffer-change: $_handler],
-]
-
+let plugin = { |_| [
+    name: autosuggestion,
+    handlers: [:],
+    hooks: [`buffer-change $_handler],
+    keybindings: [],
+] }

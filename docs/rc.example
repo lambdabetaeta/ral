@@ -2,11 +2,12 @@
 #
 # Copy to $XDG_CONFIG_HOME/ral/rc (normally ~/.config/ral/rc), or ~/.ralrc.
 #
-# End in a written record with all twelve keys below (SPEC §15.3).
-# Write every limits/theme key too; compute values, not table keys.
+# End in a record of all twelve keys below, limits and theme with every key of
+# theirs (SPEC §15.3). The record may be computed; written, it is checked key by key.
 # Unknown or missing keys and statically wrong types refuse the file before it runs.
 # `inherit keeps ral's or the system's existing setting; `set VALUE overrides it.
-# Empty collections are [:]; edit-mode, bell, and surface take plain values.
+# An empty env or handlers is [:], no plugins is []; edit-mode, bell, and surface
+# take plain values.
 #
 # Inside a prompt block, `cwd` and `user` are in scope.
 
@@ -15,8 +16,15 @@ let red   = "\e[31m"
 let blue  = "\e[34m"
 let reset = "\e[0m"
 
-# Top-level lets install checked lexical bindings (functions too) for the session.
-let proj = ~/src/project
+# Top-level lets become checked lexical bindings (functions too) of the session,
+# published only once every setting and plugin manifest is accepted.
+let proj = return ~/src/project
+
+# Plugins are modules, each exporting `plugin`, a function from its options to
+# its manifest. Copy them from ral's plugins/ to ~/.config/ral/plugins/.
+# A `_` name keeps the module out of `help`.
+let _zoxide = use xdg:config/ral/plugins/zoxide.ral
+let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
 
 return [
     # Line-editing mode: emacs (default) or vi.
@@ -48,8 +56,8 @@ return [
         PAGER:  less,
     ],
 
-    # `inherit keeps ral's prompt; `set takes a block of no parameters whose
-    # returned value, or else its output, is the prompt.
+    # `inherit keeps ral's prompt; `set takes a block of no parameters
+    # returning the prompt.
     prompt: `set {
         let lbracket = '['
         let rbracket = ']'
@@ -64,11 +72,11 @@ return [
         g:  { |args| git ...$args },
     ],
 
-    # Plugins loaded at startup only: name (or path) => its options.
-    # Adding a plugin requires a new session.
+    # Plugin manifests, installed in this order: each module's `plugin`
+    # applied to its options. Adding a plugin requires a new session.
     plugins: [
-        zoxide:         [key: 'alt-z'],
-        autosuggestion: [:],
+        !{$_zoxide[plugin] [:, key: alt-z]},
+        !{$_autosuggestion[plugin] [:]},
     ],
 
     # `inherit runs no startup block; `set takes a block of no parameters,

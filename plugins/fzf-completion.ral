@@ -1,15 +1,24 @@
 # fzf-completion — the trigger (default `**`) then tab completes the word with
 # fzf, as fzf's completion.zsh does: directories after
 # $FZF_COMPLETION_DIR_COMMANDS (default `cd rmdir`), hosts after ssh and
-# telnet, PIDs after kill, paths elsewhere.  Reads $FZF_COMPLETION_TRIGGER (at
-# load), $FZF_COMPLETION_OPTS, $FZF_COMPLETION_PATH_OPTS and
-# $FZF_COMPLETION_DIR_OPTS.  Options: trigger.
+# telnet, PIDs after kill, paths elsewhere.  Reads $FZF_COMPLETION_OPTS,
+# $FZF_COMPLETION_PATH_OPTS and $FZF_COMPLETION_DIR_OPTS.
+#
+# Load in rc:
+#   let _fzf_completion = use xdg:config/ral/plugins/fzf-completion.ral
+#   plugins: [!{$_fzf_completion[plugin] [:, trigger: '**']}],
+#
+# Options:
+#   trigger   the text before tab that asks for fzf.  Its default is
+#             $FZF_COMPLETION_TRIGGER from the environment ral started in,
+#             since a plugin loads before the rc's `env:` applies, else `**`;
+#             set it here to choose it from the rc.
 
-let [pick: pick, var: var] = use 'lib/fzf.ral'
+let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 ## The word becomes the picks, each rendered, joined, and closed with `tail`.
 let _complete = { |ours src args render tail lbuf|
-    pick $ours !{var FZF_COMPLETION_OPTS ''} $src $args { |ps| _ed-set-lbuffer "$lbuf!{intercalate ' ' !{map $render $ps}}$tail" }
+    _pick $ours !{_var FZF_COMPLETION_OPTS ''} $src $args { |ps| _ed-set-lbuffer "$lbuf!{intercalate ' ' !{map $render $ps}}$tail" }
 }
 
 ## `dir` split at its longest existing directory, as [root, query].
@@ -23,7 +32,7 @@ let _split = { |dir q|
 ## Walk below the word's longest existing directory; the rest is the query.
 let _walk = { |flags walker opts render tail [prefix: p, lbuf: l]|
     let [root, q] = _split !{if !{re-match '^~(/|$)' $p} { "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}" } else { $p }} ''
-    _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{var $opts ''}}] $render $tail $l
+    _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $l
 }
 let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $ral-quote ' '
 let _dirs = _walk [] dir,follow FZF_COMPLETION_DIR_OPTS { |d| ral-quote "!{re-replace-all '/+$' '' $d}/" } ''
@@ -54,10 +63,12 @@ let _by_cmd = [:,
     kill: { |c| _list [-m, --header-lines=1, --no-preview, --wrap] !{lines !{ps -eo user,pid,ppid,start,time,command 2> /dev/null ? ps -eo user,pid,ppid,time,args 2> /dev/null ? ps --everyone --full --windows}} { |l| !{words $l}[1] } $c },
 ]
 
-{ |options|
+let plugin = { |options|
     let trigger = get $options trigger !{get !{env} FZF_COMPLETION_TRIGGER '**'}
     [
         name: fzf-completion,
+        handlers: [:],
+        hooks: [],
         keybindings: [[
             key: tab,
             guard: `when !{intercalate '' ['\S\s+\S*', !{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']},

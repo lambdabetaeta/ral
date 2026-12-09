@@ -21,7 +21,7 @@
 
 pub(super) mod ed_builtins;
 pub(super) mod editor;
-pub(super) mod load;
+pub(super) mod install;
 pub(super) mod manifest;
 pub(super) mod router;
 pub(super) mod rustyline;
@@ -36,14 +36,14 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::errln;
 use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
-use ral_core::shell::runtime::{BufferChange, CommandAt, HookEvent, HookPayload};
+use ral_core::shell::runtime::{BufferChange, Candidate, CommandAt, HookEvent, HookPayload};
 use ral_core::sync::LockExt as _;
 use ral_core::ty::{Ty, Typed};
 use std::time::Duration;
 
 use self::editor::{EditorState, HighlightSpan, PluginContext};
 use self::manifest::{LoadedPlugin, Manifest};
-use super::completion::{Candidate, parse_at};
+use super::completion::parse_at;
 use super::enquiry::PluginNote;
 use super::errfmt::{format_plugin_disabled, format_plugin_warning};
 use super::frontend::EditBuffer;
@@ -152,7 +152,7 @@ pub(super) struct DeferredDiagnostics {
 /// rustyline requires `ConditionalEventHandler: Send + Sync`; the
 /// substructs themselves are owned by value here.
 ///
-/// `plugins` is the canonical list, told by the engine's load builtins.
+/// `plugins` is the canonical list, told by the plugin installer.
 /// `keybindings_dirty` signals the next readline iteration that rustyline
 /// should re-register key handlers.
 #[derive(Default)]
@@ -230,7 +230,7 @@ impl HookHealth {
     /// the call that trips the breaker (so the caller emits the single disable
     /// diagnostic once). A wall trips immediately; otherwise faults accumulate
     /// to [`FAULT_LIMIT`] and any other ending, a stop included, clears the count.
-    pub(super) fn record_outcome(&mut self, outcome: &Outcome) -> bool {
+    pub(super) fn record_outcome<T>(&mut self, outcome: &Outcome<T>) -> bool {
         if self.disabled {
             return false;
         }
@@ -270,7 +270,7 @@ fn run_braked<P: HookPayload>(
     payload: P,
     line: &str,
     pos: usize,
-) -> HookResult {
+) -> HookResult<P::Result> {
     let (state_cell, history, keymap) = {
         let rt = lock(&host.runtime);
         (
@@ -355,7 +355,8 @@ pub(super) fn run_buffer_change_hooks(
 }
 
 /// The plugins' `complete` hooks, in load order, over the word at byte `pos`:
-/// the first non-empty list claims it, replacing from the word's start.
+/// the first non-empty list of candidates claims it, replacing from the
+/// word's start.
 pub(super) fn run_complete_hooks(
     t: &dyn Transport,
     host: &Arc<ReplHost>,
@@ -371,22 +372,7 @@ pub(super) fn run_complete_hooks(
     let start = char_to_byte(line, at.offset);
     handlers.into_iter().find_map(|name| {
         match run_braked(t, host, &name, COMPLETE, at.clone(), line, pos).outcome {
-            Outcome::Settled(FOValue::Unit) => None,
-            Outcome::Settled(value) => match Vec::<Candidate>::decode(&value) {
-                Ok(found) => (!found.is_empty()).then_some((start, found)),
-                Err(why) => {
-                    let warning = format_plugin_warning(
-                        &name,
-                        &format!(
-                            "its complete hook returned the wrong shape ({why}); a complete hook \
-                             returns a list of strings or [replacement, display] records, or `()` \
-                             to pass"
-                        ),
-                    );
-                    defer_plugin_message(&host.runtime, warning);
-                    None
-                }
-            },
+            Outcome::Settled(found) if !found.is_empty() => Some((start, found)),
             _ => None,
         }
     })
@@ -492,30 +478,37 @@ impl PluginRuntime {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::load::harness::dressed;
+    use super::install::harness::dressed;
     use super::*;
     use ral_core::ValClos;
 
     /// A `complete` hook claims the word: it sees the command at the cursor,
-    /// and its list replaces from the word's start.
+    /// and its candidates replace from the word's start, each shown by its
+    /// display.
     #[test]
     fn a_complete_hook_claims_the_word() {
         let (t, host, sink) = dressed(&[(
             "p",
             HookEvent::Complete,
-            "{ |at| record $at[current] $at[offset] ...$at[words]; return ['main', 'feature'] }",
+            "{ |at| record $at[current] $at[offset] ...$at[words]; return [\
+             [replacement: 'main', display: 'main (current)'], \
+             [replacement: 'feature', display: 'feature']] }",
         )]);
         let claim = run_complete_hooks(&t, &host, "git checkout ma", 15);
         assert_eq!(
             claim,
             Some((
                 13,
-                ["main", "feature"]
-                    .map(|s| Candidate {
-                        display: s.into(),
-                        replacement: s.into()
-                    })
-                    .into()
+                vec![
+                    Candidate {
+                        replacement: "main".into(),
+                        display: "main (current)".into(),
+                    },
+                    Candidate {
+                        replacement: "feature".into(),
+                        display: "feature".into(),
+                    },
+                ]
             ))
         );
         assert_eq!(
@@ -530,44 +523,60 @@ mod tests {
         );
     }
 
-    /// An empty list or `()` claims nothing, silently: the engine answers.
+    /// Each event fixes its hook's result, so two plugins' `complete` hooks
+    /// share a list, and each claims, in list order, where the first passes.
     #[test]
-    fn an_empty_or_unit_complete_return_passes_silently() {
-        for handler in ["{ |_at| return [] }", "{ |_at| return () }"] {
-            let (t, host, _) = dressed(&[("p", HookEvent::Complete, handler)]);
-            assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-            assert_eq!(
-                lock(&host.runtime).diagnostics.messages,
-                Vec::<String>::new()
+    fn two_plugins_complete_hooks_claim_in_list_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = |name: &str, hook: &str| {
+            let path = dir.path().join(format!("{name}.ral"));
+            let manifest = format!(
+                "[name: {name}, handlers: [:], hooks: [`complete {hook}], keybindings: []]"
             );
-        }
-    }
-
-    /// A value of the wrong shape passes, with one warning deferred.
-    #[test]
-    fn a_wrong_shaped_complete_return_passes_with_a_warning() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| return 7 }")]);
-        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        assert_eq!(lock(&host.runtime).diagnostics.messages.len(), 1);
-    }
-
-    /// A record candidate keeps its display apart from its replacement.
-    #[test]
-    fn a_record_candidate_keeps_its_display() {
-        let (t, host, _) = dressed(&[(
-            "p",
-            HookEvent::Complete,
-            "{ |_at| return [[replacement: 'main', display: 'main (current)']] }",
-        )]);
+            std::fs::write(&path, format!("let plugin = {{ |_| {manifest} }}")).unwrap();
+            path
+        };
+        let branches = module(
+            "branches",
+            "{ |at| if $[!{nth 0 $at[words]} == git] { return [[replacement: main, \
+             display: 'main (branch)']] } else { return [] } }",
+        );
+        let words = module(
+            "words",
+            "{ |at| map { |w| return [replacement: $w, display: $w] } $at[words] }",
+        );
+        let (t, host, _) = super::install::harness::booted(&super::install::harness::listing(&[
+            (&branches, "[:]"),
+            (&words, "[:]"),
+        ]));
+        let installed = lock(&host.runtime)
+            .plugins
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(installed, ["branches", "words"]);
+        let candidate = |word: &str, display: &str| Candidate {
+            replacement: word.into(),
+            display: display.into(),
+        };
         assert_eq!(
             run_complete_hooks(&t, &host, "git ", 4),
-            Some((
-                4,
-                vec![Candidate {
-                    display: "main (current)".into(),
-                    replacement: "main".into()
-                }]
-            ))
+            Some((4, vec![candidate("main", "main (branch)")]))
+        );
+        assert_eq!(
+            run_complete_hooks(&t, &host, "cd x", 4),
+            Some((3, vec![candidate("cd", "cd"), candidate("x", "x")]))
+        );
+    }
+
+    /// An empty list claims nothing, silently: the engine answers.
+    #[test]
+    fn an_empty_complete_return_passes_silently() {
+        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| return [] }")]);
+        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
+        assert_eq!(
+            lock(&host.runtime).diagnostics.messages,
+            Vec::<String>::new()
         );
     }
 

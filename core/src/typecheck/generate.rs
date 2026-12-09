@@ -409,7 +409,11 @@ impl Generator {
                     comp: rhs,
                     pattern,
                     rest,
-                } => this.bind(pattern, rhs, |this| this.comp_in(rest, expected)),
+                } => {
+                    let rhs = (this.hoisted_each(pattern, rhs, rest, expected))
+                        .unwrap_or_else(|| this.let_(pattern, rhs));
+                    this.bind(pattern, rhs, |this| this.comp_in(rest, expected))
+                }
                 CompKind::Seq { first, rest } => {
                     this.seq(first, |this| this.comp_in(rest, expected))
                 }
@@ -424,6 +428,16 @@ impl Generator {
                 CompKind::Within { opts, body } => this.within(opts, body, expected),
                 CompKind::Grant { caps, body } => this.grant(caps, body, expected),
                 CompKind::Gather { body } => this.gather(body, expected),
+                // Each key is held to its field of the expected record, so
+                // the literal is not met again: checking changes blame, not
+                // acceptance.
+                CompKind::Return(value @ (Val::Record(_) | Val::Unit))
+                    if let Some((cty, &Reason::Declared(table))) = expected
+                        && let CompHead::Return(_, record) = this.u.inspect_comp(cty) =>
+                {
+                    let value = this.written_options(value, table, Some(record));
+                    (cty, CompKind::Return(value))
+                }
                 _ => {
                     let (found, item) = this.synth(comp);
                     (this.meet(comp, found, expected), item)
@@ -438,7 +452,20 @@ impl Generator {
             return found;
         };
         let outcome = self.u.unify_comp(expected, found);
-        let outcome = outcome.map_err(|err| Box::new((*err, self.refused_at(comp, why))));
+        let outcome = outcome.map_err(|err| {
+            match (
+                why,
+                self.u.inspect_comp(expected),
+                self.u.inspect_comp(found),
+            ) {
+                (
+                    &Reason::Declared(table),
+                    CompHead::Return(_, declared),
+                    CompHead::Return(_, found),
+                ) => table::table_clash(&mut self.u, table, declared, found, err),
+                _ => Box::new((*err, self.refused_at(comp, why))),
+            }
+        });
         self.held(outcome);
         expected
     }
@@ -554,10 +581,9 @@ impl Generator {
     fn bind<T>(
         &mut self,
         pattern: &Arc<Pattern>,
-        rhs: &Comp,
+        rhs: Arc<Comp>,
         rest: impl FnOnce(&mut Self) -> (T, Comp),
     ) -> (T, CompKind) {
-        let rhs = self.let_(pattern, rhs);
         let (metadata, rest) = rest(self);
         (
             metadata,
@@ -588,7 +614,7 @@ impl Generator {
     ) -> Vec<Spanned<Phrase<LiveSchemes>>> {
         let Some((last, prefix)) = phrases.split_last() else {
             if let Some(table) = options {
-                self.check_options(&FieldsNode::new(Fields::new()), table);
+                self.check_options(&FieldsNode::new(Fields::new()), table, None);
             }
             return Vec::new();
         };
@@ -598,12 +624,21 @@ impl Generator {
             .chain(std::iter::once((last, options)))
             .map(|(phrase, options)| {
                 let node = self.with_span(phrase.span, |this| match (&phrase.item, options) {
+                    (Phrase::Run(comp), Some(table)) if table.total => {
+                        let ty = this.instance(table);
+                        let expected = this.produces(ty);
+                        Phrase::Run(Arc::new(this.check(
+                            comp,
+                            expected,
+                            &Reason::Declared(table),
+                        )))
+                    }
                     (Phrase::Run(comp), Some(table)) => {
-                        Phrase::Run(Arc::new(this.file_options(comp, table, table.factory)))
+                        Phrase::Run(Arc::new(this.file_options(comp, table)))
                     }
                     (Phrase::Define { .. }, Some(table)) => {
                         let node = this.phrase(&phrase.item);
-                        this.diagnose_unwritten(table, table.factory, Unwritten::Let);
+                        this.diagnose_unwritten(table, Unwritten::Let);
                         node
                     }
                     (_, None) => this.phrase(&phrase.item),

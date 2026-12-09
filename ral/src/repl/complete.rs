@@ -6,7 +6,7 @@
 //! [`super::completion`] engine, unless a plugin's `complete` hook claims the
 //! word first; this type only holds the [`SourceCache`] the engine ranks
 //! against and adapts the winning
-//! [`Candidate`](super::completion::Candidate)s to rustyline `Pair`s.
+//! [`Candidate`](ral_core::shell::runtime::Candidate)s to rustyline `Pair`s.
 //! Highlighting and ghost text come from plugin buffer-change hooks, which it
 //! dispatches through the engine it holds and records in
 //! [`super::plugin::PluginRuntime`].

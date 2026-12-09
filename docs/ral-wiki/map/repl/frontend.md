@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 69c49a2f50f38693bb3057d7825a5daa88df3512
-generated_at_date: 2026-11-05
+generated_at_commit: 30a5ec5f
+generated_at_date: 2026-12-09
 covers_paths: [ral/src/repl/external_editor.rs, core/src/external_editor.rs, ral/src/startup.rs, ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/repl/cursor.rs, ral/src/repl/completion.rs, ral/src/repl/complete.rs, ral/src/repl/highlight_style.rs, core/src/text.rs]
 ---
 
@@ -164,13 +164,14 @@ directory): names extending the typed text (smart case, alphabetical), else
 candidates' common prefix, so a mixed list would never extend what was typed. Command position also offers the cwd's directories as
 `dir/`. `ral_core::text::rank` and `rank_by` are that fuzzy tier and also serve
 exarch's pickers; `rank_by` takes the haystack as a projection out of the item.
-`Candidate` is the engine's own type and stays here.
 
 `completion::parse_at` reads the simple command around the cursor as a
 `CommandAt {words, current, offset}` — `words[current]` the word being typed,
 from char `offset` — which `_ed-parse` answers and a plugin `complete` hook
-receives. `Candidate` is also a `Datum`: a bare string is both its fields, else
-exactly a `{replacement, display}` record.
+receives. `Candidate` is the runtime's (`ral_core::shell::runtime`, beside
+`CommandAt`), the closed record `[replacement: String, display: String]`: the
+engine's completion produces it, and a `complete` hook returns a list of it,
+its event's result, decoded exactly.
 
 - `complete.rs::RalHelper` is the **rustyline adapter**: it holds the `Sources`
   snapshot (rebuilt each prompt via `refresh`), asks

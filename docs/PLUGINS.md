@@ -1,35 +1,36 @@
 # ral plugins
 
-A plugin extends an interactive `ral` session. It is an ordinary ral file
-ending in a written manifest: a record naming the hooks, keybindings, and
-handlers it contributes, or a written factory that ends in that record.
-The rc's `plugins:` map loads them at startup; they remain installed for
-the session. A new plugin requires a new session.
+A plugin extends an interactive `ral` session. It is a module exporting
+`plugin`, a function from its options to its manifest: a record naming the
+handlers, hooks, and keybindings it contributes. The rc links it by `use`
+and lists its manifest in `plugins:`; plugins remain installed for the
+session. A new plugin requires a new session.
 
 This document is the design narrative. The [SPEC](SPEC.md) is the
-reference: §15.5 (manifest, loading), §15.6 (hooks, key notation,
-dispatch), §15.7 (the `_ed-*` builtins), §12.8 (the `editor` and `shell`
-grants). Where a rule is exact, this document cites it rather than
+reference: §10.3 (`use`), §15.5 (manifest, loading), §15.6 (hooks, key
+notation, dispatch), §15.7 (the `_ed-*` builtins), §12.8 (the `editor` and
+`shell` grants). Where a rule is exact, this document cites it rather than
 restating it. Section numbers below without the word SPEC are this
 document's own.
 
 ## 1 What a plugin is
 
-A plugin is data, not a program that registers things. The file writes
-out its manifest's keys and computes their values; the host reads the
-manifest and does the registering. Four consequences follow.
+A plugin is data, not a program that registers things. Its function
+computes a manifest; the host reads the manifest and does the registering.
+Four consequences follow.
 
 - **No plugin language.** There is no `register-hook` call, no `plugin`
-  form, no magic config binding. A plugin is written in ral and checked
-  as ral is checked. Its written manifest is checked key by key during
-  generation (SPEC §15.5, under the host-file rule in §15.3), so a
-  misspelled key is a compile error and the file never executes. Quoted
-  constant keys are names too: `["name": 'example']` is a record checked
-  against the manifest table, not a map. `[:, name: 'example']` is a map
-  and cannot stand for a manifest.
-- **Load is atomic.** The manifest is validated whole, and registration
-  is all or nothing: a rejected load leaves no hooks, keybindings, or
-  handlers behind.
+  form, no magic config binding, and the checker does not know plugins. A
+  plugin is a module, linked by `use` and configured by application. Its
+  manifest has the manifest's type (SPEC §15.5), so a misspelled key, a
+  missing collection, or a handler that does not fit its event refuses the
+  rc before anything runs. Quoted constant keys are names too:
+  `["name": 'example', "handlers": [:], "hooks": [], "keybindings": []]`
+  is a record and may be a manifest. `[:, name: 'example']` is a map and
+  cannot stand for one.
+- **Installation is judged whole.** Every manifest is judged before the rc
+  commits anything. A refusal refuses the rc, and leaves none of its
+  bindings or settings, and no hooks, keybindings, or handlers, behind.
 - **Registration is static.** A plugin cannot add a hook at run time. What
   it contributes is what its manifest says at startup.
 - **No native ABI.** A plugin is ral source and nothing else: no shared
@@ -37,63 +38,71 @@ manifest and does the registering. Four consequences follow.
   programs against is the set of hook events and `_ed-*` builtins below,
   all of them ral values and ral builtins.
 
-The file ends in a manifest record written out, or a written factory:
-a block of exactly one parameter, the options map, whose body ends in
-that record. Top-level bindings may supply helpers and field values,
-but `return $manifest`, spread manifests, and computed factories are refused
-(SPEC §15.3).
+By convention a plugin exports one name, `plugin`, a function from its
+options to its manifest, and every other top-level name, its imports
+included, begins with `_`, so it stays out of the record `use` returns
+(SPEC §10.3). A plugin with nothing to configure ignores its argument,
+`{ |_| … }`. Nothing enforces the convention.
 
 ```
-{ |options| [
+let plugin = { |options| [
     name: fzf-files,
+    handlers: [:],
+    hooks: [],
     keybindings: [[key: !{get $options key ctrl-t}, guard: `always, handler: { |_| … }]],
 ] }
 ```
 
-A plugin with nothing to configure returns the manifest directly.
-A factory chooses its own defaults by reading fields by name; there is
-no options schema, and options may hold blocks (SPEC §15.5).
+The manifest is a closed record of four keys, every one written; a
+collection with nothing in it is its blank.
 
-| Field | Meaning |
-|---|---|
-| `name` | required; unique among loaded plugins |
-| `hooks` | `[event: handler, …]`, a table of the six events (section 5) |
-| `keybindings` | `` [[key: Str, guard: `always \| `when Str, handler: block], …] `` (section 6) |
-| `handlers` | `[:, name: handler, …]`, or `[:]` for none (SPEC §9.4) |
+| Field | Meaning | Blank |
+|---|---|---|
+| `name` | `Str`, unique among plugins | none |
+| `handlers` | `[:, name: handler, …]` (SPEC §9.4) | `[:]` |
+| `hooks` | `` [`event handler, …] ``, a list of the six events (section 5) | `[]` |
+| `keybindings` | `` [[key: Str, guard: `always \| `when Str, handler: block], …] `` (section 6) | `[]` |
 
 The keyset is closed. In particular `capabilities:` is not an unknown key
 but a refused one, with its own message, for the reason in section 2.
 
-Manifest fields are ordinary uses during inference. For example, `name:`
-can fix a decoded value's type to text, so incompatible data is refused at
-its decode, naming the field use.
+Manifest fields are ordinary uses during inference, within the unit that
+meets the manifest's type: the rc. A manifest the rc writes can fix a
+decoded value's type to text by its `name:`, so incompatible data is
+refused at its decode, naming the field use. A plugin cannot leave this to
+the rc: a module may not export an undecided shape (SPEC §10.3), so a
+decoded value in the manifest `plugin` returns must be used at its type
+inside the plugin's own file.
 
-`handlers:` is a map, as in the rc. A written map is checked arm by arm,
-with duplicate names refused. A bound or computed
-map is checked against `Map(U([String] → Command))`. Its keys are data,
-not table keys. A record such as `[hi: …]` is refused; write
-`[:, hi: { |args| … }]`, or `[:]` for none. Checks reach sites inside
-locally checked handlers. A module's exports have decided schemes, so an
-imported handler is held to the same command type statically.
-Persistent handlers are also vetted by actual name at installation.
+`handlers:` is a map, as in the rc, of type `Map(U([String] → Command))`.
+Its keys are data, not table keys. A record such as `[hi: …]` is refused;
+write `[:, hi: { |args| … }]`, or `[:]` for none. Each handler is vetted
+again by its actual name at installation.
 
-`hooks:` is a table, so a misspelled event is refused like a misspelled
-manifest key. Each hook handler is checked against what its event passes
-it, and each keybinding handler against `[key: Str, mode: Str]`, so a
-handler of the wrong arity, one reading a field its payload lacks, or a
-binding without a guard, is refused before the file runs. This covers
-what the plugin file writes or imports, not what a factory takes from
-its options: rc `plugins:` values are decoded, not checked, so there a
-wrong arity or a missing guard is a load error, and a misread field fails
-when the hook fires. A handler's result is not checked statically: the
-host reads it when the hook fires.
+`hooks:` is a list of hook events, each tagged with its handler:
+`` [`chpwd $handler] ``. The events are a closed vocabulary, so a
+misspelled event is refused naming the nearest one. Each hook handler is
+held to its event's payload and result (section 5), and each keybinding
+handler to `[key: Str, mode: Str]` and `()`. A handler of the wrong arity,
+one reading a field its payload lacks, one returning the wrong result, or a
+binding without a guard, refuses the rc before anything runs. This holds of
+a handler a plugin takes from its options as of one it writes, since
+options are typed by application (section 8).
+
+A manifest is not checked in the plugin's file. ral has no signature
+ascription, so the plugin's function is inferred there and its result met
+with the manifest's type where the rc applies it. A wrong manifest is
+reported at its `plugins:` element, worded by the key whose field clashed:
+a hook's payload or result by the hook events, a missing key with its
+blank. A type error in the plugin's own code is the module's, reported
+under the rc's `use` (U0002).
 
 ## 2 Authority
 
 A plugin has no authority of its own to declare. A manifest field naming
 capabilities would be decoration: nothing could enforce it against the
 plugin's own code, and a reader would take it for confinement. So the
-key is refused before the file runs, and the advice is the message: wrap the
+key is refused before the rc runs, and the advice is the message: wrap the
 invocation in `grant`.
 
 What a plugin may do is what the code that runs it may do.
@@ -109,10 +118,11 @@ What a plugin may do is what the code that runs it may do.
   own, so they run under whatever grant encloses the line that names
   them. A handler that calls `cd` inside `grant [shell: [`detach]] { … }`
   is refused like any other `cd`.
-- **Loading** reads the one named plugin file through the current grant.
-  A denied read refuses that file; no alternative is tried. Plugins named
-  in the rc are loaded during bootstrap, before the command-line ceiling
-  narrows the session (SPEC §15.3): the rc is trusted.
+- **Loading** is `use`'s: the rc's `use` reads the plugin's file under
+  the session's filesystem grant at check time (SPEC §10.3). A denied read
+  refuses the rc. The rc is checked and run during bootstrap, before the
+  command-line ceiling narrows the session (SPEC §15.3): the rc is
+  trusted, and so are the plugins it links.
 
 Two grant fields exist for plugin machinery (SPEC §12.8). `editor` lists
 verbs gating the `_ed-*` builtins, `shell` lists verbs gating `cd` and
@@ -140,9 +150,8 @@ two. The split is chosen so that the engine keeps no editor state and the
 host keeps no ral values.
 
 - **Engine side.** Hooks, keybinding handlers, and command handlers are ral values
-  and live in the shell: the hook table and persistent handler frames, under a
-  per-plugin namespace so that a failed load can remove
-  exactly what was added. Handlers never cross to the host.
+  and live in the shell: the hook table and persistent handler frames,
+  under a per-plugin namespace. Handlers never cross to the host.
 - **Host side.** The editor state, the keybinding router, the per-plugin
   state cells, and the first-order part of each manifest (name, which
   events, the key notations and guards) live in the REPL's plugin
@@ -160,70 +169,91 @@ host, is refused with a message saying so.
 
 ## 4 Loading
 
-The host loads plugins from the rc's `plugins:` map during startup.
-Each key names exactly one file (SPEC §15.5):
+A plugin is linked by the rc's `use` and configured by application in its
+`plugins:`, a list of manifests (SPEC §15.5):
 
-- a key without a path separator, `NAME`, names
-  `<config>/ral/plugins/NAME.ral`, `<config>` being the user configuration
-  directory;
-- any other key is a written path, resolved exactly as `use` resolves one
-  (SPEC §10.3), including `~` and `xdg:` heads.
+```
+let _zoxide = use xdg:config/ral/plugins/zoxide.ral
+let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
 
-There is no search list, literal-path fallback, or implicit `.ral` added to
-written paths.
+return [
+    …,
+    plugins: [
+        !{$_zoxide[plugin] [:, key: alt-z]},
+        !{$_autosuggestion[plugin] [:]},
+    ],
+    …,
+]
+```
 
-The file is checked against Σ (natives and the prelude) and evaluated under
-Σ, like a module, with its written manifest checked against the declared
-table. It sees neither rc helpers nor session bindings, and its own
-helper `let`s never reach the session. A helper shared with the rc belongs
-in a module; either file may `use` it. The plugin's value is its tail.
-A factory is applied to its options, and the result is parsed: key
-notation, guard regexes, and handler collisions are all checked before
-anything is installed. Persistent command handlers already checked statically are
-vetted again against their actual names at installation, yielding only a
-verdict, no stored scheme. Hooks and handlers are then committed and the
-host told; if the host refuses the manifest, the whole namespace is rolled
-back. Errors are reported as `plugin 'NAME': …`,
-with source spans in the plugin file.
+Resolution, cycles, and depth are `use`'s (SPEC §10.3, §10.4). There is no
+plugins directory, search list, or implicit `.ral`. A relative path is read
+against the rc's directory, which differs between `~/.ralrc` and
+`<config>/ral/rc`; an `xdg:` path does not. Binding the module to a `_`
+name keeps it out of `help`. A module is checked against Σ
+(natives and the prelude) and runs under Σ: it sees neither rc helpers nor
+session bindings, and its own `let`s never reach the session. A helper
+shared with the rc belongs in a module; either file may `use` it.
 
-The rc file's `plugins:` map supplies options (section 8); `[:]` supplies
-only the plugin's defaults. Handing a non-empty options map to a plugin
-that returns a manifest directly, as from an rc entry giving options to
-one, is an error, since they would be silently dropped.
+The rc is a plan, judged whole. Its `use`s are linked when it is checked,
+so a plugin's type error refuses the rc before anything runs. A plugin's
+top level runs at its `use`, and its function when the rc's tail is
+evaluated: both before the rc commits anything, and before its `env:`
+applies; the rc's top-level bindings are not yet published either. The
+rc's settings are judged, then every manifest in list order, reading the
+shell only: key notation and guard regexes, each event listed once, a name
+no plugin holds, no hook the engine already holds in that plugin's
+namespace, no handler the session, the rc's `handlers:`, or an earlier
+plugin defines, and each hook and command handler vetted by its actual
+name. A refusal is reported as `plugin 'NAME': …` and refuses the rc; the
+shell starts with defaults and none of the rc's bindings.
 
-A duplicate plugin name is an error. There is no run-time loading or
-unloading command; changing the plugin set requires a new session.
+Once every manifest passes, the rc's bindings are published and its
+settings committed, then each plugin in list order: the host is told of
+it, then its hooks, handlers, and name are committed. List order is load
+order, and with it hook and keybinding precedence. A host refusal is reported and ends the
+installation: that plugin and those after it are not installed, and the
+settings stay. Nothing of the refused plugin was committed, so nothing is
+rolled back.
+
+There is no run-time loading or unloading command; changing the plugin set
+requires a new session.
 
 ## 5 Hooks
 
-A hook is a handler for one of six events. Hooks are registered
-statically from the manifest and are never added at run time. The events,
-their records, and their exact semantics are SPEC §15.6; the design
-points are these.
+A hook is a handler for one of six events, listed in the manifest's
+`hooks:` as `` `event handler ``, each event at most once. Hooks are
+registered statically from the manifest and are never added at run time.
+The events, their records, and their exact semantics are SPEC §15.6; the
+design points are these.
 
-**One argument.** Every handler takes exactly one: an event record, or
-for `prompt` the prompt string. The manifest is checked against each
-event's payload, so a handler the file writes or imports that takes
-any other arity, or reads a field its record lacks, refuses the plugin
-before it runs (section 1). A record carries only what the event alone
-knows (`buffer-change` gives the old buffer,
-not the new one); the editor is read through `_ed-*`.
+**One argument, one result.** Every handler takes exactly one argument: an
+event record, or for `prompt` the prompt string. It returns its event's
+result. A handler that takes any other arity, reads a field its record
+lacks, or returns anything else refuses the rc before it runs (section 1).
+A record carries only what the event alone knows (`buffer-change` gives
+the old buffer, not the new one); the editor is read through `_ed-*`.
 
-| Event | Role |
-|---|---|
-| `buffer-change` | observe an edit; set ghost text, highlights |
-| `complete` | claim the word under the cursor at Tab |
-| `pre-exec` | rewrite the line about to run |
-| `post-exec` | observe the line that ran and its status |
-| `chpwd` | observe a change of the session's directory |
-| `prompt` | transform the prompt string |
+| Event | Role | Result |
+|---|---|---|
+| `buffer-change` | observe an edit; set ghost text, highlights | `()` |
+| `complete` | claim the word under the cursor at Tab | `[[replacement: Str, display: Str]]`; `[]` passes |
+| `pre-exec` | rewrite the line about to run | `Str`, the line to run |
+| `post-exec` | observe the line that ran and its status | `()` |
+| `chpwd` | observe a change of the session's directory | `()` |
+| `prompt` | transform the prompt string | `Str`, the next prompt |
+
+Each event fixes its result because one type serves every element of
+`plugins:`. Were a result free, the first plugin to list an event would
+fix it for every other, and two plugins valid alone could be refused
+together. A `pre-exec` hook that only observes returns `$ev[src]`.
 
 **Three shapes of composition.** Observers (`buffer-change`, `post-exec`,
-`chpwd`) run for every plugin, in load order, and their values are
-ignored. Transformers (`pre-exec`, `prompt`) fold: each handler receives
-what the previous one returned. Claimants (`complete`) are tried in
-order and the first non-empty answer wins, passing to ral's own
-completion when none does.
+`chpwd`) run for every plugin, in load order, and return `()`.
+Transformers (`pre-exec`, `prompt`) fold: each handler receives what the
+previous one returned. Claimants (`complete`) are tried in order and the
+first non-empty answer wins, passing to ral's own completion when none
+does.
 
 **No handler can wedge the shell.** A failing handler is reported with
 the label `plugin 'NAME' hook 'EVENT': ` and the others still run. A
@@ -233,7 +263,7 @@ that fails, and its status reaches `post-exec` through the ordinary run:
 
 ```
 hooks: [
-    pre-exec: { |ev|
+    `pre-exec { |ev|
         if !{re-match '^rm -rf /' $ev[src]} {
             return "fail 'refused'"
         } else { return $ev[src] }
@@ -250,14 +280,14 @@ plugin and event. A run that overruns its budget (100ms, 500ms), or
 three failures in a row, disables that hook for the rest of the session
 with one notice. A slow handler thus costs the user at most one stutter.
 
-`prompt` is the one event that is a transformer of a string rather than
-an event record, and it is read like the session prompt: a returned value
-of any type is the prompt in its display form, and `()` yields the
-captured output.
+`prompt` is the one event whose payload is a string rather than a record:
+the prompt so far, which for the first handler is the session prompt's.
+Its handler returns the next prompt, as the session prompt's block does
+(SPEC §15.3).
 
 ```
 hooks: [
-    prompt: { |base|
+    `prompt { |base|
         let b = try { return !{git branch --show-current | from-line} } { |_| return '' }
         if $[$b == ''] { return $base } else { return "$base [$b] " }
     },
@@ -265,16 +295,18 @@ hooks: [
 ```
 
 `complete` receives what `_ed-parse` returns, so a plugin completes the
-word the way the editor sees it. It claims a word only where it has
-something to say, and returns `[]` elsewhere:
+word the way the editor sees it. It returns candidates, each the text that
+replaces the word and the text a menu shows. It claims a word only where
+it has something to say, and returns `[]` elsewhere:
 
 ```
-hooks: [complete: { |[words: ws, current: i]|
+hooks: [`complete { |[words: ws, current: i]|
     let head = intercalate ' ' !{take 2 $ws}
     if $[$i == 2 && !{elem $head ['git checkout', 'git switch']}] {
         let w = last !{take 3 $ws}
         let branches = try { return !{lines !{git branch '--format=%(refname:short)'}} } { |_| return [] }
-        return !{filter { |b| $[!{slice $b 0 !{length !{chars $w}}} == $w] } $branches}
+        let hits = filter { |b| $[!{slice $b 0 !{length !{chars $w}}} == $w] } $branches
+        return !{map { |b| [replacement: $b, display: $b] } $hits}
     } else { return [] }
 }]
 ```
@@ -297,7 +329,7 @@ action as the tail.
 keys match and whose guard allows: `` `always `` allows every press, and
 `` `when '<regex>' `` only one where the regex matches the text left of
 the cursor. Whether a binding claims a press is settled before its
-handler runs, and the handler's return value carries nothing. There is
+handler runs, and the handler returns `()`. There is
 no fallthrough protocol for a handler to forget or get wrong. Several
 `` `when `` bindings on one key compose as an ordered pattern match, and an
 unmatched press does the built-in thing: a `` `when ``-guarded `tab`
@@ -393,44 +425,43 @@ no terminal to lend.
 
 ## 8 Configuration
 
-Plugins are configured, not scripted into place, by the rc file's
-`plugins:` map (SPEC §15.3): from plugin name or path to that plugin's
-options map, forwarded to the plugin's factory as its single argument.
-Every rc key is required; the field below belongs in a complete rc, such
-as [rc.example](rc.example), not a file on its own.
+A plugin is configured by applying its function to its options in the
+rc's `plugins:`. The options' type is the plugin's own: whatever its
+function makes of its argument, held to the rc's application before
+anything runs. Every configurable shipped plugin reads its options with
+`get $options key <default>`, so its argument is a map: `[:]` gives every
+default, and a record such as `[key: alt-z]` is refused at the rc's
+application. `autosuggestion` has nothing to configure and ignores its
+argument. A plugin may as well take a record or a block.
+
+Options, not `env:`, configure a plugin at load. A plugin's code runs while
+the rc is evaluated, before the rc's `env:` applies, so a variable it reads
+then comes from the environment ral started in. `fzf-completion`'s
+trigger defaults to `$FZF_COMPLETION_TRIGGER` read so, and its `trigger:`
+option sets the trigger from the rc. A handler runs after the rc is applied, and sees its `env:`.
+
+A conditional or computed plugin list is ordinary rc code. The rc's record
+has every key (SPEC §15.3), so the lines below belong in a complete rc,
+such as [rc.example](rc.example), not a file on their own:
 
 ```
-plugins: [
-    autosuggestion: [:],
-    fzf-files:      [key: 'ctrl-t'],
-    zoxide:         [key: 'alt-z'],
-],
-```
-
-`[:]` is the empty map, for a plugin taking no options. A value that is
-not a map is reported by name and that plugin skipped; the rest load. A
-plugin that fails to load is reported and skipped, never fatal to the
-session. Plugins from `plugins:` load after the rest of the rc has taken
-effect, in alphabetical order of name (ral maps are ordered by key), so
-load order, and with it hook and keybinding precedence, does not depend
-on how the file was written. To load conditionally, compute the map:
-
-```
-let plugins = if !{succeeds { which fzf > /dev/null }} {
-    return [autosuggestion: [:], fzf-files: [:], fzf-history: [:]]
+let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
+let _fzf_files = use xdg:config/ral/plugins/fzf-files.ral
+let _fzf_history = use xdg:config/ral/plugins/fzf-history.ral
+let _plugins = if !{succeeds { which fzf > /dev/null }} {
+    return [!{$_autosuggestion[plugin] [:]}, !{$_fzf_files[plugin] [:]}, !{$_fzf_history[plugin] [:]}]
 } else {
-    return [autosuggestion: [:]]
+    return [!{$_autosuggestion[plugin] [:]}]
 }
 ```
 
-Then write `plugins: $plugins` in the rc's final record, alongside all its
-other required keys. Collection entries may be computed; the rc's own keys
-must remain written.
+Then write `plugins: $_plugins` in the rc's final record.
 
 ## 9 Examples
 
 The plugins shipped in `plugins/` are the working examples, and each is
-loaded in CI (`just test`).
+loaded in CI (`just test`). Each file's header shows the rc lines that
+load it.
 
 - `autosuggestion.ral`: fish-style ghost text from history, one
   `buffer-change` hook over `_ed-get`, `_ed-history`, and `_ed-ghost`.
@@ -445,17 +476,19 @@ loaded in CI (`just test`).
 - `fzf-completion.ral`: `**`-trigger completion on a `` `when ``-guarded
   `tab`, so a plain Tab still reaches ral's completer.
 
-`fzf-cd` shows the whole shape: a factory, one keybinding, the shared
-picker with a continuation that runs only on a selection, and the
-`push`, `set`, `accept` triple.
+`fzf-cd` shows the whole shape: a private import, a function of its
+options, one keybinding, the shared picker with a continuation that runs
+only on a selection, and the `push`, `set`, `accept` triple.
 
 ```
-let [pick: pick, var: var] = use 'lib/fzf.ral'
+let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
-{ |options| [
+let plugin = { |options| [
     name: fzf-cd,
+    handlers: [:],
+    hooks: [],
     keybindings: [[key: !{get $options key alt-c}, guard: `always, handler: { |_|
-        pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{var FZF_ALT_C_OPTS ''} +m" `walk !{var FZF_ALT_C_COMMAND ''} [] { |[d]|
+        _pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{_var FZF_ALT_C_OPTS ''} +m" `walk !{_var FZF_ALT_C_COMMAND ''} [] { |[d]|
             _ed-push
             _ed-set [text: `set "cd !{ral-quote !{absolute-path $d}}", cursor: `keep]
             _ed-accept
@@ -464,17 +497,19 @@ let [pick: pick, var: var] = use 'lib/fzf.ral'
 ] }
 ```
 
-A small `buffer-change` sketch, dimming everything after a `#`:
+A small `buffer-change` plugin with no options, dimming everything after
+a `#`:
 
 ```
-let dim-comment = { |_|
+let _dim = { |_|
     let text = !{_ed-get}[text]
     let [code, ...rest] = re-split '#' $text
     if !{is-empty $rest} { _ed-highlight [] } else {
         _ed-highlight [[start: !{length !{chars $code}}, end: !{length !{chars $text}}, style: 'comment']]
     }
 }
-return [name: 'dim-comment', hooks: [buffer-change: $dim-comment]]
+
+let plugin = { |_| [name: dim-comment, handlers: [:], hooks: [`buffer-change $_dim], keybindings: []] }
 ```
 
 ## 10 Deliberately not supported
@@ -484,7 +519,7 @@ Each of these is a choice, not a gap.
 - **A capability manifest.** See section 2. Confinement is `grant` and
   the session ceiling.
 - **Run-time registration.** Hooks, keybindings, and command handlers come
-  only from manifests loaded at startup.
+  only from the manifests the rc lists.
 - **Return-value fallthrough in keybindings.** A guard claims a press
   before the handler runs.
 - **Plugins outside the interactive `ral`.** Batch hosts, exarch, and
@@ -498,6 +533,9 @@ Wanted, not built:
 - **Left and right prompt hooks.** `prompt` transforms the whole prompt
   string, which suffices for decorating the left and leaves no clean way
   to contribute to a right-hand prompt.
+- **Several handlers for one event.** A manifest lists each event once,
+  since the host dispatches and brakes a plugin's hooks by event; one
+  handler can do both jobs.
 - **Asynchronous prompt segments.** A `prompt` handler runs to
   completion before the prompt draws; slow work such as VCS queries
   wants a cached result.

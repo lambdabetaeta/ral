@@ -1,8 +1,9 @@
 //! The user handler stack, ordered innermost-last. Scoped frames come off by
 //! handle; host-installed handler frames also come off by name.
 
-use super::{Break, Shell, ill_typed};
+use super::{Error, Shell, ill_typed};
 use crate::builtin::BuiltinEntry;
+use crate::error::Prov;
 use crate::fact::{
     BlockRole, Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape,
 };
@@ -10,8 +11,6 @@ use crate::ir::{Comp, Env, ValClos};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
-
-use super::flow::Settled;
 
 /// Frame identity, minted from a monotonic counter on [`HandlerStack`].
 ///
@@ -56,7 +55,7 @@ impl HandlerEntry {
     /// # Errors
     /// `thunk` not a block, or not an arm by its type: one parameter, the
     /// argv, producing what its head produces (`crate::typecheck::arm_stands_in`).
-    pub(crate) fn vet(name: String, thunk: ValClos, shell: &Shell) -> Settled<Self> {
+    pub(crate) fn vet(name: String, thunk: ValClos, shell: &Shell) -> Result<Self, Error> {
         let (comp, env) = arm_closure(&thunk, &name)?;
         crate::typecheck::arm_stands_in(&name, comp, shell.schemes_over(env))
             .map_err(|errors| refused_arm(&name, &errors, comp.span, shell))?;
@@ -64,20 +63,22 @@ impl HandlerEntry {
     }
 }
 
-/// A refused arm, in the checker's own sentences, caret on the arm when it
-/// has a span.
+/// A refused arm, in the checker's own sentences, caret on the arm when the
+/// session holds its span.
 fn refused_arm(
     subject: &str,
     errors: &[crate::typecheck::TypeError],
     span: Option<crate::source::Span>,
     shell: &Shell,
-) -> Break {
-    Break::from(ill_typed(
-        "handler",
-        BlockRole::Handler(subject.into()),
-        errors,
-    ))
-    .locate("handler", span, shell)
+) -> Error {
+    let mut error = ill_typed("handler", BlockRole::Handler(subject.into()), errors);
+    error.prov = span
+        .filter(|span| shell.session.sources.get(span.file).is_some())
+        .map(|span| Prov::Live {
+            name: "handler".into(),
+            span,
+        });
+    error
 }
 
 /// An arm's thunk, excluding builtin η residuals before checking its type.
@@ -85,7 +86,7 @@ fn refused_arm(
 /// # Errors
 /// `value` is not a block the checker can read; a builtin is named, with the
 /// block that wraps it.
-fn arm_closure<'a>(value: &'a ValClos, subject: &str) -> Settled<(&'a Arc<Comp>, &'a Env)> {
+fn arm_closure<'a>(value: &'a ValClos, subject: &str) -> Result<(&'a Arc<Comp>, &'a Env), Error> {
     value.block().ok_or_else(|| {
         // Only a bare builtin's wrapper can be spelled from its name alone.
         let expected = match value.residual() {
@@ -94,7 +95,7 @@ fn arm_closure<'a>(value: &'a ValClos, subject: &str) -> Settled<(&'a Arc<Comp>,
             }
             _ => Expected::Shape(ValueShape::Block),
         };
-        super::Error::new(Reason::Invalid(Box::new(
+        Error::new(Reason::Invalid(Box::new(
             InvalidFailure::new(
                 "handler".into(),
                 InvalidCause::Shape(ShapeFailure {
@@ -104,7 +105,6 @@ fn arm_closure<'a>(value: &'a ValClos, subject: &str) -> Settled<(&'a Arc<Comp>,
             )
             .field(subject.into()),
         )))
-        .into()
     })
 }
 
@@ -320,10 +320,7 @@ mod tests {
             unit: None,
             committed: None,
         };
-        let Break::Error(refused) = refused_arm("echo", std::slice::from_ref(&error), span, &shell)
-        else {
-            panic!("handler refusal")
-        };
+        let refused = refused_arm("echo", std::slice::from_ref(&error), span, &shell);
         let Reason::Invalid(failure) = &refused.reason else {
             panic!("invalid")
         };
@@ -353,8 +350,7 @@ mod tests {
         )
         .expect("one argument leaves map's η residual");
         assert!(residual.residual().is_some());
-        let Err(Break::Error(error)) = shell.install_handler("echo".into(), residual.clone())
-        else {
+        let Err(error) = shell.install_handler("echo".into(), residual.clone()) else {
             panic!("a residual is not a handler closure")
         };
         let Reason::Invalid(failure) = error.reason else {
@@ -377,7 +373,7 @@ mod tests {
         let shell = crate::test_helper::core_shell();
         let native = crate::shell::runtime::lookup("length", &shell.env, &shell.sig).unwrap();
         assert_eq!(native.shape(), crate::fact::ValueShape::Function);
-        let Err(Break::Error(error)) = arm_closure(native, "length") else {
+        let Err(error) = arm_closure(native, "length") else {
             panic!("a native is not a handler closure")
         };
         let Reason::Invalid(failure) = error.reason else {

@@ -41,7 +41,7 @@ impl OutputTheme {
     pub(crate) fn from_map(pairs: MapRef<'_>) -> Result<Self, String> {
         let mut theme = Self::default();
         for (k, v) in pairs.iter() {
-            let Some(value) = super::config::decode_setting(v, &format!("theme.{k}"))? else {
+            let Some(value) = super::config::decode_setting(v) else {
                 continue;
             };
             match (k, value.view()) {
@@ -58,15 +58,7 @@ impl OutputTheme {
                         )
                     })?);
                 }
-                ("value-prefix" | "value-color", _) => {
-                    return Err(format!(
-                        "{} payload for {} must be a String; got {}",
-                        code("`set"),
-                        code(&format!("theme.{k}")),
-                        value.type_name()
-                    ));
-                }
-                _ => unreachable!("the checker admits only theme's keys (SPEC §15.3)"),
+                _ => unreachable!("the rc's type holds every theme key (SPEC §15.3)"),
             }
         }
         Ok(theme)
@@ -133,21 +125,18 @@ mod tests {
         );
     }
 
+    /// Every key the rc's type gives `theme:` has its arm: each set to a
+    /// value both admit decodes.
     #[test]
     fn every_declared_theme_key_is_handled_by_from_map() {
-        for key in THEME.keys {
-            let pairs = ValClos::map(vec![(key.label.to_owned(), ValClos::UNIT)]);
-            let error = OutputTheme::from_map(pairs.as_map("theme").unwrap()).unwrap_err();
-            assert!(error.contains(key.label), "{error}");
-            let pairs = ValClos::map(vec![(
-                key.label.to_owned(),
-                ValClos::variant("set", Some(ValClos::int(1))),
-            )]);
-            let error = OutputTheme::from_map(pairs.as_map("theme").unwrap()).unwrap_err();
-            assert!(
-                error.contains(key.label) && error.contains("String"),
-                "{error}"
-            );
-        }
+        let fields = THEME
+            .keys
+            .iter()
+            .map(|key| format!("{}: `set none", key.label))
+            .collect::<Vec<_>>();
+        let pairs = theme_source(&format!("[{}]", fields.join(", ")));
+        let theme = OutputTheme::from_map(pairs.as_map("theme").unwrap()).unwrap();
+        assert_eq!(theme.value_prefix, "none");
+        assert_eq!(theme.value_color, None);
     }
 }

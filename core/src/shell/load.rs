@@ -1,4 +1,4 @@
-//! Check-time module linking and the host's session and closed-unit doors.
+//! Check-time module linking, and the host's session and closed-unit entry points.
 
 pub mod profile;
 
@@ -27,11 +27,47 @@ pub fn extend_session(
     origin: &SourceOrigin,
     options: Option<&'static Table>,
 ) -> Settled<ValClos> {
-    let env = shell.env.clone();
-    let top = check_source(source, origin, &env, shell, options)?;
-    let ran = run_phrases(&top, env, Mode::Local, mooring, shell);
+    let ran = run_over_session(mooring, shell, source, origin, options)?;
     shell.env = ran.env;
     ran.outcome
+}
+
+/// A session extension's `let`s, held back until its host accepts its value.
+#[must_use = "dropping the staged environment discards the source's `let`s"]
+pub struct Staged(Env);
+
+impl Staged {
+    /// Make the staged environment the session's.
+    pub fn publish(self, shell: &mut Shell) {
+        shell.env = self.0;
+    }
+}
+
+/// [`extend_session`], its `let`s staged for the caller to publish or drop.
+///
+/// # Errors
+/// A compile refusal or the file's own failure; nothing is staged.
+pub fn stage_session(
+    mooring: &Mooring,
+    shell: &mut Shell,
+    source: &str,
+    origin: &SourceOrigin,
+    options: Option<&'static Table>,
+) -> Settled<(Staged, ValClos)> {
+    let ran = run_over_session(mooring, shell, source, origin, options)?;
+    ran.outcome.map(|value| (Staged(ran.env), value))
+}
+
+fn run_over_session(
+    mooring: &Mooring,
+    shell: &mut Shell,
+    source: &str,
+    origin: &SourceOrigin,
+    options: Option<&'static Table>,
+) -> Settled<Ran> {
+    let env = shell.env.clone();
+    let top = check_source(source, origin, &env, shell, options)?;
+    Ok(run_phrases(&top, env, Mode::Local, mooring, shell))
 }
 
 /// Check `source` against Σ and run it under Σ; its value is its tail.
@@ -562,5 +598,22 @@ mod tests {
         assert!(outcome.is_err());
         assert_eq!(shell.env.get("installed"), Some(&ValClos::int(7)));
         assert!(shell.env.binding("installed").unwrap().scheme.is_some());
+    }
+
+    #[test]
+    fn a_staged_extension_publishes_its_definitions_only_when_told() {
+        let mut shell = crate::test_helper::core_shell();
+        let origin = SourceOrigin::named("<staged>");
+        let stage = |shell: &mut Shell, source: &str| {
+            stage_session(&Mooring::adrift(), shell, source, &origin, None)
+        };
+        assert!(stage(&mut shell, "let lost = 7; fail 'stop'").is_err());
+        assert!(shell.env.get("lost").is_none());
+        let (staged, value) = stage(&mut shell, "let held = 7; return $held").expect("staged");
+        assert_eq!(value, ValClos::int(7));
+        assert!(shell.env.get("held").is_none());
+        staged.publish(&mut shell);
+        assert_eq!(shell.env.get("held"), Some(&ValClos::int(7)));
+        assert!(shell.env.binding("held").unwrap().scheme.is_some());
     }
 }

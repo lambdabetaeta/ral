@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 30a5ec5f
+generated_at_date: 2026-12-09
 covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, core/src/source.rs, core/src/diagnostic.rs, core/src/compile.rs, core/src/syntax/report.rs, core/src/io/terminal.rs, core/src/io/terminal/stderr.rs, core/src/text.rs, core/src/io/ansi.rs, core/src/shell/runtime/exit_hints.rs, core/src/shell/runtime/error.rs, core/src/shell/runtime/flow.rs]
 ---
 
@@ -77,10 +77,10 @@ Every registered `Source` carries its `SourceOrigin` (`source.rs`): a
 `<stdin>`, `-c`, a hook, an embedded profile — for text no file holds.
 That path is a `SourceFile`, UTF-8 by construction: an origin travels
 serialized (on a `Run`, a linked `Module`, the `SourceDb`) and serde holds a
-path only as text, so `SourceFile::new` — the one door, through
+path only as text, so `SourceFile::new` — the one constructor, through
 `path::utf8` — refuses a path that is not UTF-8, naming it, before the file
 is read, rather than letting serialization fail late. Every loader (batch
-script, startup file, plugin, `use`, capability profile, exarch's config and
+script, startup file, `use`, capability profile, exarch's config and
 network policy) surfaces that refusal as its own error. The
 origin is the source's identity: the check-time load chain's cycle key, the
 directory a script-relative path resolves beside, and, for a file, what
@@ -194,9 +194,9 @@ session renders: `Severed`'s `Display`, exarch's startup refusals. Hosts print
 the supplied `rendered` verbatim.
 
 The renderer dispatches on where the error came from, not what the input
-looked like: a carried `rejection` draws its own report, so a broken plugin,
-module, rc or profile prints, at every door, the report its own run as a script
-would. Otherwise it takes `compact_root: Option<FileId>` — `Some(root)` when
+looked like: a carried `rejection` draws its own report, so a broken module,
+rc or profile prints, wherever it is loaded, the report its own run as a
+script would. Otherwise it takes `compact_root: Option<FileId>` — `Some(root)` when
 the input compiled to a single command, carrying that input's own id — and
 renders compact only when the error's span is absent or names `root`. A single
 command that dispatches into an rc handler, a `use`d function or a lambda from an

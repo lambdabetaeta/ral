@@ -71,8 +71,8 @@ mod state;
 pub(crate) use state::Context;
 pub(crate) use state::hooks::hook_events;
 pub use state::hooks::{
-    BufferChange, Chpwd, CommandAt, DefaultPolicy, Guard, Hook, HookEvent, HookName, HookPayload,
-    HookSig, KeyPress, Namespace, PostExec, PreExec, RegisterError,
+    BufferChange, Candidate, Chpwd, CommandAt, DefaultPolicy, Guard, Hook, HookEvent, HookName,
+    HookPayload, HookSig, KeyPress, Namespace, PostExec, PreExec, RegisterError,
 };
 pub(crate) use state::json::RawContext;
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};

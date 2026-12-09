@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 224fd18b
+generated_at_commit: 30a5ec5f
 generated_at_date: 2026-12-09
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -19,8 +19,9 @@ end-of-unit site sealing.
 - `typecheck(phrases, SessionSchemes, Unit)` seeds a `Generator`, runs
   `phrases` in one pass, and calls `Generator::finish` to check deferred argv
   gates and sort errors. `Unit::{Script, Host(&'static Table), Module}` states
-  the unit's purpose: `Host` checks its tail as written options inline (SPEC
-  §15.3); `Module` runs `undecided_exports` after `finish`, refusing any public
+  the unit's purpose: `Host` checks its tail against a table (SPEC §15.3) —
+  a total table's as any value of its type, a partial table's as its
+  clauses written out; `Module` runs `undecided_exports` after `finish`, refusing any public
   definition reaching a free weak node (`UndecidedExport { name, scheme,
   source }`). Only on success does `typecheck` mint one `UnitId`, snapshot
   `Define` schemes (`snapshot_scheme`), snapshot `residual_uses` into
@@ -96,7 +97,9 @@ their `CompId`/`TyId` nodes in `Unifier`.
 - `generate/control.rs`: joins, `if`, `case`, `try`, `guard`, pipelines,
   redirects, capture, and linked `Use`. `join_target` takes the expected type
   or a fresh one; `join_arms` checks each `JoinArm` against it via
-  `check_arm`/`check_block` as soon as the arm is reached. `Use` imports and
+  `check_arm`/`check_block` as soon as the arm is reached. Under
+  `Reason::Declared` every arm keeps that reason, so each is blamed by the
+  table's keys, not against its peers. `Use` imports and
   instantiates every public scheme in the module's checked `Toplevel`, returning
   `F` of their closed record. `Generator::guard` runs `acquire` through
   `scope_body` and `bind_rhs` (wrapping a command acquisition as
@@ -108,14 +111,35 @@ their `CompId`/`TyId` nodes in `Unifier`.
   redirects retain payload at a fresh grade; `redirect_operands` holds each
   operand to kind `scalar` (`Reason::RedirectOperand`).
 - `generate/scope.rs`: `within`, `grant`, options, audit, spawn, and gather.
-  `file_options` follows elaborated binds and sequences to a written tail; only
-  a manifest admits a written one-parameter factory, one level deep.
-  `check_options` checks keys in source-span order with `check_option` inline
-  (`Holds::Table` recurses on record literals; `Holds::At` instantiates its
-  rule through `Generator::declared` and uses `equate_held`;
+  A host file's last phrase is checked by its table's totality (`phrases`
+  in `generate.rs`):
+  - **total** (the rc): `check` against a producer of
+    `Generator::instance(table)` under `Reason::Declared(table)`, so
+    `comp_in` threads binds, sequences and join arms to the tail. The
+    instance is assembled key by key (`instance`, `key_instance`), each key
+    drawn separately, so no two keys share a node. There a record literal or
+    `()` is `written_options`, each key checked against its field of the
+    instance (`field_of`: read, not met) and typed `expected` with no second
+    meet, so a literal makes exactly a whole meet's equations; any other value meets the type
+    whole, and `meet` refines a clash by `table_clash`. A trailing `let` is
+    T0077; an empty file is one T0081 naming every key.
+  - **partial** (a capability profile): `file_options` follows elaborated
+    binds and sequences to a written tail, else T0077.
+
+  `check_options` checks keys in source-span order with `check_option` inline,
+  and reports missing keys exactly when the table is total
+  (`Holds::Table` recurses on a record literal, and equates any other value
+  with a total sub-table's type through `equate_held`, a partial one's being
+  T0079; `Holds::Each` checks a written list element by element against one
+  instance of the sub-table's type (`each_elem`): a literal element key by
+  key, any other element met as the one-element list it contributes through
+  `unify_declared`, and a spread's operand as a list; a spread list the
+  elaborator hoists out of its record literal is checked the same way
+  (`hoisted_each`); any other value meets the list type; `Holds::At`
+  instantiates its rule through `Generator::declared` and uses `equate_held`;
   `Holds::Handlers` checks a written map in source-span order via `arm` and any
   other value against `Map(U([String] → Command))`; `Holds::CatchAll` uses `arm`
-  with `Arm::CatchAll`; only rc `plugins` is `Holds::Decoded`).
+  with `Arm::CatchAll`).
   `Generator::declared` closes a `TypeRule` with `Binders::close`, imports and
   instantiates it, as a builtin's scheme is: the one place a declared type
   enters the unifier. `body_block` checks scope bodies against an upfront
@@ -166,30 +190,53 @@ their `CompId`/`TyId` nodes in `Unifier`.
   type with `embed_ty_with`. Every registered boundary's declared result carries
   data-constrained type variables and deep row variables
   ([[invariants/fixed-arity|fixed arity]], [[map/core/builtins|builtins]]).
-- `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`,
-  and enum-derived vocabularies (`WITHIN`, `RC`, `LIMITS`, `THEME`, `GRANT`).
+- `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`
+  (`Form::{Within, Grant, Rc}`), and enum-derived vocabularies. **A table is
+  total or partial (`Table.total`)**: a total table, every key present, is a
+  closed record type, `Table::ty`, drawn under `Binders` (a refused key is no
+  field); a partial table, every key an optional clause of its form, has no
+  type and is written. `RC`, `LIMITS`, `THEME` and `MANIFEST` are total;
+  `WITHIN`, `GRANT`, `EXEC` and `FS` partial. `Holds::Each(&Table)` holds a
+  list of a total table, the rc's `plugins:` of `MANIFEST`.
   `Holds::At` carries a `TypeRule`, and `Vocab::row` is drawn under the same
   `Binders` (`Vocab::ty`; `Vocab::names` draws it under fresh binders for the
   bare tags), so a key's type or a row's payload may be polymorphic.
-  `SETTING_BLOCK` is `Setting(Block)`, a block of no parameters with grade and
-  result free, for rc `prompt` and `startup`; `env` is `Map String` in `WITHIN`
-  and `RC`. `unify_held` equates a field with its declared type once, refining a failed
-  vocabulary equation through `vocab_clash` (`Unifier::variant_payload_at` and
-  `probe`) to the innermost nested vocabulary whose payload clashed; no declared
-  table becomes a unified record type. `free_ret` is a computation of grade
-  and result free: a `Setting(Block)` block is a thunk of it, a hook handler a
-  thunk of a function into it.
-- `table/manifest.rs`: the plugin manifest's table, `MANIFEST`. Its `HOOKS`
-  table is `hook_table`, applied by `hook_events!` to the hook events' rows,
-  which live host-side with `HookEvent`, the payloads and `Guard`
-  ([[map/core/shell-state|shell-state]]): each event's handler a function of
-  its payload. `keybindings` is a list of one closed record
-  `[guard, handler, key]`, its handler a function of `KeyPress`.
+  `SETTING_BLOCK` (rc `startup`) is a setting of a block of no parameters,
+  grade and result free; `SETTING_PROMPT` (rc `prompt`) is one whose block
+  returns `String`. `returning` is a computation of a given result, its grade
+  free. `env` is `Map String` in `WITHIN` and `RC`.
+  **A clash is worded by the innermost key that clashed.** `unify_held`
+  equates a field with its declared type once; on failure `key_clash`
+  dispatches a `Holds::Table` key to `table_clash`, a `Holds::Each` key to
+  `table_clash` only beneath two lists (otherwise `Reason::Each { key, table }`
+  words the value as a list, offering `[]` or `[manifest]`), and a vocabulary
+  key to `vocab_clash`, else words it by the key. `table_clash` probes each
+  key's field (`Unifier::record_field_at`, walking lists) in one probe and
+  words the first that fails by its key, recursively and inside that probe,
+  so the nested wording sees the earlier fields' equations. When none fails,
+  the label set clashed: the row error is recovered by probing the two types
+  (a producers' clash hides it), and `Reason::Declared(table)` words it.
+  `vocab_clash` (`Unifier::variant_payload_at`) refines to the innermost
+  nested vocabulary whose payload clashed. `unify_declared` is `unify_ty` refined by
+  `table_clash`.
+- `table/manifest.rs`: the plugin manifest, `MANIFEST`, a total table used
+  only as the element type of the rc's `plugins:`: `name` (`String`, no
+  blank), `handlers` (`[:]`), `hooks` (`[]`), `keybindings` (`[]`), and a
+  refused `capabilities`. Its key rules quantify grades only, so one instance
+  types every element of a list. `hooks` is a list of `HOOKS`, the hook-event
+  vocabulary (`Vocabulary::HookEvent`), built by `hook_table` applied by
+  `hook_events!` to the hook events' rows, which live host-side with
+  `HookEvent`, the payloads, the results and `Guard`
+  ([[map/core/shell-state|shell-state]]): each tag's payload a handler of its
+  event's payload returning its event's result. `keybindings` is a list of
+  one closed record `[guard, handler, key]`, its handler a function of
+  `KeyPress` returning `()`.
 - `error.rs`: `TypeError` (with `reason`, `weak`, `unit` and `committed:
   Option<Commitment>`), `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`,
-  `Unwritten`, `OptionsContext`, `Collection` (`Handlers`, `Env`: a map
-  key); reasons include `Collection(Collection)` and
-  `Keybindings`, a list's and so not a `Collection`; kinds include `OptionsMissing` (T0081),
+  `Unwritten`, `Collection` (`Handlers`, `Env`: a map
+  key); reasons include `Collection(Collection)`,
+  `Keybindings`, a list's and so not a `Collection`, and `Declared(&Table)`,
+  a total table's label-set clash; kinds include `OptionsMissing` (T0081),
   `OptionsNotWritten` (T0077), `TableNotWritten` (T0079) and `ExecArgNotText`
   (retaining whether a head was handled where written). A kind that shows
   types holds a multi-root `Graph` (`TyMismatch { types: Graph<[ValIx; 2]> }`,
@@ -201,7 +248,11 @@ their `CompId`/`TyId` nodes in `Unifier`.
   key: a record, or any other non-map, where the map is wanted, worded by
   `Collection`'s nouns (`key`, `relation`, `entry`, `example`), else
   `Collection::element_hint`; `keybindings_hint`
-  names the list spelling and a missing `guard`.
+  names the list spelling and a missing `guard`. `declared_hint` words a
+  `Reason::Declared` clash from the table, not the unifier's orientation: a
+  key the table names is needed, with its blank; a refused key earns its
+  advice; any other is no key, with the nearest; a non-record is shown the
+  table's spelling from its keys and blanks.
 
 The type language, schemes, and site data live below this module in
 [[map/core/ty|ty]]. Formal rules: `docs/SPEC.md` §§17.3–17.9.

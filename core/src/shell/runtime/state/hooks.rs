@@ -10,7 +10,7 @@
 //! `$name` and never consulted at command position.
 //!
 //! Beside it, the hook events a plugin manifest names, what each passes its
-//! handler, and a keybinding's guard.
+//! handler and what the handler returns, and a keybinding's guard.
 
 use crate::fact::{
     BlockRole, HookArity, HookNotFunction, HookRef, HookRegistrationFailure, HookSignature,
@@ -86,30 +86,33 @@ impl fmt::Display for HookName {
 /// dispatcher cannot pass one event's payload to another's handlers.
 pub trait HookPayload: Typed {
     const EVENT: HookEvent;
+    /// What the event's handler returns.
+    type Result: Typed;
 }
 
-/// Every hook event, a row each: its variant, its payload, its manifest label.
-/// `$then` receives the rows, so `HookEvent` here and the checker's `hooks:`
-/// table are one list.  Payloads are distinct, as each is its event's
-/// [`HookPayload`], and fully qualified, so every invocation site names the
-/// same types.
+/// Every hook event, a row each: its variant, its payload, its handler's
+/// result, its manifest label.  `$then` receives the rows, so `HookEvent` here
+/// and the checker's hook-event vocabulary are one list.  Payloads are
+/// distinct, as each is its event's [`HookPayload`], and fully qualified, so
+/// every invocation site names the same types.
 macro_rules! hook_events {
     ($then:ident) => {
         $then! {
-            BufferChange($crate::shell::runtime::BufferChange): "buffer-change",
-            Complete($crate::shell::runtime::CommandAt): "complete",
-            PreExec($crate::shell::runtime::PreExec): "pre-exec",
-            PostExec($crate::shell::runtime::PostExec): "post-exec",
-            Chpwd($crate::shell::runtime::Chpwd): "chpwd",
+            BufferChange($crate::shell::runtime::BufferChange) -> (): "buffer-change",
+            Complete($crate::shell::runtime::CommandAt)
+                -> ::std::vec::Vec<$crate::shell::runtime::Candidate>: "complete",
+            PreExec($crate::shell::runtime::PreExec) -> ::std::string::String: "pre-exec",
+            PostExec($crate::shell::runtime::PostExec) -> (): "post-exec",
+            Chpwd($crate::shell::runtime::Chpwd) -> (): "chpwd",
             // `String` is the prompt's by this row alone: no other event may take it.
-            Prompt(::std::string::String): "prompt",
+            Prompt(::std::string::String) -> ::std::string::String: "prompt",
         }
     };
 }
 pub(crate) use hook_events;
 
 macro_rules! hook_event_enum {
-    ($($event:ident($payload:ty): $label:literal),+ $(,)?) => {
+    ($($event:ident($payload:ty) -> $result:ty: $label:literal),+ $(,)?) => {
         /// Hook events recognised in manifests.  A typo is a static error, so a
         /// plugin cannot register a handler that never fires.
         #[derive(
@@ -121,6 +124,7 @@ macro_rules! hook_event_enum {
 
         $(impl HookPayload for $payload {
             const EVENT: HookEvent = HookEvent::$event;
+            type Result = $result;
         })+
     };
 }
@@ -150,6 +154,22 @@ record!(typed CommandAt {
     words: "words",
     current: "current",
     offset: "offset",
+});
+
+/// One completion candidate, as a `complete` handler returns them.
+///
+/// `replacement` is substituted into the buffer when chosen, and `display` is
+/// shown in a menu.  A path candidate's `replacement` is already
+/// source-quoted; a directory's `display` ends in `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub replacement: String,
+    pub display: String,
+}
+
+record!(typed Candidate {
+    replacement: "replacement",
+    display: "display",
 });
 
 #[derive(Clone, Debug)]
@@ -520,23 +540,11 @@ impl Shell {
     }
 
     /// Remove one hook by name, reporting whether it was there — the inverse of
-    /// [`Self::register_hook`] for a spent one-shot entry point, such as a
-    /// plugin factory.
+    /// [`Self::register_hook`] for a spent one-shot entry point, such as the
+    /// boot hook.
     pub fn unregister_hook(&mut self, name: &HookName) -> bool {
         let table = self.session.hooks.as_mut();
         table.is_some_and(|t| t.hooks.remove(name).is_some())
-    }
-
-    /// Roll back every hook under a failed plugin's namespace, returning the count.
-    pub fn remove_plugin_hooks(&mut self, plugin_id: &str) -> usize {
-        let Some(table) = self.session.hooks.as_mut() else {
-            return 0;
-        };
-        let before = table.hooks.len();
-        table
-            .hooks
-            .retain(|name, _| !matches!(&name.namespace, Namespace::Plugin(id) if id == plugin_id));
-        before - table.hooks.len()
     }
 
     /// Whether the session has a plugin loaded under `name`.

@@ -1,5 +1,6 @@
 ---
-generated_at_commit: 4e46a3f03fceb135c210faf3db52d579b3bef606
+generated_at_commit: 30a5ec5f
+generated_at_date: 2026-12-09
 ---
 
 # The type system: Hindley–Milner with rows
@@ -172,8 +173,9 @@ because the value binding wins. Stub it by binding its name
 A `()`-returning stub is admitted when its grade is free and captures `""`.
 A call through the arm types as its head does; no handler scheme is persisted.
 A mismatch is `Reason::StandsIn`; the name supplies diagnostic wording only.
-`within`, rc and manifest options check a written `handlers:` map entry by
-entry through `arm`, with a name and site for each diagnostic. A bound or computed map is held by one equation against
+`within` and rc options check a written `handlers:` map entry by
+entry through `arm`, with a name and site for each diagnostic; a manifest's
+meets the manifest's type with the rest of its record. A bound or computed map is held by one equation against
 `Map(U([String] → Command))`; a record is refused, with the map spelling.
 The catch-all also uses the arm rule. Only persistent handlers retain the
 run-time vet (`arm_stands_in`), which yields a verdict, not a scheme. Imported arms retain their module's
@@ -186,11 +188,26 @@ no undecided shape: `undecided_exports` refuses a public definition whose
 scheme reaches a weak node, so the importer needs no runtime contract
 (SPEC §10.3).
 
-## A host file's options are uses
+## A total table is a type
 
-**A host file writes its options**, checked key by key during single-pass
-inference as `within` and `grant` options are, with nested tables written too
-(SPEC §15.3). Each field is an ordinary use whose equations reach decoder
+**A total table is a closed record type; a partial table is written.** A row
+slot is a label and a type, and nothing else, so a table every key of which
+is present is typed exactly by plain rows (SPEC §15.3,
+[[decisions/260930_a-table-never-enters-the-unifier|a-table-never-enters-the-unifier]]):
+
+- The rc is total: its tail is any expression of its type, checked through
+  binds, sequences and join arms, and its `limits:` and `theme:` may be
+  computed. A record literal there is checked key by key, which changes
+  blame, not acceptance; any other value meets the type whole, and a clash is
+  worded by the key that clashed.
+- `within`, `grant` and a capability profile are partial: an absent key means
+  something to the form, which a row slot cannot say. They stay syntax,
+  written and checked key by key, as are `exec:` and `fs:`.
+- One instance types every element of a list, so the plugin manifest, listed
+  in the rc's `plugins:`, has a type ground up to grades: each hook event
+  fixes its handler's result.
+
+Each written field is an ordinary use whose equations reach decoder
 admission sites before end-of-unit sealing, with no inferred-row ascription,
 queued table check or scratch judgement
 ([[internals/type-inference|type inference]]).

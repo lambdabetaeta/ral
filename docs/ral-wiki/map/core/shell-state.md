@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 30a5ec5f
+generated_at_date: 2026-12-09
 covers_paths: [core/src/shell/runtime/, core/src/shell/runtime.rs, core/src/ir/value.rs, core/src/ir/value/, core/src/ir/env.rs, core/src/builtin.rs, core/src/handle.rs, core/src/handle/]
 ---
 
@@ -261,15 +261,22 @@ each settled source run:
 - `cwd.rs` — the cwd cell: `enter_cwd` / `restore_cwd` for `within [dir:]`,
   `seed_cwd` for an in-process front end.
 - `hooks.rs` — the hook table: named run roots (block, lambda or builtin),
-  `vet_hook` / `register_hook`, plugin ledger, dispatched by `Program::Hook`
-  under each hook's `DefaultPolicy`. Beside it, what a plugin's hooks are
-  passed: one `hook_events!` row per event spells its variant, payload and
-  label once, and is applied both here, to emit `HookEvent` and each
-  payload's `HookPayload`, and by the checker, to emit its `hooks:` table
-  ([[map/core/typecheck|typecheck]]). The payloads are `Typed` records —
-  `BufferChange`, `CommandAt`, `PreExec`, `PostExec`, `Chpwd`, `KeyPress`;
-  `prompt`'s is the `String`, by its row alone — and `Guard` (`` `always ``
-  or `` `when regex ``) is a `Typed` variant.
+  `vet_hook` / `register_hook` / `set_hooks`, the plugin ledger
+  (`plugin_loaded`, `commit_plugin`), dispatched by `Program::Hook` under each
+  hook's `DefaultPolicy`. Vetting reads the shell only, and committing fails
+  only on a shell that is not the session, so a plugin installer judges
+  before it commits and never rolls back. Beside it, what a plugin's hooks
+  are passed and return: one `hook_events!` row per event,
+  `Event(Payload) -> Result: "label"`, spells its variant, payload, result
+  and label once, and is applied both here, to emit `HookEvent` and each
+  payload's `HookPayload` with its `Result`, and by the checker, to emit the
+  hook-event vocabulary ([[map/core/typecheck|typecheck]]). The payloads are
+  `Typed` records — `BufferChange`, `CommandAt`, `PreExec`, `PostExec`,
+  `Chpwd`, `KeyPress`; `prompt`'s is the `String`, by its row alone. The
+  results are `()` (`buffer-change`, `post-exec`, `chpwd`), `String`
+  (`pre-exec`, `prompt`) and `Vec<Candidate>` (`complete`), `Candidate` the
+  `Typed` record `[replacement, display]` beside `CommandAt`. `Guard`
+  (`` `always `` or `` `when regex ``) is a `Typed` variant.
 - `context.rs`, `json.rs`, `notice.rs`, `workers.rs`, `bindings.rs`.
 
 Startup seeding is `shell::boot::seed_host_env`: env overrides

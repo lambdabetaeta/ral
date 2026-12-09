@@ -1,14 +1,20 @@
 # fzf-history — CTRL-R replaces the line with the picked history entries,
 # newline-joined, as fzf's key-bindings.zsh does; the line so far is the
 # query.  Reads $FZF_CTRL_R_OPTS.  Options: key (default ctrl-r).
+#
+# Load in rc:
+#   let _fzf_history = use xdg:config/ral/plugins/fzf-history.ral
+#   plugins: [!{$_fzf_history[plugin] [:, key: ctrl-r]}],
 
-let [pick: pick, var: var] = use 'lib/fzf.ral'
+let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
-{ |options| [
+let plugin = { |options| [
     name: fzf-history,
+    handlers: [:],
+    hooks: [],
     keybindings: [[key: !{get $options key ctrl-r}, guard: `always, handler: { |_|
         let st = _ed-get
-        pick '' "--scheme=history --bind=ctrl-r:toggle-sort,alt-r:toggle-raw --wrap-sign '\\t↳ ' --highlight-line --multi !{var FZF_CTRL_R_OPTS ''}" `items !{_ed-history '' 0} [--query, !{slice $st[text] 0 $st[cursor]}] { |ps|
+        _pick '' "--scheme=history --bind=ctrl-r:toggle-sort,alt-r:toggle-raw --wrap-sign '\\t↳ ' --highlight-line --multi !{_var FZF_CTRL_R_OPTS ''}" `items !{_ed-history '' 0} [--query, !{slice $st[text] 0 $st[cursor]}] { |ps|
             let t = intercalate "\n" !{map { |p| re-replace-all '\n+$' '' $p } $ps}
             _ed-set [text: `set $t, cursor: `set !{length !{chars $t}}]
         }

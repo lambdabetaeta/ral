@@ -1,6 +1,6 @@
 ---
-verified_at_commit: c0905f5e
-verified_at_date: 2026-11-12
+verified_at_commit: 30a5ec5f
+verified_at_date: 2026-12-09
 anchors: [builtin_registry, CORE_BUILTINS, WATCH_BUILTIN, BuiltinEntry, BuiltinEntry::eta, ValClos::builtin, ValClos::residual, CompKind::Builtin, fixed_arity, install_set, coreutils_invoke, Convention, Arm::ty, handlers_ty, Decl::scheme]
 ---
 
@@ -111,7 +111,8 @@ buffers can omit `watch`, and a host that offers no survivors can omit `detach`
 ([[decisions/260617_watch-repl-builtin|watch-repl-builtin]],
 [[map/core/builtins|builtins]]).
 
-Plugins load only from the rc's `plugins:` map at startup, not through
+Plugins are modules the rc links by `use`; their manifests, listed in the
+rc's `plugins:`, are installed at startup by `plugin/install.rs`, not through
 builtin values. Their handlers live for the session; adding a plugin requires
 a new session.
 

@@ -717,8 +717,8 @@ makes every written key in that literal data. `[a: 1, "b c": 2, 'd': 3]`
 is a record.
 
 There is no empty-record literal: `[]` is the empty list, not `[a: 1]` with
-its fields removed. A host file (§15.3) ends in its options written out;
-`()` means no options only where its table has no required keys.
+its fields removed. A capability profile (§15.3) ends in its options
+written out, and `()` there sets none; `()` is never a total table's value.
 
 ```ral
 let record = [host: 'db', port: 5432]
@@ -1233,7 +1233,7 @@ The spelling of the head selects one of four paths.
 |---|---|---|
 | Bare head | `git status`, `map $f $xs` | Use the lookup order in §6.3. |
 | Path head | `./build`, `/usr/bin/env`, `~/bin/tool`, `.\build` (Windows) | Run that path directly. |
-| Explicit value head | `$f 3`, `!$factory 3` | Apply the value. Never search for a program. |
+| Explicit value head | `$f 3`, `!$make 3` | Apply the value. Never search for a program. |
 | Caret head | `^git status` | Skip value bindings and the whole handler stack; use program lookup. |
 
 A head is a path when it contains a path separator: `/`, or on Windows also
@@ -2834,12 +2834,12 @@ A later REPL run can still read `$ready`; statements after the failure never ran
 A nested block's bindings stay local, but its shell-state writes, such as `cd`, persist into the session like any other (§2.6). Use `within` for a temporary directory, environment, or handler change.
 
 Interactive sessions load their rc file unless `--norc` (or its
-`--noprofile` alias) is given. Login sessions additionally load the system and
-user login profiles. Each login profile must return `Unit`. The rc ends in
-its options written out (§15.3), checked before it runs. Their evaluation is
-not transactional, so bindings and effects completed before a runtime failure
-or `exit` remain part of the session. Applied RC bindings, handlers, environment
-configuration, hooks, and startup behavior likewise belong to that session.
+`--noprofile` alias) is given. Login sessions first adopt the environment of
+the POSIX login profiles (§16.4). The rc ends in a value of the rc's type
+(§15.3), checked before it runs. Its `let`s join the session only when the rc
+is applied; effects completed before a runtime failure or `exit` are not
+rolled back. Applied rc bindings, handlers, environment configuration, hooks,
+and startup behavior belong to the session.
 
 ## 11. Concurrency and process lifetime
 
@@ -3893,8 +3893,8 @@ On another host, a filesystem restriction fails when no per-command sandbox back
 
 ### 12.12. Capability profiles
 
-A capability profile is an ordinary `.ral` script that writes `grant`'s
-options under the host-file rule (§15.3):
+A capability profile is an ordinary `.ral` script that ends in `grant`'s
+options written out, as a partial table's file must (§15.3):
 
 ```ral
 # read-only.ral
@@ -4953,104 +4953,122 @@ If neither exists, ral attempts to create a documented skeleton at the first
 available location. `--norc`, also accepted as `--noprofile`, skips both login
 environment adoption and the RC file.
 
-**Host files write their options.** An rc file, a plugin manifest (§15.5), or
-a capability profile (§12.12) is checked against its declared table during
-constraint generation, key by key, exactly as `within` and `grant` options
-are. This is a syntactic rule on the elaborated tail, not a check of an
-inferred return row.
+**Host files.** The rc and a capability profile (§12.12) are host files: each
+ends in a value of its declared table. A declared table is a closed keyset,
+and it is total or partial:
 
-The tail is the last phrase. For a `Run(M)`, descend through `Bind.rest` and
-`Seq.rest` to its terminal computation, preserving the environment of hoisted
-binds. The accepted tails are:
+- A **total** table has every key present. It is a closed record type, so a
+  value of it may be computed. The rc, its `limits:` and `theme:`, and the
+  plugin manifest (§15.5) are total.
+- A **partial** table makes every key optional, its absence meaningful to the
+  form that reads it. It has no type, so it is written. `within`'s and
+  `grant`'s options are partial, and so are `grant`'s `exec:` and `fs:`.
+
+One rule holds at every depth, for files and keys alike: a total table is a
+type, and a partial table is written.
+
+**The rc ends in any expression of the rc's type.** Its last phrase is checked
+against that type as any computation is, through binds, sequencing, and every
+arm of `if`, `case` and `try`, each checked against the rc's type. Every tail
+meets one instance of that type. A record literal at any tail, or `()`, is
+checked key by key: each key at its field of that instance, unknown keys T0076, refused keys T0026,
+duplicate keys T0022, and every missing key in one T0081 (`OptionsMissing`),
+“`rc` is missing required keys: …”, at the record, or at the tail for `()`
+and an empty file. Its hint supplies the missing keys at their empty values
+for pasting. Any other tail, such as `return $cfg` or
+`return [...$base, bell: true]`, is met with the rc's type whole. Checking a
+literal key by key changes where an error is reported, never what is
+accepted.
+
+A clash is worded by the innermost key whose value clashed: a nested table by
+its own keys, a vocabulary such as `Setting` by its tags, and a missing or
+unknown key by its table, with the key's empty value or the nearest key. An
+empty rc, `return ()`, and bare `return` are T0081, missing every key. A
+top-level `let` as the last phrase is T0077 (`OptionsNotWritten`): it is not
+the rc's value.
+
+**A capability profile writes its options.** A profile's tail must be
+`grant`'s options written out, checked key by key as `grant`'s are. This is a
+syntactic rule on the elaborated tail. The tail is the last phrase. For a
+`Run(M)`, descend through `Bind.rest` and `Seq.rest` to its terminal
+computation, preserving the environment of hoisted binds. The accepted tails
+are:
 
 - `Return(Val::Record(fields))`: a record literal, with `return` or bare.
   Every key is written; values may be arbitrary expressions.
-- `Return(Val::Unit)`: `()`, read as empty options.
-- Only for a manifest, `Return(Val::Thunk(b))` where `b` is a `Lam` with
-  exactly one parameter and its body is not another `Lam`: a written
-  `{ |options| … }`. Its body's tail follows the first two cases, not this
-  one. Factories are one level deep.
+- `Return(Val::Unit)`: `()`, setting nothing.
 
-An empty file reads as `()`. A top-level `let` as the last phrase is T0077:
-it is not the file's options. Bare `return` means `()` too. Inside a factory,
-an empty body or one ending in `let` elaborates to `return ()` and follows
-that case; it therefore lacks the manifest's required `name` (T0081).
-
-Every other tail is T0077 (`OptionsNotWritten`), at the tail: a bound record
-(`return $cfg`), a computed result, a spread, a map, a list, or a block not
-admitted above. A hoist of a computed tail does not make it written.
-Advice distinguishes the file's tail from a factory body's tail, and names
-an actual returned variable when showing how to write its fields explicitly.
-For example:
+An empty file, or bare `return`, reads as `()`. Every other tail is T0077, at
+the tail: a top-level `let` as the last phrase, a bound record
+(`return $cfg`), a computed result, a spread, a map, a list, or a block. A
+hoist of a computed tail does not make it written. Advice names an actual
+returned variable when showing how to write its fields explicitly. For
+example:
 
 ```ral
-let extra = [surfase: 'minimal', env: [:]]
-return [...$extra, env: [:]]        # T0077 — a spread hides its keys
+let extra = [exec: [allow: [`name git]]]
+return [...$extra, net: `offline]   # T0077 — a spread hides its keys
 ```
 
-At every depth, a nested table must itself be a record literal, at forms and
-in files alike. A bound table, spread, computed table, map, or `()` is T0079
-(`TableNotWritten`). Write the keys and compute only the values:
-`grant [exec: [allow: $targets]]`, not `grant [exec: $table]`.
-A key whose own keys are data is a map, outside this restriction:
-`handlers:` (command names) and `env:` (variable names). A key whose own keys
-are a closed vocabulary is a table: `limits:`, `theme:`, and a manifest's
-`hooks:`. `plugins:` is a map from plugin name to options (§15.5).
+**Nested tables follow the same rule.** A nested total table, `limits:` or
+`theme:`, may be computed, as in `limits: $limits`; a written one is checked
+key by key as its parent is. A nested partial table, `exec:` or `fs:`, must be
+a record literal, at `grant` and in a profile alike. A bound table, spread,
+computed table, map, or `()` there is T0079 (`TableNotWritten`). Write the
+keys and compute only the values: `grant [exec: [allow: $targets]]`, not
+`grant [exec: $table]`. A key whose own keys are data is a map, outside this
+rule: `handlers:` (command names) and `env:` (variable names). `plugins:` is a
+list of manifests (§15.5).
 
-`Generator::check_options` checks each written key with `check_option`.
-Unknown keys are T0076, refused keys T0026, duplicate keys T0022. Missing
-required keys produce one T0081 (`OptionsMissing`) per table listing only the
-missing required keys, without claiming that optional keys are required:
-“`form` is missing required keys: …”. It points at the record, or at the tail
-for `()` and an empty file. When every missing key has an empty value, its
-hint supplies those values for pasting. This includes missing `limits:` and
-`theme:` keys, whose empty value is `` `inherit ``. All these checks precede
-execution. Field types are ordinary uses during inference: they may reach decoder
-admission sites before end-of-unit sealing freezes them (§17.5). The rc and manifest decoders retain value-shape
-and domain checks, not redundant checks of the host result's shape or keyset.
+All these checks precede execution. Field types are ordinary uses during
+inference: they may reach decoder admission sites before end-of-unit sealing
+freezes them (§17.5). The rc decoder and the plugin installer keep only the
+domain checks a type cannot state; every shape and keyset is the type's.
 Grant's decoder also handles grants received as data and keeps its runtime
 shape and keyset checks.
 
-**The rc is total.** It writes all twelve keys below. `limits:` and
-`theme:` are total nested tables: every one of their keys is required too.
-An empty rc or `return ()` is T0081, not an rc with hidden defaults. The
-skeleton writes every key at its empty value.
+**The rc is total.** Its type is the closed record of the twelve keys below,
+and `limits:` and `theme:` are total nested tables. There are no hidden
+defaults: the skeleton writes every key at its empty value.
 
 `Setting(T)` is the closed variant ``[`inherit, `set T]``. `` `inherit ``
 keeps what ral or the system already has; `` `set v `` overrides it.
 `Block` is `U(F α)`, a block of no parameters, its grade and result free.
-The empty values are exactly:
+`Block(String)` is `U(F String)`, a block of no parameters returning a
+`String`, its grade free. The empty values are exactly:
 
 | Key | Empty value | Meaning |
 |---|---|---|
 | `umask` | `` `inherit `` | `Setting(String)`: keep the process umask, or set 1–4 octal digits at most `0777`, e.g. `` `set '0022' ``. Applies to ral's own creates and every child. |
 | `limits` | `` [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit] `` | Each key is `Setting(Int)`: keep ral's limit for children, or set a non-negative soft limit no greater than ral's hard limit. ral's own limits stay unchanged; a grant's limits win. |
 | `env` | `[:]` | `Map String`: export variables, e.g. `[:, EDITOR: 'vim']`; nothing is converted, so quote a number. `PWD` and `OLDPWD` are refused, which refuses the rc: ral derives `PWD` from its logical working directory and keeps no `OLDPWD`. |
-| `prompt` | `` `inherit `` | `Setting(Block)`: keep ral's built-in prompt, or `` `set { … } `` to install a base-prompt body. |
+| `prompt` | `` `inherit `` | `Setting(Block(String))`: keep ral's built-in prompt, or `` `set { … } `` to install a block returning the prompt. |
 | `handlers` | `[:]` | `Map(U([String] → Command))`: install command handlers (§9.4); use `let` above the `return` for lexical values and functions. |
 | `edit-mode` | `emacs` | `String`: `emacs` or `vi`. |
 | `bell` | `false` | `Bool`: enable or disable the audible line-editor bell. |
 | `surface` | `readline` | `String`: `minimal` or `readline`. |
 | `recursion-limit` | `` `inherit `` | `Setting(Int)`: keep `--recursion-limit`, else `DEFAULT_STACK_LIMIT` (`100000`), or set a positive function-call recursion limit. |
-| `plugins` | `[:]` | Names each plugin and its options; loaded before the first prompt (§15.5). |
+| `plugins` | `[]` | `[Manifest]`: the plugins' manifests (§15.5), installed before the first prompt. |
 | `startup` | `` `inherit `` | `Setting(Block)`: no startup block, or `` `set { … } `` to run a block once after the configuration is applied. |
 | `theme` | `` [value-prefix: `inherit, value-color: `inherit] `` | Both keys are `Setting(String)`: keep `"=> "` and yellow respectively, or set a prefix and a colour (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, or `none`). |
 
 `prompt:`, `startup:`, and `env:` are checked with the rest of the rc: a
-parameter on a `prompt:` or `startup:` block, an untagged block, a non-string
-`env:` value, or a record for a map is refused before the rc runs. Setting
-domains such as octal masks, positive recursion limits, limit bounds, and
-colour names, and `env:`'s reserved names, remain runtime checks of the rc
-decoder, which shares `env:`'s with `within` (§9.3); installation still vets
-each hook. The built-in base prompt is itself a host-made thunk, not a
-declared native. Windows accepts
-`` umask: `inherit `` and an all-`` `inherit `` `limits:`, refusing only actual
-settings.
+parameter on a `prompt:` or `startup:` block, a `prompt:` block that does not
+return a `String`, an untagged block, a non-string `env:` value, or a record
+for a map is refused before the rc runs. Setting domains such as octal masks,
+positive recursion limits, limit bounds, and colour names, and `env:`'s
+reserved names, remain runtime checks of the rc decoder, which shares
+`env:`'s with `within` (§9.3); installation still vets each hook. The built-in
+base prompt is itself a host-made thunk, not a declared native. Windows
+accepts `` umask: `inherit `` and an all-`` `inherit `` `limits:`, refusing
+only actual settings.
 Top-level `let`s above the `return` install session bindings with their checked,
-generalised schemes. For example, a complete rc can choose:
+generalised schemes. They are published once every setting and manifest is
+accepted; an rc that fails or is refused publishes none. For example, a complete rc can choose:
 
 ```ral
 let work = '/srv/work'
+let _zoxide = use xdg:config/ral/plugins/zoxide.ral
 return [
     umask: `inherit,
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit],
@@ -5061,31 +5079,33 @@ return [
     bell: false,
     surface: readline,
     recursion-limit: `set 1024,
-    plugins: [:],
+    plugins: [!{$_zoxide[plugin] [:, key: alt-z]}],
     startup: `set { echo 'ready' },
     theme: [value-prefix: `set '⇒ ', value-color: `set cyan],
 ]
 ```
 
-A written `handlers:` map is checked arm by arm, with duplicates refused, in
-the rc, manifest, and `within` alike. A bound or computed map is constrained
-as a whole to `Map(U([String] → Command))`.
+A written `handlers:` map, in a written rc record or in `within`, is checked
+arm by arm, with duplicates refused. Any other value, a manifest's included,
+is constrained as a whole to `Map(U([String] → Command))`.
 Write `[:, ll: { |args| ls -lh ...$args }]`, or `[:]` for none; a record such
 as `[ll: …]` is refused with the map spelling. These uses reach decoder
 admission sites inside locally checked handlers. Persistent handlers are
 still vetted against the same constant type at installation; names supply
 diagnostic wording only.
 
-The prompt body may return a value, whose display form becomes the prompt. If
-it returns `Unit`, its captured standard output is decoded lossily after
-removing exactly one trailing LF or CRLF; a lone CR and any preceding
-terminator remain. A returned String is unchanged. Prompt failures are
-reported and fall back to `❯ `.
-Plugin prompt hooks then transform the base prompt in plugin load order.
+The prompt block returns the prompt, a `String`, used unchanged. Its writes
+are captured, so they never reach the terminal. A failing prompt is reported
+and falls back to `❯ `. Plugin `prompt` hooks then transform the base prompt
+in list order (§15.6).
 
-Parse, type, read, and runtime failures in a startup file are reported without
-preventing the interactive shell from starting. `exit` ends the session
-with its status.
+The rc is judged whole before any setting or plugin is committed: it is
+evaluated, its settings are decoded, and its plugins' manifests are judged
+(§15.5); only then are the settings committed, and then the plugins. Parse,
+type, read, and runtime failures in a startup file, and a refused setting or
+manifest, are reported without preventing the interactive shell from
+starting: a refused rc commits no setting and no plugin, and the shell starts
+with defaults. `exit` ends the session with its status.
 
 RC evaluation is trusted session bootstrap. Command-line
 `--recursion-limit`, `--surface`, and capability profiles are applied
@@ -5111,171 +5131,181 @@ such as `watch` and `_ed-*` only where they are actually installed.
 
 ### 15.5. Plugins
 
-A plugin is an ordinary ral file following the host-file rule (§15.3): its
-manifest is a written record, directly or as the tail of a written
-one-parameter factory. The runtime passes the factory its options as a `Map`.
+A plugin is a module (§10.3). By convention it exports `plugin`, a function
+from its options to its manifest, and every other top-level name begins with
+`_`, its imports' included, so `plugin` is its one export. A plugin that takes
+no options is `{ |_| … }`. Nothing enforces the convention: ral knows plugins
+only through the manifest's type, the hook events, and the rc's `plugins:`.
 
 ```ral
-let change = { |_old|
+# hello.ral
+let _change = { |_ev|
     let text = !{_ed-get}[text]
     if $[$text != ''] { _ed-ghost ' …' } else { _ed-ghost '' }
 }
 
-return { |options|
-    let key = get $options key 'ctrl-g'
-    return [
-        name: 'example',
-        hooks: [buffer-change: $change],
-        keybindings: [[
-            key: $key,
-            guard: `always,
-            handler: { |_event| _ed-insert 'hello' },
-        ]],
-        handlers: [:, hi: { |args| echo 'hello' ...$args }],
-    ]
-}
+let plugin = { |options| [
+    name: hello,
+    handlers: [:, hi: { |args| echo 'hello' ...$args }],
+    hooks: [`buffer-change $_change],
+    keybindings: [[
+        key: !{get $options key ctrl-g},
+        guard: `always,
+        handler: { |_press| _ed-insert 'hello' },
+    ]],
+] }
 ```
 
-The manifest schema is:
+The manifest is a total table (§15.3), so its type is:
 
 ```text
 [
-    name: String,
-    hooks?: [buffer-change?: Hook, complete?: Hook, pre-exec?: Hook,
-             post-exec?: Hook, chpwd?: Hook, prompt?: Hook],
-    keybindings?: List<[key: String, guard: `always | `when String, handler: Hook]>,
-    handlers?: Map(U([String] → Command)),
+    name:        String,
+    handlers:    Map(U([String] → Command)),
+    hooks:       [Hook],
+    keybindings: [[key: String, guard: `always | `when String,
+                   handler: U([key: String, mode: String] → F ())]],
 ]
 ```
 
-A `Hook` is `U(P → F α)`, a block of one parameter whose type `P` its event
-fixes (§15.6), its grade and result free. `hooks:` is a table, so each event
-is optional and an unknown event is T0076. `name` is required; the other
-fields are optional and default to empty collections. These four are the
-manifest's whole keyset. Unknown keys are
-T0076, and a missing `name`, including `return ()`, is T0081. Both are refused
-before the file runs. `return { [name: 'example'] }` and
-`return { |a b| [name: 'example'] }` are T0077, as is a factory made by
-application (`return $factory`); see §15.3.
+A `Hook` is the closed variant of the six hook events, each tagged with its
+handler: `` `chpwd $h `` lists `$h` for `chpwd`. A handler is
+`U(P → F R)`, a block of one parameter, its event fixing the payload `P` and
+the result `R` (§15.6). Every key is written: an empty collection is
+`handlers: [:]`, `hooks: []`, or `keybindings: []`. A `capabilities:`
+key is refused with advice of its own: a plugin runs with the authority of the
+live session and current grant stack, which a manifest field could not narrow.
+Use `grant` around an invocation that needs narrower authority.
 
-The `name:` field can constrain a decoder's type during generation. The
-`handlers:` map follows §15.3's arm-by-arm rule. A record such as `[hi: …]`
-is refused with the map spelling `[:, hi: { |args| … }]`; `[:]` is the empty
-map. A handler returning `5` is refused statically; one returning decoded
-data is held to `Command`, so incompatible data is refused at its decode,
-naming the field use. Persistent handlers are vetted against the same
-constant type again at installation; names supply diagnostic wording only.
-Unresolved field and member shapes, domains, and install-time checks remain
-runtime questions; the result's shape and keyset do not.
-Each declared field is checked exactly: ral does not stringify a value of the wrong
-type or silently drop a malformed handler. Hook and keybinding handlers each
-take exactly one argument, of their event's payload type, and every binding
-states its guard. An unknown event is refused before the file runs, and so,
-in the handlers and bindings the plugin file writes or imports, are a wrong
-arity, a payload field that does not exist, and a missing guard. A value a
-factory takes from its options is not held to these types, since the rc's
-`plugins:` values are decoded, not checked: there a wrong arity or a missing
-guard is a load error, and a read of a missing payload field fails when the
-hook fires. Invalid key notation, invalid guard regexes, and handler conflicts
-are load errors.
-Validation and registration are atomic; a rejected load leaves no hooks,
-keybindings, or handlers installed.
+Grades are the only free part of the manifest's type. A handler ending in a
+fresh unit producer, such as `return ()`, joins either grade; two handlers of
+one event whose grades are fixed to a command and a value clash (§17.6), and
+ending the latter in `return ()` lets them share a list. Nothing else is left
+free, because one instance of the type serves every element of `plugins:`: if
+a hook's result were free, two plugins valid alone could clash when listed
+together.
 
-Plugins run with the authority of the live session and current grant stack. A
-manifest `capabilities:` field is rejected because it would not enforce
-confinement. Use `grant` around an invocation that needs narrower authority.
-Plugin options are maps forwarded to the factory without checking their
-contents against its parameter type; they may contain blocks.
-
-Plugins load only from the RC's `plugins:` map at startup and remain installed
-for the session. A new plugin requires a new session. Each key names exactly
-one file:
-
-- without a path separator, `NAME` names `<config>/ral/plugins/NAME.ral`,
-  where `<config>` is the user configuration directory;
-- any other key is a written path, resolved exactly as `use` resolves one
-  (§10.3).
-
-There is no search list, literal-path fallback, or extension added to a
-written path. A denied read refuses that file; no alternative is tried.
-A plugin is checked against Σ (natives and the prelude) and runs under Σ,
-like a module. It sees no rc or session bindings, and its own helper `let`s
-never enter the session. Its value is its manifest or factory tail. A
-helper shared with the rc belongs in a module, which either file may `use`.
-
-A direct manifest rejects non-empty options. In a complete rc (§15.3), set
-its `plugins:` field to:
+**The rc links a plugin by `use` and lists its manifest.** `plugins:` holds
+`[Manifest]`, and a plugin is configured by applying its function:
 
 ```ral
-[
-    autosuggestion: [:],
-    fzf-files:      [key: 'ctrl-t'],
+let _zoxide = use xdg:config/ral/plugins/zoxide.ral
+let _hello = use 'plugins/hello.ral'
+return [
+    …,
+    plugins: [
+        !{$_zoxide[plugin] [:, key: alt-z]},
+        !{$_hello[plugin] [:]},
+    ],
+    …,
 ]
 ```
 
-Each key in `plugins:` is a plugin name or a path to a plugin file; a bare
-hyphenated name needs no quoting, but a path must be quoted. Each value is
-that plugin's options map, forwarded verbatim to the plugin's top-level block
-as its single argument; `[:]` is the empty map, for a plugin taking no
-options. A plugin whose value is not a map is reported by name and skipped;
-the other plugins still load. Loading a duplicate plugin name is an error.
+Resolution, the check-time grant, cycles, depth, and module errors are
+`use`'s (§10.3, §10.4). A relative path is read against the rc's directory,
+which differs between `~/.ralrc` and `<config>/ral/rc`; an `xdg:` path does
+not. A `_` name keeps the module out of `help`. A computed or conditional
+list is ordinary rc code.
 
-Plugin handlers occupy the handler namespace. A collision with an existing handler
-is a load error. A lexical or native command with the same name is permitted,
-but the handler underneath it is then unreachable: a bare head hits the lexical
-binding or native first, and `^name` is the external of that spelling, not the
-handler. `explain name` still reports it, under `shadows:`.
+A written `plugins:` list, spreads included, is checked element by element
+against one instance of the manifest's type, so a wrong manifest is reported
+at its element. A literal manifest is checked key by key: its handler arms, a
+refused `capabilities:`, and its missing keys in one T0081. Any other element
+is met whole, and a spread's operand as a list of manifests. Any other value
+meets the list type whole. A clash is worded by the
+key whose value clashed (§15.3): a hook's payload or result by the hook
+events, a binding by `keybindings:`, a handler by the handler map, a missing
+key with its empty value, and an unknown key with the nearest key.
+
+**Options are typed by application.** A plugin's parameter type is whatever
+its function infers, and the rc's application holds the options to it. A
+plugin that reads `get $options key ctrl-g` takes a map, so a record given to
+it is refused at the application. Options may hold blocks.
+
+**Errors are located as `use` locates them.** A manifest written inside a
+plugin's function is not checked against the manifest's type in the plugin's
+file: the function's type is inferred there and met with the manifest's where
+the rc applies it. A wrong manifest is therefore reported at its `plugins:`
+element. A type error inside the plugin's own code is the module's, reported
+at the rc's `use`.
+
+**Every judgement precedes the commit.** A plugin's top level runs at its
+`use`, and its function runs when the rc's tail is evaluated. Both happen
+before any setting, binding or plugin is committed and before the rc's
+`env:` applies, so options, not `env:`, configure a plugin at load. After the rc's settings
+are decoded, every manifest is judged in list order, reading the shell only:
+
+- no loaded or earlier plugin holds its name;
+- no session handler, rc `handlers:` entry, or earlier manifest defines one
+  of its handlers;
+- it lists each event once, so `` [`chpwd $a, `chpwd $b] `` is refused (one
+  handler can do both jobs);
+- its key notations, sequences, and guards are valid (§15.6);
+- it claims no hook name the engine already holds in the plugin's
+  namespace (its events and `key#N` keybinding hooks);
+- each hook, binding handler, and handler passes its install-time check.
+
+A failure refuses the whole rc, naming its plugin; no setting, binding or
+plugin is committed, and the shell starts with defaults (§15.3). Otherwise
+the settings and bindings are committed, then each plugin in list order: the
+host is told of it first, then its hooks, handlers, and name are committed.
+A refusal by the host is reported, and that plugin and those after it are
+not installed; the settings and bindings stay. Plugins remain installed for the session. A new plugin requires a new
+session.
+
+Plugin handlers occupy the handler namespace. A lexical or native command with
+the same name is permitted, but the handler underneath it is then unreachable:
+a bare head hits the lexical binding or native first, and `^name` is the
+external of that spelling, not the handler. `explain name` still reports it,
+under `shadows:`.
 
 ### 15.6. Hook and keybinding events
 
-Every plugin hook takes exactly one argument, its event's payload. In
-particular, lifecycle fields are not passed as separate positional arguments:
-`pre-exec`, `post-exec`, and `chpwd` each receive one event record. The
-manifest's table declares each payload, so a hook the plugin file writes or
-imports is checked against it when the manifest is checked, before the plugin
-runs: an unknown event, a wrong arity, and a read of a payload field that does
-not exist are static refusals. A hook taken from a factory's options is not
-(§15.5). A hook's result is not checked statically; the host reads it when the
-hook fires, as below. The recognized hooks are:
+Every plugin hook takes exactly one argument, its event's payload, and
+returns its event's result. In particular, lifecycle fields are not passed as
+separate positional arguments: `pre-exec`, `post-exec`, and `chpwd` each
+receive one event record. `hooks:` lists each event tagged with its handler,
+`` `event handler ``, as in `` [`chpwd $h, `prompt $p] ``. The manifest's type
+fixes each payload and result, so a hook is checked against them where the rc
+applies its plugin (§15.5), before anything runs: an unknown event, a wrong
+arity, a read of a payload field that does not exist, and a result of another
+type are static refusals. The recognized hooks are:
 
 | Hook | Payload | Result | Time |
 |---|---|---|---|
-| `buffer-change` | `[old: String]` | Ignored. | After the text or cursor changes. |
-| `complete` | `[words: [String], current: Int, offset: Int]` | A non-empty list of candidates claims the word; anything else passes. | When completions are requested, before the editor's own. |
-| `pre-exec` | `[src: String]` | A `String` replaces the line; anything else leaves it. | Before one complete prompt input is evaluated. |
-| `post-exec` | `[src: String, status: Int]` | Ignored. | After evaluation settles. |
-| `chpwd` | `[old: String, new: String]` | Ignored. | After an input line that leaves the session working directory changed. |
-| `prompt` | The current prompt, a `String` | The next prompt, read like the session prompt. | Before each prompt render. |
+| `buffer-change` | `[old: String]` | `()` | After the text or cursor changes. |
+| `complete` | `[words: [String], current: Int, offset: Int]` | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
+| `pre-exec` | `[src: String]` | `String`, the line to run. | Before one complete prompt input is evaluated. |
+| `post-exec` | `[src: String, status: Int]` | `()` | After evaluation settles. |
+| `chpwd` | `[old: String, new: String]` | `()` | After an input line that leaves the session working directory changed. |
+| `prompt` | The current prompt, a `String` | `String`, the next prompt. | Before each prompt render. |
 
-The `prompt` hook is a string transformer, read like the session prompt
-(§15.3): a returned value of any type becomes the prompt in its display form,
-so `return 7` renders `7`, and `()` yields the hook's captured standard output.
-Each successful result becomes the next plugin's input.
-
-Hooks run in plugin load order. A failed lifecycle hook is reported but does
+Hooks run in plugin list order. A failed lifecycle hook is reported but does
 not prevent later plugins' hooks from running or replace the command's status.
-A fault is attributed `plugin 'name' hook 'event'`. Prompt transformers
-compose: each successful result becomes the next hook's input, while a failed
-hook leaves the current prompt unchanged. The faults of one render print
-together, once while they repeat.
+A fault is attributed `plugin 'name' hook 'event'`.
+
+The `prompt` hook is a string transformer, run like the session prompt
+(§15.3): its writes are captured, so they never reach the terminal. Prompt
+transformers compose: each successful result becomes the next hook's input,
+while a failed hook leaves the current prompt unchanged. The faults of one
+render print together, once while they repeat.
 
 `pre-exec` hooks fold over the input line: each receives the line the previous
-one returned, and the last line is the one evaluated. A `String` result
-replaces the line and `Unit` leaves it. A failed hook is reported and a result
-of any other type is reported with a warning; both leave the line as it was, so
-no hook can stop every line. A line is refused by rewriting it to a failing
-one, such as `"fail 'refused'"`; its exit code reaches
-`post-exec` through the ordinary evaluation. `post-exec`'s `src` is the line
-that ran.
+one returned, and the last line is the one evaluated. A hook that only
+observes returns the line it was given, `{ |e| …; return $e[src] }`. A failed hook is reported and leaves the line as
+it was, so no hook can stop every line. A line is refused by rewriting it to a
+failing one, such as `"fail 'refused'"`; its exit code reaches `post-exec`
+through the ordinary evaluation. `post-exec`'s `src` is the line that ran.
 
 `complete` runs when completions are requested for a buffer that lexes, with
-the record `_ed-parse` returns. Each candidate is a `String`, standing for
-itself, or a `[replacement, display]` record. The first plugin in load order
-whose hook returns a non-empty list claims the word: its candidates replace the
-text from character `offset` to the cursor, unfiltered, and no later hook runs.
-An empty list or `()` passes to the next plugin and finally to the editor's own
-completion, and so does a result of any other shape, with a warning. The hook
-runs aside: its writes to the buffer, ghost text, and highlights are discarded.
+the record `_ed-parse` returns. A `Candidate` is the closed record
+`[replacement: String, display: String]`: `replacement` is substituted into
+the buffer, and `display` is shown in the menu. The first plugin in list order
+whose hook returns a non-empty list claims the word: its candidates replace
+the text from character `offset` to the cursor, unfiltered, and no later hook
+runs. An empty list, or a failed hook, passes to the next plugin and finally
+to the editor's own completion. The hook runs aside: its writes to the
+buffer, ghost text, and highlights are discarded.
 
 `buffer-change` and `complete` run on the editing path, so ral protects the
 session from a persistently bad handler, braked separately for each plugin and
@@ -5285,9 +5315,9 @@ that plugin's hook for the rest of the session and prints a notice.
 
 A keybinding handler receives `[key: String, mode: String]`: the binding's key
 notation, and the editor's input mode at the press, `insert`, `command`, or
-`replace` (`insert` throughout emacs). It too is checked against this payload
-when the manifest is checked. A hook reads the editor only through the
-`_ed-*` builtins.
+`replace` (`insert` throughout emacs). It returns `()`, and is checked against
+this type with the rest of the manifest. A hook reads the editor only through
+the `_ed-*` builtins.
 
 A key notation is one or more chords separated by spaces:
 
@@ -5310,7 +5340,7 @@ sequence of several chords must begin with `ctrl-x`, the prefix the line editor
 leaves free for sequences. Ctrl-C and Ctrl-D, with
 no other modifier, are reserved and cannot be bound, alone or in a sequence.
 
-Keybindings form one ordered table: plugin load order, then manifest order,
+Keybindings form one ordered table: plugin list order, then manifest order,
 then the frontend's built-in action. Every binding states its `guard`, and a
 missing one is a static refusal. `` `always `` claims the binding's keys
 unconditionally; `` `when '<regex>' `` claims them only where the regular
@@ -5519,11 +5549,11 @@ created path. Read, parse, type, runtime, and configuration-value errors are
 reported; no invalid configuration is applied, and the user still receives a
 shell. An `exit` in the rc ends the session with its status.
 
-Startup evaluation is not transactional. A read, parse, or type error prevents
-that file from running, and invalid RC values prevent configuration
-application, but bindings and effects produced before a runtime failure,
-`exit`, or value validation are not rolled back. Boot continues after errors;
-`exit` ends the session.
+A read, parse, or type error prevents the rc from running, and an invalid
+setting or a refused manifest prevents its application. The rc's `let`s join
+the session only with its settings, when the whole rc is applied; effects
+before a runtime failure, `exit`, or a refusal are not rolled back. Boot
+continues after errors; `exit` ends the session.
 
 `--norc`, also accepted as `--noprofile`, skips POSIX login environment adoption and the rc file. Command-line `--recursion-limit` and `--surface` values are applied after the rc and therefore override it. Session `--capabilities` profiles are also applied after startup files: startup is operator-trusted setup, and the capability profile becomes the ceiling for subsequent work. A relative profile path names a file in the directory ral was started in, even when a startup file or an earlier profile changes directory.
 
@@ -6448,7 +6478,9 @@ with the closed row of arm labels at fresh payload types. Those equations
 supply the payloads to the arms before their bodies are checked; they do not
 require a read of the scrutinee's current type.
 
-Arms are checked in source order; a failed join blames the later arm. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
+Arms are checked in source order; a failed join blames the later arm, except
+against a declared table (the rc's type), where every arm is checked against
+the table and blamed by its keys. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
 enclosing `let`. A command and a returned value do not join, even if that
 value is text: `try { fetch } { |e| return 'none' }` is refused. Write
 `try { return !{fetch} } { |e| return 'none' }` to return text in both outcomes.
@@ -6543,7 +6575,8 @@ generalizing or storing a scheme. Written map labels are imported while
 checking the body for diagnostics alone; a computed map imports none. The
 catch-all is checked by the same arm rule. Other
 `handlers:` values take one equation against `Map(U([String] → Command))`.
-Rc and manifest maps use the same arm-by-arm or whole-map check (§15.3).
+The rc's `handlers:` takes the same arm-by-arm or whole-map check, and a
+manifest's the whole-map equation (§15.3, §15.5).
 `env:` takes one equation against `Map String` (§9.3). `grant` checks known
 capability fields.
 

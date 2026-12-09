@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a6493c0a
-verified_at_date: 2026-11-24
+verified_at_commit: 30a5ec5f
+verified_at_date: 2026-12-09
 anchors: [walk, walk_excluded, failure_trace, holds_program, GrantStack::judge_failure, Shell::locate, check_exec_name, Trace, RealPath, Located, Dir, Hold, Excluded, Listed, ObjectId, Unjudged, Vouched, Reading, Writing, Installing, InstallToken, Handle, Verdict, GrantStack::judge, GrantStack::locate, ReadRegion::judge, Ungoverned, Refused, Extent, decode_capability_map, rehold, LexicalPath::folded, collision_key, is_discard, check_device_name, admits_fs, Baseline, Walk, Cancellation, AdmittedWalk, Shell::admitted_walk, would_run]
 ---
 
@@ -89,7 +89,7 @@ vouched for it.**
   `Reading` and `Writing` (the `Op`s) are minted by `Handle::judged` alone,
   against a `Verdict` only `authority/policy/fs.rs` makes. `Handle` is the
   sealed trait over the two handle kinds, `Located` and `Dir`: its kind's walk,
-  its trace and that mint. So each fs door is one function over both kinds:
+  its trace and that mint. So each fs check is one function over both kinds:
   `GrantStack::judge` and `GrantStack::locate` for the stack,
   `ReadRegion::judge` for a walk that judges many objects against one fold, and
   `Ungoverned::read` and its crate-private `write` for the user's own
@@ -105,7 +105,7 @@ vouched for it.**
   marker's operations at compile time, `clone` among them: a judged handle
   cannot be `Clone`, since its stamp comes only from a `Verdict`.
 
-The door is `Shell::locate` (and `locate_dir`, `locate_existing`,
+The entry is `Shell::locate` (and `locate_dir`, `locate_existing`,
 `locate_if_admitted`, `judge`): walk, then `GrantStack::judge` on the transcript,
 then the handle. These shell adapters live in `shell/runtime/state/checks.rs`:
 `authority::guard` returns diagnostic data, and the adapter records a denial
@@ -122,13 +122,13 @@ working regardless of the readability of intermediate links.
 - **`failure_trace` supplies the one evidence**: the transcript ending at the
   actual link where the budget was spent, without the unresolved continuation;
   otherwise the name walked leniently with `LeafMode::Follow`.
-- **The fs doors judge it for the requested operation `O`** through
+- **The fs operations judge it for the requested operation `O`** through
   `GrantStack::judge_failure`, which `GrantStack::locate` applies for either
   handle kind, so a caller with no shell (exarch's boot reader) is held to it
   too (`locate_refuses_a_denied_name_that_names_nothing` pins both kinds);
   heads judge it for running through `check_exec_name`.
   A denied absent name reads as denied, just as a present object there would.
-- **A module or plugin names one file.** Its `locate` judges that path before
+- **A module names one file**, a plugin included. Its `locate` judges that path before
   disclosing its kind or reading it. There is no candidate search that can
   pass over a refusal.
 - **Admission authorizes disclosure only**, preserving the walk's error,
@@ -222,7 +222,7 @@ function of its layers.**
 - **A name ral invents** (`temp-dir`, `temp-file`) is an absent child of a
   write-judged directory, judged as that leaf and created exclusively.
   Before even choosing that parent, `would_run("rm", …)` checks bundled or
-  `PATH` lookup and exec admission through the ordinary command door,
+  `PATH` lookup and exec admission through the ordinary command check,
   launching nothing. A known refusal therefore creates nothing and records
   the same denial as `rm`, with a hint naming the acquisition's need.
   Parent write authority already covers the invented leaf. `with-temp-*`

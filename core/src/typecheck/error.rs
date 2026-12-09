@@ -1,7 +1,7 @@
 //! The type errors the checker raises: a structural cause, the provenance of
 //! the failed constraint, and a span.  Their user-facing prose is in `explain.rs`.
 
-use super::table::Vocab;
+use super::table::{Table, Vocab};
 use crate::ir::BinaryOp;
 use crate::source::Span;
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
@@ -73,6 +73,15 @@ pub enum Reason {
     Collection(Collection),
     /// `keybindings:` against its list of bindings; a list, so no `Collection`.
     Keybindings,
+    /// Held to a total table's record type; only a clash of its label set is
+    /// worded here (`table_clash`).
+    Declared(&'static Table),
+    /// `key`, held to a list of a total table's type, against a value that is
+    /// no list.
+    Each {
+        key: &'static str,
+        table: &'static Table,
+    },
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.
     PipelineStageShape {
@@ -226,13 +235,6 @@ pub enum Unwritten {
     Value,
 }
 
-/// Where the options must be written, and whether a file may return a factory.
-#[derive(Debug, Clone, Copy)]
-pub enum OptionsContext {
-    File { factory: bool },
-    FactoryBody,
-}
-
 /// The structural cause of a type error, raised by the unifier or inferencer.
 /// The solver attaches the span; `explain.rs` renders it.
 ///
@@ -305,12 +307,12 @@ pub enum TypeErrorKind {
         key: String,
         offered: Vec<&'static str>,
     },
-    /// A file's or factory body's tail does not write out its options.
+    /// A file's tail does not end in its table's options.  `unit_ok` is false
+    /// only for a total table, which `()` cannot stand for.
     OptionsNotWritten {
         form: &'static str,
         found: Unwritten,
         offered: Vec<&'static str>,
-        context: OptionsContext,
         unit_ok: bool,
     },
     /// A nested table is not a written record.
@@ -319,7 +321,7 @@ pub enum TypeErrorKind {
         first: Option<&'static str>,
         found: Unwritten,
     },
-    /// Required options missing from a written table, in declaration order.
+    /// Keys missing from a written total table, in declaration order.
     OptionsMissing {
         form: &'static str,
         missing: Vec<&'static str>,

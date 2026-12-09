@@ -300,6 +300,12 @@ pub fn rc_home(rc: &str) -> (tempfile::TempDir, Vec<(&'static str, PathBuf)>) {
     (dir, vec![("XDG_CONFIG_HOME", config), ("HOME", home)])
 }
 
+/// The rc phrase linking the module at `path` as `name`.
+pub fn link(name: &str, path: &Path) -> String {
+    let path = ral_core::path::shown(path);
+    format!("let {name} = use {}\n", ral_core::syntax::quote_word(&path))
+}
+
 /// A canonical scratch directory, removed on drop.
 pub struct Scratch(pub PathBuf);
 

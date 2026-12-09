@@ -1,14 +1,15 @@
 //! RC file discovery, parsing, and application.
 //!
-//! An rc file ends in a written record of all twelve keys, checked against
-//! `Form::Rc`'s table during generation. Nested tables are written too.
-//! [`RcPlan::decode`] checks value shapes, domains and installation gates;
-//! the checker has already guaranteed the keysets.
+//! An rc file ends in a value of the rc's type, a record of all twelve keys
+//! (SPEC §15.3), so every shape is guaranteed.  [`RcPlan::decode`] checks the
+//! domains the type cannot, and the installation gates.
 //!
-//! The rc is a plan, decoded then committed: `decode` makes every fallible
+//! The rc is a plan, judged whole, then committed: `decode`, and
+//! [`install::vet`] over the `plugins:` manifests, make every fallible
 //! judgement reading the shell only, so a refused rc has changed nothing;
-//! `apply` then commits.  All of it runs engine-side, inside the boot builtin;
-//! the host is told only the [`RcSettings`] its frontend needs.
+//! `apply` then commits the settings, then each plugin.  All of it runs
+//! engine-side, inside the boot builtin; the host is told only the
+//! [`RcSettings`] its frontend needs, and each plugin's manifest.
 
 pub(crate) mod source;
 
@@ -16,25 +17,21 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::errln;
-use ral_core::error::Error;
-use ral_core::fact::{
-    DataStep, DecodeCause, DecodeFailure, Expected, Found, InvalidCause, InvalidFailure, Reason,
-    ShapeFailure, ValueShape,
-};
+use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
 use ral_core::own::{OwnDir, UserFile};
 use ral_core::path::{XdgKind, shown};
 use ral_core::record;
+use ral_core::shell::load::Staged;
 use ral_core::shell::runtime::{
-    Break, DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Mooring, Settled,
+    DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Mooring, Settled,
 };
 use ral_core::text::code;
 use ral_core::ty::{Ty, Typed};
-use ral_core::{MapRef, RegisterError, Shell, VClosRef, ValClos, View, io::terminal};
+use ral_core::{MapRef, RegisterError, Shell, VClosRef, View, io::terminal};
 use std::path::PathBuf;
 
-use super::errfmt::report_failed_load;
 use super::frontend::Surface;
-use super::plugin::Keymap;
+use super::plugin::{Keymap, install};
 use super::theme::OutputTheme;
 
 // ── Frontend knobs resolved by the rc file ───────────────────────────────
@@ -92,13 +89,13 @@ return [
     umask: `inherit, # Set octal permission bits, e.g. `set '022'.
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit], # Child soft limits.
     env: [:], # Export variables, e.g. [:, EDITOR: vim].
-    prompt: `inherit, # Set a block returning prompt text.
+    prompt: `inherit, # Set a block returning the prompt, e.g. `set { return '❯ ' }.
     handlers: [:], # Command handlers, e.g. [:, ll: { |args| ls -lh ...$args }].
     edit-mode: emacs, # emacs or vi.
     bell: false, # Ring on readline errors.
     surface: readline, # readline or minimal; the command-line flag wins.
     recursion-limit: `inherit, # Set a positive machine-frame limit.
-    plugins: [:], # Plugin names or paths mapped to options; [:] uses plugin defaults.
+    plugins: [], # Manifests: let _p = use xdg:config/ral/plugins/p.ral above, then !{$_p[plugin] [:]}.
     startup: `inherit, # Set a block to run once before the first prompt.
     theme: [value-prefix: `inherit, value-color: `inherit], # Set text and a colour name or none.
 ]
@@ -116,23 +113,12 @@ fn not_applied(refusal: impl std::fmt::Display) -> String {
     format!("{refusal}. The rc was not applied; the shell started with defaults.")
 }
 
-/// Decode the tag only; each setting checks its own payload.
-pub(super) fn decode_setting<'a>(
-    value: VClosRef<'a>,
-    key: &str,
-) -> Result<Option<VClosRef<'a>>, String> {
+/// A setting's payload, or `None` for `` `inherit ``.
+pub(super) fn decode_setting(value: VClosRef<'_>) -> Option<VClosRef<'_>> {
     match value.view() {
-        View::Variant { label, payload } if label.as_ref() == "inherit" && payload.is_unit() => {
-            Ok(None)
-        }
-        View::Variant { label, payload } if label.as_ref() == "set" => Ok(Some(payload)),
-        _ => Err(format!(
-            "{} must be {} (no payload) or {} (one payload); got {value} ({})",
-            code(key),
-            code("`inherit"),
-            code("`set v"),
-            value.type_name()
-        )),
+        View::Variant { label, .. } if label.as_ref() == "inherit" => None,
+        View::Variant { label, payload } if label.as_ref() == "set" => Some(payload),
+        _ => unreachable!("the rc's type holds every setting (SPEC §15.3)"),
     }
 }
 
@@ -147,25 +133,22 @@ pub(crate) struct RcPlan {
     umask: Option<rustix::fs::Mode>,
     child_limits: ral_core::process::ChildLimits,
     env: EnvVars,
-    plugins: Vec<(String, ValClos)>,
     handlers: Vec<HandlerEntry>,
     hooks: Vec<(HookName, Hook)>,
 }
 
 impl RcPlan {
-    /// Judge values against `shell`, which it only reads. The map's keyset
-    /// comes from a file checked against the rc table (SPEC §15.3).
+    /// Judge the settings against `shell`, which it only reads; the
+    /// `plugins:` manifests are [`install::vet`]'s.
     pub(crate) fn decode(pairs: MapRef<'_>, shell: &Shell) -> Result<Self, String> {
         let mut plan = Self::default();
         for (key, value) in pairs.iter() {
             let value = match key {
-                "umask" | "recursion-limit" | "prompt" | "startup" => {
-                    let Some(value) = decode_setting(value, key).map_err(refuse)? else {
-                        continue;
-                    };
-                    value
-                }
-                _ => value,
+                "umask" | "recursion-limit" | "prompt" | "startup" => decode_setting(value),
+                _ => Some(value),
+            };
+            let Some(value) = value else {
+                continue;
             };
             match (key, value.view()) {
                 #[cfg(windows)]
@@ -177,7 +160,7 @@ impl RcPlan {
                     plan.env =
                         EnvVars::decode(value, "rc").map_err(|e| not_applied(e.describe()))?;
                 }
-                ("plugins", View::Map(m)) => plan.plugins = owned_pairs(m),
+                ("plugins", _) => {}
                 ("theme", View::Map(m)) => {
                     plan.settings.theme = OutputTheme::from_map(m).map_err(refuse)?;
                 }
@@ -187,14 +170,7 @@ impl RcPlan {
                         .map(|(name, f)| {
                             shell
                                 .vet_handler(name.to_string(), f.into_owned())
-                                .map_err(|b| {
-                                    refuse(match b {
-                                        Break::Error(e) => {
-                                            format!("handler '{name}': {}", e.describe())
-                                        }
-                                        Break::Escape(_) => format!("handler '{name}' escaped"),
-                                    })
-                                })
+                                .map_err(|e| refuse(format!("handler '{name}': {}", e.describe())))
                         })
                         .collect::<Result<_, _>>()?;
                 }
@@ -234,39 +210,28 @@ impl RcPlan {
                     plan.settings.startup |= k == "startup";
                     plan.hooks.push((name, hook));
                 }
-                (k, _) => {
-                    let want = match k {
-                        "limits" | "theme" => {
-                            unreachable!("nested rc tables are written records (SPEC §15.3)")
-                        }
-                        "handlers" => "a map",
-                        "plugins" => {
-                            "a map from plugin name to its options, e.g. [zoxide: [key: 'alt-z'], autosuggestion: [:]]"
-                        }
-                        "edit-mode" => "'emacs' or 'vi'",
-                        "bell" => "a bool",
-                        "umask" => "a String of octal digits, e.g. '077'",
-                        "surface" => "minimal or readline",
-                        "recursion-limit" => "a positive Int",
-                        _ => unreachable!("the checker admits only rc's keys (SPEC §15.3)"),
-                    };
-                    return Err(refuse(format!(
-                        "'{k}' must be {want}; got {}",
-                        value.type_name()
-                    )));
-                }
+                _ => unreachable!("the rc's type holds every key (SPEC §15.3)"),
             }
         }
         Ok(plan)
     }
 
-    /// Commit the plan, loading its plugins under `mooring`.  The one refusal
-    /// (a non-session shell) comes before anything is committed; a plugin that
-    /// fails to load is reported and skipped, and only an `exit` escape propagates.
-    pub(crate) fn apply(self, mooring: &Mooring, shell: &mut Shell) -> Settled<RcSettings> {
+    /// Commit the plan, with the rc's `let`s, `scope`, then install
+    /// `plugins`, as [`install::vet`] judged the rc's manifests, under
+    /// `mooring`.  The one refusal (a non-session shell) comes before
+    /// anything is committed; after it, only the host may refuse a plugin,
+    /// which [`install::commit`] reports.
+    pub(crate) fn apply(
+        self,
+        scope: Staged,
+        plugins: Vec<install::Plugin>,
+        mooring: &Mooring,
+        shell: &mut Shell,
+    ) -> Settled<RcSettings> {
         shell
             .set_hooks(self.hooks)
             .map_err(RegisterError::into_error)?;
+        scope.publish(shell);
         #[cfg(unix)]
         if let Some(mask) = self.umask {
             rustix::process::umask(mask);
@@ -279,38 +244,8 @@ impl RcPlan {
         if let Some(n) = self.stack_limit {
             shell.set_stack_limit(n);
         }
-        for (name, options) in &self.plugins {
-            let loaded = load_configured_plugin(name, options, mooring, shell);
-            match loaded {
-                Err(Break::Error(e)) => {
-                    let what = format!("plugin '{name}'");
-                    report_failed_load(shell, &what, &e.with_context(&what), None);
-                }
-                Err(escape) => return Err(escape),
-                Ok(()) => {}
-            }
-        }
+        install::commit(plugins, mooring, shell)?;
         Ok(self.settings)
-    }
-}
-
-fn load_configured_plugin(
-    name: &str,
-    options: &ValClos,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<()> {
-    match options.view() {
-        View::Map(options) => super::plugin::load::load_plugin(name, options, mooring, shell),
-        _ => Err(Error::new(Reason::Invalid(Box::new(InvalidFailure {
-            operation: "load-plugin".into(),
-            path: vec![DataStep::Field(name.into())],
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::Map),
-                found: options.found(),
-            }),
-        })))
-        .into()),
     }
 }
 
@@ -329,25 +264,14 @@ fn decode_umask(s: &str) -> Result<rustix::fs::Mode, String> {
         .ok_or_else(invalid)
 }
 
-fn owned_pairs(map: MapRef<'_>) -> Vec<(String, ValClos)> {
-    map.iter()
-        .map(|(key, value)| (key.to_owned(), value.into_owned()))
-        .collect()
-}
-
 fn decode_limits(map: MapRef<'_>) -> Result<ral_core::process::ChildLimits, String> {
     let mut limits = ral_core::process::ChildLimits::default();
     for (key, value) in map.iter() {
-        let Some(value) = decode_setting(value, &format!("limits.{key}")).map_err(refuse)? else {
+        let Some(value) = decode_setting(value) else {
             continue;
         };
         let View::Int(limit) = value.view() else {
-            return Err(refuse(format!(
-                "{} payload for {} must be an Int; got {}",
-                code("`set"),
-                code(&format!("limits.{key}")),
-                value.type_name()
-            )));
+            unreachable!("the rc's type holds every limit (SPEC §15.3)")
         };
         set_limit(&mut limits, key, limit)?;
     }
@@ -437,12 +361,11 @@ pub(super) fn dirs_history() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    use crate::repl::host::ReplHost;
-    use ral_core::builtin::{BuiltinBody, BuiltinEntry};
+    use ral_core::ValClos;
+    use ral_core::fact::{InvalidCause, Reason};
+    use ral_core::shell::runtime::Break;
     use ral_core::test_helper::rc_source;
     use ral_core::typecheck::Form;
-    use std::borrow::Cow;
-    use std::sync::{Arc, Mutex};
 
     fn prelude_shell() -> Shell {
         Shell::root(
@@ -451,8 +374,10 @@ mod tests {
         )
     }
 
-    fn rc_map(shell: &mut Shell, rc_src: &str) -> ValClos {
-        let value = ral_core::shell::load::extend_session(
+    /// The rc `rc_src`, checked and run on `shell`: its staged `let`s and
+    /// its record.
+    fn rc_map(shell: &mut Shell, rc_src: &str) -> (Staged, ValClos) {
+        let (scope, value) = ral_core::shell::load::stage_session(
             &Mooring::adrift(),
             shell,
             rc_src,
@@ -461,7 +386,7 @@ mod tests {
         )
         .expect("test rc checks and evaluates");
         assert!(matches!(value.view(), View::Map(_)), "a written record");
-        value
+        (scope, value)
     }
 
     fn decode(pairs: &ValClos, shell: &Shell) -> Result<RcPlan, String> {
@@ -469,10 +394,14 @@ mod tests {
     }
 
     /// Decode then commit, as the boot builtin does.
-    fn commit(pairs: &ValClos, mooring: &Mooring, shell: &mut Shell) -> Result<RcSettings, String> {
-        let plan = decode(pairs, shell)?;
+    fn commit(
+        (scope, pairs): (Staged, ValClos),
+        mooring: &Mooring,
+        shell: &mut Shell,
+    ) -> Result<RcSettings, String> {
+        let plan = decode(&pairs, shell)?;
         Ok(plan
-            .apply(mooring, shell)
+            .apply(scope, Vec::new(), mooring, shell)
             .expect("a test shell is a session"))
     }
 
@@ -481,105 +410,14 @@ mod tests {
     /// sees the environment it sees at real startup.
     fn apply_rc_inner(rc_src: &str) -> (Shell, RcSettings) {
         let mut shell = prelude_shell();
-        let pairs = rc_map(&mut shell, rc_src);
-        let settings = commit(&pairs, &Mooring::adrift(), &mut shell)
-            .expect("test rc must satisfy the keyset");
+        let rc = rc_map(&mut shell, rc_src);
+        let settings =
+            commit(rc, &Mooring::adrift(), &mut shell).expect("test rc must satisfy the keyset");
         (shell, settings)
     }
 
     fn apply_rc(rc_src: &str) -> Shell {
         apply_rc_inner(rc_src).0
-    }
-
-    fn unit_thunk(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
-        use ral_core::typecheck::builtins::{pure, thunk};
-        thunk(pure(ral_core::ty::Ty::unit()))
-    }
-
-    /// Apply `rc_src` inside a dispatch with the REPL host, as the boot builtin
-    /// does, so a plugin load has a desk to tell; the host's plugins after.
-    fn loaded_plugins(rc_src: &str) -> Vec<String> {
-        let rc_src = rc_src.to_owned();
-        let pairs: Arc<Mutex<Option<ValClos>>> = Arc::default();
-        let entry = BuiltinEntry::new(
-            Cow::Borrowed("_apply-rc"),
-            unit_thunk,
-            "_apply-rc  — test builtin applying one rc map.",
-            BuiltinBody::Captured(Arc::new({
-                let pairs = pairs.clone();
-                move |_, mooring, shell| {
-                    let pairs = pairs.lock().unwrap().take().expect("applied once");
-                    commit(&pairs, mooring, shell).expect("test rc must satisfy the keyset");
-                    Ok(ValClos::UNIT)
-                }
-            })),
-        );
-        let mut runtime = crate::repl::prelude_runtime();
-        runtime.install_captured_builtins(&vec![entry].into());
-        let t = crate::repl::in_temp::engine(runtime, move |shell| {
-            *pairs.lock().unwrap() = Some(rc_map(shell, &rc_src));
-        });
-        let host = ReplHost::new(Arc::default());
-        let _ = host.dispatch(&t, crate::repl::exec::line_run("_apply-rc"), None);
-        crate::repl::plugin::lock(&host.runtime)
-            .plugins
-            .iter()
-            .map(|p| p.name.clone())
-            .collect()
-    }
-
-    /// Write `plugin` to a temp file, load it from an rc whose sole
-    /// `plugins:` entry gives it `options`, and return the loaded plugin's
-    /// manifest name — `None` when the load was rejected.
-    fn loaded_plugin_name(plugin: &str, options: &str) -> Option<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("plugin.ral");
-        std::fs::write(&path, plugin).unwrap();
-        let rc_src = rc_source(&[(
-            "plugins",
-            &format!("['{}': {options}]", path.to_string_lossy()),
-        )]);
-        loaded_plugins(&rc_src).into_iter().next()
-    }
-
-    /// The value under a plugin name is its options map, forwarded verbatim
-    /// as the manifest block's sole argument.  `[:]` forwards an empty map,
-    /// so the plugin's own defaults stand.
-    #[test]
-    fn rc_plugin_options_are_forwarded() {
-        // Echoes an option back as its manifest name, so the name the
-        // host records reports what the block received.
-        let plugin = r"return { |options|
-    let k = get $options key 'fallback'
-    return [name: $k]
-}
-";
-        assert_eq!(
-            loaded_plugin_name(plugin, "[key: 'from-rc']").as_deref(),
-            Some("from-rc")
-        );
-        assert_eq!(
-            loaded_plugin_name(plugin, "[:]").as_deref(),
-            Some("fallback")
-        );
-    }
-
-    /// A plugin manifest's `name:` field with the wrong literal type is a
-    /// type error caught before the manifest is ever parsed as a value —
-    /// not merely a runtime rejection once the map comes back.
-    #[test]
-    fn rc_plugin_bad_manifest_name_is_rejected() {
-        assert_eq!(loaded_plugin_name("return [name: 42]\n", "[:]"), None);
-    }
-
-    /// The value under a plugin name is its options map and nothing else:
-    /// anything but a map is reported and that one plugin skipped.
-    #[test]
-    fn rc_plugin_non_map_options_is_rejected() {
-        assert_eq!(
-            loaded_plugins(&rc_source(&[("plugins", "[zoxide: 'alt-z']")])),
-            Vec::<String>::new()
-        );
     }
 
     #[test]
@@ -604,8 +442,8 @@ mod tests {
             assert_eq!(Some(*value), key.blank, "{}", key.label);
         }
         let mut shell = prelude_shell();
-        let skeleton = rc_map(&mut shell, DEFAULT_RC);
-        let blanks = rc_map(&mut shell, &rc_source(&[]));
+        let (_, skeleton) = rc_map(&mut shell, DEFAULT_RC);
+        let (_, blanks) = rc_map(&mut shell, &rc_source(&[]));
         assert_eq!(skeleton, blanks);
         assert!(decode(&skeleton, &shell).is_ok());
     }
@@ -623,8 +461,8 @@ mod tests {
 
         let mut shell = prelude_shell();
         shell.set_stack_limit(321);
-        let pairs = rc_map(&mut shell, &rc_source(&[]));
-        commit(&pairs, &Mooring::adrift(), &mut shell).unwrap();
+        let rc = rc_map(&mut shell, &rc_source(&[]));
+        commit(rc, &Mooring::adrift(), &mut shell).unwrap();
         assert_eq!(
             shell.stack_limit(),
             321,
@@ -646,7 +484,7 @@ mod tests {
     #[test]
     fn limits_inherit_leaves_child_limits_unchanged() {
         let mut shell = prelude_shell();
-        let pairs = rc_map(&mut shell, &rc_source(&[]));
+        let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
         let plan = decode(&pairs, &shell).unwrap();
         assert_eq!(plan.child_limits, ral_core::process::ChildLimits::default());
     }
@@ -655,9 +493,9 @@ mod tests {
     #[test]
     fn umask_inherit_leaves_the_process_mask_and_set_decodes_it() {
         let mut shell = prelude_shell();
-        let pairs = rc_map(&mut shell, &rc_source(&[]));
+        let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
         assert!(decode(&pairs, &shell).unwrap().umask.is_none());
-        let pairs = rc_map(&mut shell, &rc_source(&[("umask", "`set '022'")]));
+        let (_, pairs) = rc_map(&mut shell, &rc_source(&[("umask", "`set '022'")]));
         let plan = decode(&pairs, &shell).unwrap();
         assert_eq!(plan.umask.unwrap().as_raw_mode(), 0o22);
         let (_, error) = apply_to_fresh_env_rejected(&[("umask", "`set '888'")]);
@@ -705,8 +543,8 @@ mod tests {
     /// A checked rc can still fail value validation without changing the shell.
     fn apply_to_fresh_env_rejected(overrides: &[(&str, &str)]) -> (Shell, String) {
         let mut shell = prelude_shell();
-        let pairs = rc_map(&mut shell, &rc_source(overrides));
-        let Err(err) = commit(&pairs, &Mooring::adrift(), &mut shell) else {
+        let rc = rc_map(&mut shell, &rc_source(overrides));
+        let Err(err) = commit(rc, &Mooring::adrift(), &mut shell) else {
             panic!("test rc must fail its contract");
         };
         (shell, err)
@@ -768,7 +606,7 @@ mod tests {
     #[test]
     fn limits_set_each_child_ceiling() {
         let mut shell = prelude_shell();
-        let pairs = rc_map(
+        let (_, pairs) = rc_map(
             &mut shell,
             &rc_source(&[(
                 "limits",
@@ -801,7 +639,7 @@ mod tests {
     #[test]
     fn refused_rc_registers_no_prompt() {
         let mut shell = prelude_shell();
-        let pairs = rc_map(
+        let rc = rc_map(
             &mut shell,
             &rc_source(&[
                 ("prompt", "`set { return 'x' }"),
@@ -811,7 +649,7 @@ mod tests {
                 ),
             ]),
         );
-        let Err(err) = commit(&pairs, &Mooring::adrift(), &mut shell) else {
+        let Err(err) = commit(rc, &Mooring::adrift(), &mut shell) else {
             panic!("theme refuses");
         };
         assert!(
@@ -955,36 +793,5 @@ mod tests {
         );
         assert!(!marker.exists(), "nothing after the decoder may run");
         assert!(!shell.has_handler("foo"));
-    }
-
-    /// Malformed values on declared keys must name the offending key.
-    #[test]
-    fn every_declared_rc_key_is_handled_by_decode() {
-        let table = ral_core::typecheck::table::declared(Form::Rc);
-        let shell = ral_core::test_helper::core_shell();
-        for key in table.keys {
-            let value = match &key.holds {
-                ral_core::typecheck::table::Holds::Table(sub) => {
-                    ValClos::map(sub.keys.iter().enumerate().map(|(i, key)| {
-                        let value = if i == 0 {
-                            ValClos::variant("set", Some(ValClos::int(-1)))
-                        } else {
-                            ValClos::variant("inherit", None)
-                        };
-                        (key.label.to_owned(), value)
-                    }))
-                }
-                _ => ValClos::UNIT,
-            };
-            let pairs = ValClos::map(vec![(key.label.to_string(), value)]);
-            let err = decode(&pairs, &shell)
-                .err()
-                .expect("the malformed value satisfies no key");
-            assert!(
-                err.contains(key.label),
-                "key '{}' fell through: {err}",
-                key.label
-            );
-        }
     }
 }

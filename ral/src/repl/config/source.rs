@@ -1,110 +1,121 @@
-//! Rc sourcing inside the boot builtin: a written, total record configures
+//! Rc sourcing inside the boot builtin: a value of the rc's type configures
 //! the session. `exit` ends the session; any other failure is reported and
 //! boot continues.
 
+use ral_core::error::Error;
 use ral_core::path::shown;
+use ral_core::shell::load::Staged;
 use ral_core::shell::runtime::{Break, Escape, Mooring, Settled};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Shell, ValClos, View, io::terminal};
 use std::path::Path;
 
 use super::super::errfmt::report_failed_load;
+use super::super::plugin::install;
 use super::{RcPlan, RcSettings, rc};
 
+/// What came of a refused rc.
+const NOT_APPLIED: &str = "the rc was not applied; the shell started with defaults";
+
 /// Why a startup file stopped.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Stop {
     Exit(u8),
     Failed(String),
-    /// Failed, and already reported in full.
-    Reported,
-}
-
-/// Report a failure and carry on; an `exit` ends the boot.
-fn tolerate<T>(outcome: Result<T, Stop>, fallback: T) -> Settled<T> {
-    match outcome {
-        Ok(v) => Ok(v),
-        Err(Stop::Exit(code)) => Err(Break::Escape(Escape::Exit(code))),
-        Err(Stop::Failed(msg)) => {
-            terminal::cmd_error("ral", &msg);
-            Ok(fallback)
-        }
-        Err(Stop::Reported) => Ok(fallback),
-    }
+    /// Refused by the error, reported with what came of the rc.
+    Refused(Box<Error>, &'static str),
 }
 
 /// Source the rc, or keep defaults when it sets nothing.
 pub(crate) fn source_rc_file(mooring: &Mooring, shell: &mut Shell) -> Settled<RcSettings> {
     match rc() {
-        Some((file, text)) => tolerate(
-            source_rc(file.path(), text, mooring, shell),
-            RcSettings::default(),
-        ),
+        Some((file, text)) => source_rc(file.path(), text, mooring, shell),
         None => Ok(RcSettings::default()),
     }
 }
 
-/// Decode the rc's map, then commit it. A broken file or a refused map
-/// leaves the defaults and changes nothing.
-fn source_rc(
+/// Source the rc `text`, read from `path`: [`apply_rc`], a failure reported
+/// and the defaults kept.  `exit` ends the boot.
+pub(in crate::repl) fn source_rc(
+    path: &Path,
+    text: String,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<RcSettings> {
+    match apply_rc(path, text, mooring, shell) {
+        Ok(settings) => Ok(settings),
+        Err(Stop::Exit(code)) => Err(Break::Escape(Escape::Exit(code))),
+        Err(Stop::Failed(msg)) => {
+            terminal::cmd_error("ral", &msg);
+            Ok(RcSettings::default())
+        }
+        Err(Stop::Refused(e, fate)) => {
+            report_failed_load(shell, &shown(path), &e, Some(fate));
+            Ok(RcSettings::default())
+        }
+    }
+}
+
+/// Judge the rc's record and its plugins' manifests, then commit them with
+/// the rc's `let`s.  A broken file, a refused setting or a refused manifest
+/// commits nothing.
+fn apply_rc(
     path: &Path,
     text: String,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<RcSettings, Stop> {
-    let rc = rc_config(path, text, mooring, shell)?;
+    let (scope, rc) = rc_config(path, text, mooring, shell)?;
     let View::Map(pairs) = rc.view() else {
-        unreachable!("an rc ends in its keys written out (SPEC §15.3)")
+        unreachable!("the rc's type is a record (SPEC §15.3)")
     };
     let plan = RcPlan::decode(pairs, shell)
         .map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
-    plan.apply(mooring, shell).map_err(|b| match b {
-        Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
-        halt => Stop::Failed(format!("{}: {halt}", shown(path))),
-    })
+    let Some(View::List(manifests)) = pairs.get("plugins").map(ral_core::VClosRef::view) else {
+        unreachable!("the rc's type holds a list of manifests (SPEC §15.3)")
+    };
+    let plugins = install::vet(manifests, &plan.handlers, shell)
+        .map_err(|e| Stop::Refused(Box::new(e), NOT_APPLIED))?;
+    plan.apply(scope, plugins, mooring, shell)
+        .map_err(|b| match b {
+            Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
+            halt => Stop::Failed(format!("{}: {halt}", shown(path))),
+        })
 }
 
+/// Run the rc against the live session and the rc's type, its `let`s
+/// staged.  The source keeps its native path and uses its shown path in
+/// messages.
 fn rc_config(
     path: &Path,
     text: String,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Result<ValClos, Stop> {
+) -> Result<(Staged, ValClos), Stop> {
     let options = ral_core::typecheck::table::declared(ral_core::typecheck::Form::Rc);
-    evaluate(path, text, Some(options), mooring, shell)
-}
-
-/// Evaluate one startup file against the live session and its tail's options
-/// table. The source keeps its native path and uses its shown path in messages.
-fn evaluate(
-    path: &Path,
-    text: String,
-    options: Option<&'static ral_core::typecheck::Table>,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Result<ValClos, Stop> {
-    let name = shown(path);
     let file = SourceFile::new(path).map_err(|e| Stop::Failed(e.to_string()))?;
     let src = ral_core::source::normalize_source_text(text);
     let origin = SourceOrigin::File(file);
-    match ral_core::shell::load::extend_session(mooring, shell, &src, &origin, options) {
-        Ok(v) => Ok(v),
-        Err(Break::Error(e)) => {
-            let ran = "sourcing stopped at the error above";
-            report_failed_load(shell, &name, &e, Some(ran));
-            Err(Stop::Reported)
-        }
-        Err(Break::Escape(Escape::Exit(code))) => Err(Stop::Exit(code)),
-        Err(Break::Escape(stop @ Escape::Stopped(_))) => {
-            Err(Stop::Failed(format!("{name}: {stop}")))
-        }
-    }
+    ral_core::shell::load::stage_session(mooring, shell, &src, &origin, Some(options)).map_err(
+        |b| match b {
+            Break::Error(e) => Stop::Refused(
+                Box::new(e),
+                "sourcing stopped at the error above, so the rc was not applied; \
+                 the shell started with defaults",
+            ),
+            Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
+            Break::Escape(stop @ Escape::Stopped(_)) => {
+                Stop::Failed(format!("{}: {stop}", shown(path)))
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use ral_core::fact::{PluginFailure, PluginFailureRepeatedHook};
     use ral_core::test_helper::rc_source;
 
     /// Write `src` as a startup file, returning the tempdir (keeping the
@@ -126,43 +137,100 @@ mod tests {
         .expect("a test host resolves its baseline")
     }
 
-    fn rc(src: &str) -> Result<ValClos, Stop> {
+    /// The rc `src`, applied to a booted shell: the outcome, and the shell.
+    fn applied(src: &str) -> (Result<RcSettings, Stop>, Shell) {
         let (_dir, path) = startup_file(src);
-        rc_config(
-            &path,
-            src.to_owned(),
-            &Mooring::adrift(),
-            &mut booted_shell(),
-        )
+        let mut shell = booted_shell();
+        let outcome = apply_rc(&path, src.to_owned(), &Mooring::adrift(), &mut shell);
+        (outcome, shell)
+    }
+
+    fn startup() -> ral_core::shell::runtime::HookName {
+        ral_core::shell::runtime::HookName::session("startup")
     }
 
     /// A statically refused rc is reported before it runs.
     #[test]
     fn a_statically_refused_rc_is_reported() {
         for src in ["", "let x = 1\n", &rc_source(&[("edit-mode", "42")])] {
-            assert!(matches!(rc(src), Err(Stop::Reported)), "{src}");
+            let (outcome, _) = applied(src);
+            assert!(
+                matches!(&outcome, Err(Stop::Refused(e, _)) if e.rejection().is_some()),
+                "{src}: {:?}",
+                outcome.as_ref().err()
+            );
         }
     }
 
+    /// An rc stopping before its tail publishes none of its `let`s and
+    /// commits nothing.
     #[test]
     fn rc_stopping_before_its_tail_propagates_without_decoding_or_applying() {
-        for (head, expected) in [
-            ("exit 23", Stop::Exit(23)),
-            ("fail 'rc failed'", Stop::Reported),
-        ] {
+        for (head, exits) in [("exit 23", true), ("fail 'rc failed'", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("began");
             let src = format!(
-                "let rc-began = true\n{head}\n{}",
+                "let rc-began = true\necho ran > {}\n{head}\n{}",
+                ral_core::syntax::quote_word(&shown(&marker)),
                 rc_source(&[("startup", "`set { return () }")])
             );
-            let (_dir, path) = startup_file(&src);
-            let mut shell = booted_shell();
-            let outcome = source_rc(&path, src, &Mooring::adrift(), &mut shell);
-            assert!(matches!(outcome, Err(ref stop) if *stop == expected));
+            let (outcome, shell) = applied(&src);
             assert!(
-                shell.scope_lookup("rc-began").is_some(),
-                "the rc ran before stopping"
+                if exits {
+                    matches!(outcome, Err(Stop::Exit(23)))
+                } else {
+                    matches!(&outcome, Err(Stop::Refused(e, _))
+                        if e.rejection().is_none() && e.describe().contains("rc failed"))
+                },
+                "{:?}",
+                outcome.as_ref().err()
             );
-            assert!(!shell.has_hook(&ral_core::shell::runtime::HookName::session("startup")));
+            assert!(marker.exists(), "the rc ran before stopping");
+            assert!(shell.scope_lookup("rc-began").is_none());
+            assert!(!shell.has_hook(&startup()));
         }
+    }
+
+    /// A manifest refused after the rc ran refuses the rc whole: its
+    /// settings and its `let`s alike.
+    #[test]
+    fn a_refused_manifest_refuses_the_rc_before_any_commit() {
+        let hook = "`chpwd { |_e| return () }";
+        let manifest =
+            format!("[name: p, handlers: [:], hooks: [{hook}, {hook}], keybindings: []]");
+        let src = format!(
+            "let rc-began = true\n{}",
+            rc_source(&[
+                ("startup", "`set { return () }"),
+                ("plugins", &format!("[{manifest}]")),
+            ])
+        );
+        let (outcome, shell) = applied(&src);
+        let repeated = super::super::super::plugin::refusal(PluginFailure::RepeatedHook(
+            PluginFailureRepeatedHook {
+                plugin: "p".into(),
+                event: "chpwd".into(),
+            },
+        ));
+        assert!(
+            matches!(&outcome, Err(Stop::Refused(e, NOT_APPLIED)) if e.reason == repeated.reason),
+            "{:?}",
+            outcome.as_ref().err()
+        );
+        assert!(shell.scope_lookup("rc-began").is_none());
+        assert!(!shell.has_hook(&startup()));
+        assert!(!shell.plugin_loaded("p").unwrap());
+    }
+
+    /// An applied rc publishes its `let`s with its settings.
+    #[test]
+    fn an_applied_rc_publishes_its_lets() {
+        let (outcome, shell) = applied(&format!(
+            "let rc-began = true\n{}",
+            rc_source(&[("startup", "`set { return () }")])
+        ));
+        assert!(outcome.is_ok_and(|settings| settings.startup));
+        assert!(shell.scope_lookup("rc-began").is_some());
+        assert!(shell.has_hook(&startup()));
     }
 }

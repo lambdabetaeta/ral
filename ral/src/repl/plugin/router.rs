@@ -183,8 +183,8 @@ pub(in crate::repl) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, Ke
 
 /// Why a chord is off-limits to plugins entirely: interrupt and EOF are the
 /// session's escape hatches, and a wedged handler on either would leave no
-/// way to stop it or leave the shell.  The manifest rejects these at load,
-/// guard or not.
+/// way to stop it or leave the shell.  The installer refuses these before the
+/// rc commits, guard or not.
 pub(in crate::repl) fn reserved_action(chord: KeyChord) -> Option<ReservedKeyAction> {
     match (chord.name, chord.ctrl && !(chord.alt || chord.shift)) {
         (KeyName::Char('c'), true) => Some(ReservedKeyAction::Interrupt),

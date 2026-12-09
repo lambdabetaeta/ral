@@ -627,11 +627,10 @@ mod chokepoint_tests {
         );
     }
 
-    /// `remove_plugin_hooks` drops exactly one plugin's namespace — what a
-    /// failed load rolls back through and an unload reverses through —
-    /// leaving other plugins' and the session's hooks alone.
+    /// `unregister_hook` removes exactly the hook it names, leaving the same
+    /// plugin's others, other plugins' and the session's alone.
     #[test]
-    fn plugin_hooks_removed_by_namespace() {
+    fn unregister_hook_removes_one_name() {
         use crate::shell::runtime::{DefaultPolicy, HookName, HookSig};
         let mut shell = armed_shell(64);
         top_level(&mut shell, "let body = { 1 }").expect("define a hook body");
@@ -645,17 +644,17 @@ mod chokepoint_tests {
                 .register_hook(name, thunk.clone(), HookSig::Block, DefaultPolicy::denied())
                 .expect("register");
         };
+        let spent = HookName::plugin("p", "key#0");
         reg(&mut shell, HookName::plugin("p", "prompt"));
-        reg(&mut shell, HookName::plugin("p", "factory"));
+        reg(&mut shell, spent.clone());
         reg(&mut shell, HookName::plugin("q", "prompt"));
         reg(&mut shell, HookName::session("startup"));
 
-        assert!(shell.unregister_hook(&HookName::plugin("p", "factory")));
-        assert!(!shell.has_hook(&HookName::plugin("p", "factory")));
-        assert!(!shell.unregister_hook(&HookName::plugin("p", "factory")));
+        assert!(shell.unregister_hook(&spent));
+        assert!(!shell.has_hook(&spent));
+        assert!(!shell.unregister_hook(&spent));
 
-        assert_eq!(shell.remove_plugin_hooks("p"), 1);
-        assert!(!shell.has_hook(&HookName::plugin("p", "prompt")));
+        assert!(shell.has_hook(&HookName::plugin("p", "prompt")));
         assert!(shell.has_hook(&HookName::plugin("q", "prompt")));
         assert!(shell.has_hook(&HookName::session("startup")));
     }

@@ -2,6 +2,17 @@
 status: active
 ---
 
+> **Amended 2026-12-09 — Plugins are modules.** A plugin is a module that
+> exports, by convention, `plugin`, a function from its options to its
+> manifest. The rc links it by `use`, under this decision's resolution,
+> grant, cycle and depth rules, a relative path anchored at the rc's
+> directory, and lists the applied manifests in `plugins:`. There is no
+> plugin loader. This supersedes the plugin rows of the 2026-11-12
+> amendment: plugins are not a host-loading path through `evaluate_closed`,
+> and no plugin name resolves into a plugins directory. Exarch's agent
+> library uses `extend_session`; the rc uses `stage_session`, whose
+> definitions join the session only when the rc is applied.
+
 > **Amended 2026-11-12 — Static linking and closed units.** This amendment
 > is authoritative over the loading, scope and path mechanisms below.
 > `use` takes one written path and is linked when its importer is checked.
@@ -30,7 +41,7 @@ status: active
 > evaluation and cannot be caught by `try`. Read denials remain in the
 > dispatch trail at the `use`, including on static refusal.
 >
-> Host loading has two doors: only the rc and exarch's agent library use
+> Host loading has two entry points: only the rc and exarch's agent library use
 > `extend_session`; plugins, profiles, exarch's config and net policy use
 > `evaluate_closed`, checked and run under Σ with local helper definitions.
 > `run_module` shares that closed execution and projects public names.

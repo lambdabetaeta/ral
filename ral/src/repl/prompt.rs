@@ -5,14 +5,12 @@
 //! Plugins may transform the result via the `prompt` hook.
 
 use ral_core::carrier::Transport;
-use ral_core::data::FOValue;
 use ral_core::errln;
 use ral_core::ir::Env;
 use ral_core::shell::runtime::{DefaultPolicy, HookName, HookPayload, HookSig};
-use ral_core::{Captured, Shell, ValClos};
+use ral_core::{Shell, ValClos};
 use std::sync::Arc;
 
-use super::captured_line;
 use super::host::{Outcome, ReplHost};
 use super::plugin::lock;
 
@@ -64,16 +62,6 @@ impl PromptText {
     }
 }
 
-/// A prompt run's text: a returned value is the prompt; a returned unit falls
-/// back to its captured stdout, one trailing LF or CRLF trimmed.
-fn prompt_text(value: FOValue, captured: Option<Captured>) -> String {
-    match (value, captured) {
-        (FOValue::Unit, Some(cap)) => captured_line(&cap.stdout.bytes),
-        (FOValue::Unit, None) => DEFAULT_PROMPT.to_string(),
-        (value, _) => ValClos::from(value).to_string(),
-    }
-}
-
 /// Title the terminal `ral: <cwd>`.
 ///
 /// Presentation-layer side effect, separate from the semantic prompt
@@ -85,15 +73,15 @@ pub(super) fn write_terminal_title(terminal: &ral_core::io::terminal::TerminalSt
 }
 
 /// Run the registered `Session/"prompt"` hook, fold plugin `prompt` hooks
-/// over it (each read like the session prompt), and produce the renderable
+/// over it, each returning the next prompt, and produce the renderable
 /// [`PromptText`].  A failing hook falls back to [`DEFAULT_PROMPT`] (a plugin,
 /// to the prompt so far); the render's faults print together, when they
 /// differ from the last render's.
 pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
     let base = host.run_hook(t, HookName::session("prompt"), vec![], None, None);
     let mut faults = Vec::new();
-    let mut prompt = match base.outcome {
-        Outcome::Settled(value) => prompt_text(value, base.captured),
+    let mut prompt = match base.outcome.decode::<String>() {
+        Outcome::Settled(text) => text,
         Outcome::Exited => DEFAULT_PROMPT.to_string(),
         Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
             faults.push(fault);
@@ -104,7 +92,7 @@ pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
     for name in plugins {
         let hr = host.run_plugin_hook(t, &name, prompt.clone(), None, None);
         match hr.outcome {
-            Outcome::Settled(value) => prompt = prompt_text(value, hr.captured),
+            Outcome::Settled(text) => prompt = text,
             Outcome::Exited => {}
             Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
                 faults.push(fault);
@@ -122,50 +110,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn returned_prompt_string_is_not_trimmed() {
-        let text = "x\n\r\n";
-        assert_eq!(
-            prompt_text(FOValue::String { value: text.into() }, None),
-            text
-        );
-    }
-
-    #[test]
     fn strips_sgr_sequences_from_prompt_width() {
         let prompt = PromptText::from_styled("\x1b[31mred\x1b[0m $ ".to_string());
         assert_eq!(prompt.raw(), "red $ ");
         assert_eq!(prompt.styled(), "\x1b[31mred\x1b[0m $ ");
     }
 
-    /// Render the prompt a block evaluated from `src` gives, registered as
-    /// the session prompt, through the transport.
-    fn render_src(src: &str) -> String {
-        let src = src.to_owned();
-        let t = crate::repl::in_temp::engine(crate::repl::prelude_runtime(), move |shell| {
-            let prompt = crate::repl::eval(shell, &src);
-            shell
-                .register_hook(
-                    HookName::session("prompt"),
-                    prompt,
-                    HookSig::Block,
-                    DefaultPolicy::denied_capture(),
-                )
-                .expect("a block registers as the prompt");
-        });
-        render(&t, &ReplHost::new(Arc::default()))
-            .styled()
-            .to_string()
-    }
-
-    #[test]
-    fn prompt_block_prefers_return_value_over_stdout() {
-        assert_eq!(render_src("{ echo Darwin; return 'ral $ ' }"), "ral $ ");
+    /// Render the prompt an rc sets: its `lets`, then `` prompt: `set block ``.
+    fn render_rc(lets: &str, block: &str) -> String {
+        let prompt = format!("`set {block}");
+        let rc = format!(
+            "{lets}\n{}",
+            ral_core::test_helper::rc_source(&[("prompt", &prompt)])
+        );
+        let (t, host, _) = crate::repl::plugin::install::harness::booted(&rc);
+        render(&t, &host).styled().to_string()
     }
 
     #[test]
     fn prompt_block_keeps_closure_captures_from_rc_scope() {
-        let src = "let left = '['\n let right = ']'\n return { return \"$left ok $right\" }";
-        assert_eq!(render_src(src), "[ ok ]");
+        let lets = "let left = '['\nlet right = ']'";
+        assert_eq!(render_rc(lets, "{ return \"$left ok $right\" }"), "[ ok ]");
     }
 
     // The ambient reads `cwd` and `user` are live; `USER` is pinned because
@@ -177,8 +142,9 @@ mod tests {
         reason = "`!{…}` is ral splice syntax in the source under test"
     )]
     fn prompt_block_sees_ambient_reads() {
-        let result = render_src(
-            "return { within [env: [:, USER: 'someone']] { return \"!{user}:!{cwd}\" } }",
+        let result = render_rc(
+            "",
+            "{ within [env: [:, USER: 'someone']] { return \"!{user}:!{cwd}\" } }",
         );
         // Split at the first colon: a Windows `cwd` carries a drive
         // colon of its own, and it lies to the right of this one.
@@ -191,12 +157,6 @@ mod tests {
 
     #[test]
     fn failing_prompt_thunk_falls_back_to_default() {
-        assert_eq!(render_src("{ fail 'boom' }"), DEFAULT_PROMPT);
-    }
-
-    /// A prompt whose value cannot cross falls back rather than rendering it.
-    #[test]
-    fn a_prompt_returning_a_block_falls_back_to_default() {
-        assert_eq!(render_src("{ return { echo x } }"), DEFAULT_PROMPT);
+        assert_eq!(render_rc("", "{ fail 'boom' }"), DEFAULT_PROMPT);
     }
 }

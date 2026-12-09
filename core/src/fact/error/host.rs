@@ -108,13 +108,9 @@ variant!(EditorWorkspaceFailure { Io(IoCause): "io", ExpectedRegularFile(EditorW
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginFailure {
     AlreadyLoaded(PluginFailureAlreadyLoaded),
-    NotFound(PluginFailureNotFound),
-    /// Escaped native spelling, including quotes.
-    NotFile(String),
-    OptionsWithoutFactory(PluginFailureOptionsWithoutFactory),
-    HandlerInstallationEscaped(PluginFailureHandlerInstallationEscaped),
+    RepeatedHook(PluginFailureRepeatedHook),
 }
-variant!(PluginFailure { AlreadyLoaded(PluginFailureAlreadyLoaded): "already-loaded", NotFound(PluginFailureNotFound): "not-found", NotFile(String): "not-file", OptionsWithoutFactory(PluginFailureOptionsWithoutFactory): "options-without-factory", HandlerInstallationEscaped(PluginFailureHandlerInstallationEscaped): "handler-installation-escaped" });
+variant!(PluginFailure { AlreadyLoaded(PluginFailureAlreadyLoaded): "already-loaded", RepeatedHook(PluginFailureRepeatedHook): "repeated-hook" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeybindingFailure {
@@ -1016,26 +1012,13 @@ pub struct PluginFailureAlreadyLoaded {
 record!(PluginFailureAlreadyLoaded { name: "name" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginFailureNotFound {
-    /// Escaped native spelling, including quotes.
-    pub path: String,
-}
-record!(PluginFailureNotFound { path: "path" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginFailureOptionsWithoutFactory {
+pub struct PluginFailureRepeatedHook {
     pub plugin: String,
+    pub event: String,
 }
-record!(PluginFailureOptionsWithoutFactory { plugin: "plugin" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginFailureHandlerInstallationEscaped {
-    pub handler: String,
-    pub cause: EscapedLoad,
-}
-record!(PluginFailureHandlerInstallationEscaped {
-    handler: "handler",
-    cause: "cause"
+record!(PluginFailureRepeatedHook {
+    plugin: "plugin",
+    event: "event"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2149,10 +2132,7 @@ impl PluginFailure {
     pub fn describe(&self) -> String {
         match self {
             Self::AlreadyLoaded(value) => value.describe(),
-            Self::NotFound(value) => value.describe(),
-            Self::NotFile(path) => format!("plugin path {path} is not a regular file"),
-            Self::OptionsWithoutFactory(value) => value.describe(),
-            Self::HandlerInstallationEscaped(value) => value.describe(),
+            Self::RepeatedHook(value) => value.describe(),
         }
     }
 }
@@ -3265,27 +3245,12 @@ impl PluginFailureAlreadyLoaded {
     }
 }
 
-impl PluginFailureNotFound {
-    pub fn describe(&self) -> String {
-        format!("plugin file {} was not found", self.path)
-    }
-}
-
-impl PluginFailureOptionsWithoutFactory {
+impl PluginFailureRepeatedHook {
     pub fn describe(&self) -> String {
         format!(
-            "plugin '{}' takes no configuration",
-            self.plugin.escape_debug()
-        )
-    }
-}
-
-impl PluginFailureHandlerInstallationEscaped {
-    pub fn describe(&self) -> String {
-        format!(
-            "installation of handler '{}' escaped: {}",
-            self.handler.escape_debug(),
-            self.cause.describe()
+            "plugin '{}' handles `{}` twice",
+            self.plugin.escape_debug(),
+            self.event
         )
     }
 }
@@ -4649,13 +4614,10 @@ impl EditFailure {
 impl PluginFailure {
     pub fn advice(&self) -> Vec<String> {
         match self {
-            Self::OptionsWithoutFactory(_) => {
-                vec!["its entry in the rc's plugins map wants the empty options map `[:]`".into()]
+            Self::RepeatedHook(_) => {
+                vec!["a manifest lists each event once; one handler can do both jobs".into()]
             }
-            Self::NotFound(_)
-            | Self::NotFile(_)
-            | Self::AlreadyLoaded(_)
-            | Self::HandlerInstallationEscaped(_) => Vec::new(),
+            Self::AlreadyLoaded(_) => Vec::new(),
         }
     }
 }

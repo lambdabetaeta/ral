@@ -1,6 +1,7 @@
 //! The interactive prompt on a pty: redrawing under plugins, continuing
 //! incomplete input, and accepting a key plugin's selection.
 
+use crate::common::link;
 use crate::common::pty::PtySession;
 use ral_core::test_helper::rc_source;
 use std::os::unix::fs::PermissionsExt;
@@ -203,30 +204,25 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
             std::fs::write(
                 dir.path().join("reedit.ral"),
                 r"
-                return [name: 'reedit', keybindings: [[key: 'ctrl-t', guard: `always, handler: { |ctx|
+                let plugin = { |_| [name: reedit, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', guard: `always, handler: { |_|
                     let st = _ed-get
                     to-string $st[text] > received
                     _ed-set [text: `set 'NEW', cursor: `set 3]
                     return ()
-                }]]]
+                }]]] }
             ",
             )
             .unwrap();
-            let mut session = session(
-                &dir,
-                cols,
-                &rc_source(&[
+            let rc = format!(
+                "{}{}",
+                link("_reedit", &dir.path().join("reedit.ral")),
+                rc_source(&[
                     ("prompt", "`set { 'P> ' }"),
                     ("startup", "`set { echo KEEP }"),
-                    (
-                        "plugins",
-                        &format!(
-                            "['{}': [:]]",
-                            ral_core::path::shown(dir.path().join("reedit.ral"))
-                        ),
-                    ),
-                ]),
+                    ("plugins", "[!{$_reedit[plugin] [:]}]"),
+                ])
             );
+            let mut session = session(&dir, cols, &rc);
             paste(&mut session, &buffer);
             session.send_byte(20).unwrap();
             prompt(&mut session, 2);
@@ -314,22 +310,21 @@ fn stock_zoxide_key_accepts_a_crlf_selector_path() {
         let selector = dir.path().join("zoxide");
         std::fs::write(&selector, format!("#!/bin/sh\ncase \"$1\" in\nquery) printf '%s{ending}' \"$SELECTED_DIRECTORY\" ;;\nadd) printf '%s' \"$3\" > \"$HOME/recorded-directory\" ;;\n*) exit 2 ;;\nesac\n")).unwrap();
         std::fs::set_permissions(&selector, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let rc = rc_source(&[
-            ("prompt", "`set { 'P> ' }"),
-            (
-                "env",
-                &format!("[:, SELECTED_DIRECTORY: '{}']", destination.display()),
+        let rc = format!(
+            "{}{}",
+            link(
+                "_zoxide",
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral")
             ),
-            (
-                "plugins",
-                &format!(
-                    "['{}': [:]]",
-                    ral_core::path::shown(
-                        Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral")
-                    )
+            rc_source(&[
+                ("prompt", "`set { 'P> ' }"),
+                (
+                    "env",
+                    &format!("[:, SELECTED_DIRECTORY: '{}']", destination.display()),
                 ),
-            ),
-        ]);
+                ("plugins", "[!{$_zoxide[plugin] [:]}]"),
+            ])
+        );
         let mut session = session(&dir, 80, &rc);
         send(&mut session, "\x1bz");
         prompt(&mut session, 2);

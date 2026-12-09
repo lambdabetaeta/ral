@@ -268,6 +268,7 @@ pub enum Vocabulary {
     Editor,
     Shell,
     Setting,
+    HookEvent,
 }
 label!(Vocabulary);
 
@@ -1080,6 +1081,7 @@ impl Vocabulary {
             Self::Gpu => "GPU mode",
             Self::Editor | Self::Shell => "verb",
             Self::Setting => "setting",
+            Self::HookEvent => "hook event",
         }
     }
 
@@ -1107,7 +1109,12 @@ impl Vocabulary {
                 "dir" => Some("`` `dir `` does not nest; write `` `dir `cwd tools ``".into()),
                 _ => None,
             },
-            Self::Net | Self::Gpu | Self::Editor | Self::Shell | Self::Setting => None,
+            Self::Net
+            | Self::Gpu
+            | Self::Editor
+            | Self::Shell
+            | Self::Setting
+            | Self::HookEvent => None,
         }
     }
 

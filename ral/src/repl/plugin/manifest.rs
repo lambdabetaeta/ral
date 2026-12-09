@@ -1,8 +1,8 @@
-//! Plugin manifest types and parsing.
+//! Plugin manifests: the rc's `plugins:` elements, of the manifest's type
+//! (SPEC §15.5).
 //!
-//! A plugin manifest is a record returned by a plugin's top-level block.  The
-//! engine's load door parses it into the first-order [`Manifest`] the host is
-//! told, plus the [`ManifestHandlers`] it registers itself; the host
+//! The installer parses a manifest into the first-order [`Manifest`] the host
+//! is told, plus the closures it vets and commits itself; the host
 //! re-validates the manifest into a [`LoadedPlugin`].
 
 use super::HookHealth;
@@ -11,13 +11,13 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, Expected, HostFailure, InvalidCause, InvalidFailure, KeybindingFailure,
-    KeybindingFailureGuardRegex, KeybindingFailureNotation, KeybindingFailureReservedAction,
-    KeybindingFailureSequencePrefix, KeybindingFailureUnguardedBuiltinShadow, RalFailure, Reason,
-    ShapeFailure, ValueShape,
+    HostFailure, KeybindingFailure, KeybindingFailureGuardRegex, KeybindingFailureNotation,
+    KeybindingFailureReservedAction, KeybindingFailureSequencePrefix,
+    KeybindingFailureUnguardedBuiltinShadow, PluginFailure, PluginFailureRepeatedHook, RalFailure,
+    Reason,
 };
 use ral_core::shell::runtime::{Guard, HookEvent};
-use ral_core::{MapRef, VClosRef, ValClos, View, record};
+use ral_core::{VClosRef, ValClos, View, record};
 use std::collections::HashMap;
 
 /// A manifest's first-order part: what the host needs to route keys and
@@ -60,8 +60,9 @@ pub(crate) struct KeyBinding {
 }
 
 impl KeySpec {
-    /// The one validation both ends run: the door to refuse early, the host
-    /// because its router is what the binding must fit.
+    /// The one validation both ends run: the installer, to refuse before the
+    /// rc commits, and the host, because its router is what the binding must
+    /// fit.
     pub(crate) fn bind(&self) -> Result<KeyBinding, KeybindingFailure> {
         let key = &self.key;
         let chords = parse_key_notation(key).map_err(|cause| {
@@ -149,188 +150,105 @@ impl LoadedPlugin {
     }
 }
 
-/// The handler values a manifest parse extracts, which the engine registers
-/// into its hook table and persistent handler frames.
-#[derive(Debug)]
-pub(super) struct ManifestHandlers {
-    pub(super) hooks: Vec<(HookEvent, ValClos)>,
-    pub(super) keybindings: Vec<(String, ValClos)>,
-    pub(super) handlers: Vec<(String, ValClos)>,
-}
-
 pub(super) fn keybinding_refusal(cause: KeybindingFailure) -> Error {
     Error::new(Reason::Host(Box::new(HostFailure::Ral(
         RalFailure::Keybinding(cause),
     ))))
 }
 
-fn invalid_at(path: Vec<DataStep>, cause: InvalidCause) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure {
-        operation: "plugin manifest".into(),
-        path,
-        cause,
-    })))
+/// Why a manifest's shape needs no check here.
+const TYPED: &str = "the rc's type holds every manifest (SPEC §15.5)";
+
+/// A manifest's handlers, unvetted: its hooks' and its keybindings' in the
+/// order of [`Manifest::hooks`] and [`Manifest::keybindings`], then its named
+/// handlers.
+pub(super) type Closures = (Vec<ValClos>, Vec<ValClos>, Vec<(String, ValClos)>);
+
+/// Split a manifest into the first-order part the host is told and its
+/// closures, refusing an event listed twice and an ill-formed keybinding.
+pub(super) fn parse(value: VClosRef<'_>) -> Result<(Manifest, Closures), Error> {
+    let View::Map(fields) = value.view() else {
+        unreachable!("{TYPED}")
+    };
+    let field = |label| fields.get(label).unwrap_or_else(|| unreachable!("{TYPED}"));
+    let View::String(name) = field("name").view() else {
+        unreachable!("{TYPED}")
+    };
+    let name = name.to_string();
+    let (hooks, hook_closures) = parse_hooks(&name, field("hooks"))?;
+    let (keybindings, keybinding_closures) = parse_keybindings(field("keybindings"))
+        .map_err(|e| e.with_context(format!("plugin '{name}'")))?;
+    let View::Map(handlers) = field("handlers").view() else {
+        unreachable!("{TYPED}")
+    };
+    let handlers = handlers
+        .iter()
+        .map(|(handler, value)| (handler.to_owned(), value.into_owned()))
+        .collect();
+    let manifest = Manifest {
+        name,
+        hooks,
+        keybindings,
+    };
+    Ok((manifest, (hook_closures, keybinding_closures, handlers)))
 }
 
-fn expected_at(path: Vec<DataStep>, value: VClosRef<'_>, expected: Expected) -> Error {
-    invalid_at(
-        path,
-        InvalidCause::Shape(ShapeFailure {
-            expected,
-            found: value.found(),
-        }),
+/// Each `` `event handler `` of `hooks:`, an event at most once.
+fn parse_hooks(plugin: &str, hooks: VClosRef<'_>) -> Result<(Vec<HookEvent>, Vec<ValClos>), Error> {
+    let View::List(hooks) = hooks.view() else {
+        unreachable!("{TYPED}")
+    };
+    hooks.iter().try_fold(
+        (Vec::new(), Vec::new()),
+        |(mut events, mut closures), hook| {
+            let View::Variant { label, payload } = hook.view() else {
+                unreachable!("{TYPED}")
+            };
+            let event = label
+                .as_ref()
+                .parse::<HookEvent>()
+                .unwrap_or_else(|_| unreachable!("{TYPED}"));
+            if events.contains(&event) {
+                return Err(super::refusal(PluginFailure::RepeatedHook(
+                    PluginFailureRepeatedHook {
+                        plugin: plugin.into(),
+                        event: <&str>::from(event).into(),
+                    },
+                )));
+            }
+            events.push(event);
+            closures.push(payload.into_owned());
+            Ok((events, closures))
+        },
     )
 }
 
-/// Parse a plugin manifest value into its first-order part plus the handler
-/// values the engine registers.
-pub(super) fn parse(map: MapRef<'_>) -> Result<(Manifest, ManifestHandlers), Error> {
-    let value = map.get("name").expect("a manifest has a name (SPEC §15.5)");
-    let name = match value.view() {
-        View::String(s) => s.to_string(),
-        _ => {
-            return Err(expected_at(
-                vec![DataStep::Field("name".into())],
-                value,
-                Expected::Shape(ValueShape::String),
-            ));
-        }
+/// Each binding of `keybindings:`, its key and guard bound as the host will.
+fn parse_keybindings(entries: VClosRef<'_>) -> Result<(Vec<KeySpec>, Vec<ValClos>), Error> {
+    let View::List(entries) = entries.view() else {
+        unreachable!("{TYPED}")
     };
-    let handlers = match map.get("handlers") {
-        Some(value) => match value.view() {
-            View::Map(m) => parse_handlers(m),
-            _ => {
-                return Err(expected_at(
-                    vec![DataStep::Field("handlers".into())],
-                    value,
-                    Expected::Shape(ValueShape::Map),
-                ));
-            }
-        },
-        None => Vec::new(),
-    };
-    let hooks = match map.get("hooks") {
-        Some(value) => match value.view() {
-            View::Map(m) => parse_hooks(m),
-            _ => unreachable!("the checker holds `hooks:` to a written table (SPEC §15.5)"),
-        },
-        None => Vec::new(),
-    };
-    let (keybindings, keybinding_handlers) = match map.get("keybindings") {
-        Some(value) => match value.view() {
-            View::List(l) => parse_keybindings(l.iter())?,
-            _ => {
-                return Err(expected_at(
-                    vec![DataStep::Field("keybindings".into())],
-                    value,
-                    Expected::Shape(ValueShape::List),
-                ));
-            }
-        },
-        None => (Vec::new(), Vec::new()),
-    };
-    let manifest = Manifest {
-        name,
-        hooks: hooks.iter().map(|&(event, _)| event).collect(),
-        keybindings,
-    };
-    let handlers = ManifestHandlers {
-        hooks,
-        keybindings: keybinding_handlers,
-        handlers,
-    };
-    Ok((manifest, handlers))
-}
-
-fn parse_hooks(entries: MapRef<'_>) -> Vec<(HookEvent, ValClos)> {
     entries
         .iter()
-        .map(|(name, value)| {
-            let event = name.parse::<HookEvent>().unwrap_or_else(|_| {
-                unreachable!("the checker admits only HOOKS' events (SPEC §15.6)")
-            });
-            (event, value.into_owned())
+        .map(|entry| {
+            let View::Map(entry) = entry.view() else {
+                unreachable!("{TYPED}")
+            };
+            let field = |label| entry.get(label).unwrap_or_else(|| unreachable!("{TYPED}"));
+            let View::String(key) = field("key").view() else {
+                unreachable!("{TYPED}")
+            };
+            let guard = FOValue::try_from(field("guard"))
+                .ok()
+                .and_then(|data| Guard::decode(&data).ok())
+                .unwrap_or_else(|| unreachable!("{TYPED}"));
+            let spec = KeySpec {
+                key: key.to_string(),
+                guard,
+            };
+            spec.bind().map_err(keybinding_refusal)?;
+            Ok((spec, field("handler").into_owned()))
         })
-        .collect()
-}
-
-type KeybindingHandlers = Vec<(String, ValClos)>;
-
-fn parse_keybindings<'a>(
-    entries: impl Iterator<Item = VClosRef<'a>>,
-) -> Result<(Vec<KeySpec>, KeybindingHandlers), Error> {
-    let mut out = Vec::new();
-    let mut handlers = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        let path = || {
-            vec![
-                DataStep::Field("keybindings".into()),
-                DataStep::Index(index.into()),
-            ]
-        };
-        let field_path = |field: &str| {
-            let mut path = path();
-            path.push(DataStep::Field(field.into()));
-            path
-        };
-        let View::Map(map) = entry.view() else {
-            return Err(expected_at(path(), entry, Expected::Shape(ValueShape::Map)));
-        };
-        let key = match map.get("key") {
-            Some(value) => match value.view() {
-                View::String(s) => s.to_string(),
-                _ => {
-                    return Err(expected_at(
-                        field_path("key"),
-                        value,
-                        Expected::Shape(ValueShape::String),
-                    ));
-                }
-            },
-            None => return Err(invalid_at(path(), InvalidCause::MissingField("key".into()))),
-        };
-        let handler = match map.get("handler") {
-            Some(h) if matches!(h.shape(), ValueShape::Block | ValueShape::Function) => {
-                h.into_owned()
-            }
-            Some(other) => {
-                return Err(expected_at(
-                    field_path("handler"),
-                    other,
-                    Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
-                ));
-            }
-            None => {
-                return Err(invalid_at(
-                    path(),
-                    InvalidCause::MissingField("handler".into()),
-                ));
-            }
-        };
-        let guard = match map.get("guard") {
-            Some(value) => FOValue::try_from(value)
-                .map_err(|cause| InvalidCause::NonData(cause.into()))
-                .and_then(|data| Guard::decode(&data).map_err(InvalidCause::Decode))
-                .map_err(|cause| invalid_at(field_path("guard"), cause))?,
-            None => {
-                return Err(invalid_at(
-                    path(),
-                    InvalidCause::MissingField("guard".into()),
-                ));
-            }
-        };
-        let spec = KeySpec { key, guard };
-        spec.bind().map_err(keybinding_refusal)?;
-        handlers.push((spec.key.clone(), handler));
-        out.push(spec);
-    }
-    Ok((out, handlers))
-}
-
-fn parse_handlers(entries: MapRef<'_>) -> Vec<(String, ValClos)> {
-    entries
-        .iter()
-        .map(|(name, value)| (name.to_string(), value.into_owned()))
         .collect()
 }
 
@@ -340,15 +258,6 @@ mod tests {
     use super::*;
     use ral_core::ir::Env;
     use std::sync::Arc;
-
-    fn invalid_reason(error: &Error) -> &InvalidFailure {
-        let Reason::Invalid(failure) = &error.reason else {
-            panic!("expected invalid manifest, got {:?}", error.reason)
-        };
-        assert_eq!(error.hints(), []);
-        assert!(error.context().is_none());
-        failure
-    }
 
     fn keybinding_reason(error: &Error) -> &KeybindingFailure {
         let Reason::Host(host) = &error.reason else {
@@ -362,141 +271,23 @@ mod tests {
         cause
     }
 
-    /// Every statically admitted key reaches its decoder arm.  A table is
-    /// written out, so no ill-shaped value reaches its arm.
-    #[test]
-    fn every_declared_manifest_key_is_handled_by_parse() {
-        use ral_core::typecheck::table::Holds;
-
-        let table = ral_core::typecheck::table::declared(ral_core::typecheck::Form::Manifest);
-        for key in table.keys {
-            if matches!(key.holds, Holds::Refused(_) | Holds::Table(_)) {
-                continue;
-            }
-            let mut fields = vec![(key.label.into(), ValClos::int(42))];
-            if key.label != "name" {
-                fields.push(("name".into(), ValClos::string("p")));
-            }
-            let manifest = ValClos::map(fields);
-            let error = parse(manifest.as_map("manifest").unwrap())
-                .expect_err("every admitted key must decode its value");
-            let failure = invalid_reason(&error);
-            assert_eq!(failure.path, vec![DataStep::Field(key.label.into())]);
-            assert!(
-                matches!(
-                    &failure.cause,
-                    InvalidCause::Shape(ShapeFailure {
-                        found: ral_core::fact::Found::Int(42),
-                        ..
-                    })
-                ),
-                "{}: {error:?}",
-                key.label
-            );
-        }
-    }
-
-    #[test]
-    fn factory_contract_admits_decoded_fields_before_later_effects() {
-        use ral_core::shell::runtime::{Break, Mooring};
-        use ral_core::source::SourceOrigin;
-        use ral_core::typecheck::{Form, table};
-
-        for (fields, use_text) in [
-            ("name: $d", "$d"),
-            (
-                "name: p, handlers: [:, foo: { |args| return $d }]",
-                "{ |args| return $d }",
-            ),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let marker = dir.path().join("after-decode");
-            let source = format!(
-                "return {{ |options|\nlet d = from-json << '5'\necho ran > {}\nreturn [{fields}]\n}}",
-                ral_core::syntax::quote_word(&ral_core::path::shown(&marker))
-            );
-            let mut shell = ral_core::test_helper::core_shell();
-            let mooring = Mooring::adrift();
-            let factory = ral_core::shell::load::evaluate_closed(
-                &mooring,
-                &mut shell,
-                &source,
-                &SourceOrigin::named("plugin.ral"),
-                Some(table::declared(Form::Manifest)),
-            )
-            .expect("JSON contents must not be inspected at check time");
-            let Err(Break::Error(error)) = ral_core::shell::evaluator::apply(
-                &factory,
-                vec![ValClos::map(Vec::new())],
-                &mooring,
-                &mut shell,
-            ) else {
-                panic!("the checked factory must refuse decoded 5: {source}");
-            };
-            assert!(
-                matches!(&error.reason, Reason::Invalid(failure)
-                    if failure.operation == "from-json"
-                        && matches!(failure.cause, InvalidCause::Admission(_))),
-                "{error:?}"
-            );
-            let fact = error.fact(&shell);
-            assert_eq!(fact.site().script.as_ref(), "plugin.ral");
-            assert_eq!(fact.site().line, 2);
-            let witness = error.witness().expect("the table must name the use");
-            assert_eq!(
-                &source[witness.start as usize..witness.end as usize],
-                use_text
-            );
-            assert!(!marker.exists(), "nothing after the decoder may run");
-        }
-    }
-
-    #[test]
-    fn checked_factory_admits_a_decoded_name_and_parses_its_written_manifest() {
-        use ral_core::shell::runtime::Mooring;
-        use ral_core::source::SourceOrigin;
-        use ral_core::typecheck::{Form, table};
-
-        let mut shell = ral_core::test_helper::core_shell();
-        let mooring = Mooring::adrift();
-        let factory = ral_core::shell::load::evaluate_closed(
-            &mooring,
-            &mut shell,
-            "return { |options| let name = from-json << '\"p\"'; return [name: $name] }",
-            &SourceOrigin::named("plugin.ral"),
-            Some(table::declared(Form::Manifest)),
-        )
-        .expect("the factory's written manifest must check");
-        let value = ral_core::shell::evaluator::apply(
-            &factory,
-            vec![ValClos::map(Vec::new())],
-            &mooring,
-            &mut shell,
-        )
-        .expect("the decoded string must meet name's admission");
-        let View::Map(map) = value.view() else {
-            panic!("a checked factory returns its written manifest (SPEC §15.5)")
-        };
-        let (manifest, _) = parse(map).expect("the admitted name must parse");
-        assert_eq!(manifest.name, "p");
-    }
-
     #[test]
     fn a_literal_manifest_keeps_its_handlers_captures() {
         let mut shell = ral_core::test_helper::core_shell();
         let value = crate::repl::eval(
             &mut shell,
-            "let message = 'kept'; return [name: p, hooks: [prompt: { |_event| return $message }], keybindings: [[key: ctrl-t, guard: `always, handler: { |_event| return $message }]], handlers: [:, custom: { |args| return $message }]]",
+            "let message = 'kept'; return [name: p, handlers: [:, custom: { |args| return $message }], hooks: [`prompt { |_event| return $message }], keybindings: [[key: ctrl-t, guard: `always, handler: { |_event| return $message }]]]",
         );
-        let (manifest, handlers) = parse(value.as_map("manifest").unwrap()).unwrap();
+        let (manifest, (hooks, keybindings, handlers)) = parse(VClosRef::from(&value)).unwrap();
         assert_eq!(manifest.name, "p");
         assert_eq!(manifest.hooks, [HookEvent::Prompt]);
         assert_eq!(manifest.keybindings.len(), 1);
-        let (_, hook) = handlers.hooks.into_iter().next().unwrap();
-        let (_, keybinding) = handlers.keybindings.into_iter().next().unwrap();
-        let (_, handler) = handlers.handlers.into_iter().next().unwrap();
         let mut shell = ral_core::test_helper::core_shell();
-        for handler in [hook, keybinding, handler] {
+        for handler in hooks
+            .into_iter()
+            .chain(keybindings)
+            .chain(handlers.into_iter().map(|(_, handler)| handler))
+        {
             let result = ral_core::shell::evaluator::apply(
                 &handler,
                 vec![ValClos::UNIT],
@@ -518,8 +309,8 @@ mod tests {
         )
     }
 
-    fn parse_entry(entry: &ValClos) -> Result<(Vec<KeySpec>, KeybindingHandlers), Error> {
-        parse_keybindings(std::iter::once(VClosRef::from(entry)))
+    fn parse_entry(entry: &ValClos) -> Result<(Vec<KeySpec>, Vec<ValClos>), Error> {
+        parse_keybindings(VClosRef::from(&ValClos::list(vec![entry.clone()])))
     }
 
     fn keybinding_entry(key: &str, guard: Guard) -> ValClos {
@@ -532,61 +323,6 @@ mod tests {
 
     fn when(pattern: &str) -> Guard {
         Guard::When(pattern.into())
-    }
-
-    /// Factory options reach a keybinding unchecked, so each ill-formed field
-    /// is refused at its own path: an absent one at the entry.
-    #[test]
-    fn ill_formed_keybinding_fields_are_refused_at_their_paths() {
-        use ral_core::fact::Found;
-        let shape = |expected, found| InvalidCause::Shape(ShapeFailure { expected, found });
-        for (field, value, cause) in [
-            (
-                "key",
-                Some(ValClos::int(1)),
-                shape(Expected::Shape(ValueShape::String), Found::Int(1)),
-            ),
-            (
-                "handler",
-                Some(ValClos::int(3)),
-                shape(
-                    Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
-                    Found::Int(3),
-                ),
-            ),
-            ("guard", None, InvalidCause::MissingField("guard".into())),
-            (
-                "guard",
-                Some(ValClos::string("x")),
-                InvalidCause::Decode(Guard::decode(&"x".to_owned().encode()).unwrap_err()),
-            ),
-        ] {
-            let mut path = vec![
-                DataStep::Field("keybindings".into()),
-                DataStep::Index(0_usize.into()),
-            ];
-            path.extend(value.is_some().then(|| DataStep::Field(field.into())));
-            let entry = ValClos::map(
-                [
-                    ("key", ValClos::string("ctrl-t")),
-                    ("handler", dummy_block()),
-                    ("guard", ValClos::from(Guard::Always.encode())),
-                ]
-                .into_iter()
-                .filter(|&(name, _)| name != field)
-                .chain(value.map(|value| (field, value)))
-                .map(|(name, value)| (name.into(), value)),
-            );
-            let error = parse_entry(&entry).unwrap_err();
-            assert_eq!(
-                invalid_reason(&error),
-                &InvalidFailure {
-                    operation: "plugin manifest".into(),
-                    path,
-                    cause,
-                }
-            );
-        }
     }
 
     /// An invalid guard regex is a load error naming the key.

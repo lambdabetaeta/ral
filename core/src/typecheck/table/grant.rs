@@ -27,54 +27,47 @@ pub(super) static GRANT: Table = Table {
         Key {
             label: "exec",
             holds: Holds::Table(&EXEC),
-            required: false,
             blank: None,
             reason: None,
         },
         Key {
             label: "fs",
             holds: Holds::Table(&FS),
-            required: false,
             blank: None,
             reason: None,
         },
         Key {
             label: "net",
             holds: Holds::At(net),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&NET)),
         },
         Key {
             label: "gpu",
             holds: Holds::At(gpu),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&GPU)),
         },
         Key {
             label: "editor",
             holds: Holds::At(editor),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&EDITOR)),
         },
         Key {
             label: "shell",
             holds: Holds::At(shell),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&SHELL)),
         },
         Key {
             label: "detach",
             holds: Holds::Refused(RefusedGrantKey::DetachMovedToShell),
-            required: false,
             blank: None,
             reason: None,
         },
     ],
-    factory: false,
+    total: false,
 };
 
 static EXEC: Table = Table {
@@ -83,19 +76,17 @@ static EXEC: Table = Table {
         Key {
             label: "allow",
             holds: Holds::At(exec_targets),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&EXEC_TARGET)),
         },
         Key {
             label: "deny",
             holds: Holds::At(exec_targets),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&EXEC_TARGET)),
         },
     ],
-    factory: false,
+    total: false,
 };
 
 static FS: Table = Table {
@@ -104,26 +95,23 @@ static FS: Table = Table {
         Key {
             label: "read",
             holds: Holds::At(places),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&PLACE)),
         },
         Key {
             label: "write",
             holds: Holds::At(places),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&PLACE)),
         },
         Key {
             label: "deny",
             holds: Holds::At(places),
-            required: false,
             blank: None,
             reason: Some(Reason::Vocabulary(&PLACE)),
         },
     ],
-    factory: false,
+    total: false,
 };
 
 pub(crate) static PLACE: Vocab = Vocab {

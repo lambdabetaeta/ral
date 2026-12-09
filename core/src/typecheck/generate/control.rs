@@ -69,7 +69,9 @@ impl Generator {
     }
 
     /// The first arm meets the context's expectation; each later arm meets the
-    /// target the earlier ones shaped, as soon as it is checked.
+    /// target the earlier ones shaped, as soon as it is checked. Under a
+    /// declared table every arm is checked against it, and blamed by its keys
+    /// rather than against its peers.
     pub(super) fn join_arms(
         &mut self,
         arms: &[JoinArm<'_>],
@@ -77,10 +79,14 @@ impl Generator {
         join: &Reason,
     ) -> (CompId, Vec<Val>) {
         let (target, first) = self.join_target(expected, join);
+        let later = match first {
+            Reason::Declared(_) => first,
+            _ => join,
+        };
         let nodes = arms
             .iter()
             .enumerate()
-            .map(|(i, arm)| self.check_arm(arm, target, if i == 0 { first } else { join }))
+            .map(|(i, arm)| self.check_arm(arm, target, if i == 0 { first } else { later }))
             .collect();
         (target, nodes)
     }

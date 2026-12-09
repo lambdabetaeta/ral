@@ -1,6 +1,5 @@
 //! End-to-end tests of a live REPL session: the rc file on disk, the
-//! settings it resolves, the plugins it loads, the worker table the prompt
-//! reports, and the `-i`/`-s` precedence that decides whether stdin is a
+//! settings it resolves, the worker table the prompt reports, and the `-i`/`-s` precedence that decides whether stdin is a
 //! conversation or a script.
 //!
 //! A non-tty stdin combined with `-i` really does enter the REPL loop, so
@@ -119,20 +118,24 @@ fn empty_rc_reports_its_path_and_keeps_the_shell_live() {
     );
 }
 
-/// A computed rc tail is refused statically; even earlier effects never run.
+/// The rc's tail may be any value of the rc's type: a computed rc reaches the
+/// session, and a value that is not an rc is refused before even its first
+/// phrase runs.
 #[test]
-fn rc_ending_in_a_computed_value_is_a_static_error() {
-    let (_dir, env) = rc_home(
-        r#"echo must-not-run
-return !{echo '{"edit-mode": "vi"}' | from-json}"#,
-    );
+fn a_computed_rc_is_held_to_the_rcs_type() {
+    let base = rc_source(&[]).replacen("return", "let base =", 1);
+    let (_dir, env) = rc_home(&format!(
+        "{base}\nreturn [...$base, theme: [value-prefix: `set \"» \", value-color: `inherit]]"
+    ));
+    let out = repl(&["-i"], &env, "let n = 41\n$n\n");
+    assert!(out.stdout.contains("» 41"), "{out:?}");
 
+    let (_dir, env) = rc_home("echo must-not-run\nlet cfg = [edit-mode: vi]\nreturn $cfg");
     let out = repl(&["-i"], &env, "echo alive\n");
     assert!(
-        out.stderr.contains("[T0077]")
-            && out.stderr.contains("a computed value hides its keys")
+        out.stderr.contains("`rc` needs")
             && out.stderr.contains("skipped, since it does not compile"),
-        "a computed rc must be refused before it runs: {}",
+        "a value that is not an rc must be refused before it runs: {}",
         out.stderr
     );
     assert!(!out.stdout.contains("must-not-run"), "{out:?}");
@@ -140,95 +143,6 @@ return !{echo '{"edit-mode": "vi"}' | from-json}"#,
         out.stdout.contains("alive"),
         "a refused rc must not strand the user at no shell: {}",
         out.stdout
-    );
-}
-
-/// A plugin named by the rc is loaded before the first prompt, its manifest's
-/// handler is dispatchable as a command.
-#[test]
-fn rc_plugin_installs_a_handler() {
-    let plug = tempfile::tempdir().unwrap();
-    let manifest = plug.path().join("greeter.ral");
-    std::fs::write(
-        &manifest,
-        "return { |options| return [name: 'greeter', handlers: [:, hail: { |args| echo hail-from-plugin }]] }",
-    )
-    .unwrap();
-    let (_dir, env) = rc_home(&rc_source(&[(
-        "plugins",
-        &format!("['{}': [:]]", manifest.display()),
-    )]));
-
-    let out = repl(&["-i"], &env, "hail\n");
-    assert_eq!(
-        out.stdout.matches("hail-from-plugin").count(),
-        1,
-        "the startup handler runs: {}{}",
-        out.stdout,
-        out.stderr
-    );
-}
-
-/// A written factory's handler keeps the helper captured from its file scope.
-#[test]
-fn a_plugin_handler_calls_a_helper_its_scope_held() {
-    let plug = tempfile::tempdir().unwrap();
-    let manifest = plug.path().join("greeter.ral");
-    std::fs::write(
-        &manifest,
-        "let greet = { |word args| echo $word ...$args }\n\
-         return { |options| [name: 'greeter', handlers: [:, hail: { greet hail-from-plugin }]] }\n",
-    )
-    .unwrap();
-    let (_dir, env) = rc_home(&rc_source(&[(
-        "plugins",
-        &format!("['{}': [:]]", manifest.display()),
-    )]));
-    let out = repl(&["-i"], &env, "hail there\n");
-    assert!(
-        out.stdout.contains("hail-from-plugin there"),
-        "the written factory loads and its handler runs: {}{}",
-        out.stdout,
-        out.stderr
-    );
-}
-
-/// Two plugins whose options have nothing in common: one type per key is
-/// what a record is for, so the rc's static contract must admit them.  The
-/// guard belongs on the boot path because that contract runs nowhere else.
-#[test]
-fn rc_plugins_take_differently_shaped_options() {
-    let plug = tempfile::tempdir().unwrap();
-    for handler in ["ping-alpha", "ping-beta"] {
-        std::fs::write(
-            plug.path().join(format!("{handler}.ral")),
-            format!(
-                "return {{ |options| return [name: '{handler}', \
-                 handlers: [:, {handler}: {{ |args| echo {handler} }}]] }}"
-            ),
-        )
-        .unwrap();
-    }
-    let (_dir, env) = rc_home(&rc_source(&[(
-        "plugins",
-        &format!(
-            "['{}': [key: 'ctrl-t'], '{}': [depth: 3, quiet: true]]",
-            plug.path().join("ping-alpha.ral").display(),
-            plug.path().join("ping-beta.ral").display(),
-        ),
-    )]));
-
-    let out = repl(&["-i"], &env, "ping-alpha\nping-beta\n");
-    assert!(
-        !out.stderr.contains("skipped, since it does not compile"),
-        "the rc must survive its own contract check: {}",
-        out.stderr
-    );
-    assert!(
-        out.stdout.contains("ping-alpha") && out.stdout.contains("ping-beta"),
-        "both plugins must load: {}{}",
-        out.stdout,
-        out.stderr
     );
 }
 
@@ -287,31 +201,6 @@ fn a_handler_returning_a_string_is_still_rejected() {
     );
     assert!(!out.stdout.contains("must-not-run"), "{out:?}");
     assert!(out.stdout.contains("ok"), "{out:?}");
-}
-
-#[test]
-fn written_factory_handlers_are_refused_before_the_plugin_runs() {
-    let plug = tempfile::tempdir().unwrap();
-    let path = plug.path().join("plugin.ral");
-    std::fs::write(
-        &path,
-        "echo must-not-run\nreturn { |options| return [name: 'p', handlers: [:, greet: 3]] }",
-    )
-    .unwrap();
-    let rc = format!(
-        "let plugin = return {}\n{}",
-        ral_core::syntax::quote_word(&ral_core::path::shown(&path)),
-        rc_source(&[("plugins", "[$plugin: [:]]")])
-    );
-    let (_dir, env) = rc_home(&rc);
-    let out = repl(&["-i"], &env, "echo alive\n");
-    assert!(
-        out.stderr.contains("skipped, since it does not compile"),
-        "{out:?}"
-    );
-    assert!(out.stderr.contains("greet: 3"), "{out:?}");
-    assert!(!out.stdout.contains("must-not-run"), "{out:?}");
-    assert!(out.stdout.contains("alive"), "{out:?}");
 }
 
 // ── `-s` beats `-i` ────────────────────────────────────────────────────────

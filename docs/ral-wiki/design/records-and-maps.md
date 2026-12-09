@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 933726fc
+generated_at_commit: 30a5ec5f
 generated_at_date: 2026-12-09
 ---
 
@@ -71,14 +71,14 @@ freeze and name collection. Each read unifies at once: no disjunction,
 shape default, deferred read constraint or index-made weak variable.
 `let lookup = { |m k| $m[$k] }` therefore generalises over map element types.
 
-## Data is checked at the door
+## Data is checked where it enters
 
 `from-json`, `from-csv` and `env` take the shape the script uses, checked at
 that call ([[decisions/260930_a-boundary-is-checked-against-its-type|checked boundaries]]).
 
 - `env : ∀α. Returns α`: `!{env}[HOME]` uses a record and checks that field is
-  present; `keys !{env}` and `has !{env} X` use maps. Each call is its own
-  door. Values remain text, so a numeric use fails there.
+  present; `keys !{env}` and `has !{env} X` use maps. Each call is checked
+  on its own. Values remain text, so a numeric use fails there.
 - `from-csv : ∀α. Returns [α]`: label reads make rows records, computed reads make
   them maps. Cells remain text; a numeric use fails at decode, naming the
   column and the line of use.
@@ -87,17 +87,20 @@ that call ([[decisions/260930_a-boundary-is-checked-against-its-type|checked bou
   booleans, rendered as `str` renders them. A refusal names the row index and
   key before any bytes are written ([[design/codecs|codecs]]).
 
-**A host file writes its options as a record**, checked key by key during
-generation; nested tables are written records too (SPEC §15.3).
-`"edit-mode": 'vi'` names a field just as an unquoted key does; a map,
-spread or bound record cannot stand for the file's options.
-`()` denotes empty options only where no key is required: a grant profile,
-not the total rc or a manifest requiring `name`.
+**A total table is a record type; a partial table is written as a record**
+(SPEC §15.3, [[design/types|types]]). The rc may compute its record, and its
+`limits:` and `theme:`; a written one is checked key by key. A capability
+profile's options, and `exec:` and `fs:`, are written; a map, spread or bound
+record cannot stand for them. `"edit-mode": 'vi'` names a field just as an
+unquoted key does. `()` denotes empty options only for a partial table, not
+the rc.
 **A key whose keys are data is a map; a key whose keys are a closed
 vocabulary is a table.** `handlers:` (command names) and `env:` (variable
-names, each value a string) are maps, written `[:, ll: …]`; `limits:`,
-`theme:` and `hooks:` (the six hook events) are tables, written records
-checked key by key. `[]` remains a list, not an empty record.
+names, each value a string) are maps, written `[:, ll: …]`; `limits:` and
+`theme:` are tables. `hooks:` is a list of the hook-event vocabulary,
+`` [`chpwd $h] ``, not a table: each event fixes its handler's type, and an
+event listed twice is refused before the rc commits. `[]` remains a list,
+not an empty record.
 
 ## Refusals explain the key
 

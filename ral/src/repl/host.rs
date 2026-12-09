@@ -5,7 +5,7 @@
 use clipboard::{Clipboard, Copied};
 use ral_core::carrier::{Host, Severed, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
-use ral_core::data::datum::{Datum as _, untag};
+use ral_core::data::datum::{Datum, untag};
 use ral_core::error::Error;
 use ral_core::fact::{
     EditorFailure, HostFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure,
@@ -19,7 +19,7 @@ use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
-use ral_core::{Captured, RequestedTerminalAccess, ValClos};
+use ral_core::{RequestedTerminalAccess, ValClos};
 use ral_core::{errln, outln};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,21 +42,37 @@ pub(super) struct ReplHost {
     settled: Mutex<Vec<DoneEvent>>,
 }
 
-/// How a hook run ended.  An `exit` from a hook is ignored.  A fault is
-/// rendered by the engine and labelled with the hook's name; a stop is
-/// reported like a fault but is nobody's fault.
-pub(super) enum Outcome {
-    Settled(FOValue),
+/// How a hook run ended, settling on a `T`.  An `exit` from a hook is
+/// ignored.  A fault is rendered by the engine and labelled with the hook's
+/// name; a stop is reported like a fault but is nobody's fault.
+pub(super) enum Outcome<T = FOValue> {
+    Settled(T),
     Exited,
     Faulted(String),
     Walled(String),
     Stopped(String),
 }
 
+impl Outcome {
+    /// This outcome with its value decoded as the result its hook was held
+    /// to: every hook decoded is the rc's, its type checked, or the default
+    /// prompt, a string by construction.
+    pub(super) fn decode<R: Datum>(self) -> Outcome<R> {
+        match self {
+            Self::Settled(value) => Outcome::Settled(R::decode(&value).expect(
+                "the rc's type, or the default prompt, holds every hook's result (SPEC §15.6)",
+            )),
+            Self::Exited => Outcome::Exited,
+            Self::Faulted(f) => Outcome::Faulted(f),
+            Self::Walled(f) => Outcome::Walled(f),
+            Self::Stopped(f) => Outcome::Stopped(f),
+        }
+    }
+}
+
 /// What one hook dispatch came to.
-pub(super) struct HookResult {
-    pub(super) outcome: Outcome,
-    pub(super) captured: Option<Captured>,
+pub(super) struct HookResult<T = FOValue> {
+    pub(super) outcome: Outcome<T>,
     pub(super) ctx: Option<PluginContext>,
 }
 
@@ -112,7 +128,8 @@ impl ReplHost {
         (report, self.editor.lock_ignore_poison().take())
     }
 
-    /// Run plugin `plugin`'s handler for `P`'s event on `payload`.
+    /// Run plugin `plugin`'s handler for `P`'s event on `payload`, settling
+    /// on its event's result.
     pub(super) fn run_plugin_hook<P: HookPayload>(
         self: &Arc<Self>,
         t: &dyn Transport,
@@ -120,9 +137,13 @@ impl ReplHost {
         payload: P,
         wall: Option<Duration>,
         ctx: Option<PluginContext>,
-    ) -> HookResult {
+    ) -> HookResult<P::Result> {
         let name = HookName::plugin(plugin, <&str>::from(P::EVENT));
-        self.run_hook(t, name, vec![payload.encode()], wall, ctx)
+        let HookResult { outcome, ctx } = self.run_hook(t, name, vec![payload.encode()], wall, ctx);
+        HookResult {
+            outcome: outcome.decode(),
+            ctx,
+        }
     }
 
     pub(super) fn run_hook(
@@ -134,39 +155,28 @@ impl ReplHost {
         ctx: Option<PluginContext>,
     ) -> HookResult {
         let (report, ctx) = self.dispatch(t, hook_run(Program::Hook { name, args }, wall), ctx);
-        let (mut outcome, captured) = match report {
-            Err(severed) => (Outcome::Faulted(format!("ral: {severed}")), None),
-            Ok(Report::Checked { .. }) => (
-                Outcome::Faulted("ral: expected a hook result, received a check report".into()),
-                None,
-            ),
+        let mut outcome = match report {
+            Err(severed) => Outcome::Faulted(format!("ral: {severed}")),
+            Ok(Report::Checked { .. }) => {
+                Outcome::Faulted("ral: expected a hook result, received a check report".into())
+            }
             Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => {
-                (Outcome::Faulted(rendered), None)
+                Outcome::Faulted(rendered)
             }
             Ok(Report::Ran(Ran {
-                ending,
-                rendered,
-                captured,
-                ..
-            })) => (
-                match ending {
-                    Ending::Ok(value) => Outcome::Settled(value),
-                    Ending::Exited(_) => Outcome::Exited,
-                    Ending::Stopped(CancelCause::TimedOut) => Outcome::Walled(rendered),
-                    Ending::Stopped(_) => Outcome::Stopped(rendered),
-                    Ending::Err(_) | Ending::Panic(_) => Outcome::Faulted(rendered),
-                },
-                captured,
-            ),
+                ending, rendered, ..
+            })) => match ending {
+                Ending::Ok(value) => Outcome::Settled(value),
+                Ending::Exited(_) => Outcome::Exited,
+                Ending::Stopped(CancelCause::TimedOut) => Outcome::Walled(rendered),
+                Ending::Stopped(_) => Outcome::Stopped(rendered),
+                Ending::Err(_) | Ending::Panic(_) => Outcome::Faulted(rendered),
+            },
         };
         if let Outcome::Faulted(f) | Outcome::Walled(f) | Outcome::Stopped(f) = &mut outcome {
             f.truncate(f.trim_end().len());
         }
-        HookResult {
-            outcome,
-            captured,
-            ctx,
-        }
+        HookResult { outcome, ctx }
     }
 
     /// The `done`s held since the last prompt, one faint line each for a result

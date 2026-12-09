@@ -5,7 +5,7 @@
 
 use super::Shell;
 use crate::ir::{Binding, Env, ValClos};
-use crate::shell::runtime::{FrameHandle, HandlerEntry, Settled};
+use crate::shell::runtime::{Error, FrameHandle, HandlerEntry};
 use crate::ty::Scheme;
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ impl Shell {
     /// # Errors
     /// `thunk` not an arm: a block of one parameter, the argv, producing what
     /// its head produces.
-    pub fn install_handler(&mut self, name: String, thunk: ValClos) -> Settled<FrameHandle> {
+    pub fn install_handler(&mut self, name: String, thunk: ValClos) -> Result<FrameHandle, Error> {
         self.vet_handler(name, thunk)
             .map(|entry| self.commit_handler(entry))
     }
@@ -29,7 +29,7 @@ impl Shell {
     ///
     /// # Errors
     /// As [`Self::install_handler`].
-    pub fn vet_handler(&self, name: String, thunk: ValClos) -> Settled<HandlerEntry> {
+    pub fn vet_handler(&self, name: String, thunk: ValClos) -> Result<HandlerEntry, Error> {
         HandlerEntry::vet(name, thunk, self)
     }
 

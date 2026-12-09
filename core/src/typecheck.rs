@@ -16,8 +16,7 @@ mod unify;
 
 pub use self::builtins::{Decl, Manifest, builtin_type_hint};
 pub use self::error::{
-    Collection, CycleVia, OptionsContext, Reason, Standing, TypeError, TypeErrorKind,
-    UnderAppliedBuiltin,
+    Collection, CycleVia, Reason, Standing, TypeError, TypeErrorKind, UnderAppliedBuiltin,
 };
 pub(crate) use self::explain::{hyphen_boundary, hyphen_boundary_hint, spread_into_application};
 pub use self::table::{Form, Table};
@@ -75,6 +74,8 @@ impl SessionSchemes {
 #[derive(Clone, Copy)]
 pub enum Unit {
     Script,
+    /// A file whose tail is a table's: any value of a total table's type, or
+    /// a partial table's clauses written out (SPEC §15.3).
     Host(&'static Table),
     Module,
 }

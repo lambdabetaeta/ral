@@ -7,7 +7,6 @@
 //! session's directory, then `post-exec`, which sees the line that ran.
 
 use ral_core::carrier::Transport;
-use ral_core::data::FOValue;
 use ral_core::protocol::{Ending, Ran, Report, Run};
 use ral_core::shell::runtime::{Chpwd, HookPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
@@ -15,7 +14,6 @@ use ral_core::{VClosRef, ValClos, View, shell::builtins};
 use ral_core::{err, errln, outln};
 use std::sync::Arc;
 
-use super::errfmt::format_plugin_warning;
 use super::host::{Outcome, ReplHost};
 use super::plugin::lock;
 use super::theme::OutputTheme;
@@ -76,30 +74,19 @@ fn fire<P: HookPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload
 }
 
 /// Fold the plugins' `pre-exec` hooks over `src` in load order: a hook returns
-/// the line to run, or `()` to leave it.  A fault is reported and passed over,
-/// so a faulty hook cannot stop every line.
+/// the line to run.  A fault is reported and passed over, so a faulty hook
+/// cannot stop every line.
 fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String) -> String {
     let names = lock(&host.runtime).with_hook(PreExec::EVENT);
     names.into_iter().fold(src, |src, name| {
-        let hr = host.run_plugin_hook(t, &name, PreExec { src: src.clone() }, None, None);
-        match hr.outcome {
+        match host
+            .run_plugin_hook(t, &name, PreExec { src: src.clone() }, None, None)
+            .outcome
+        {
+            Outcome::Settled(line) => line,
+            Outcome::Exited => src,
             Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
                 errln!("{fault}");
-                src
-            }
-            Outcome::Settled(FOValue::String { value }) => value,
-            Outcome::Settled(FOValue::Unit) | Outcome::Exited => src,
-            Outcome::Settled(other) => {
-                errln!(
-                    "{}",
-                    format_plugin_warning(
-                        &name,
-                        &format!(
-                            "its pre-exec hook returned {}; a pre-exec hook returns the line to run, or `()`",
-                            other.shape()
-                        ),
-                    )
-                );
                 src
             }
         }
@@ -172,7 +159,7 @@ pub(super) fn step(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::repl::plugin::load::harness::dressed;
+    use crate::repl::plugin::install::harness::dressed;
     use ral_core::carrier::IdentityTransport;
     use ral_core::shell::runtime::HookEvent;
 
@@ -237,14 +224,6 @@ mod tests {
         let (t, host, sink) = dressed(&[("p", HookEvent::PreExec, "{ |_ev| fail 'boom' }")]);
         run("record ran", &t, &host);
         assert_eq!(*sink.lock().unwrap(), vec![ValClos::string("ran")]);
-    }
-
-    /// A `pre-exec` hook returning neither a line nor `()` leaves the line.
-    #[test]
-    fn wrong_shaped_pre_exec_return_leaves_the_line() {
-        let (t, host, sink) = dressed(&[("p", HookEvent::PreExec, "{ |_ev| return 7 }")]);
-        run("record typed", &t, &host);
-        assert_eq!(*sink.lock().unwrap(), vec![ValClos::string("typed")]);
     }
 
     /// Refusing a line is rewriting it to a failing one, whose status reaches

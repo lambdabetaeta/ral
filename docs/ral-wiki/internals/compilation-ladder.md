@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 933726fc
+verified_at_commit: 30a5ec5f
 verified_at_date: 2026-12-09
 anchors: [Unifier, Generator, SiteMap, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Scheme, run_phrases]
 ---
@@ -82,33 +82,36 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
   it does not decide where capture belongs. ([[map/core/typecheck|typecheck]])
 
 `Unit::{Script, Host(&'static Table), Module}` states what a text is.
-**A host file's tail is checked as options inline during inference**, by the
-same `check_options` and `check_option` that check `within` and `grant`.
-`file_options` descends elaborated binds and sequences in their lexical
-environment to find the written tail (SPEC §15.3).
+**A host file's tail is checked against its table during inference** (SPEC
+§15.3), and how depends on whether the table is total or partial:
 
-- The tail is a record literal with arbitrary field values. A bound record,
-  spread, map or computed result is not written options (T0077). Nested
-  tables must also be record literals (T0079).
-- All twelve rc keys are required, as are every key of its nested `limits:`
-  and `theme:` tables. `Setting(T)` is ``[`inherit, `set T]``: keep the
-  existing setting or override it. A manifest requires only `name`; grant
-  profiles have no required keys, so `()` and an empty file set nothing.
-  Each incomplete table produces one T0081 listing only missing required
-  keys. Rc defaults hints cover every depth, with `` `inherit `` for missing
-  nested settings.
-- Only a manifest admits a written one-parameter factory, one level deep;
-  its body's tail is checked as the manifest's options, not as another factory,
-  and refusal advice names the factory body.
+- A total table (the rc) is a closed record type. `comp_in` checks the last
+  phrase against a producer of it, through binds, sequences and join arms, so
+  the tail is any expression of the type. A record literal there is checked
+  key by key by `check_options`, as `within` and `grant` are; any other value
+  meets the type whole, a clash worded by the key that clashed. Nested
+  `limits:` and `theme:` may be computed too.
+- A partial table (a capability profile) is written. `file_options` descends
+  elaborated binds and sequences in their lexical environment to the written
+  tail: a record literal, checked by `check_options`. A bound record, spread,
+  map or computed result is not written options (T0077), nor is a nested
+  partial table such as `exec:` or `fs:` (T0079).
+- Every rc key is present, as is every key of its nested `limits:` and
+  `theme:` tables. `Setting(T)` is ``[`inherit, `set T]``: keep the
+  existing setting or override it. A grant profile is partial, so `()` and
+  an empty file set nothing. Each incomplete written table produces
+  one T0081 listing its missing keys. Rc defaults hints cover every depth,
+  with `` `inherit `` for missing nested settings.
 - A key whose keys are data is a map, not a nested table: `handlers:` and
-  `env:` (`Map String`). A closed vocabulary is a table: `limits:`, `theme:`,
-  the manifest's `hooks:`. A written handler map is checked arm by arm. Each
-  key's type is a rule instantiated at its occurrence, as a builtin's is; only
-  rc `plugins:` imposes nothing and is left to its decoder.
+  `env:` (`Map String`). A closed vocabulary is a table: `limits:`, `theme:`.
+  A written handler map is checked arm by arm, and a written `plugins:` list
+  element by element against the manifest's type. Each key's type is a rule
+  instantiated at its occurrence, as a builtin's is; a hook handler's grade
+  alone is free, so the manifest's type is ground up to grades.
 - Field equations are ordinary uses during inference and reach decoder
-  admission sites before end-of-unit sealing. Syntax establishes the host
-  result's shape and keyset; rc and manifest decoders retain value-shape,
-  domain and installation checks. Grant's decoder also validates grants received
+  admission sites before end-of-unit sealing. The type establishes the rc's
+  shape; the rc's decoder and the plugin installer retain domain and
+  installation checks. Grant's decoder also validates grants received
   as data.
 
 After `Generator::finish` succeeds, a module's public definitions are judged by
@@ -136,8 +139,9 @@ Only existing data needs readmission; no future argument, result or handle
 payload owes a later check, and the runtime builds no contract IR.
 This holds in every mode. `run_module` and `evaluate_closed` run under
 `Env::new()` with Σ lookup in `Mode::Local`; they import no session names.
-Only the rc and exarch's agent library use `extend_session`, whose definitions
-join the session. A refusal returns the supplied environment
+Exarch's agent library uses `extend_session`, whose definitions join the
+session; the rc uses `stage_session`, whose definitions join the session only
+when the rc is applied. A refusal returns the supplied environment
 unchanged; no phrase runs. It names the use that imposed
 the type, with the loaded file's own location and, for `use`, its loader context.
 See [[map/core/evaluator|evaluator]].

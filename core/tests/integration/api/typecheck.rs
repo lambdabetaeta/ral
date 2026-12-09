@@ -562,26 +562,16 @@ fn a_boolean_computed_key_is_refused_as_a_non_string() {
 
 // ─── Host files: options written at the tail ─────────────────────────────────
 
-/// A host's own table, checked like the declared four.
+/// A host's own partial table, checked like the declared ones.
 static TEST_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
     form: "test",
-    keys: &[
-        ral_core::typecheck::table::Key {
-            label: "n",
-            holds: ral_core::typecheck::table::Holds::At(|_| Ty::int()),
-            required: false,
-            blank: None,
-            reason: None,
-        },
-        ral_core::typecheck::table::Key {
-            label: "loose",
-            holds: ral_core::typecheck::table::Holds::Decoded,
-            required: false,
-            blank: None,
-            reason: None,
-        },
-    ],
-    factory: false,
+    keys: &[ral_core::typecheck::table::Key {
+        label: "n",
+        holds: ral_core::typecheck::table::Holds::At(|_| Ty::int()),
+        blank: None,
+        reason: None,
+    }],
+    total: false,
 };
 
 fn table_errors(table: &'static ral_core::typecheck::Table, src: &str) -> Vec<TypeError> {
@@ -636,47 +626,6 @@ fn schema_errors(src: &str) -> Vec<TypeError> {
     table_errors(&TEST_TABLE, src)
 }
 
-#[test]
-fn manifest_missing_name_does_not_claim_optional_keys_are_required() {
-    let src = "return [handlers: [:]]";
-    let errs = table_errors(declared(Form::Manifest), src);
-    assert_eq!(codes_of(&errs), ["T0081"], "{errs:?}");
-    assert!(
-        matches!(&errs[0].kind, TypeErrorKind::OptionsMissing { form: "plugin manifest", missing, blanks }
-            if missing == &["name"] && blanks == &[None]),
-        "{errs:?}"
-    );
-    assert!(errs[0].hint().is_none(), "name has no default: {errs:?}");
-    let pos = errs[0].pos.expect("the incomplete manifest");
-    assert_eq!(
-        &src[pos.start as usize..pos.end as usize],
-        "[handlers: [:]]"
-    );
-    let repaired = "return [name: 'p', handlers: [:]]";
-    let errs = table_errors(declared(Form::Manifest), repaired);
-    assert!(errs.is_empty(), "the required name suffices: {errs:?}");
-}
-
-/// A known refused key preserves its intrinsic advice rather than becoming
-/// an unknown key.
-#[test]
-fn return_schema_keeps_a_refused_keys_own_sentence() {
-    let errs = table_errors(
-        declared(Form::Manifest),
-        "return [name: 'p', capabilities: 1]",
-    );
-    let refusal = errs
-        .iter()
-        .find(|e| e.kind.code() == "T0026")
-        .unwrap_or_else(|| panic!("expected T0026, got: {errs:?}"));
-    assert_eq!(
-        refusal.hint().as_deref(),
-        Some(RefusedGrantKey::ManifestCapabilitiesUnenforced.advice()),
-        "the refusal preserves its intrinsic advice"
-    );
-    assert_eq!(errs.len(), 1, "and it is not also an unknown key: {errs:?}");
-}
-
 /// An unknown key reports exactly the table's facts.
 #[test]
 fn return_schema_shares_the_tables_unknown_key_facts() {
@@ -699,28 +648,15 @@ fn return_schema_shares_the_tables_unknown_key_facts() {
     );
 }
 
+/// A partial table's file writes its clauses; a block is not them.
 #[test]
-fn return_schema_refuses_a_function_unless_the_table_admits_a_factory() {
-    let factory = "return { |options| [name: 'p'] }";
-    let errs = table_errors(declared(Form::Grant), factory);
+fn a_partial_tables_file_refuses_a_block() {
+    let errs = table_errors(declared(Form::Grant), "return { |options| [exec: [:]] }");
     assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
     assert_eq!(
         errs[0].hint().as_deref(),
         Some("end the file in `return [exec: …]`, not a block")
     );
-    assert!(table_errors(declared(Form::Manifest), factory).is_empty());
-}
-
-/// A factory's written result is checked key by key, each error at its place.
-#[test]
-fn a_factory_result_is_checked_where_it_is_written() {
-    let src = "return { |options| [nam: 'p'] }";
-    let errs = table_errors(declared(Form::Manifest), src);
-    assert_eq!(codes_of(&errs), ["T0081", "T0076"], "{errs:?}");
-    for (err, expected) in errs.iter().zip(["[nam: 'p']", "'p'"]) {
-        let pos = err.pos.expect("a located factory result error");
-        assert_eq!(&src[pos.start as usize..pos.end as usize], expected);
-    }
 }
 
 /// The empty rc lists every key, and the hint pastes into a clean rc.
@@ -799,6 +735,106 @@ fn rc_umask_set_payload_uses_the_settings_vocabulary() {
     let repaired = rc_source(&[("umask", "`set '022'")]);
     let errs = table_errors(declared(Form::Rc), &repaired);
     assert!(errs.is_empty(), "a string setting checks: {errs:?}");
+}
+
+// ─── Plugin manifests, listed in the rc ─────────────────────────────────────
+//
+// The manifest is a total table used as the type of each `plugins:` element.
+// A written list meets each element with it, so a clash is blamed there.
+
+/// A manifest whose `hooks:` lists `hooks`, its other keys blank.
+fn hooked(hooks: &str) -> String {
+    format!("[name: p, handlers: [:], hooks: [{hooks}], keybindings: []]")
+}
+
+/// The rc listing `manifest` alone, and its errors.
+fn listing(manifest: &str) -> (String, Vec<TypeError>) {
+    let src = rc_source(&[("plugins", &format!("[{manifest}]"))]);
+    let errs = table_errors(declared(Form::Rc), &src);
+    (src, errs)
+}
+
+fn only_error(src: &str, errs: Vec<TypeError>) -> TypeError {
+    let [err] = <[_; 1]>::try_from(errs).unwrap_or_else(|errs| panic!("{src}: {errs:?}"));
+    err
+}
+
+/// The one error of the rc listing `manifest`, blamed on `manifest`.
+fn refused_manifest(manifest: &str) -> TypeError {
+    let (src, errs) = listing(manifest);
+    let err = only_error(&src, errs);
+    assert_error_in(&src, &err, manifest);
+    err
+}
+
+fn listing_checks(manifest: &str) {
+    let (src, errs) = listing(manifest);
+    assert!(errs.is_empty(), "{src}: {errs:?}");
+}
+
+#[test]
+fn a_listed_manifest_missing_its_name_is_refused_by_that_key() {
+    let err = refused_manifest("[handlers: [:], hooks: [], keybindings: []]");
+    assert!(
+        matches!(&err.kind, TypeErrorKind::OptionsMissing { form: "plugin manifest", missing, .. }
+            if missing == &["name"]),
+        "{err:?}"
+    );
+    assert_eq!(err.hint(), None, "name has no blank: {err:?}");
+    listing_checks(&hooked(""));
+}
+
+/// A refused key keeps its own sentence rather than being an unknown one.
+#[test]
+fn a_listed_manifest_keeps_a_refused_keys_own_sentence() {
+    let err =
+        refused_manifest("[name: p, handlers: [:], hooks: [], keybindings: [], capabilities: 1]");
+    assert_eq!(
+        err.hint().as_deref(),
+        Some(RefusedGrantKey::ManifestCapabilitiesUnenforced.advice())
+    );
+}
+
+#[test]
+fn an_unknown_hook_event_is_worded_by_the_hook_events() {
+    let message = refused_manifest(&hooked("`chpdw { |ev| echo }")).message();
+    assert!(
+        message.starts_with("`` `chpdw `` is not a hook event"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("(did you mean `` `chpwd ``?)"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_hook_is_held_to_its_events_payload() {
+    let err = refused_manifest(&hooked("`post-exec { |ev| echo $ev[stauts] }"));
+    assert!(err.to_string().contains("stauts"), "{err:?}");
+    listing_checks(&hooked(
+        "`post-exec { |ev| echo $ev[src] $[$ev[status] + 1] }",
+    ));
+}
+
+/// Each event fixes its handler's result: `pre-exec` returns the line to run.
+#[test]
+fn a_pre_exec_hook_returns_the_line_to_run() {
+    let err = refused_manifest(&hooked("`pre-exec { |ev| return () }"));
+    assert!(err.message().contains("String"), "{err:?}");
+    listing_checks(&hooked("`pre-exec { |ev| return $ev[src] }"));
+}
+
+/// The session prompt is read as a plugin's `prompt` hook is: a `String`.
+#[test]
+fn the_rc_prompt_returns_the_prompt() {
+    let src = rc_source(&[("prompt", "`set { echo hi }")]);
+    let err = only_error(&src, table_errors(declared(Form::Rc), &src));
+    assert_error_in(&src, &err, "`set { echo hi }");
+    assert!(err.message().contains("String"), "{err:?}");
+    let src = rc_source(&[("prompt", "`set { return 'hi ' }")]);
+    let errs = table_errors(declared(Form::Rc), &src);
+    assert!(errs.is_empty(), "{src}: {errs:?}");
 }
 
 // ─── grant tables ─────────────────────────────────────────────────────────────

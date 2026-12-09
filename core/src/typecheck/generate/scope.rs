@@ -2,13 +2,15 @@
 
 use super::control::JoinArm;
 use super::{Expected, Generator, written};
-use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
+use crate::ir::{
+    Comp, CompKind, Fields, FieldsNode, Name, Pattern, Prim, Val, ValListElem, is_synthetic,
+};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::Binders;
-use crate::typecheck::builtins::{Arm, TypeRule, audit_record, handlers_ty};
-use crate::typecheck::error::{OptionsContext, Reason, TypeErrorKind, Unwritten};
-use crate::typecheck::table::{Form, Holds, Table, declared};
-use crate::typecheck::unify::{CompId, GradeId, TyId};
+use crate::ty::{Binders, Label, Ty};
+use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
+use crate::typecheck::error::{Reason, TypeErrorKind, Unwritten};
+use crate::typecheck::table::{self, Form, Holds, Key, Table, declared};
+use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
 
 impl Unwritten {
@@ -54,6 +56,32 @@ fn hoisted_tail(comp: &Comp) -> Option<&Comp> {
     (is_synthetic(name) && tail == name).then_some(rhs.as_ref())
 }
 
+/// The key of `table` at which the record literal `rest` returns reads
+/// `name`, past the other names the elaborator hoisted out of it.
+fn hoisted_into(table: &'static Table, name: &Name, mut rest: &Comp) -> Option<&'static Key> {
+    if !is_synthetic(name) {
+        return None;
+    }
+    loop {
+        match &rest.item {
+            CompKind::Bind {
+                pattern,
+                rest: next,
+                ..
+            } if matches!(pattern.as_ref(), Pattern::Name(other) if is_synthetic(other)) => {
+                rest = next;
+            }
+            CompKind::Return(Val::Record(fields)) => {
+                let (label, _) = fields.shape().iter().find(
+                    |(_, value)| matches!(&value.item, Val::Variable(read) if read == name),
+                )?;
+                return table.keys.iter().find(|key| key.label == label.as_ref());
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn unwritten(comp: &Comp) -> Unwritten {
     match &comp.item {
         CompKind::Return(value) => Unwritten::of(value),
@@ -65,38 +93,24 @@ fn unwritten(comp: &Comp) -> Unwritten {
 }
 
 impl Generator {
-    /// A declared key's type: `rule` closed, imported and instantiated here,
-    /// as a builtin's scheme is.
-    fn declared(&mut self, rule: TypeRule) -> TyId {
+    /// A declared type: `rule` closed, imported and instantiated here, as a
+    /// builtin's scheme is.
+    pub(super) fn declared(&mut self, rule: impl FnOnce(&mut Binders) -> Ty) -> TyId {
         let scheme = self.u.import_scheme(&Binders::close(rule));
         self.u.instantiate(scheme)
     }
 
-    pub(super) fn diagnose_unwritten(
-        &mut self,
-        table: &'static Table,
-        factory: bool,
-        found: Unwritten,
-    ) {
+    pub(super) fn diagnose_unwritten(&mut self, table: &'static Table, found: Unwritten) {
         self.diagnose(TypeErrorKind::OptionsNotWritten {
             form: table.form,
             found,
             offered: table.offered(),
-            context: if table.factory && !factory {
-                OptionsContext::FactoryBody
-            } else {
-                OptionsContext::File { factory }
-            },
-            unit_ok: !table.keys.iter().any(|key| key.required),
+            unit_ok: !table.total,
         });
     }
 
-    pub(super) fn file_options(
-        &mut self,
-        comp: &Comp,
-        table: &'static Table,
-        factory: bool,
-    ) -> Comp {
+    /// A partial table's file tail, which must be its clauses written out.
+    pub(super) fn file_options(&mut self, comp: &Comp, table: &'static Table) -> Comp {
         self.with_span(comp.span, |this| {
             let hoisted = hoisted_tail(comp);
             let item = match &comp.item {
@@ -105,48 +119,21 @@ impl Generator {
                     comp: rhs,
                     rest,
                 } if hoisted.is_none() => {
-                    this.bind(pattern, rhs, |this| {
-                        ((), this.file_options(rest, table, factory))
-                    })
-                    .1
-                }
-                CompKind::Seq { first, rest } => {
-                    this.seq(first, |this| ((), this.file_options(rest, table, factory)))
+                    let rhs = this.let_(pattern, rhs);
+                    this.bind(pattern, rhs, |this| ((), this.file_options(rest, table)))
                         .1
                 }
-                CompKind::Return(Val::Record(fields)) => {
-                    CompKind::Return(Val::Record(this.check_options(fields, table)))
+                CompKind::Seq { first, rest } => {
+                    this.seq(first, |this| ((), this.file_options(rest, table)))
+                        .1
                 }
-                CompKind::Return(Val::Unit) => {
-                    this.check_options(&FieldsNode::new(Fields::new()), table);
-                    CompKind::Return(Val::Unit)
-                }
-                CompKind::Return(Val::Thunk(block)) if factory => {
-                    let block = block.shape();
-                    match &block.item {
-                        CompKind::Lam { param, body }
-                            if !matches!(body.item, CompKind::Lam { .. }) =>
-                        {
-                            let param_ty = this.u.fresh_ty();
-                            let ((), item) = this.with_span(block.span, |this| {
-                                this.lam(param, param_ty, |this| {
-                                    ((), this.file_options(body, table, false))
-                                })
-                            });
-                            CompKind::Return(Val::thunk(Arc::new(Spanned::with_span(
-                                block.span, item,
-                            ))))
-                        }
-                        _ => {
-                            this.diagnose_unwritten(table, factory, unwritten(comp));
-                            this.statement(comp).1.item
-                        }
-                    }
+                CompKind::Return(value @ (Val::Record(_) | Val::Unit)) => {
+                    CompKind::Return(this.written_options(value, table, None))
                 }
                 _ => {
                     let tail = hoisted.unwrap_or(comp);
                     this.with_span(tail.span, |this| {
-                        this.diagnose_unwritten(table, factory, unwritten(tail));
+                        this.diagnose_unwritten(table, unwritten(tail));
                     });
                     this.statement(comp).1.item
                 }
@@ -155,16 +142,38 @@ impl Generator {
         })
     }
 
+    /// A table written as a record literal, `()` writing no keys.
+    pub(super) fn written_options(
+        &mut self,
+        value: &Val,
+        table: &'static Table,
+        instance: Option<TyId>,
+    ) -> Val {
+        match value {
+            Val::Record(fields) => Val::Record(self.check_options(fields, table, instance)),
+            Val::Unit => {
+                self.check_options(&FieldsNode::new(Fields::new()), table, instance);
+                Val::Unit
+            }
+            _ => unreachable!("only a record or `()` writes a table"),
+        }
+    }
+
+    /// `opts`, key by key. Given `instance`, the type a context fixed for a
+    /// total table (its record, beneath any lists), each key is held to its
+    /// field, so the keys make exactly the equations a whole meet with it
+    /// would; otherwise each key draws its own type.
     pub(super) fn check_options(
         &mut self,
         opts: &FieldsNode,
         table: &'static Table,
+        instance: Option<TyId>,
     ) -> Arc<FieldsNode> {
         let nodes = super::in_span_order(opts.shape())
             .into_iter()
             .map(|(label, value)| {
                 let node = self.with_span(value.span, |this| {
-                    this.check_option(label, &value.item, value.span, table)
+                    this.check_option(label, &value.item, value.span, table, instance)
                 });
                 (label.clone(), Spanned::with_span(value.span, node))
             })
@@ -172,7 +181,8 @@ impl Generator {
         let missing: Vec<_> = table
             .keys
             .iter()
-            .filter(|key| key.required && !opts.shape().contains_key(key.label))
+            .filter(|key| table.total && !matches!(key.holds, Holds::Refused(_)))
+            .filter(|key| !opts.shape().contains_key(key.label))
             .collect();
         if !missing.is_empty() {
             self.diagnose(TypeErrorKind::OptionsMissing {
@@ -190,6 +200,7 @@ impl Generator {
         value: &Val,
         at: Option<Span>,
         table: &'static Table,
+        instance: Option<TyId>,
     ) -> Val {
         let Some(key) = table.keys.iter().find(|key| key.label == label) else {
             let (_, node) = self.val(value, at);
@@ -202,9 +213,9 @@ impl Generator {
         };
         match key.holds {
             Holds::CatchAll => self.arm(value, Arm::CatchAll, at),
-            Holds::At(rule) => {
+            Holds::At(_) => {
                 let (found, node) = self.val(value, at);
-                let declared = self.declared(rule);
+                let declared = self.key_ty(instance, key);
                 self.equate_held(declared, found, table, key);
                 node
             }
@@ -220,21 +231,42 @@ impl Generator {
                     Val::Map(FieldsNode::new(nodes))
                 } else {
                     let (found, node) = self.val(value, at);
-                    let declared = self.u.embed_ty(&handlers_ty());
+                    let declared = self.key_ty(instance, key);
                     self.equate_held(declared, found, table, key);
                     node
                 }
             }
-            Holds::Table(sub) => {
-                if let Val::Record(fields) = value {
-                    Val::Record(self.check_options(fields, sub))
-                } else {
+            Holds::Table(sub) => match value {
+                Val::Record(fields) => {
+                    let instance = instance.map(|record| self.field_of(record, key.label));
+                    Val::Record(self.check_options(fields, sub, instance))
+                }
+                _ if sub.total => {
+                    let (found, node) = self.val(value, at);
+                    let declared = self.key_ty(instance, key);
+                    self.equate_held(declared, found, table, key);
+                    node
+                }
+                _ => {
                     self.diagnose(TypeErrorKind::TableNotWritten {
                         key: key.label,
                         first: sub.offered().first().copied(),
                         found: Unwritten::of(value),
                     });
                     self.val(value, at).1
+                }
+            },
+            Holds::Each(sub) => {
+                let list = self.key_ty(instance, key);
+                if let Val::List(elems) = value {
+                    let nodes: Vec<_> = (elems.shape().iter())
+                        .map(|value| self.each_elem(value, false, sub, list))
+                        .collect();
+                    Val::list(nodes)
+                } else {
+                    let (found, node) = self.val(value, at);
+                    self.equate_held(list, found, table, key);
+                    node
                 }
             }
             Holds::Refused(cause) => {
@@ -246,8 +278,144 @@ impl Generator {
                 });
                 node
             }
-            Holds::Decoded => self.val(value, at).1,
         }
+    }
+
+    /// What `key` holds its value to: its field of `instance`, or else a
+    /// type drawn for this key alone.
+    fn key_ty(&mut self, instance: Option<TyId>, key: &Key) -> TyId {
+        match instance {
+            Some(instance) => self.field_of(instance, key.label),
+            None => self.key_instance(key),
+        }
+    }
+
+    /// An instance of a total table's record type. Each key is drawn apart,
+    /// as [`Table::ty`] types it, so no two keys share a node: a witness one
+    /// key's use stamps never speaks for another's.
+    pub(super) fn instance(&mut self, table: &'static Table) -> TyId {
+        assert!(
+            table.total,
+            "{} is a partial table, which has no type",
+            table.form
+        );
+        let empty = self.u.empty_row();
+        let row = table.keys.iter().rev().fold(empty, |rest, key| {
+            if matches!(key.holds, Holds::Refused(_)) {
+                return rest;
+            }
+            let ty = self.key_instance(key);
+            self.u.extend_row(Label::Field(key.label.into()), ty, rest)
+        });
+        self.u.record(row)
+    }
+
+    fn key_instance(&mut self, key: &Key) -> TyId {
+        match key.holds {
+            Holds::At(rule) => self.declared(rule),
+            Holds::Handlers => self.declared(|_| handlers_ty()),
+            Holds::Table(sub) => self.instance(sub),
+            Holds::Each(sub) => {
+                let elem = self.instance(sub);
+                self.u.list(elem)
+            }
+            Holds::CatchAll | Holds::Refused(_) => {
+                unreachable!("`{}` types no field", key.label)
+            }
+        }
+    }
+
+    /// The field `label` of `instance`, beneath any lists: read, not met, so
+    /// projecting stamps no span on the instance.
+    fn field_of(&self, instance: TyId, label: &str) -> TyId {
+        let (field, _) = (self.u.record_field_at(instance, instance, label))
+            .expect("a total table's instance has a field for each key it types");
+        field
+    }
+
+    /// An element of a written list of `table`s, against `list`, the list's
+    /// instance: a literal checked key by key against its fields, any other
+    /// element met as the one-element list it contributes, and a spread's
+    /// operand as the list it is.
+    fn each_elem(
+        &mut self,
+        value: &Spanned<Val>,
+        spread: bool,
+        table: &'static Table,
+        list: TyId,
+    ) -> Spanned<Val> {
+        self.with_span(value.span, |this| {
+            let node = match &value.item {
+                written @ (Val::Record(_) | Val::Unit) if !spread => {
+                    this.written_options(written, table, Some(list))
+                }
+                computed => {
+                    let (found, node) = this.val(computed, value.span);
+                    let contributed = if spread {
+                        let inner = this.u.fresh_ty();
+                        let any_list = this.u.list(inner);
+                        this.equate(found, any_list, Reason::ListSpread)
+                            .then_some(found)
+                    } else {
+                        Some(this.u.list(found))
+                    };
+                    if let Some(contributed) = contributed {
+                        let outcome = table::unify_declared(&mut this.u, table, list, contributed);
+                        this.held(outcome);
+                    }
+                    node
+                }
+            };
+            Spanned::with_span(value.span, node)
+        })
+    }
+
+    /// A list with a spread, which the elaborator hoists out of the literal
+    /// it is written in, checked as that literal's key would check it: when
+    /// `rest` returns a record literal of the declared table reading the
+    /// list at a key holding a list of tables, the list is bound to that
+    /// key's field and checked element by element against it.
+    pub(super) fn hoisted_each(
+        &mut self,
+        pattern: &Pattern,
+        rhs: &Comp,
+        rest: &Comp,
+        expected: Expected<'_>,
+    ) -> Option<Arc<Comp>> {
+        let (
+            Some((cty, &Reason::Declared(table))),
+            Pattern::Name(name),
+            CompKind::Prim(Prim::List(elems)),
+        ) = (expected, pattern, &rhs.item)
+        else {
+            return None;
+        };
+        let CompHead::Return(_, record) = self.u.inspect_comp(cty) else {
+            return None;
+        };
+        let key = hoisted_into(table, name, rest)?;
+        let Holds::Each(sub) = key.holds else {
+            return None;
+        };
+        let list = self.field_of(record, key.label);
+        let node = self.with_span(rhs.span, |this| {
+            this.bind_pattern(pattern, |this| {
+                let nodes = elems
+                    .iter()
+                    .map(|entry| match entry {
+                        ValListElem::Single(value) => {
+                            ValListElem::Single(this.each_elem(value, false, sub, list))
+                        }
+                        ValListElem::Spread(value) => {
+                            ValListElem::Spread(this.each_elem(value, true, sub, list))
+                        }
+                    })
+                    .collect();
+                let list_node = Spanned::with_span(rhs.span, CompKind::Prim(Prim::List(nodes)));
+                (list_node, list)
+            })
+        });
+        Some(Arc::new(node))
     }
 
     pub(in crate::typecheck) fn within(
@@ -256,7 +424,7 @@ impl Generator {
         body: &Val,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let opts = self.check_options(opts, declared(Form::Within));
+        let opts = self.check_options(opts, declared(Form::Within), None);
         let (cty, _, body) = self.scope(|this| {
             if let Some(Spanned {
                 item: Val::Map(entries),
@@ -278,7 +446,7 @@ impl Generator {
         body: &Val,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let caps = self.check_options(caps, declared(Form::Grant));
+        let caps = self.check_options(caps, declared(Form::Grant), None);
         let (cty, _, body) = self.scope_body(body, expected);
         (cty, CompKind::Grant { caps, body })
     }
@@ -362,47 +530,33 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord, Name, Redirects};
+    use crate::ir::{Argv, CommandName, CommandWord, Redirects};
     use crate::source::FileId;
     use crate::ty::Ty;
     use crate::typecheck::generate::tests::{generator, refused, shown, solved};
     use crate::typecheck::generate::{exec_node, lambda_comp};
-    use crate::typecheck::table::Key;
 
     static OPTIONAL: Table = Table {
         form: "custom",
-        factory: false,
         keys: &[Key {
             label: "flag",
             holds: Holds::At(|_| Ty::bool()),
-            required: false,
             blank: None,
             reason: None,
         }],
+        total: false,
     };
 
-    static REQUIRED: Table = Table {
+    static TOTAL: Table = Table {
         form: "custom",
-        factory: false,
-        keys: &[Key {
-            label: "flag",
-            holds: Holds::At(|_| Ty::bool()),
-            required: true,
-            blank: None,
-            reason: None,
-        }],
+        keys: OPTIONAL.keys,
+        total: true,
     };
 
     static EMPTY: Table = Table {
         form: "custom",
-        factory: false,
         keys: &[],
-    };
-
-    static FACTORY: Table = Table {
-        form: "custom",
-        factory: true,
-        keys: OPTIONAL.keys,
+        total: false,
     };
 
     fn file_errors(source: &str, table: &'static Table) -> Vec<crate::TypeError> {
@@ -562,39 +716,36 @@ mod tests {
                 Key {
                     label: "later",
                     holds: Holds::At(|_| Ty::string()),
-                    required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
                     label: "early",
                     holds: Holds::At(|_| Ty::bool()),
-                    required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
-                    label: "required",
+                    label: "absent",
                     holds: Holds::At(|_| Ty::string()),
-                    required: true,
                     blank: None,
                     reason: None,
                 },
             ],
-            factory: false,
+            total: true,
         };
         let mut generator = generator();
         let opts = fields(vec![
             ("later", Spanned::new(at(5), Val::Int(1))),
             ("early", Spanned::new(at(2), Val::Int(2))),
         ]);
-        let nodes = generator.check_options(&opts, &TABLE);
+        let nodes = generator.check_options(&opts, &TABLE, None);
         assert_eq!(nodes.shape()["later"].span, Some(at(5)));
         assert_eq!(nodes.shape()["early"].span, Some(at(2)));
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors.iter().any(|error| matches!(
-            &error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["required"]
+            &error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["absent"]
         )));
         let positions: Vec<_> = errors.iter().filter_map(|error| error.pos).collect();
         assert_eq!(positions, [at(2), at(5)]);
@@ -804,27 +955,16 @@ mod tests {
 
     #[test]
     fn rejected_tails_still_check_their_computations() {
-        for (comp, table) in [
-            (node(1, CompKind::Force(Val::Int(1))), &OPTIONAL),
-            (
-                node(
-                    0,
-                    CompKind::Return(block(node(1, CompKind::Force(Val::Int(1))))),
-                ),
-                &FACTORY,
-            ),
-        ] {
-            let mut generator = generator();
-            generator.file_options(&comp, table, table.factory);
-            let errors = refused(generator).1;
-            assert_eq!(errors.len(), 2, "{errors:?}");
-            assert!(matches!(
-                errors[0].kind,
-                TypeErrorKind::OptionsNotWritten { .. }
-            ));
-            assert!(matches!(errors[1].reason, Some(Reason::ForceOperand)));
-            assert_eq!(errors[1].pos, Some(at(1)));
-        }
+        let mut generator = generator();
+        generator.file_options(&node(1, CompKind::Force(Val::Int(1))), &OPTIONAL);
+        let errors = refused(generator).1;
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(matches!(
+            errors[0].kind,
+            TypeErrorKind::OptionsNotWritten { .. }
+        ));
+        assert!(matches!(errors[1].reason, Some(Reason::ForceOperand)));
+        assert_eq!(errors[1].pos, Some(at(1)));
     }
 
     #[test]
@@ -841,8 +981,12 @@ mod tests {
         ] {
             assert!(file_errors(source, &OPTIONAL).is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_total_table_written_as_unit_or_an_empty_file_misses_every_key() {
         for source in ["return ()", ""] {
-            let errors = file_errors(source, &REQUIRED);
+            let errors = file_errors(source, &TOTAL);
             let [error] = &errors[..] else {
                 panic!("{source}: {errors:?}")
             };
@@ -859,8 +1003,7 @@ mod tests {
             Val::record(vec![("flag".into(), Spanned::new(at(2), Val::Bool(true)))]),
         ] {
             let mut generator = generator();
-            let comp =
-                generator.file_options(&node(1, CompKind::Return(value.clone())), &OPTIONAL, false);
+            let comp = generator.file_options(&node(1, CompKind::Return(value.clone())), &OPTIONAL);
             assert_eq!(comp.span, Some(at(1)));
             if let CompKind::Return(Val::Record(fields)) = &comp.item {
                 assert_eq!(fields.shape()["flag"].span, Some(at(2)));
@@ -869,25 +1012,6 @@ mod tests {
             solved(generator);
             assert_eq!(comp.item, CompKind::Return(value));
         }
-        let mut generator = generator();
-        let body = node(
-            4,
-            CompKind::Lam {
-                param: "options".into(),
-                body: Arc::new(node(9, CompKind::Return(Val::Unit))),
-            },
-        );
-        let comp = generator.file_options(&node(0, CompKind::Return(block(body))), &FACTORY, true);
-        let CompKind::Return(Val::Thunk(body)) = &comp.item else {
-            panic!("written factory")
-        };
-        assert_eq!(comp.span, Some(at(0)));
-        assert_eq!(body.shape().span, Some(at(4)));
-        let CompKind::Lam { body, .. } = &body.shape().item else {
-            panic!("factory lambda")
-        };
-        assert_eq!(body.span, Some(at(9)));
-        let _ = solved(generator);
     }
 
     #[test]
@@ -916,7 +1040,7 @@ mod tests {
             };
             assert!(
                 matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
-                found: actual, context: OptionsContext::File { factory: false }, unit_ok: true, ..
+                found: actual, unit_ok: true, ..
             } if actual == &found),
                 "{source}: {error:?}"
             );
@@ -991,7 +1115,7 @@ mod tests {
                 node(9, CompKind::Return(Val::Variable(name))),
             ),
         );
-        let comp = generator.file_options(&source, &OPTIONAL, false);
+        let comp = generator.file_options(&source, &OPTIONAL);
         assert_eq!(comp.span, Some(at(0)));
         let CompKind::Bind {
             comp: rhs, rest, ..
@@ -1050,99 +1174,8 @@ mod tests {
     }
 
     #[test]
-    fn factories_admit_one_written_parameter_level_and_check_the_body_tail() {
-        for source in [
-            "return { |options| [flag: true] }",
-            "{ |options| [flag: $options[flag]] }",
-            "{ |options| echo preparing; [flag: true] }",
-            "{ |options| }",
-            "{ |options| let value = true }",
-        ] {
-            assert!(file_errors(source, &FACTORY).is_empty(), "{source}");
-        }
-        for (source, found, factory) in [
-            ("{ [flag: true] }", Unwritten::Block { params: 0 }, true),
-            (
-                "{ |a b| [flag: true] }",
-                Unwritten::Block { params: 2 },
-                true,
-            ),
-            (
-                "{ |options| { |inner| [flag: true] } }",
-                Unwritten::Block { params: 2 },
-                true,
-            ),
-            (
-                "{ |options| echo preparing; return { |inner| [flag: true] } }",
-                Unwritten::Block { params: 1 },
-                false,
-            ),
-            (
-                "{ |options| let cfg = [flag: true]; return $cfg }",
-                Unwritten::Variable("cfg".into()),
-                false,
-            ),
-            (
-                "let factory = { |options| [flag: true] }; return $factory",
-                Unwritten::Variable("factory".into()),
-                true,
-            ),
-        ] {
-            let errors = file_errors(source, &FACTORY);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
-                found: actual, context, ..
-            } if actual == &found && matches!((context, factory),
-                (OptionsContext::File { factory: true }, true)
-                    | (OptionsContext::FactoryBody, false))),
-                "{source}: {error:?}"
-            );
-        }
-        let errors = file_errors("{ |options| }", declared(Form::Manifest));
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["name"])
-        );
-    }
-
-    #[test]
-    fn factory_body_hints_rewrite_the_body_not_the_file() {
-        for (source, tail) in [
-            ("{ |options| return 7 }", "7"),
-            (
-                "{ |options| echo preparing; return { |inner| [flag: true] } }",
-                "{ |inner| [flag: true] }",
-            ),
-        ] {
-            let errors = file_errors(source, &FACTORY);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(matches!(
-                error.kind,
-                TypeErrorKind::OptionsNotWritten {
-                    context: OptionsContext::FactoryBody,
-                    ..
-                }
-            ));
-            assert!(error.message().contains("factory body"));
-            let hint = error.hint().expect("body rewrite");
-            assert!(hint.contains("factory body"), "{source}: {hint}");
-            assert!(!hint.contains("file"), "{source}: {hint}");
-            assert!(!hint.contains("return { |options|"), "{source}: {hint}");
-            let pos = error.pos.expect("body tail");
-            assert_eq!(&source[pos.start as usize..pos.end as usize], tail);
-        }
-    }
-
-    #[test]
-    fn file_options_preserve_exact_tail_spans_through_bind_seq_and_factory() {
-        for prefix in 0..3 {
+    fn file_options_preserve_exact_tail_spans_through_bind_and_seq() {
+        for prefix in 0..2 {
             let mut generator = generator();
             let unit = generator.u.unit();
             generator.bind_mono("cfg".into(), unit);
@@ -1156,16 +1189,15 @@ mod tests {
                         tail,
                     ),
                 ),
-                1 => node(
+                _ => node(
                     0,
                     CompKind::Seq {
                         first: Arc::new(command(1, "echo")),
                         rest: Arc::new(tail),
                     },
                 ),
-                _ => node(0, CompKind::Return(arm(&["options"], tail))),
             };
-            generator.file_options(&comp, &FACTORY, true);
+            generator.file_options(&comp, &OPTIONAL);
             let errors = refused(generator).1;
             let [error] = &errors[..] else {
                 panic!("{errors:?}")
@@ -1178,31 +1210,29 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_keys_are_located_at_the_terminal_record() {
+    fn missing_keys_are_located_at_the_terminal_record() {
+        static TABLE: Table = Table {
+            form: "custom",
+            keys: &[
+                Key {
+                    label: "flag",
+                    holds: Holds::At(|_| Ty::bool()),
+                    blank: None,
+                    reason: None,
+                },
+                Key {
+                    label: "other",
+                    holds: Holds::At(|_| Ty::bool()),
+                    blank: None,
+                    reason: None,
+                },
+            ],
+            total: true,
+        };
         for source in [
             "echo preparing; return [other: true]",
-            "return { |options| echo preparing; [other: true] }",
+            "if true { echo preparing; [other: true] } else { [flag: true, other: true] }",
         ] {
-            static TABLE: Table = Table {
-                form: "custom",
-                factory: true,
-                keys: &[
-                    Key {
-                        label: "flag",
-                        holds: Holds::At(|_| Ty::bool()),
-                        required: true,
-                        blank: None,
-                        reason: None,
-                    },
-                    Key {
-                        label: "other",
-                        holds: Holds::At(|_| Ty::bool()),
-                        required: false,
-                        blank: None,
-                        reason: None,
-                    },
-                ],
-            };
             let errors = file_errors(source, &TABLE);
             let [error] = &errors[..] else {
                 panic!("{source}: {errors:?}")
@@ -1240,20 +1270,287 @@ mod tests {
     }
 
     #[test]
-    fn unwritten_tails_carry_requiredness_and_the_offering() {
-        for (table, offering, unit_ok) in
-            [(&REQUIRED, &["flag"][..], false), (&EMPTY, &[][..], true)]
-        {
-            let errors = file_errors("return 7", table);
+    fn unwritten_tails_carry_totality_and_the_offering() {
+        for (table, source, offering, unit_ok) in [
+            (&TOTAL, "let value = true", &["flag"][..], false),
+            (&OPTIONAL, "return 7", &["flag"][..], true),
+            (&EMPTY, "return 7", &[][..], true),
+        ] {
+            let errors = file_errors(source, table);
             let [error] = &errors[..] else {
-                panic!("{errors:?}")
+                panic!("{source}: {errors:?}")
             };
             assert!(
                 matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
                     offered, unit_ok: actual, ..
                 } if offered == offering && *actual == unit_ok),
-                "{error:?}"
+                "{source}: {error:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_total_tail_checks_through_let_if_and_case_arms() {
+        for source in [
+            "echo preparing; return [flag: !{ return true }]",
+            "if true { let v = true; return [flag: $v] } else { return [flag: false] }",
+            "let s = `on; case $s [`on: { |_| let v = true; [flag: $v] }, `off: { |_| [flag: false] }]",
+            "let cfg = [flag: true]; return $cfg",
+        ] {
+            assert!(file_errors(source, &TOTAL).is_empty(), "{source}");
+        }
+        for source in [
+            "if true { let v = 1; return [flag: $v] } else { return [flag: false] }",
+            "let s = `on; case $s [`on: { |_| let v = 1; [flag: $v] }]",
+        ] {
+            let errors = file_errors(source, &TOTAL);
+            let [error] = &errors[..] else {
+                panic!("{source}: {errors:?}")
+            };
+            assert!(
+                matches!(&error.reason, Some(Reason::OptionField { form: "custom", key }) if key == "flag"),
+                "{source}: {error:?}"
+            );
+            let pos = error.pos.expect("the key's value");
+            assert_eq!(&source[pos.range()], "$v");
+        }
+    }
+
+    /// The rc's record literal, its blanks written, without the keys `omitted`.
+    fn rc_record(omitted: &[&str]) -> String {
+        let rc = crate::test_helper::rc_source(&[]);
+        rc.strip_prefix("return ")
+            .expect("rc_source returns its record")
+            .lines()
+            .filter(|line| {
+                !omitted
+                    .iter()
+                    .any(|label| line.trim_start().starts_with(&format!("{label}:")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn rc_errors(source: &str) -> Vec<crate::TypeError> {
+        file_errors(source, declared(Form::Rc))
+    }
+
+    #[test]
+    fn computed_rc_values_check_against_the_rcs_type() {
+        for source in [
+            format!("let cfg = {}\nreturn $cfg", rc_record(&[])),
+            format!(
+                "let base = {}\nreturn [...$base, bell: true]",
+                rc_record(&[])
+            ),
+            format!(
+                "let l = [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit]\n{}",
+                crate::test_helper::rc_source(&[("limits", "$l")])
+            ),
+        ] {
+            let errors = rc_errors(&source);
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_rc_key_is_one_error_written_or_bound() {
+        let record = rc_record(&["bell"]);
+        let errors = rc_errors(&format!("return {record}"));
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["bell"]),
+            "{error:?}"
+        );
+        let errors = rc_errors(&format!("let cfg = {record}\nreturn $cfg"));
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Declared(table)) if std::ptr::eq(table, declared(Form::Rc))),
+            "{error:?}"
+        );
+        assert!(error.message().contains("bell"), "{error:?}");
+    }
+
+    #[test]
+    fn a_computed_limits_missing_a_key_is_worded_by_rc_limits() {
+        let source = format!(
+            "let l = [open-files: `inherit, stack-bytes: `inherit]\n{}",
+            crate::test_helper::rc_source(&[("limits", "$l")])
+        );
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Declared(table)) if table.form == "rc limits"),
+            "{error:?}"
+        );
+        assert!(error.message().contains("core-bytes"), "{error:?}");
+        let pos = error.pos.expect("the key's value");
+        assert_eq!(&source[pos.range()], "$l");
+    }
+
+    #[test]
+    fn an_rc_ending_in_a_let_does_not_offer_unit() {
+        let errors = rc_errors(&format!(
+            "{}\nlet done = true",
+            crate::test_helper::rc_source(&[])
+        ));
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(
+                error.kind,
+                TypeErrorKind::OptionsNotWritten {
+                    found: Unwritten::Let,
+                    unit_ok: false,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.kind.code(), "T0077");
+        assert!(
+            !error.hint().is_some_and(|hint| hint.contains("return ()")),
+            "{error:?}"
+        );
+    }
+
+    /// The rc's record literal with `fields` written over its blanks.
+    fn rc_with(fields: &[(&str, &str)]) -> String {
+        crate::test_helper::rc_source(fields)
+            .strip_prefix("return ")
+            .expect("rc_source returns its record")
+            .to_owned()
+    }
+
+    #[test]
+    fn a_literal_rc_is_accepted_exactly_when_the_same_rc_bound_is() {
+        let startup =
+            |result: &str| rc_with(&[("startup", &format!("`set {{ return {result} }}"))]);
+        for (second, accepted) in [("2", true), ("'x'", false)] {
+            let (a, b) = (startup("1"), startup(second));
+            for source in [
+                format!("if true {{ return {a} }} else {{ return {b} }}"),
+                format!("let b = {b}\nif true {{ return {a} }} else {{ return $b }}"),
+                format!("let a = {a}\nif true {{ return $a }} else {{ return {b} }}"),
+                format!("let a = {a}\nlet b = {b}\nif true {{ return $a }} else {{ return $b }}"),
+            ] {
+                let errors = rc_errors(&source);
+                assert_eq!(errors.is_empty(), accepted, "{source}: {errors:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_arm_of_a_join_is_checked_against_the_declared_table() {
+        let (full, short) = (rc_record(&[]), rc_record(&["bell"]));
+        for source in [
+            format!("if true {{ return {full} }} else {{ return {short} }}"),
+            format!(
+                "let s = `on; case $s [`on: {{ |_| return {full} }}, `off: {{ |_| return {short} }}]"
+            ),
+            format!("try {{ return {full} }} {{ |_| return {short} }}"),
+        ] {
+            let errors = rc_errors(&source);
+            let [error] = &errors[..] else {
+                panic!("{source}: {errors:?}")
+            };
+            assert!(
+                matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["bell"]),
+                "{source}: {error:?}"
+            );
+            assert_eq!(error.kind.code(), "T0081");
+            let hint = error.hint().expect("the missing key's blank");
+            assert!(hint.contains("bell: false"), "{hint}");
+        }
+    }
+
+    const MANIFEST_A: &str = "[name: 'a', handlers: [:], hooks: [], keybindings: []]";
+
+    #[test]
+    fn a_written_plugin_list_is_checked_element_by_element() {
+        let second = "[name: 'b', handlers: [:], hooks: []]";
+        let source =
+            crate::test_helper::rc_source(&[("plugins", &format!("[{MANIFEST_A}, {second}]"))]);
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(&error.kind, TypeErrorKind::OptionsMissing { form: "plugin manifest", missing, .. } if missing == &["keybindings"]),
+            "{error:?}"
+        );
+        let pos = error.pos.expect("the second manifest");
+        assert_eq!(&source[pos.range()], second);
+        let hint = error.hint().expect("the missing key's blank");
+        assert!(hint.contains("keybindings: []"), "{hint}");
+    }
+
+    #[test]
+    fn a_written_plugin_list_with_a_spread_is_checked_element_by_element() {
+        let source = format!(
+            "let good = [{MANIFEST_A}]\nlet bad = [name: 'b', handlers: [:], hooks: []]\n{}",
+            crate::test_helper::rc_source(&[("plugins", "[...$good, $bad]")])
+        );
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{source}: {errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Declared(table)) if table.form == "plugin manifest"),
+            "{error:?}"
+        );
+        let pos = error.pos.expect("the computed element");
+        assert_eq!(&source[pos.range()], "$bad");
+        let hint = error.hint().expect("the missing key's blank");
+        assert!(hint.contains("keybindings: []"), "{hint}");
+        let source = format!(
+            "let good = [{MANIFEST_A}]\n{}",
+            crate::test_helper::rc_source(&[("plugins", &format!("[...$good, {MANIFEST_A}]"))])
+        );
+        let errors = rc_errors(&source);
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+    }
+
+    #[test]
+    fn an_inline_manifest_is_checked_key_by_key() {
+        let arms = "[:, first: { |args| return 1 }, second: { |args| return true }]";
+        let manifest = format!("[name: 'p', handlers: {arms}, hooks: [], keybindings: []]");
+        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
+        let errors = rc_errors(&source);
+        assert_eq!(errors.len(), 2, "{source}: {errors:?}");
+        for (error, name, arm) in [
+            (&errors[0], "first", "{ |args| return 1 }"),
+            (&errors[1], "second", "{ |args| return true }"),
+        ] {
+            assert!(
+                matches!(&error.reason, Some(Reason::StandsIn(crate::typecheck::error::Standing::Command(found))) if found == name),
+                "{source}: {error:?}"
+            );
+            let pos = error.pos.expect("arm");
+            assert_eq!(&source[pos.range()], arm);
+        }
+        let manifest = "[name: 'p', handlers: [:], hooks: [], keybindings: [], capabilities: [:]]";
+        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{source}: {errors:?}")
+        };
+        assert!(
+            matches!(
+                error.kind,
+                TypeErrorKind::RefusedKey {
+                    key: "capabilities",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
 }

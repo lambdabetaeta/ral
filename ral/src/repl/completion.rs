@@ -21,13 +21,10 @@
 //! names extending the typed text, alphabetically, else fuzzy matches.
 
 use ral_core::carrier::Transport;
-use ral_core::data::FOValue;
-use ral_core::data::datum::{Datum, exact_keys, field};
-use ral_core::fact::DecodeFailure;
 use ral_core::path::CwdPath;
 use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
 use ral_core::protocol::probe::PathEntry;
-use ral_core::shell::runtime::CommandAt;
+use ral_core::shell::runtime::{Candidate, CommandAt};
 use ral_core::source::Span as ByteSpan;
 use ral_core::syntax::lexer::{Lexeme, OpenLexemes, Token, lex_open};
 use ral_core::syntax::quote_word;
@@ -39,43 +36,7 @@ use std::time::{Duration, Instant};
 
 use crate::site::{Silent, site};
 
-// ── Candidate / Sources ─────────────────────────────────────────────────────
-
-/// One completion candidate: the text shown in a menu (`display`) and the
-/// text substituted into the buffer when chosen (`replacement`).  A path
-/// candidate's `replacement` is already source-quoted; a directory's
-/// `display` ends in `/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Candidate {
-    pub(super) display: String,
-    pub(super) replacement: String,
-}
-
-/// A bare string is both fields; otherwise a `[replacement, display]` record.
-impl Datum for Candidate {
-    fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("display".into(), self.display.encode()),
-                ("replacement".into(), self.replacement.encode()),
-            ],
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        if let Some(s) = v.as_str() {
-            return Ok(Self {
-                display: s.into(),
-                replacement: s.into(),
-            });
-        }
-        exact_keys(v, &["replacement", "display"])?;
-        Ok(Self {
-            display: field(v, "display")?,
-            replacement: field(v, "replacement")?,
-        })
-    }
-}
+// ── Sources ──────────────────────────────────────────────────────────────────
 
 /// What one completion request draws on: the [`SourceCache`] and the engine
 /// whose filesystem path completion lists — relative directories anchored

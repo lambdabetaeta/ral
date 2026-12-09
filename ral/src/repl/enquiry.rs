@@ -1,10 +1,10 @@
-//! The REPL's three enquiry classes, typed once for both ends: the engine's
-//! doors encode a request, the host decodes it, and back.
+//! The REPL's three enquiry classes, typed once for both ends: the engine
+//! encodes a request, the host decodes it, and back.
 //!
-//! - `` `repl-editor `` — the `_ed-*` doors' reads and writes of the editor
+//! - `` `repl-editor `` — the `_ed-*` builtins' reads and writes of the editor
 //!   context the host installs around a plugin hook's dispatch;
-//! - `` `repl-plugin `` — the load doors telling the host a plugin's
-//!   first-order manifest, which the host may refuse;
+//! - `` `repl-plugin `` — the installer telling the host a vetted plugin's
+//!   first-order manifest before committing it, which the host may refuse;
 //! - `` `repl-clipboard `` — `_ed-clipboard`'s copy, which the host performs.
 
 use ral_core::authority::policy::{EditorVerb, Flag};
@@ -41,7 +41,7 @@ pub(crate) enum EditorOp {
     StateSet(Data),
 }
 
-/// A request an `_ed-*` door puts to the host, and the grant it needs.
+/// A request an `_ed-*` builtin puts to the host, and the grant it needs.
 pub(crate) trait Gated: Into<Enquiry> {
     fn flag(&self) -> Flag;
 }
@@ -124,7 +124,7 @@ record!(ClipboardReq {
     osc52: "osc52",
 });
 
-/// What a load door tells the host.
+/// What the installer tells the host of a vetted plugin before committing it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PluginNote {
     Loaded(Manifest),

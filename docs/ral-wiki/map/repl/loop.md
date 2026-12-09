@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 933726fc
+generated_at_commit: 30a5ec5f
 generated_at_date: 2026-12-09
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/enquiry.rs, ral/src/repl/prompt.rs, ral/src/repl/config.rs, ral/src/repl/config/, ral/src/repl/theme.rs, ral/src/repl/errfmt.rs, ral/src/repl/cursor.rs, ral/src/boot_builtin.rs, ral/src/surface.rs]
 ---
@@ -116,40 +116,52 @@ the rc's `RcSettings {edit-mode, bell, surface, theme, startup}` — the only
 part of the rc the host needs; everything else the rc configures lands on the
 engine's shell.
 
-**The rc ends in all twelve options written out**, following SPEC §15.3.
-`source_rc_file` uses `shell::load::extend_session` against the live session
-and `typecheck::table::declared(Form::Rc)`. The file's registered `FileId`
-keeps functions and persistent handlers naming their source for the session.
+**The rc ends in a value of the rc's type**, the closed record of its twelve
+keys (SPEC §15.3). `source_rc_file` uses `shell::load::stage_session` against
+the live session and `typecheck::table::declared(Form::Rc)`, a total table;
+the rc's `let`s come back as a `Staged` environment, which only
+`RcPlan::apply` publishes.
+The file's registered `FileId` keeps functions and persistent handlers naming
+their source for the session.
 
-- During generation, `check_options` checks each written key, just as at
-  `within` and `grant`. A bound record, spread or computed tail is T0077;
-  nested tables must be record literals (T0079). Unknown keys are T0076.
-- Every rc key is required, including all keys of nested `limits:` and
-  `theme:`. Each incomplete table produces one T0081 listing its missing
-  required keys; `()` and an empty rc report the missing top-level keys.
-  Every rc key has a `Key::blank` spelling, including `` `inherit `` for each
+- The tail is checked by `comp_in` against the rc's type, through binds,
+  sequences and every arm of a join
+  ([[internals/compilation-ladder|compilation ladder]]). A record literal
+  there is checked key by key, just as at `within` and `grant`: unknown keys
+  are T0076, and each incomplete table produces one T0081 listing its
+  missing keys. Any other value — a bound record, a spread, a computed
+  `limits:` or `theme:` — meets the type whole, a clash worded by the key
+  that clashed. An rc ending in a `let` is T0077.
+- Every rc key has a `Key::blank` spelling, including `` `inherit `` for each
   nested `limits:` and `theme:` key, so missing keys have pasteable defaults
-  hints at every depth.
+  hints at every depth; `()` and an empty rc report every top-level key.
   `DEFAULT_RC` writes them all. `` `inherit `` keeps what ral or the system
   already has; `` `set v `` overrides it.
 - Parse and type failures are *reported and skipped* before any phrase runs.
   `errfmt::report_failed_load` draws `Error::uncompiled`'s caret report
   ([[map/core/diagnostics|diagnostics]]) and names the file
   `skipped, since it does not compile`. Runtime failure instead reports
-  `sourcing stopped at the error above`; completed bindings and effects stay.
+  `sourcing stopped at the error above, so the rc was not applied`; its
+  `let`s are dropped, and completed effects stay.
   `exit N` ends the session with status N; other failures let boot continue.
-- Syntax guarantees result shape and keyset. `rc_config` asserts the record
-  carrier; `RcPlan::decode` checks field value shapes and domains, reading
-  the shell only. It decodes `env:` with `EnvVars::decode`, the decoder
-  `within` shares, which refuses `PWD` and `OLDPWD`, and vets prompt and
-  startup blocks with `vet_hook` and persistent handlers with
-  `HandlerEntry::vet`. Only after validation does
-  `RcPlan::apply` install the configuration. A plugin load failure is reported
-  and skipped; an `exit` propagates.
+- **The rc is a plan judged whole, then committed.** The type guarantees
+  every shape, so `RcPlan::decode`, reading the shell only, checks domains:
+  it decodes `env:` with `EnvVars::decode`, the decoder `within` shares,
+  which refuses `PWD` and `OLDPWD`, and vets prompt and startup blocks with
+  `vet_hook` and persistent handlers with `HandlerEntry::vet`; a refusal is
+  a string naming the rc. `source_rc` then calls `install::vet` over the
+  `plugins:` manifests ([[map/repl/plugins|plugins]]); a refusal is
+  `Stop::Refused`, which `source_rc` reports in full by `report_failed_load`,
+  "the rc was not applied". Only then does `RcPlan::apply` commit the
+  settings and publish the staged `let`s, then `install::commit` each plugin
+  in list order, the host told first. A host refusal is reported and stops the
+  plugins after it; the settings stay. An `exit` propagates.
 
-`prompt:` and `startup:` are `Setting(Block)`: `` `inherit `` or
-`` `set { … } ``, a block of no parameters whose grade and result are free,
-so a block with a parameter or a non-block is refused statically.
+`prompt:` and `startup:` are settings of a block: `` `inherit `` or
+`` `set { … } ``, a block of no parameters whose grade is free. A prompt
+block returns the prompt's `String` (`SETTING_PROMPT`); a startup block's
+result is free (`SETTING_BLOCK`). A block with a parameter, a non-block, or
+a prompt returning anything but a `String` is refused statically.
 A `` startup: `set { … } `` registers the `Session/"startup"` hook, and the
 host dispatches it under `Denied` terminal authority — a fresh frame whose
 `let`s do not leak. `` startup: `inherit `` registers nothing.
@@ -165,11 +177,14 @@ Install-time arm checking yields only a verdict, not a stored handler scheme.
 The next unit imports handled names for diagnostics; its head types and gates
 come only from Σ and lexical bindings.
 
-The rc `plugins:` map is the only plugin-loading entry point. Plugins load
-at startup; adding one requires a new session.
+The rc `plugins:` list of manifests is the only plugin entry point. Each
+plugin is a module the rc links by `use` and configures by applying its
+`plugin` function, so its code runs while the rc is evaluated, before the
+rc's `env:` applies; a relative path anchors at the rc's directory. Plugins
+install at startup; adding one requires a new session.
 
 `` umask: `set mask `` takes one to four octal digits as a string, at most
-`0777`, and sets the process mask before plugins load; `` `inherit `` keeps
+`0777`, and sets the process mask before plugins install; `` `inherit `` keeps
 it. Each `limits:` key (`open-files`, `core-bytes`, `stack-bytes`) likewise
 writes `` `inherit `` or `` `set n ``. Runtime validation checks non-negative
 values against ral's hard limits, then stores child soft limits without
@@ -190,9 +205,9 @@ no wall, `RunIo::Inherit`, `RequestedTerminalAccess::Leased`,
 `RunStdin::Inherit`, `last: false` — and `ReplHost::dispatch` sends it. Around it the
 lifecycle hooks run as dispatches of their own. Before, `pre_exec` folds the
 plugins' `pre-exec` hooks over the typed line in load order, each dispatched
-with `{src}`: a `Str` result is the next hook's line and, last, the line
-`line_run` carries; `()`, an `exit`, a fault or a wrong-shaped value
-([[map/repl/plugins|plugins]]) leaves it. After, `fire` runs `chpwd`
+with `{src}`: its `String` result is the next hook's line and, last, the line
+`line_run` carries; an `exit` or a fault ([[map/repl/plugins|plugins]])
+leaves it. After, `fire` runs `chpwd`
 with `{old, new}` if the `cwd` readings, taken before and after the line, are
 both present and differ (a working directory that cannot travel as text reads
 as none) — the session is the working directory's outermost handler, so a `cd`
@@ -226,10 +241,12 @@ hook is ignored.
 ## The host
 
 `host.rs::ReplHost` is the REPL's `Host`, and the one place every hook
-dispatch goes through (`dispatch`, `run_hook` → `HookResult {outcome,
-captured, ctx}`, the `Outcome` one of `Settled(value)`, `Exited`,
-`Faulted(text)`, `Walled(text)`, `Stopped(text)`, the text trimmed and
-labelled once there). This `Outcome` is a hook-policy coarsening, not an
+dispatch goes through (`dispatch`, `run_hook` → `HookResult {outcome, ctx}`,
+the `Outcome` one of `Settled(value)`, `Exited`, `Faulted(text)`,
+`Walled(text)`, `Stopped(text)`, the text trimmed and labelled once there).
+`run_plugin_hook` settles on its event's result, `HookResult<P::Result>`:
+`Outcome::decode` decodes the value as the type the rc's check held the
+hook to, so a failed decode is a broken invariant. This `Outcome` is a hook-policy coarsening, not an
 ending: it folds `Err`, `Panic`, static failure and report loss into `Faulted`.
 
 - `enquire` answers the three classes `enquiry.rs` types once for both ends:
@@ -237,7 +254,7 @@ ending: it folds `Err`, `Panic`, static failure and report loss into `Faulted`.
   `push`, `accept`, `ghost`, `highlight`, `history`, `state-get`,
   `state-set` — applied to the editor context installed for the dispatch in
   flight, refused in its own words when none is), `` `repl-plugin ``
-  (`loaded` with a manifest, `unloaded` with a name — told to the
+  (`loaded` with a manifest, told by the installer to the
   [[map/repl/plugins|plugin runtime]], which may refuse) and
   `` `repl-clipboard `` (a `ClipboardReq`, copied by the host).
 - `surface` and the `DeferredSink` impl render what the engine surfaces: a
@@ -273,31 +290,32 @@ and completion live in
 ## Prompt, rc, theme
 
 - `prompt.rs` — `render` first announces still-unclaimed completions, then
-  dispatches the registered `Session/"prompt"` hook,
-  registered with capture: its return value is the prompt, a returned unit
-  falls back to its captured stdout. The prompt body reads `user` and `cwd`,
-  the ambient builtins, directly. Plugin `prompt` hooks
-  fold over the result, each a dispatch registered with capture and read
-  through the same `prompt_text`; the terminal title is written separately.
-  A failing prompt — one whose value cannot cross included — falls back to
+  dispatches the registered `Session/"prompt"` hook, registered with
+  capture so its writes never reach the terminal: the `String` it returns is
+  the prompt. The prompt body reads `user` and `cwd`, the ambient builtins,
+  directly. Plugin `prompt` hooks fold over the result, each a dispatch
+  registered with capture returning the next prompt; both are decoded as
+  `String` (`Outcome::decode`). The terminal title is written separately.
+  A failing prompt falls back to
   the default `❯ ` (a plugin's, to the prompt so far); the faults of one
   render print together through `prompt_fault`, when they differ from the last
   render's, and the session survives so the user can rebind it.
 - `config.rs` — the rc's twelve keys (`env`, `prompt` — registered as the
   `Session/"prompt"` hook — `handlers`, `edit-mode`, `bell`,
   `surface`, `recursion-limit`, `plugins`, `startup`, `theme`, `umask`, `limits`) are declared
-  once, in `Form::Rc`'s table, each but `plugins` at a type, and
-  `RcPlan::decode` judges them all engine-side,
-  inside the boot builtin, before `RcPlan::apply` commits to the shell and the
-  `RcSettings` it answers. Decoder refusal applies no configuration; effects
-  and bindings from evaluating the rc remain. The first-run
+  once, in `Form::Rc`'s total table, each at a type (`plugins` at
+  `[Manifest]`), and `RcPlan::decode` and `install::vet` judge them all
+  engine-side, inside the boot builtin, before `RcPlan::apply` commits to the
+  shell and the `RcSettings` it answers, publishing the rc's staged `let`s.
+  A refusal applies no configuration and publishes no binding; effects from
+  evaluating the rc remain. The first-run
   skeleton is written with `create_new`, so a concurrent rc is never truncated. A
-  wrong type at one of the scalar keys is the table's static failure, above;
-  `decode` catches those keys' further shape rules (e.g.
-  `edit-mode` must be `'emacs'`/`'vi'`, not just a `String`).
+  wrong type at any key is the rc's static failure, above; `decode` checks
+  only domains (e.g. `edit-mode` must be `'emacs'`/`'vi'`, not just a
+  `String`).
 - `theme.rs` — `OutputTheme` (the `value-prefix`, default `"=> "`, and an
   optional `value-color`, default yellow) governs value rendering;
-  held by `Session` and passed to `step`. The checker requires both keys,
+  held by `Session` and passed to `step`. The rc's type holds both keys,
   each at `` `inherit `` or `` `set v ``; an unknown key is a static error.
   `OutputTheme::from_map` validates colour names at runtime.
 - `errfmt.rs` — the REPL-styled plugin notices (the breaker's disable notice,

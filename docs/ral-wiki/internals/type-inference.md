@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 933726fc
+verified_at_commit: 30a5ec5f
 verified_at_date: 2026-12-09
 anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, TypeRule, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
@@ -36,7 +36,9 @@ from every inference rule.
   `expected`.
 - **Each arm meets the join as soon as it is checked (`join_arms`,
   `check_arm`).** A later arm, and a `let` inside it, sees what the context and
-  the earlier arms decided; handler arms (`Generator::arm`) use the same
+  the earlier arms decided. Under `Reason::Declared` every arm keeps that
+  reason, so each is checked against the table and blamed by its keys, not
+  by its peers; handler arms (`Generator::arm`) use the same
   `check_arm`/`check_block` rule against a fresh producer before equating it
   with `Command` at the arm's span (SPEC §17.7). Written record, map, option,
   and handler fields are checked in source-span order (`in_span_order`) while
@@ -173,39 +175,64 @@ meets a weak node to `Rank::Weak`.
 
 ## Host-file options checked inline
 
-**A declared option table is checked key by written key during the single
-inference pass, never unified as a record type (SPEC §15.3).**
+**A total table is a closed record type, met by the single inference pass; a
+partial table is checked key by written key, never unified as a record type
+(SPEC §15.3).** A literal is checked key by key in either case, which changes
+blame, not acceptance.
 
-- `file_options` follows elaborated binds and sequences in their lexical
-  environment to the written tail. A written record enters `check_options`; a
-  variable, spread, or computed result is T0077; a trailing `let` is T0077; an
-  empty file reads as `()`.
+- A total table's file (the rc) has its last phrase checked by `comp_in`
+  against a producer of `Generator::instance(table)` under
+  `Reason::Declared(table)`, so binds, sequences and every join arm thread
+  the expected type to the tail. The instance is the table's type with each
+  key drawn separately, so no two keys share a node. A record literal or `()`
+  there enters `check_options`, each key checked against its field of that
+  instance (`field_of`: read, not met), so a literal makes exactly a whole
+  meet's equations; any other value meets the type whole, `meet` refining a clash
+  by `table_clash` to the key that clashed. A trailing `let` is T0077; an
+  empty file is one T0081 naming every key.
+- A partial table's file (a capability profile) goes through `file_options`,
+  which follows elaborated binds and sequences in their lexical environment to
+  the written tail. A written record enters `check_options`; a variable,
+  spread, or computed result is T0077; a trailing `let` is T0077; an empty
+  file reads as `()`.
 - `check_options` checks each key with `check_option`, diagnosing unknown,
-  refused, and duplicate keys plus missing required keys (one T0081 per table).
-  `Holds::At` constrains field values via `equate_held`, reaching decoder
-  admission sites before end-of-unit sealing; `Holds::Table` recurses on nested
-  record literals (anything else is T0079).
+  refused, and duplicate keys, and, for a total table, missing keys (one
+  T0081 per table). `Holds::At` constrains field values via `equate_held`,
+  reaching decoder admission sites before end-of-unit sealing;
+  `Holds::Table` recurses on nested record literals, equates any other value
+  with a total sub-table's type, and refuses it for a partial one (T0079);
+  `Holds::Each` checks a written list element by element against one
+  instance of its table's type (`each_elem`): a literal element key by key,
+  any other element met as the one-element list it contributes
+  (`unify_declared`), a spread's operand as a list. A list with a spread,
+  which the elaborator hoists out of its record literal, is checked the same
+  way (`hoisted_each`). Any other value meets the list type whole.
 - **A key's type is a `TypeRule`, `fn(&mut Binders) -> Ty`, as a builtin's
   is.** `Generator::declared` closes it with `Binders::close`, imports it and
-  instantiates it at each occurrence, so a key's type may draw variables: a
-  `` `set `` block or a hook handler leaves its grade and result free. A
+  instantiates it at each occurrence, so a key's type may draw variables. A
+  table's instance is assembled key by key (`instance`, `key_instance`), not
+  closed as one scheme. A
   vocabulary's row is drawn under the same binders.
-- All twelve rc keys and all nested `limits:` and `theme:` keys are required
-  (`` `inherit `` / `` `set v ``); a manifest requires `name` and admits a
-  written one-parameter factory one level deep; a grant profile requires no key.
+- **A hook handler's grade alone is free.** One instance types every element
+  of a list, so a type variable in the manifest's type would be shared by
+  every plugin; each event fixes its handler's result instead, and the
+  manifest's key rules quantify grades only. A fresh `return ()` joins either
+  grade; two unit handlers of one event whose grades are fixed to a command
+  and a value clash, and the hint offers `return ()`. A `` `set `` startup
+  block leaves its grade and result free; a prompt block returns `String`.
+- Every rc key and every nested `limits:` and `theme:` key is present
+  (`` `inherit `` / `` `set v ``); a grant profile needs no key.
 - `Holds::Handlers` checks a written map entry by entry in source-span order
-  through `Generator::arm` (rc, manifest, and `within` alike); any other value
+  through `Generator::arm` (rc and `within` alike); any other value
   meets `Map(U([String] → Command))`. `Holds::CatchAll` uses `Generator::arm`
   with `Arm::CatchAll`. Only a written `within` map supplies handled names for
   body diagnostics.
 - `env:` is `Map String` in the rc and `within`. `handlers:` and `env:` refuse
   under `Reason::Collection`, whose record and list hints are one function.
-- Rc `prompt:`/`startup:` are `Setting(Block)`, a block of no parameters.
-  Manifest `hooks:` is a table of the six events, each handler a function of
-  its event's payload; `keybindings:` is a list of one closed record
+- Rc `plugins:` is `[Manifest]`. A manifest's `hooks:` is a list of the
+  hook-event vocabulary, each tag's payload a handler of its event's payload
+  returning its event's result; `keybindings:` is a list of one closed record
   `[guard, handler, key]`, its guard `` `always `` or `` `when regex ``.
-- Only rc `plugins:` is `Holds::Decoded`: a fresh variable per occurrence,
-  judged by its decoder alone.
 
 ## End-of-unit finalisation and site sealing
 

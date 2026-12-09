@@ -3,13 +3,13 @@
 //! written here and nowhere else.
 
 use super::error::{
-    Collection, Commitment, CycleVia, OptionsContext, Reason, SpreadHead, Standing, TypeError,
-    TypeErrorKind, UnitCall, Unwritten,
+    Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
+    UnitCall, Unwritten,
 };
-use super::table::{Form, Vocab, declared};
+use super::table::{Holds, Key, Table, Vocab};
 use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
-use crate::fact::ErrorRecord;
+use crate::fact::{ErrorRecord, Vocabulary};
 use crate::ir::{ArithOp, BinaryOp};
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
@@ -86,17 +86,8 @@ impl TypeErrorKind {
                 format!("`{form}` does not take '{key}'")
             }
             Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
-            Self::OptionsNotWritten {
-                form,
-                offered,
-                context,
-                ..
-            } => format!(
-                "this {} is read as `{form}`'s options, so it must end in them written out, {}",
-                match context {
-                    OptionsContext::File { .. } => "file",
-                    OptionsContext::FactoryBody => "factory body",
-                },
+            Self::OptionsNotWritten { form, offered, .. } => format!(
+                "this file is read as `{form}`'s options, so it must end in them, {}",
                 code(&format!(
                     "return {}",
                     written_record(offered.first().copied(), "…")
@@ -665,6 +656,9 @@ fn option_field_hint(form: &str, key: &str) -> String {
 /// The hint for `keybindings:`: a record where the list is wanted, a binding
 /// without its guard, else the key's.
 fn keybindings_hint(kind: &TypeErrorKind) -> String {
+    if let Some(hint) = unit_grades_hint("the handlers of every listed binding", kind) {
+        return hint;
+    }
     match kind {
         TypeErrorKind::TyMismatch { types }
             if matches!(
@@ -682,7 +676,78 @@ fn keybindings_hint(kind: &TypeErrorKind) -> String {
              cursor"
                 .into()
         }
-        _ => option_field_hint(declared(Form::Manifest).form, "keybindings"),
+        _ => "a binding is ``[key: …, guard: `always, handler: { |press| … }]``, its \
+              handler taking the key press and returning `()`"
+            .into(),
+    }
+}
+
+/// The hint for handlers of one type, one returning `()` as a command and
+/// another as a value: fixed grades do not join.
+fn unit_grades_hint(sharers: &str, kind: &TypeErrorKind) -> Option<String> {
+    matches!(command_against_value(kind), Some((ValShape::Unit, _))).then(|| {
+        format!(
+            "{sharers} share one type: here one handler returns `()` by running a command, \
+             another returns a `()` whose grade a `let` fixed to a value, and fixed grades \
+             do not join (SPEC §17.6). End the latter with `return ()`: a fresh `()` joins \
+             either grade"
+        )
+    })
+}
+
+/// A total table written at its blanks, `…` for a key without one.
+fn spelling(table: &Table) -> String {
+    let fields = (table.keys.iter())
+        .filter(|key| !matches!(key.holds, Holds::Refused(_)))
+        .map(|key| format!("{}: {}", key.label, key.blank.unwrap_or("…")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{fields}]")
+}
+
+/// The hint for `key:`, a list of `table`, given something else.
+fn each_hint(key: &str, table: &Table) -> String {
+    format!(
+        "`{key}:` is a list, each element a `{}`: write `[]` for none, or {}",
+        table.form,
+        code(&format!("[{}]", spelling(table)))
+    )
+}
+
+/// The hint for a clash of a total table's label set.  Which side lacks a
+/// label is read off the table: the unifier's orientation is the call site's.
+fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
+    let label = match kind {
+        TypeErrorKind::RowExtraField {
+            label: Label::Field(label),
+            ..
+        }
+        | TypeErrorKind::RowMissingField { label } => label.as_str(),
+        _ => return format!("`{}` is a record, {}", table.form, code(&spelling(table))),
+    };
+    let form = table.form;
+    match table.keys.iter().find(|key| key.label == label) {
+        Some(Key {
+            holds: Holds::Refused(refusal),
+            ..
+        }) => refusal.advice().into(),
+        Some(Key {
+            blank: Some(blank), ..
+        }) => format!(
+            "`{form}` needs `{label}`: write it at its default, {}",
+            code(&format!("{label}: {blank}"))
+        ),
+        Some(_) => format!("`{form}` needs `{label}`"),
+        None => {
+            let offered = table.offered();
+            match crate::text::near_names(label, offered.iter().copied(), 1)[..] {
+                [near] => format!("`{form}` has no key `{label}`; did you mean `{near}`?"),
+                _ => format!(
+                    "`{form}` has no key `{label}`; it takes {}",
+                    offered.join(", ")
+                ),
+            }
+        }
     }
 }
 
@@ -889,6 +954,15 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             .and_then(|reason| read_hint(kind, reason))
             .or_else(|| kind_hint(head(found), *required, reason));
     }
+    // Before the kind's own "available:" hint, which lists the unifier's side.
+    if let Some(Reason::Declared(table)) = reason
+        && matches!(
+            kind,
+            TypeErrorKind::RowExtraField { .. } | TypeErrorKind::RowMissingField { .. }
+        )
+    {
+        return Some(declared_hint(table, kind));
+    }
     if let Some(Reason::Vocabulary(vocab)) = reason {
         match kind {
             // The message lists the tags, so the row hint would say it twice.
@@ -900,6 +974,12 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 if let Some(hint) = vocab_mismatch(vocab, types) {
                     return Some(hint);
                 }
+            }
+            TypeErrorKind::CompTyMismatch { .. } if vocab.id == Vocabulary::HookEvent => {
+                return Some(
+                    unit_grades_hint("an event's handlers, across every listed plugin,", kind)
+                        .unwrap_or_else(|| vocab.payload.to_string()),
+                );
             }
             // A tag is a value, so a computation clash is inside a payload.
             TypeErrorKind::CompTyMismatch { .. } => return Some(vocab.payload.to_string()),
@@ -932,9 +1012,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             form,
             found,
             offered,
-            context,
             unit_ok,
-        } => Some(options_not_written_hint(form, found, offered, *context, *unit_ok)),
+        } => Some(options_not_written_hint(form, found, offered, *unit_ok)),
         TypeErrorKind::OptionsMissing { missing, blanks, .. } => {
             let defaults: Option<Vec<_>> = missing
                 .iter()
@@ -1199,6 +1278,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::OptionField { form, key } => Some(option_field_hint(form, key)),
         Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
         Reason::Keybindings => Some(keybindings_hint(kind)),
+        Reason::Declared(table) => Some(declared_hint(table, kind)),
+        Reason::Each { key, table } => Some(each_hint(key, table)),
         Reason::HandlerArm => Some(
             "a handler installed under a name stands in for that command, so it is a block \
              the call runs: `[handlers: [:, deploy: { |args| … }]]`, or a name bound to one"
@@ -1640,15 +1721,10 @@ fn options_not_written_hint(
     form: &str,
     found: &Unwritten,
     offered: &[&str],
-    context: OptionsContext,
     unit_ok: bool,
 ) -> String {
     let first = offered.first().copied();
     let record = written_record(first, "…");
-    let place = match context {
-        OptionsContext::File { .. } => "file",
-        OptionsContext::FactoryBody => "factory body",
-    };
     let returned = code(&format!("return {record}"));
     match found {
         Unwritten::Variable(name) => format!(
@@ -1672,9 +1748,9 @@ fn options_not_written_hint(
         }
         Unwritten::List => {
             let unit = if unit_ok {
-                format!("; a {place} with nothing to set ends in `return ()`")
+                "; a file with nothing to set ends in `return ()`"
             } else {
-                String::new()
+                ""
             };
             format!("`[]` is the empty list, not a record{unit}")
         }
@@ -1684,20 +1760,9 @@ fn options_not_written_hint(
             } else {
                 ""
             };
-            format!("end the {place} in {returned}{unit}")
+            format!("end the file in {returned}{unit}")
         }
-        Unwritten::Block { .. } => match context {
-            OptionsContext::File { factory: true } => format!(
-                "`{form}` ends in its fields written out, {returned}, or in a block of one parameter, the options, that ends in them: {}",
-                code(&format!("return {{ |options| {record} }}"))
-            ),
-            OptionsContext::File { factory: false } => {
-                format!("end the file in {returned}, not a block")
-            }
-            OptionsContext::FactoryBody => {
-                format!("end the factory body in {returned}, not another block")
-            }
-        },
+        Unwritten::Block { .. } => format!("end the file in {returned}, not a block"),
     }
 }
 
@@ -1802,6 +1867,7 @@ impl TypeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::RefusedGrantKey;
     use crate::ty::{CompTy, Grade, Row};
 
     #[test]
@@ -1848,38 +1914,29 @@ mod tests {
         }
     }
 
-    fn options(
-        found: Unwritten,
-        offered: Vec<&'static str>,
-        context: OptionsContext,
-        unit_ok: bool,
-    ) -> TypeErrorKind {
+    fn options(found: Unwritten, offered: Vec<&'static str>, unit_ok: bool) -> TypeErrorKind {
         TypeErrorKind::OptionsNotWritten {
             form: "custom",
             found,
             offered,
-            context,
             unit_ok,
         }
     }
 
     #[test]
     fn unwritten_options_name_the_written_shape() {
-        let file = OptionsContext::File { factory: false };
-        for (offered, context, message) in [
+        for (offered, message) in [
             (
                 vec!["choice"],
-                file,
-                "this file is read as `custom`'s options, so it must end in them written out, `return [choice: …]`",
+                "this file is read as `custom`'s options, so it must end in them, `return [choice: …]`",
             ),
             (
                 vec![],
-                OptionsContext::FactoryBody,
-                "this factory body is read as `custom`'s options, so it must end in them written out, `return […]`",
+                "this file is read as `custom`'s options, so it must end in them, `return […]`",
             ),
         ] {
             assert_eq!(
-                options(Unwritten::Let, offered, context, false).render_message(),
+                options(Unwritten::Let, offered, false).render_message(),
                 message
             );
         }
@@ -1911,104 +1968,172 @@ mod tests {
             (Unwritten::Block { params: 1 }, "a block of 1 parameter"),
             (Unwritten::Block { params: 2 }, "a block of 2 parameters"),
         ] {
-            assert_eq!(options(found, vec![], file, false).render_label(), label);
+            assert_eq!(options(found, vec![], true).render_label(), label);
         }
     }
 
     #[test]
-    fn unwritten_options_hints_follow_the_shape_the_place_and_the_unit() {
-        let file = OptionsContext::File { factory: false };
-        let factory = OptionsContext::File { factory: true };
-        let body = OptionsContext::FactoryBody;
-        for (found, offered, context, unit_ok, expected) in [
+    fn unwritten_options_hints_follow_the_shape_and_the_unit() {
+        for (found, offered, unit_ok, expected) in [
             (
                 Unwritten::Variable("cfg".into()),
                 vec!["choice"],
-                file,
-                false,
+                true,
                 "write each key here and compute only the values: `return [choice: …]`; `$cfg` cannot stand for the options",
             ),
             (
                 Unwritten::Computed,
                 vec!["choice"],
-                file,
-                false,
+                true,
                 "write each key here and compute only the values: `return [choice: $value, …]`",
             ),
             (
                 Unwritten::Spread,
                 vec![],
-                file,
-                false,
+                true,
                 "write each key here and compute only the values: `return […]`",
             ),
             (
                 Unwritten::Map,
                 vec!["choice"],
-                file,
-                false,
+                true,
                 "`custom`'s keys are labels: write a record, `[choice: …]`, not a map, `[:, choice: …]`",
             ),
             (
                 Unwritten::Map,
                 vec![],
-                file,
-                false,
+                true,
                 "`custom`'s keys are labels: write a record, `[…]`, not a map, `[:, …]`",
             ),
             (
                 Unwritten::List,
                 vec!["choice"],
-                file,
-                false,
-                "`[]` is the empty list, not a record",
-            ),
-            (
-                Unwritten::List,
-                vec!["choice"],
-                body,
                 true,
-                "`[]` is the empty list, not a record; a factory body with nothing to set ends in `return ()`",
+                "`[]` is the empty list, not a record; a file with nothing to set ends in `return ()`",
             ),
             (
                 Unwritten::Let,
                 vec!["choice"],
-                file,
                 true,
                 "end the file in `return [choice: …]`, or `return ()` to set nothing",
+            ),
+            // A total table's trailing `let`: `()` cannot stand for it.
+            (
+                Unwritten::Let,
+                vec!["choice"],
+                false,
+                "end the file in `return [choice: …]`",
             ),
             (
                 Unwritten::Value,
                 vec![],
-                body,
-                false,
-                "end the factory body in `return […]`",
-            ),
-            (
-                Unwritten::Block { params: 0 },
-                vec!["choice"],
-                file,
-                false,
-                "end the file in `return [choice: …]`, not a block",
-            ),
-            (
-                Unwritten::Block { params: 2 },
-                vec!["choice"],
-                factory,
-                false,
-                "`custom` ends in its fields written out, `return [choice: …]`, or in a block of one parameter, the options, that ends in them: `return { |options| [choice: …] }`",
+                true,
+                "end the file in `return […]`, or `return ()` to set nothing",
             ),
             (
                 Unwritten::Block { params: 1 },
                 vec!["choice"],
-                body,
-                false,
-                "end the factory body in `return [choice: …]`, not another block",
+                true,
+                "end the file in `return [choice: …]`, not a block",
             ),
         ] {
             assert_eq!(
-                guidance(&options(found, offered, context, unit_ok), None).as_deref(),
+                guidance(&options(found, offered, unit_ok), None).as_deref(),
                 Some(expected)
+            );
+        }
+    }
+
+    /// A total table, shaped as the manifest is.
+    static TOTAL: Table = Table {
+        form: "plugin manifest",
+        keys: &[
+            Key {
+                label: "name",
+                holds: Holds::At(|_| Ty::string()),
+                blank: None,
+                reason: None,
+            },
+            Key {
+                label: "handlers",
+                holds: Holds::Handlers,
+                blank: Some("[:]"),
+                reason: None,
+            },
+            Key {
+                label: "hooks",
+                holds: Holds::At(|_| Ty::list(Ty::unit())),
+                blank: Some("[]"),
+                reason: None,
+            },
+            Key {
+                label: "keybindings",
+                holds: Holds::At(|_| Ty::list(Ty::unit())),
+                blank: Some("[]"),
+                reason: None,
+            },
+            Key {
+                label: "capabilities",
+                holds: Holds::Refused(RefusedGrantKey::ManifestCapabilitiesUnenforced),
+                blank: None,
+                reason: None,
+            },
+        ],
+        total: true,
+    };
+
+    /// A label-set clash at `label`, in both of the unifier's orientations.
+    fn label_clashes(label: &str) -> [TypeErrorKind; 2] {
+        [
+            TypeErrorKind::RowExtraField {
+                label: Label::Field(label.into()),
+                known: vec!["name".into()],
+            },
+            TypeErrorKind::RowMissingField {
+                label: label.into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_declared_tables_clash_is_worded_by_the_table() {
+        let reason = Reason::Declared(&TOTAL);
+        let declared = Some(&reason);
+        for (label, expected) in [
+            (
+                "keybindings",
+                "`plugin manifest` needs `keybindings`: write it at its default, `keybindings: []`",
+            ),
+            ("name", "`plugin manifest` needs `name`"),
+            (
+                "capabilities",
+                RefusedGrantKey::ManifestCapabilitiesUnenforced.advice(),
+            ),
+            (
+                "hook",
+                "`plugin manifest` has no key `hook`; did you mean `hooks`?",
+            ),
+            (
+                "colour",
+                "`plugin manifest` has no key `colour`; it takes name, handlers, hooks, keybindings",
+            ),
+        ] {
+            for kind in label_clashes(label) {
+                assert_eq!(
+                    guidance(&kind, declared).as_deref(),
+                    Some(expected),
+                    "{kind:?}"
+                );
+            }
+        }
+        let record = Ty::record(Row::empty()).extend("name", Ty::string());
+        for (expected, actual) in [(&record, &Ty::int()), (&Ty::int(), &record)] {
+            assert_eq!(
+                guidance(&mismatch(expected, actual), declared).as_deref(),
+                Some(
+                    "`plugin manifest` is a record, \
+                     `[name: …, handlers: [:], hooks: [], keybindings: []]`"
+                )
             );
         }
     }

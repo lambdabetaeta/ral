@@ -1,6 +1,9 @@
-//! A form's options and a host file's tail are one thing: a record literal
-//! whose keys a table names, checked key by key during generation
-//! (`Generator::check_options`).
+//! A declared table is a closed keyset.
+//!
+//! A total table, every key present, is a closed record type (`Table::ty`): a
+//! value of it may be computed, and a written one is checked key by key. A
+//! partial table, every key optional and its absence meaningful to its form,
+//! has no type, and is written.
 //!
 //! The runtime decoders keep their own match over the values; the sync tests walk
 //! each table.
@@ -12,14 +15,14 @@ use std::fmt;
 
 pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 
-use super::builtins::TypeRule;
+use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
 use super::unify::{TyId, Unifier};
 use crate::fact::{
     GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
 };
 pub(crate) use crate::text::code;
-use crate::ty::{Binders, CompTy, Grade, Kind, Label, Row, TAG_PREFIX, Ty};
+use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, TAG_PREFIX, Ty, closed_record};
 
 /// Which declared table.  An enum rather than a name, so a lookup cannot miss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +30,6 @@ pub enum Form {
     Within,
     Grant,
     Rc,
-    Manifest,
 }
 
 /// What a table holds one of its labels to.
@@ -35,14 +37,15 @@ pub enum Holds {
     /// Held at the scheme `rule` draws, instantiated at the occurrence as a
     /// builtin's is.
     At(TypeRule),
-    /// The decoders': a fresh variable per occurrence, nothing imposed.
-    Decoded,
     /// The handler map.
     Handlers,
     /// `within`'s catch-all handler, the one value inferred in context.
     CatchAll,
-    /// A nested table, written as a record and checked key by key as its parent is.
+    /// A nested table: a total one's type, or a partial one written as a
+    /// record. A written record is checked key by key as its parent is.
     Table(&'static Table),
+    /// A list of a total table; a written list is checked element by element.
+    Each(&'static Table),
     /// Known, and refused, with advice of its own rather than "unknown key".
     Refused(RefusedGrantKey),
 }
@@ -131,7 +134,6 @@ impl Vocab {
 pub struct Key {
     pub label: &'static str,
     pub holds: Holds,
-    pub required: bool,
     /// Source text of the key's empty value, when one is declared.
     pub blank: Option<&'static str>,
     /// The sentence a clash here earns; the form's own when `None`.
@@ -142,12 +144,57 @@ pub struct Key {
 pub struct Table {
     pub form: &'static str,
     pub keys: &'static [Key],
-    /// Whether the file may end in a written one-parameter block, the options,
-    /// whose own tail is the settings written out.
-    pub factory: bool,
+    /// Every key is present, so the table is a closed record type; otherwise
+    /// each key is an optional clause of a form, which is written.
+    pub total: bool,
+}
+
+impl fmt::Debug for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Table")
+            .field("form", &self.form)
+            .field(
+                "labels",
+                &self.keys.iter().map(|k| k.label).collect::<Vec<_>>(),
+            )
+            .field("total", &self.total)
+            // Type rules are not table content.
+            .finish_non_exhaustive()
+    }
 }
 
 impl Table {
+    /// The closed record of a total table's keys, drawn under `b`; a refused
+    /// key is no field.
+    ///
+    /// # Panics
+    /// If the table is partial: its keys are clauses, not fields.
+    pub fn ty(&self, b: &mut Binders) -> Ty {
+        assert!(
+            self.total,
+            "{} is a partial table, which has no type",
+            self.form
+        );
+        let fields: Vec<_> = self
+            .keys
+            .iter()
+            .filter_map(|key| {
+                let ty = match key.holds {
+                    Holds::At(rule) => rule(b),
+                    Holds::Table(sub) => sub.ty(b),
+                    Holds::Each(sub) => Ty::list(sub.ty(b)),
+                    Holds::Handlers => handlers_ty(),
+                    Holds::Refused(_) => return None,
+                    Holds::CatchAll => {
+                        unreachable!("only within's partial table holds a catch-all")
+                    }
+                };
+                Some((key.label, ty))
+            })
+            .collect();
+        closed_record(&fields)
+    }
+
     /// The labels this table offers a writer — every key but a refused one,
     /// which is known and is not on offer.
     pub fn offered(&self) -> Vec<&'static str> {
@@ -186,125 +233,109 @@ static WITHIN: Table = Table {
         Key {
             label: "dir",
             holds: Holds::At(|_| Ty::string()),
-            required: false,
             blank: None,
             reason: None,
         },
         Key {
             label: "env",
             holds: Holds::At(|_| Ty::map(Ty::string())),
-            required: false,
             blank: None,
             reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "handler",
             holds: Holds::CatchAll,
-            required: false,
             blank: None,
             reason: Some(Reason::StandsIn(Standing::EveryCommand)),
         },
         Key {
             label: "handlers",
             holds: Holds::Handlers,
-            required: false,
             blank: None,
             reason: Some(Reason::Collection(Collection::Handlers)),
         },
     ],
-    factory: false,
+    total: false,
 };
 
-/// The rc file's twelve required keys. `RcPlan::decode` applies their values.
+/// The rc file's twelve keys. `RcPlan::decode` applies their values.
 static RC: Table = Table {
     form: "rc",
     keys: &[
         Key {
             label: "umask",
             holds: Holds::At(|b| SETTING_STRING.ty(b)),
-            required: true,
             blank: Some("`inherit"),
             reason: Some(Reason::Vocabulary(&SETTING_STRING)),
         },
         Key {
             label: "limits",
             holds: Holds::Table(&LIMITS),
-            required: true,
             blank: Some(LIMITS_BLANK),
             reason: None,
         },
         Key {
             label: "env",
             holds: Holds::At(|_| Ty::map(Ty::string())),
-            required: true,
             blank: Some("[:]"),
             reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "prompt",
-            holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
-            required: true,
+            holds: Holds::At(|b| SETTING_PROMPT.ty(b)),
             blank: Some("`inherit"),
-            reason: Some(Reason::Vocabulary(&SETTING_BLOCK)),
+            reason: Some(Reason::Vocabulary(&SETTING_PROMPT)),
         },
         Key {
             label: "handlers",
             holds: Holds::Handlers,
-            required: true,
             blank: Some("[:]"),
             reason: Some(Reason::Collection(Collection::Handlers)),
         },
         Key {
             label: "edit-mode",
             holds: Holds::At(|_| Ty::string()),
-            required: true,
             blank: Some("emacs"),
             reason: None,
         },
         Key {
             label: "bell",
             holds: Holds::At(|_| Ty::bool()),
-            required: true,
             blank: Some("false"),
             reason: None,
         },
         Key {
             label: "surface",
             holds: Holds::At(|_| Ty::string()),
-            required: true,
             blank: Some("readline"),
             reason: None,
         },
         Key {
             label: "recursion-limit",
             holds: Holds::At(|b| SETTING_INT.ty(b)),
-            required: true,
             blank: Some("`inherit"),
             reason: Some(Reason::Vocabulary(&SETTING_INT)),
         },
         Key {
             label: "plugins",
-            holds: Holds::Decoded,
-            required: true,
-            blank: Some("[:]"),
+            holds: Holds::Each(&manifest::MANIFEST),
+            blank: Some("[]"),
             reason: None,
         },
         Key {
             label: "startup",
             holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
-            required: true,
             blank: Some("`inherit"),
             reason: Some(Reason::Vocabulary(&SETTING_BLOCK)),
         },
         Key {
             label: "theme",
             holds: Holds::Table(&THEME),
-            required: true,
             blank: Some(THEME_BLANK),
             reason: None,
         },
     ],
-    factory: false,
+    total: true,
 };
 
 macro_rules! setting_table {
@@ -315,11 +346,10 @@ macro_rules! setting_table {
             keys: &[$(Key {
                 label: $label,
                 holds: Holds::At(|b| $vocab.ty(b)),
-                required: true,
                 blank: Some("`inherit"),
                 reason: Some(Reason::Vocabulary(&$vocab)),
             }),+],
-            factory: false,
+            total: true,
         };
         const $blank: &str = setting_table!(@blank $($label),+);
     };
@@ -360,20 +390,26 @@ static SETTING_INT: Vocab = Vocab {
 
 static SETTING_BLOCK: Vocab = Vocab {
     id: Vocabulary::Setting,
-    row: |b| setting_row(block(b)),
+    row: |b| {
+        let result = Ty::var(b.ty(Kind::Any));
+        setting_row(Ty::thunk(returning(b, result)))
+    },
     untagged: SETTING_UNTAGGED,
     payload: "`` `inherit `` takes no payload; `` `set `` takes a block of no parameters, `{ … }`",
     within: &[],
 };
 
-/// A computation, its grade and result free.
-fn free_ret(b: &mut Binders) -> CompTy {
-    CompTy::ret(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)))
-}
+static SETTING_PROMPT: Vocab = Vocab {
+    id: Vocabulary::Setting,
+    row: |b| setting_row(Ty::thunk(returning(b, Ty::string()))),
+    untagged: SETTING_UNTAGGED,
+    payload: "`` `inherit `` takes no payload; `` `set `` takes a block returning the prompt, `{ return '❯ ' }`",
+    within: &[],
+};
 
-/// A block of no parameters, its grade and result free.
-fn block(b: &mut Binders) -> Ty {
-    Ty::thunk(free_ret(b))
+/// A computation returning `result`, its grade free.
+fn returning(b: &mut Binders, result: Ty) -> CompTy {
+    CompTy::ret(Grade::Var(b.grade()), result)
 }
 
 fn setting_row(value: Ty) -> Vec<(String, Ty)> {
@@ -386,7 +422,6 @@ pub fn declared(form: Form) -> &'static Table {
         Form::Within => &WITHIN,
         Form::Grant => &grant::GRANT,
         Form::Rc => &RC,
-        Form::Manifest => &manifest::MANIFEST,
     }
 }
 
@@ -398,8 +433,8 @@ pub(super) fn field_reason(table: &Table, key: &Key) -> Reason {
     })
 }
 
-/// A value against what `key` of `table` holds it to, refining a failed
-/// vocabulary equation to the innermost nested vocabulary whose payload clashed.
+/// A value against what `key` of `table` holds it to, a clash worded by
+/// [`key_clash`].
 pub(super) fn unify_held(
     u: &mut Unifier,
     table: &'static Table,
@@ -408,10 +443,76 @@ pub(super) fn unify_held(
     found: TyId,
 ) -> Result<(), Clash> {
     u.unify_ty(declared, found)
-        .map_err(|err| match &key.reason {
-            Some(Reason::Vocabulary(vocab)) => vocab_clash(u, vocab, declared, found, err),
-            _ => Box::new((*err, field_reason(table, key))),
+        .map_err(|err| key_clash(u, table, key, declared, found, err))
+}
+
+/// A value against a total table's type, a clash worded by [`table_clash`].
+pub(super) fn unify_declared(
+    u: &mut Unifier,
+    table: &'static Table,
+    declared: TyId,
+    found: TyId,
+) -> Result<(), Clash> {
+    u.unify_ty(declared, found)
+        .map_err(|err| table_clash(u, table, declared, found, err))
+}
+
+/// A failed equation at `key`, worded by the innermost sub-table or
+/// vocabulary that clashed, else by the key.
+fn key_clash(
+    u: &mut Unifier,
+    table: &'static Table,
+    key: &'static Key,
+    declared: TyId,
+    found: TyId,
+    err: Box<UnifyError>,
+) -> Clash {
+    let list = |u: &Unifier, ty| u.inspect_ty_head(ty) == Some(Head::List);
+    match (&key.holds, &key.reason) {
+        (Holds::Table(sub), _) => table_clash(u, sub, declared, found, err),
+        // The element's table words a clash only beneath two lists.
+        (Holds::Each(sub), _) if list(u, declared) && list(u, found) => {
+            table_clash(u, sub, declared, found, err)
+        }
+        (Holds::Each(sub), _) => Box::new((
+            *err,
+            Reason::Each {
+                key: key.label,
+                table: sub,
+            },
+        )),
+        (_, Some(Reason::Vocabulary(vocab))) => vocab_clash(u, vocab, declared, found, err),
+        _ => Box::new((*err, field_reason(table, key))),
+    }
+}
+
+/// A failed equation with a total table's type, worded by the first key whose
+/// field clashed; when none did, the label set clashed, and the table words it.
+pub(super) fn table_clash(
+    u: &mut Unifier,
+    table: &'static Table,
+    declared: TyId,
+    found: TyId,
+    outer: Box<UnifyError>,
+) -> Clash {
+    let fields: Vec<_> = table
+        .keys
+        .iter()
+        .filter_map(|key| Some((key, u.record_field_at(declared, found, key.label)?)))
+        .collect();
+    // One probe, worded inside it: a clash between two fields is the later
+    // one's, and its nested wording sees the earlier equations.
+    u.probe(|u| {
+        fields.into_iter().find_map(|(key, (d, f))| {
+            let err = u.unify_ty(d, f).err()?;
+            Some(key_clash(u, table, key, d, f, err))
         })
+    })
+    .unwrap_or_else(|| {
+        // A producers' clash hides the row's; recover it.
+        let err = u.probe(|u| u.unify_ty(declared, found).err());
+        Box::new((*err.unwrap_or(outer), Reason::Declared(table)))
+    })
 }
 
 fn vocab_clash(
@@ -434,36 +535,171 @@ fn vocab_clash(
 
 #[cfg(test)]
 mod tests {
-    use super::super::error::{OptionsContext, TypeErrorKind, Unwritten};
+    use super::super::error::TypeErrorKind;
     use super::{Collection, Form, Holds, Key, Reason, Standing, Table, declared};
     use crate::syntax::parser::parse;
     use crate::test_helper::rc_source;
+    use crate::ty::{Binders, Ty};
     use crate::{TypeError, elaborator::elaborate, typecheck};
 
-    #[cfg(unix)]
+    /// Every table, nested ones included, each once.
+    fn all_tables() -> Vec<&'static Table> {
+        let mut seen: Vec<&'static Table> = Vec::new();
+        let mut pending = vec![
+            declared(Form::Within),
+            declared(Form::Grant),
+            declared(Form::Rc),
+        ];
+        while let Some(table) = pending.pop() {
+            if seen.iter().any(|t| std::ptr::eq(*t, table)) {
+                continue;
+            }
+            seen.push(table);
+            pending.extend(table.keys.iter().filter_map(|key| match key.holds {
+                Holds::Table(sub) | Holds::Each(sub) => Some(sub),
+                _ => None,
+            }));
+        }
+        seen
+    }
+
     #[test]
-    fn declared_limits_match_child_limits() {
-        assert_eq!(
-            super::LIMITS.offered(),
-            crate::process::ChildLimit::ALL
-                .iter()
-                .map(|limit| limit.name)
-                .collect::<Vec<_>>()
+    fn a_total_table_holds_no_catch_all_and_nests_only_total_tables() {
+        for table in all_tables() {
+            for key in table.keys {
+                match key.holds {
+                    Holds::CatchAll => assert!(!table.total, "{}: {}", table.form, key.label),
+                    Holds::Table(sub) if table.total => assert!(sub.total, "{}", sub.form),
+                    Holds::Each(sub) => assert!(sub.total, "{}", sub.form),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_rc_key_has_a_blank() {
+        for key in declared(Form::Rc).keys {
+            assert!(key.blank.is_some(), "{}", key.label);
+        }
+    }
+
+    #[test]
+    fn a_partial_table_declares_no_blank() {
+        for table in all_tables().into_iter().filter(|t| !t.total) {
+            for key in table.keys {
+                assert_eq!(key.blank, None, "{} {}", table.form, key.label);
+            }
+        }
+    }
+
+    /// A record type's labels, and whether its row is closed.
+    fn record_labels(ty: &Ty) -> (Vec<String>, bool) {
+        use crate::ty::{RowNode, TyNode};
+        let TyNode::Record(row) = ty.node() else {
+            panic!("a record: {ty:?}")
+        };
+        let mut row = row.clone();
+        let mut labels = Vec::new();
+        while let RowNode::Extend(label, _, rest) = row.node() {
+            labels.push(label.name().to_owned());
+            let rest = rest.clone();
+            row = rest;
+        }
+        (labels, matches!(row.node(), RowNode::Empty))
+    }
+
+    #[test]
+    fn the_rc_type_is_a_closed_record_of_twelve_fields() {
+        let (mut labels, closed) = record_labels(&super::RC.ty(&mut Binders::default()));
+        assert!(closed);
+        labels.sort();
+        let mut keys: Vec<_> = super::RC.keys.iter().map(|key| key.label).collect();
+        keys.sort_unstable();
+        assert_eq!(labels.len(), 12);
+        assert_eq!(labels, keys);
+    }
+
+    /// The type of `table` with `label`'s field replaced, or dropped for `None`.
+    fn with_field(b: &mut Binders, table: &Table, label: &str, value: Option<&Ty>) -> Ty {
+        use crate::ty::{Label, RowNode, TyNode};
+        let TyNode::Record(mut row) = table.ty(b).node().clone() else {
+            unreachable!("a total table's type is a record")
+        };
+        let mut fields = Vec::new();
+        while let RowNode::Extend(Label::Field(name), ty, rest) = row.node() {
+            let ty = if name == label { value } else { Some(ty) };
+            fields.extend(ty.map(|ty| (name.clone(), ty.clone())));
+            let rest = rest.clone();
+            row = rest;
+        }
+        let fields: Vec<_> = (fields.iter())
+            .map(|(label, ty)| (label.as_str(), ty.clone()))
+            .collect();
+        crate::ty::closed_record(&fields)
+    }
+
+    /// The reason `table_clash` gives the rc's type against `found`.
+    fn rc_clash(found: impl FnOnce(&mut Binders) -> Ty) -> Reason {
+        let mut u = super::Unifier::new();
+        let mut draw = |scheme: &crate::ty::Scheme| {
+            let id = u.import_scheme(scheme);
+            u.instantiate(id)
+        };
+        let declared = draw(&Binders::close(|b| super::RC.ty(b)));
+        let found = draw(&Binders::close(found));
+        let err = u.unify_ty(declared, found).expect_err("a clash");
+        super::table_clash(&mut u, &super::RC, declared, found, err).1
+    }
+
+    #[test]
+    fn a_clash_with_a_total_table_is_worded_by_the_key_that_clashed() {
+        use crate::ty::CompTy;
+        let (rc, limits, hooks) = (&super::RC, &super::LIMITS, &super::manifest::HOOKS);
+
+        let missing = rc_clash(|b| {
+            let partial = with_field(b, limits, "core-bytes", None);
+            with_field(b, rc, "limits", Some(&partial))
+        });
+        assert!(
+            matches!(missing, Reason::Declared(t) if std::ptr::eq(t, limits)),
+            "{missing:?}"
+        );
+
+        let payload = rc_clash(|b| {
+            let ill = Ty::thunk(CompTy::fun(Ty::int(), super::returning(b, Ty::unit())));
+            let tags = (hooks.row)(b);
+            let tags: Vec<_> = (tags.iter())
+                .map(|(tag, ty)| {
+                    (
+                        tag.as_str(),
+                        if tag == "post-exec" { &ill } else { ty }.clone(),
+                    )
+                })
+                .collect();
+            let hooks = Ty::list(crate::ty::closed_variant(&tags));
+            let manifest = with_field(b, &super::manifest::MANIFEST, "hooks", Some(&hooks));
+            with_field(b, rc, "plugins", Some(&Ty::list(manifest)))
+        });
+        assert!(
+            matches!(payload, Reason::Vocabulary(v) if std::ptr::eq(v, hooks)),
+            "{payload:?}"
+        );
+
+        let labels = rc_clash(|b| with_field(b, rc, "bell", None));
+        assert!(
+            matches!(labels, Reason::Declared(t) if std::ptr::eq(t, rc)),
+            "{labels:?}"
         );
     }
 
     #[test]
-    fn rc_nested_setting_blanks_match_their_required_keys() {
+    fn rc_nested_setting_blanks_match_their_keys() {
         for key in declared(Form::Rc).keys {
             let Holds::Table(table) = &key.holds else {
                 continue;
             };
-            assert!(
-                table
-                    .keys
-                    .iter()
-                    .all(|key| key.required && key.blank == Some("`inherit"))
-            );
+            assert!(table.keys.iter().all(|key| key.blank == Some("`inherit")));
             let fields = table
                 .keys
                 .iter()
@@ -500,21 +736,11 @@ mod tests {
                 "7",
             ),
             (
-                Form::Manifest,
-                "let a = 1\nreturn [name: 'p', nope: 7]".into(),
-                "7",
-            ),
-            (
                 Form::Grant,
                 "let a = 1\nreturn [detach: true]".into(),
                 "true",
             ),
             (Form::Grant, "let a = 1\nreturn [fs: [nope: 7]]".into(), "7"),
-            (
-                Form::Manifest,
-                "let a = 1\nreturn [name: 'p', handlers: 1]".into(),
-                "1",
-            ),
         ];
         for (form, src, at) in cases {
             let [err] = &table_errors(form, &src)[..] else {
@@ -544,8 +770,11 @@ mod tests {
                 rc_source(&[("handlers", "[foo: { |a| echo hi }]")]),
             ),
             (
-                Form::Manifest,
-                "return { |options| return [name: 'p', handlers: [foo: { |a| echo hi }]] }".into(),
+                Form::Rc,
+                rc_source(&[(
+                    "plugins",
+                    "[[name: 'p', handlers: [foo: { |a| echo hi }], hooks: [], keybindings: []]]",
+                )]),
             ),
         ] {
             let errors = table_errors(form, &src);
@@ -569,29 +798,25 @@ mod tests {
     #[test]
     fn written_host_handler_maps_keep_each_arms_obligation_and_duplicate_span() {
         let arms = "[:, first: { |args| return 1 }, second: { |args| return true }]";
-        for (form, source) in [
-            (Form::Rc, rc_source(&[("handlers", arms)])),
-            (
-                Form::Manifest,
-                format!("return {{ |options| return [name: 'p', handlers: {arms}] }}"),
-            ),
+        let source = rc_source(&[("handlers", arms)]);
+        let errors = table_errors(Form::Rc, &source);
+        assert_eq!(errors.len(), 2, "{source}: {errors:?}");
+        for (error, name, arm) in [
+            (&errors[0], "first", "{ |args| return 1 }"),
+            (&errors[1], "second", "{ |args| return true }"),
         ] {
-            let errors = table_errors(form, &source);
-            assert_eq!(errors.len(), 2, "{source}: {errors:?}");
-            for (error, name, arm) in [
-                (&errors[0], "first", "{ |args| return 1 }"),
-                (&errors[1], "second", "{ |args| return true }"),
-            ] {
-                assert!(
-                    matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(found))) if found == name),
-                    "{source}: {error:?}"
-                );
-                let pos = error.pos.expect("arm");
-                assert_eq!(&source[pos.start as usize..pos.end as usize], arm);
-            }
+            assert!(
+                matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(found))) if found == name),
+                "{source}: {error:?}"
+            );
+            let pos = error.pos.expect("arm");
+            assert_eq!(&source[pos.start as usize..pos.end as usize], arm);
         }
-        let source = "return [name: 'p', handlers: [:, tool: { |args| echo first }, tool: { |args| echo second }]]";
-        let errors = table_errors(Form::Manifest, source);
+        let source = rc_source(&[(
+            "handlers",
+            "[:, tool: { |args| echo first }, tool: { |args| echo second }]",
+        )]);
+        let errors = table_errors(Form::Rc, &source);
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
@@ -632,8 +857,11 @@ mod tests {
                 "$d",
             ),
             (
-                Form::Manifest,
-                "return { |options| return [name: $d] }".into(),
+                Form::Rc,
+                rc_source(&[(
+                    "plugins",
+                    "[[name: $d, handlers: [:], hooks: [], keybindings: []]]",
+                )]),
                 ValClos::string("p"),
                 (ValClos::int(5), ""),
                 "$d",
@@ -669,11 +897,17 @@ mod tests {
 
     #[test]
     fn prompt_and_startup_are_settings_of_a_block() {
-        let block = &super::SETTING_BLOCK;
-        for (label, value, hint) in [
-            ("prompt", "`set { |x| return \"> \" }", block.payload),
-            ("startup", "`set 5", block.payload),
-            ("prompt", "{ return 'x' }", block.untagged),
+        let (prompt, block) = (&super::SETTING_PROMPT, &super::SETTING_BLOCK);
+        for (label, value, vocab, hint) in [
+            (
+                "prompt",
+                "`set { |x| return \"> \" }",
+                prompt,
+                prompt.payload,
+            ),
+            ("prompt", "`set { echo hi }", prompt, prompt.payload),
+            ("startup", "`set 5", block, block.payload),
+            ("prompt", "{ return 'x' }", prompt, prompt.untagged),
         ] {
             let src = rc_source(&[(label, value)]);
             let errors = table_errors(Form::Rc, &src);
@@ -681,7 +915,7 @@ mod tests {
                 panic!("{src}: {errors:?}")
             };
             assert!(
-                matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, block)),
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, vocab)),
                 "{src}: {:?}",
                 error.reason
             );
@@ -737,28 +971,6 @@ mod tests {
     }
 
     #[test]
-    fn a_factory_tail_spread_is_not_written_options() {
-        let src = "return { |options| let f = $options[f]; let [name: n, extra: e] = !$f; let out = !$f; return [...$out, name: 'p'] }";
-        let errors = table_errors(Form::Manifest, src);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(matches!(
-            error.kind,
-            TypeErrorKind::OptionsNotWritten {
-                found: Unwritten::Spread,
-                context: OptionsContext::FactoryBody,
-                ..
-            }
-        ));
-        let pos = error.pos.expect("the factory's tail");
-        assert_eq!(
-            &src[pos.start as usize..pos.end as usize],
-            "[...$out, name: 'p']"
-        );
-    }
-
-    #[test]
     fn decoded_data_is_rejected_as_handlers_before_a_later_field() {
         let src = format!(
             "let d = echo '\"x\"' | from-json; {}",
@@ -788,22 +1000,19 @@ mod tests {
 
     #[test]
     fn written_options_refuse_a_shared_payload_at_its_second_use() {
-        use crate::ty::Ty;
         static TABLE: Table = Table {
             form: "test",
-            factory: false,
+            total: false,
             keys: &[
                 Key {
                     label: "a",
                     holds: Holds::At(|_| Ty::bool()),
-                    required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
                     label: "b",
                     holds: Holds::At(|_| Ty::string()),
-                    required: false,
                     blank: None,
                     reason: None,
                 },
@@ -910,6 +1119,134 @@ mod tests {
             };
             let pos = error.pos.expect("located at allow:");
             assert_eq!(&src[pos.start as usize..pos.end as usize], allow);
+        }
+    }
+
+    #[test]
+    fn a_bound_rc_missing_a_key_is_worded_by_the_key_with_its_blank() {
+        let rc = &super::RC;
+        let without_bell = (rc_source(&[]).lines())
+            .filter(|line| !line.trim_start().starts_with("bell:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replacen("return", "let cfg =", 1);
+        for (bound, needs) in [
+            (without_bell.as_str(), "`bell: false`"),
+            ("let cfg = [edit-mode: vi]", "at its default"),
+        ] {
+            let src = format!("{bound}\nreturn $cfg");
+            let errors = table_errors(Form::Rc, &src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}")
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Declared(t)) if std::ptr::eq(t, rc)),
+                "{src}: {error:?}"
+            );
+            assert!(
+                matches!(error.kind, TypeErrorKind::RowMissingField { .. }),
+                "{src}: {error:?}"
+            );
+            let hint = error.hint().expect("the missing key");
+            assert!(hint.starts_with("`rc` needs"), "{src}: {hint}");
+            assert!(hint.contains(needs), "{src}: {hint}");
+        }
+    }
+
+    #[test]
+    fn a_nested_clash_is_worded_while_earlier_fields_hold() {
+        let rc = rc_source(&[
+            ("umask", "$x"),
+            (
+                "limits",
+                "[open-files: $x, core-bytes: `inherit, stack-bytes: `inherit]",
+            ),
+        ]);
+        let src = format!("let mk = {{ |x| {rc} }}\nmk `inherit");
+        let int = &super::SETTING_INT;
+        let errors = table_errors(Form::Rc, &src);
+        let [error] = &errors[..] else {
+            panic!("{src}: {errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, int)),
+            "{src}: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_plugins_value_that_is_no_list_is_worded_as_a_list() {
+        let manifest = &super::manifest::MANIFEST;
+        for plugins in ["[:]", "$p"] {
+            let src = format!("let p = [:]\n{}", rc_source(&[("plugins", plugins)]));
+            let errors = table_errors(Form::Rc, &src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}")
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Each { key: "plugins", .. })),
+                "{src}: {error:?}"
+            );
+            let hint = error.hint().expect("the list's spelling");
+            assert!(hint.contains("`[]`"), "{src}: {hint}");
+            assert!(hint.contains("[[name: …, handlers: [:]"), "{src}: {hint}");
+        }
+        // Both lists: the element is worded by the manifest.
+        let src = rc_source(&[("plugins", "[[:]]")]);
+        let errors = table_errors(Form::Rc, &src);
+        let [error] = &errors[..] else {
+            panic!("{src}: {errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Declared(t)) if std::ptr::eq(t, manifest)),
+            "{src}: {error:?}"
+        );
+    }
+
+    /// Two plugins' handlers of one event, or of their bindings, returning
+    /// `()`: one a command and one whose grade a `let` fixed to a value. Each
+    /// is valid alone, they clash when listed together, and a trailing
+    /// `return ()` frees the grade.
+    #[test]
+    fn unit_handlers_of_opposite_fixed_grades_clash_unless_one_returns_afresh() {
+        let twice = "let twice = { |f| let _ = !$f; !$f }";
+        let hooked: fn(&str) -> String = |handler| {
+            format!("[name: 'p', handlers: [:], hooks: [`chpwd {handler}], keybindings: []]")
+        };
+        let bound: fn(&str) -> String = |handler| {
+            format!(
+                "[name: 'p', handlers: [:], hooks: [], \
+                 keybindings: [[key: alt-z, guard: `always, handler: {handler}]]]"
+            )
+        };
+        let (writes, fixed, fresh) = (
+            "{ |e| echo changed }",
+            "{ |e| twice { return () } }",
+            "{ |e| twice { return () }; return () }",
+        );
+        let rc = |manifests: &[String]| {
+            let plugins = format!("[{}]", manifests.join(", "));
+            format!("{twice}\n{}", rc_source(&[("plugins", &plugins)]))
+        };
+        for (manifest, sharers) in [
+            (hooked, "an event's handlers"),
+            (bound, "every listed binding"),
+        ] {
+            for alone in [writes, fixed] {
+                checked(Form::Rc, &rc(&[manifest(alone)]));
+            }
+            let src = rc(&[manifest(writes), manifest(fixed)]);
+            let errors = table_errors(Form::Rc, &src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}")
+            };
+            let hint = error.hint().expect("the grade clash's remedy");
+            assert!(hint.contains(sharers), "{src}: {hint}");
+            assert!(
+                hint.contains("End the latter with `return ()`"),
+                "{src}: {hint}"
+            );
+            checked(Form::Rc, &rc(&[manifest(writes), manifest(fresh)]));
         }
     }
 }
