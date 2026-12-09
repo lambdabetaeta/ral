@@ -1,0 +1,4 @@
+# codes: T0010
+# status: 1
+# contains: write `[:, MODE: '…']`
+within [env: [MODE: test]] { echo hi }

@@ -6,7 +6,7 @@ let [pick: pick, var: var] = use 'lib/fzf.ral'
 
 { |options| [
     name: fzf-cd,
-    keybindings: [[key: !{get $options key alt-c}, handler: { |_|
+    keybindings: [[key: !{get $options key alt-c}, guard: `always, handler: { |_|
         pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{var FZF_ALT_C_OPTS ''} +m" `walk !{var FZF_ALT_C_COMMAND ''} [] { |[d]|
             _ed-push
             _ed-set [text: `set "cd !{ral-quote !{absolute-path $d}}", cursor: `keep]

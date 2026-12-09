@@ -99,7 +99,7 @@ fn fd_probe(confined: bool) -> Output {
     let exe = std::env::current_exe().unwrap();
     let request = probe::request(&["fds", "0", "1", "2", "3", "97", "200", "300"]);
     let source = format!(
-        "within [env: [RAL_TEST_PROBE: '{request}']] {{ {} }}",
+        "within [env: [:, RAL_TEST_PROBE: '{request}']] {{ {} }}",
         exe.display()
     );
     launch(&if confined { confining(&source) } else { source })

@@ -16,13 +16,13 @@ use ral_core::fact::{
 };
 use ral_core::path::{EntryName, Kind, Located, Reading};
 use ral_core::shell::runtime::{
-    Break, DefaultPolicy, Escape, FrameHandle, HookName, HookSig, Mooring, Settled,
+    Break, DefaultPolicy, Escape, FrameHandle, HookEvent, HookName, HookSig, Mooring, Settled,
 };
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{MapRef, RegisterError, Shell, ValClos, View};
 
 use super::super::enquiry::{Enquiry, PluginNote};
-use super::manifest::{self, HookEvent, ManifestHandlers};
+use super::manifest::{self, ManifestHandlers};
 
 /// The plugin's source, read through the judged handle, which ends here:
 /// nothing of the load after the read holds the file or its directory.
@@ -590,7 +590,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("plugin.ral");
                 let body = format!(
-                    "{stop}\nreturn [name: p, hooks: [post-exec: {{ |_ev| return () }}], keybindings: [[key: ctrl-t, handler: {{ |_ev| return () }}]], handlers: [:, xx: {{ |_args| echo hi }}]]"
+                    "{stop}\nreturn [name: p, hooks: [post-exec: {{ |_ev| return () }}], keybindings: [[key: ctrl-t, guard: `always, handler: {{ |_ev| return () }}]], handlers: [:, xx: {{ |_args| echo hi }}]]"
                 );
                 let source = if factory {
                     format!("return {{ |options|\n{body}\n}}")

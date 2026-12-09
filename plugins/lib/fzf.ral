@@ -11,7 +11,7 @@ let pick = { |ours theirs src args k|
     let h = var FZF_TMUX_HEIGHT 40%
     let [output: out, status: s] = _ed-tui {
         within [
-            env: [
+            env: [:,
                 FZF_DEFAULT_OPTS: "--height $h --min-height 20+ --bind=ctrl-z:ignore $ours\n!{from-string < !{var FZF_DEFAULT_OPTS_FILE ''} ? ''}\n!{var FZF_DEFAULT_OPTS ''} $theirs",
                 FZF_DEFAULT_OPTS_FILE: '',
             ],
@@ -22,7 +22,7 @@ let pick = { |ours theirs src args k|
             }],
         ] {
             case $src [
-                `walk:  { |c| within [env: [FZF_DEFAULT_COMMAND: $c]] { fzf --print0 ...$args } },
+                `walk:  { |c| within [env: [:, FZF_DEFAULT_COMMAND: $c]] { fzf --print0 ...$args } },
                 `items: { |xs| to-string !{intercalate "\0" $xs} | fzf --read0 --print0 ...$args },
             ]
         }

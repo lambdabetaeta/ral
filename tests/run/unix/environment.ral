@@ -9,8 +9,8 @@ if $[not $refused] { fail 'env must refuse the numeric HOME use at its door, nam
 echo $[!{env}[HOME] == !{home}]
 
 # within [env:] is visible to `env`; nested overrides stack; none leaks
-within [env: [A: 1]] {
-    within [env: [B: 2]] {
+within [env: [:, A: '1']] {
+    within [env: [:, B: '2']] {
         let e = env
         echo $e[A] $e[B]
     }

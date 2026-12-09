@@ -134,7 +134,7 @@ fn source(args: &[&str], detached: bool) -> String {
 
 fn within(args: &[&str], command: &str) -> String {
     let request = serde_json::to_string(args).unwrap();
-    format!("within [env: [{CHILD}: '{request}']] {{ {command} }}")
+    format!("within [env: [:, {CHILD}: '{request}']] {{ {command} }}")
 }
 
 /// Both enforcers judge the path `execve` is given, never argv.

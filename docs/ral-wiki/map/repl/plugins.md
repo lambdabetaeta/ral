@@ -1,6 +1,6 @@
 ---
-generated_at_commit: ed1b37eb
-generated_at_date: 2026-11-12
+generated_at_commit: 933726fc
+generated_at_date: 2026-12-09
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/repl/enquiry.rs]
 ---
 
@@ -21,7 +21,9 @@ the runtime, that page owns the rendering.
 ## The hook model
 
 A *hook* is a handler a plugin's manifest names for one of six events (the
-`HookEvent` enum, `manifest.rs`, whose kebab-case names are the manifest keys),
+`HookEvent` enum, whose labels are the keys of the manifest's `hooks:` table;
+both are emitted by one `hook_events!` row per event in core's
+`typecheck/table/manifest.rs`, [[map/core/typecheck|typecheck]]),
 registered into the shell's hook table under `HookName::plugin(name, event)`
 by the load builtin, with the policy its event needs
 (`load.rs::register_plugin_hooks`, an exhaustive match on the event): all as `HookSig::Hook { kind }`, all
@@ -41,12 +43,23 @@ already in flight is older than every frame the aside mints, and
 nothing it does flows back. Plugins run under the session's grant stack: the
 root layer plus any `--capabilities` layer pushed at boot.
 
-- **Lifecycle** — `exec.rs::fire(t, host, event, record)` dispatches the event
-  on every plugin registering it, with the one event record `{src, status}` or
-  `{old, new}` ([[map/repl/loop|`exec.rs`]] fires them after each line). A
+**Each event passes one payload, a core type the manifest is checked
+against.** The payloads (`PreExec`, `PostExec`, `Chpwd`, `BufferChange`,
+`CommandAt`, `KeyPress`; `prompt`'s is the `String`) are `Typed` records in
+`ral_core::shell::runtime`, which the dispatchers encode, so a handler the
+plugin file writes or imports, of the wrong arity or reading a field its
+payload lacks, refuses the plugin before it runs. A handler a factory takes
+from its options is not checked, since rc `plugins:` values are only decoded:
+registration catches its arity, `parse` a missing guard, and a misread field
+fails when the hook fires. Results stay free: each is read per event when the
+hook fires.
+
+- **Lifecycle** — `exec.rs::fire(t, host, event, payload)` dispatches the event
+  on every plugin registering it, with its `PostExec {src, status}` or
+  `Chpwd {old, new}` ([[map/repl/loop|`exec.rs`]] fires them after each line). A
   fault prints at once; the value is ignored.
 - **Pre-exec** — [[map/repl/loop|`exec.rs::pre_exec`]] folds the plugins'
-  `pre-exec` hooks over the line, each a dispatch with `{src}` whose `Str`
+  `pre-exec` hooks over the line, each a dispatch with `PreExec {src}` whose `Str`
   result is the next hook's line. A `()` or an `exit` leaves the line; so do a
   fault and a value of another shape, each reported (the latter as a plugin
   warning), so no hook can stop every line.
@@ -55,7 +68,7 @@ root layer plus any `--capabilities` layer pushed at boot.
   is read.
 - **Buffer-change** — `run_buffer_change_hooks`, called from rustyline's
   `Hinter`, dispatches each plugin's hook
-  whenever the line or cursor moves, with `{old}` (the record carries only what the event alone knows; the
+  whenever the line or cursor moves, with `BufferChange {old}` (the payload carries only what the event alone knows; the
   editor is read through `_ed-*`), then gathers the
   ghost text and highlight spans the handlers left in the context.
 - **Complete** — `run_complete_hooks`, called from `RalHelper`'s `Completer`
@@ -146,7 +159,7 @@ saved back onto its `LoadedPlugin` afterwards. `PluginContext::apply` answers
 one `EditorOp`; `Get` answers `EditorSnapshot {text, cursor, keymap}`, whose
 `keymap` is the configured one (`emacs` or `vi`, the `Keymap` datum), never the
 live vi mode — rustyline has no mode-change callback, so that rides a
-keybinding's record as `mode` (below). All cursor offsets here are **character** offsets; core's
+keybinding's `KeyPress` as `mode` (below). All cursor offsets here are **character** offsets; core's
 `text::char_to_byte` / `text::byte_to_char` convert at the rustyline boundary
 so plugin code never handles UTF-8.
 
@@ -204,11 +217,12 @@ earlier, or on a proper prefix wherever loaded.
 
 - `plugin/manifest.rs` — a manifest is a written record, directly at the
   file's tail or at the tail of a written one-parameter factory (SPEC §15.3).
-  Its runtime carrier is a `Map`; `parse(&Map)` splits it into the first-order
+  Its runtime carrier is a map; `parse(MapRef)` splits it into the first-order
   `Manifest` (`{name, hooks, keybindings: [{key, guard}]}`) the host is told
   and the `ManifestHandlers` (hook, keybinding, and command-handler values)
-  the engine keeps. A `KeySpec` is
-  validated at load — notation parsed, optional `guard:` regex compiled:
+  the engine keeps. A `KeySpec` carries a core `Guard`, decoded by
+  `Guard::decode`, and is validated at load — notation parsed, a
+  `` `when `` regex compiled (`` `always `` is unguarded):
   `ctrl-c`/`ctrl-d` are reserved outright, as any chord of a sequence
   (`reserved_action`, the session's escape hatches); a sequence not beginning
   with `ctrl-x` is refused; and an unguarded binding on a single chord
@@ -227,8 +241,13 @@ earlier, or on a proper prefix wherever loaded.
   These equations reach decoder admission sites before sealing.
   Syntax guarantees the manifest result's shape and keyset; `parse` checks
   field value shapes, domains and installability, not those facts again.
-  `hooks:` and `keybindings:` retain runtime shape validation; their results
-  are host-checked, rendered or discarded, not passed unchecked to typed code.
+  `hooks:` is a table of the six events, each handler held to a function of
+  its event's payload, so an unknown event is T0076 (form
+  `plugin manifest hooks`) and `parse_hooks` never meets one. `keybindings:`
+  is one ordered list of the closed record `[key, guard, handler]`: every
+  binding states its guard, its handler takes a `KeyPress {key, mode}`, and
+  manifest order is router order. Hook results are host-checked, rendered
+  or discarded, not passed unchecked to typed code.
   Command arms are vetted again at install against the same constant
   `U([String] → Command)` type, yielding a verdict, never a scheme.
   Head types and argument gates depend only on Σ and lexical bindings;
@@ -236,7 +255,7 @@ earlier, or on a proper prefix wherever loaded.
   its external argument gate. `handlers:` installs persistent handlers;
   scoped handlers use `within`, and interactive functions use `let`.
 - `plugin/load.rs` — startup-only `load_plugin`, called by the rc plan with
-  an options `Map`. A key without a path separator names exactly
+  an options map. A key without a path separator names exactly
   `<config>/ral/plugins/NAME.ral`; any other key is a written path, with
   sigil expansion and anchoring as for `use`. `resolve_plugin_path` judges
   that one candidate with `shell.locate`, without fallback or extension
@@ -267,7 +286,7 @@ earlier, or on a proper prefix wherever loaded.
   dispatches the handler's hook outside the readline borrow with a fresh
   context, resolving the owning plugin by **name**
   (`PluginRuntime::resolve_keybinding`, which also yields the key notation the
-  handler's `[key, mode]` record carries) and saving its `state_cell` back
+  handler's `KeyPress {key, mode}` carries) and saving its `state_cell` back
   exactly as the braked path does. `mode` is `insert`, `command` or
   `replace`: the editor's input mode at the press, which rustyline's
   `EventContext::input_mode()` gives the handler (`RouterKeyHandler`) and

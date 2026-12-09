@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::syntax::ast::{Word, WordLiteral};
-use crate::syntax::lexer::{Lexeme, Token, fence_admits, is_bidi_control, lex};
+use crate::syntax::lexer::{Lexeme, Token, fence_admits, is_bidi_control, is_ident, lex};
 
 /// True when `s` lexes as one bare word *and* reads back as the string `s`.
 ///
@@ -42,14 +42,30 @@ pub fn is_bare_word(s: &str) -> bool {
     )
 }
 
-/// Ral source for `s`: bare (borrowed) where it can be, else single-quoted,
-/// else hash-bumped to the smallest level the body leaves free, else (a body
-/// no raw quote can carry) double-quoted with escapes.
+/// Ral source for `s` as a word: bare (borrowed) where it can be, else
+/// [`quoted`].
 pub fn quote_word(s: &str) -> Cow<'_, str> {
     if is_bare_word(s) {
-        return Cow::Borrowed(s);
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(quoted(s))
     }
-    Cow::Owned(if s.chars().any(is_bidi_control) {
+}
+
+/// Ral source for `s` as a record or map label: bare when an identifier,
+/// else [`quoted`].
+pub(crate) fn quote_label(s: &str) -> Cow<'_, str> {
+    if is_ident(s) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(quoted(s))
+    }
+}
+
+/// `s` single-quoted, hash-bumped to the smallest level the body leaves free,
+/// or (a body no raw quote can carry) double-quoted with escapes.
+fn quoted(s: &str) -> String {
+    if s.chars().any(is_bidi_control) {
         let home = if s.starts_with('~') { "\\" } else { "" };
         format!("\"{home}{}\"", escape_for_interpolation(s))
     } else {
@@ -59,7 +75,7 @@ pub fn quote_word(s: &str) -> Cow<'_, str> {
         }
         let hashes = "#".repeat(level);
         format!("{hashes}'{s}'{hashes}")
-    })
+    }
 }
 
 /// `s` escaped for use inside `"…"`; a leading `~` is the caller's concern.

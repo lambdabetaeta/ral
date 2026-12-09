@@ -3,8 +3,8 @@
 //! parsing and installing `within`'s options.
 
 use crate::environ::EnvVars;
-use crate::fact::{Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape};
-use crate::ir::{MapRef, VClosRef, ValClos, View};
+use crate::fact::{InvalidCause, InvalidFailure, Reason};
+use crate::ir::{MapRef, VClosRef, ValClos};
 use crate::shell::runtime::{Error, FrameHandle, HandlerEntry, Settled, Shell};
 
 use crate::path::{CwdPath, Reading};
@@ -29,7 +29,7 @@ impl WithinScope {
 
         for (k, v) in opts.iter() {
             match k {
-                "env" => env_overrides = Some(parse_env(v)?),
+                "env" => env_overrides = Some(EnvVars::decode(v, "within")?),
                 "dir" => cwd = Some(parse_dir(v, shell)?),
                 "handler" => {
                     catch_all = Some(v.into_owned());
@@ -81,55 +81,6 @@ impl WithinScope {
             handlers,
         }
     }
-}
-
-/// `env:` — a map of scalar overrides.
-fn parse_env(v: VClosRef<'_>) -> Settled<EnvVars> {
-    let mut env = EnvVars::new();
-    let View::Map(values) = v.view() else {
-        return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "within".into(),
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Map),
-                    found: v.found(),
-                }),
-            )
-            .field("env".into()),
-        )))
-        .into());
-    };
-    for (name, value) in values.iter() {
-        let text = value.scalar_text().ok_or_else(|| {
-            Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new(
-                    "within".into(),
-                    InvalidCause::Shape(ShapeFailure {
-                        expected: Expected::AnyOf(vec![
-                            ValueShape::String,
-                            ValueShape::Int,
-                            ValueShape::Float,
-                            ValueShape::Bool,
-                        ]),
-                        found: value.found(),
-                    }),
-                )
-                .field(name.to_string())
-                .field("env".into()),
-            )))
-        })?;
-        env.insert(name.to_string(), text).map_err(|reserved| {
-            Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new(
-                    "within".into(),
-                    InvalidCause::ReservedEnvironment(reserved.into()),
-                )
-                .field(name.to_string())
-                .field("env".into()),
-            )))
-        })?;
-    }
-    Ok(env)
 }
 
 /// `dir:` — resolved, permission-checked, and required to exist as a
@@ -186,6 +137,7 @@ impl WithinUndo {
 mod tests {
     use super::*;
     use crate::builtin::{BuiltinBody, BuiltinEntry};
+    use crate::ir::View;
     use crate::path::shown;
     use crate::protocol::Run;
     use crate::shell::run::RunReport;
@@ -439,33 +391,38 @@ mod tests {
     }
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
-        use crate::fact::{DataStep, ReservedVar};
-        let failure = |result: Settled<EnvVars>| {
-            let Err(crate::shell::runtime::Break::Error(Error {
+        use crate::fact::{DataStep, Expected, ReservedVar, ShapeFailure, ValueShape};
+        let failure = |value: ValClos| {
+            let Err(Error {
                 reason: Reason::Invalid(f),
                 ..
-            })) = result
+            }) = EnvVars::decode((&value).into(), "within")
             else {
                 panic!("invalid environment")
             };
             *f
         };
         assert_eq!(
-            failure(parse_env((&ValClos::int(1)).into())).path,
+            failure(ValClos::int(1)).path,
             vec![DataStep::Field("env".into())]
         );
-        let scalar = failure(parse_env(
-            (&ValClos::map(vec![("X".into(), ValClos::list(vec![]))])).into(),
-        ));
-        assert_eq!(scalar.operation, "within");
-        assert_eq!(
-            scalar.path,
-            vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
-        );
-        assert!(matches!(scalar.cause, InvalidCause::Shape(_)));
-        let reserved = failure(parse_env(
-            (&ValClos::map(vec![("PWD".into(), ValClos::string("/tmp"))])).into(),
-        ));
+        for entry in [ValClos::list(vec![]), ValClos::int(3)] {
+            let found = entry.found();
+            let refused = failure(ValClos::map(vec![("X".into(), entry)]));
+            assert_eq!(refused.operation, "within");
+            assert_eq!(
+                refused.path,
+                vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
+            );
+            assert_eq!(
+                refused.cause,
+                InvalidCause::Shape(ShapeFailure {
+                    expected: Expected::Shape(ValueShape::String),
+                    found,
+                })
+            );
+        }
+        let reserved = failure(ValClos::map(vec![("PWD".into(), ValClos::string("/tmp"))]));
         assert_eq!(
             reserved.cause,
             InvalidCause::ReservedEnvironment(ReservedVar::Pwd)

@@ -14,7 +14,7 @@ pub(crate) mod source;
 
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
-use ral_core::environ::Reserved;
+use ral_core::environ::EnvVars;
 use ral_core::errln;
 use ral_core::error::Error;
 use ral_core::fact::{
@@ -91,7 +91,7 @@ const DEFAULT_RC: &str = "\
 return [
     umask: `inherit, # Set octal permission bits, e.g. `set '022'.
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit], # Child soft limits.
-    env: [:], # Export variables, e.g. [EDITOR: vim].
+    env: [:], # Export variables, e.g. [:, EDITOR: vim].
     prompt: `inherit, # Set a block returning prompt text.
     handlers: [:], # Command handlers, e.g. [:, ll: { |args| ls -lh ...$args }].
     edit-mode: emacs, # emacs or vi.
@@ -108,7 +108,12 @@ return [
 
 /// A bad value refuses the whole rc before anything is applied.
 fn refuse(reason: impl std::fmt::Display) -> String {
-    format!("rc: {reason}. The rc was not applied; the shell started with defaults.")
+    not_applied(format!("rc: {reason}"))
+}
+
+/// [`refuse`], for a refusal already labelled `rc`.
+fn not_applied(refusal: impl std::fmt::Display) -> String {
+    format!("{refusal}. The rc was not applied; the shell started with defaults.")
 }
 
 /// Decode the tag only; each setting checks its own payload.
@@ -141,7 +146,7 @@ pub(crate) struct RcPlan {
     #[cfg(unix)]
     umask: Option<rustix::fs::Mode>,
     child_limits: ral_core::process::ChildLimits,
-    env: Vec<(String, ValClos)>,
+    env: EnvVars,
     plugins: Vec<(String, ValClos)>,
     handlers: Vec<HandlerEntry>,
     hooks: Vec<(HookName, Hook)>,
@@ -168,7 +173,10 @@ impl RcPlan {
                 #[cfg(unix)]
                 ("umask", View::String(s)) => plan.umask = Some(decode_umask(s)?),
                 ("limits", View::Map(m)) => plan.child_limits = decode_limits(m)?,
-                ("env", View::Map(m)) => plan.env = owned_pairs(m),
+                ("env", _) => {
+                    plan.env =
+                        EnvVars::decode(value, "rc").map_err(|e| not_applied(e.describe()))?;
+                }
                 ("plugins", View::Map(m)) => plan.plugins = owned_pairs(m),
                 ("theme", View::Map(m)) => {
                     plan.settings.theme = OutputTheme::from_map(m).map_err(refuse)?;
@@ -231,7 +239,7 @@ impl RcPlan {
                         "limits" | "theme" => {
                             unreachable!("nested rc tables are written records (SPEC §15.3)")
                         }
-                        "env" | "handlers" => "a map",
+                        "handlers" => "a map",
                         "plugins" => {
                             "a map from plugin name to its options, e.g. [zoxide: [key: 'alt-z'], autosuggestion: [:]]"
                         }
@@ -264,12 +272,7 @@ impl RcPlan {
             rustix::process::umask(mask);
         }
         shell.set_child_limits(self.child_limits);
-        for (k, v) in &self.env {
-            match shell.set_env_var(k.clone(), v.to_string()) {
-                // Ignored: an rc copying a parent's environment carries both.
-                Ok(()) | Err(Reserved::Pwd | Reserved::Oldpwd) => {}
-            }
-        }
+        shell.overlay_env(&self.env);
         for entry in self.handlers {
             shell.commit_handler(entry);
         }
@@ -640,8 +643,10 @@ mod tests {
         assert!(shell.has_hook(&HookName::session("startup")));
     }
 
+    /// `prompt:` and `startup:` are `Setting(Block)`: a slip refuses the rc
+    /// before it runs.
     #[test]
-    fn prompt_and_startup_refuse_malformed_tags_and_payloads() {
+    fn prompt_and_startup_refuse_malformed_tags_and_payloads_statically() {
         for key in ["prompt", "startup"] {
             for value in [
                 "{ return () }",
@@ -651,11 +656,21 @@ mod tests {
                 "`set 1",
                 "`set { |arg| return () }",
             ] {
-                let (_, error) = apply_to_fresh_env_rejected(&[(key, value)]);
+                let mut shell = prelude_shell();
+                let Err(Break::Error(error)) = ral_core::shell::load::extend_session(
+                    &Mooring::adrift(),
+                    &mut shell,
+                    &rc_source(&[(key, value)]),
+                    &ral_core::source::SourceOrigin::named("rc.ral"),
+                    Some(ral_core::typecheck::table::declared(Form::Rc)),
+                ) else {
+                    panic!("{key}: {value} must refuse the rc");
+                };
                 assert!(
-                    error.contains(key) && error.contains("not applied"),
-                    "{error}"
+                    matches!(&error.reason, Reason::Compile(_)),
+                    "{key}: {value}: {error:?}"
                 );
+                assert!(!shell.has_hook(&HookName::session(key)));
             }
         }
     }
@@ -819,7 +834,7 @@ mod tests {
 
     #[test]
     fn rc_env_sets_only_the_environment() {
-        let mut shell = apply_rc(&rc_source(&[("env", "[GREETING: 'hello']")]));
+        let mut shell = apply_rc(&rc_source(&[("env", "[:, GREETING: 'hello']")]));
         assert_eq!(
             crate::repl::eval(&mut shell, "!{env}[GREETING]"),
             ValClos::string("hello")

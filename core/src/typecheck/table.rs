@@ -6,18 +6,20 @@
 //! each table.
 
 mod grant;
+pub(crate) mod manifest;
 
 use std::fmt;
 
 pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 
-use super::error::{Clash, Reason, Standing, UnifyError};
+use super::builtins::TypeRule;
+use super::error::{Clash, Collection, Reason, Standing, UnifyError};
 use super::unify::{TyId, Unifier};
 use crate::fact::{
     GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
 };
 pub(crate) use crate::text::code;
-use crate::ty::{Label, Row, TAG_PREFIX, Ty};
+use crate::ty::{Binders, CompTy, Grade, Kind, Label, Row, TAG_PREFIX, Ty};
 
 /// Which declared table.  An enum rather than a name, so a lookup cannot miss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,9 +32,9 @@ pub enum Form {
 
 /// What a table holds one of its labels to.
 pub enum Holds {
-    /// Held at the ground type this builds.  A function, not a type: a table
-    /// is a `static`, and an interned type is made at run time.
-    At(fn() -> Ty),
+    /// Held at the scheme `rule` draws, instantiated at the occurrence as a
+    /// builtin's is.
+    At(TypeRule),
     /// The decoders': a fresh variable per occurrence, nothing imposed.
     Decoded,
     /// The handler map.
@@ -53,7 +55,7 @@ pub enum Holds {
 pub struct Vocab {
     pub id: Vocabulary,
     /// The row's tags with their payloads, in the order a refusal lists them.
-    pub row: fn() -> Vec<(String, Ty)>,
+    pub row: fn(&mut Binders) -> Vec<(String, Ty)>,
     /// Advice for a value that is no tag at all.
     pub untagged: &'static str,
     /// Advice for a tag whose payload is the wrong type.
@@ -67,7 +69,7 @@ impl fmt::Debug for Vocab {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vocab")
             .field("noun", &self.noun())
-            .field("row", &(self.row)())
+            .field("names", &self.names())
             .field("untagged", &self.untagged)
             .field("payload", &self.payload)
             .field("within", &self.within)
@@ -82,10 +84,10 @@ impl Vocab {
         self.id.noun()
     }
 
-    /// The closed variant this vocabulary is.
-    pub(crate) fn ty(&self) -> Ty {
+    /// The closed variant this vocabulary is, its row drawn under `b`.
+    pub(crate) fn ty(&self, b: &mut Binders) -> Ty {
         Ty::variant(
-            (self.row)()
+            (self.row)(b)
                 .into_iter()
                 .rev()
                 .fold(Row::empty(), |rest, (tag, ty)| {
@@ -94,11 +96,19 @@ impl Vocab {
         )
     }
 
+    /// The bare tags, in row order.
+    pub fn names(&self) -> Vec<String> {
+        (self.row)(&mut Binders::default())
+            .into_iter()
+            .map(|(tag, _)| tag)
+            .collect()
+    }
+
     /// The tags as a refusal writes them, `` `cwd ``.
     pub fn tags(&self) -> Vec<String> {
-        (self.row)()
+        self.names()
             .into_iter()
-            .map(|(tag, _)| format!("{TAG_PREFIX}{tag}"))
+            .map(|tag| format!("{TAG_PREFIX}{tag}"))
             .collect()
     }
 
@@ -112,7 +122,7 @@ impl Vocab {
         GrantFailure::UnknownVocabulary(GrantFailureUnknownVocabulary {
             vocabulary: self.id,
             tag: tag.to_owned(),
-            offered: (self.row)().into_iter().map(|(tag, _)| tag).collect(),
+            offered: self.names(),
         })
     }
 }
@@ -166,8 +176,7 @@ impl Table {
     }
 }
 
-/// `within`'s options.  `handlers:` is a map.  `env:` is heterogeneous and
-/// `parse_env`'s to judge, so it stays the decoder's.
+/// `within`'s options.  `handlers:` and `env:` are maps.
 ///
 /// The catch-all stands in for every command, so it is a function of the name
 /// and the argv that is a command.
@@ -176,17 +185,17 @@ static WITHIN: Table = Table {
     keys: &[
         Key {
             label: "dir",
-            holds: Holds::At(Ty::string),
+            holds: Holds::At(|_| Ty::string()),
             required: false,
             blank: None,
             reason: None,
         },
         Key {
             label: "env",
-            holds: Holds::Decoded,
+            holds: Holds::At(|_| Ty::map(Ty::string())),
             required: false,
             blank: None,
-            reason: None,
+            reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "handler",
@@ -200,7 +209,7 @@ static WITHIN: Table = Table {
             holds: Holds::Handlers,
             required: false,
             blank: None,
-            reason: Some(Reason::Handlers),
+            reason: Some(Reason::Collection(Collection::Handlers)),
         },
     ],
     factory: false,
@@ -212,7 +221,7 @@ static RC: Table = Table {
     keys: &[
         Key {
             label: "umask",
-            holds: Holds::At(|| SETTING_STRING.ty()),
+            holds: Holds::At(|b| SETTING_STRING.ty(b)),
             required: true,
             blank: Some("`inherit"),
             reason: Some(Reason::Vocabulary(&SETTING_STRING)),
@@ -226,49 +235,49 @@ static RC: Table = Table {
         },
         Key {
             label: "env",
-            holds: Holds::Decoded,
+            holds: Holds::At(|_| Ty::map(Ty::string())),
             required: true,
             blank: Some("[:]"),
-            reason: None,
+            reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "prompt",
-            holds: Holds::Decoded,
+            holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
             required: true,
             blank: Some("`inherit"),
-            reason: None,
+            reason: Some(Reason::Vocabulary(&SETTING_BLOCK)),
         },
         Key {
             label: "handlers",
             holds: Holds::Handlers,
             required: true,
             blank: Some("[:]"),
-            reason: Some(Reason::Handlers),
+            reason: Some(Reason::Collection(Collection::Handlers)),
         },
         Key {
             label: "edit-mode",
-            holds: Holds::At(Ty::string),
+            holds: Holds::At(|_| Ty::string()),
             required: true,
             blank: Some("emacs"),
             reason: None,
         },
         Key {
             label: "bell",
-            holds: Holds::At(Ty::bool),
+            holds: Holds::At(|_| Ty::bool()),
             required: true,
             blank: Some("false"),
             reason: None,
         },
         Key {
             label: "surface",
-            holds: Holds::At(Ty::string),
+            holds: Holds::At(|_| Ty::string()),
             required: true,
             blank: Some("readline"),
             reason: None,
         },
         Key {
             label: "recursion-limit",
-            holds: Holds::At(|| SETTING_INT.ty()),
+            holds: Holds::At(|b| SETTING_INT.ty(b)),
             required: true,
             blank: Some("`inherit"),
             reason: Some(Reason::Vocabulary(&SETTING_INT)),
@@ -282,10 +291,10 @@ static RC: Table = Table {
         },
         Key {
             label: "startup",
-            holds: Holds::Decoded,
+            holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
             required: true,
             blank: Some("`inherit"),
-            reason: None,
+            reason: Some(Reason::Vocabulary(&SETTING_BLOCK)),
         },
         Key {
             label: "theme",
@@ -305,7 +314,7 @@ macro_rules! setting_table {
             form: $form,
             keys: &[$(Key {
                 label: $label,
-                holds: Holds::At(|| $vocab.ty()),
+                holds: Holds::At(|b| $vocab.ty(b)),
                 required: true,
                 blank: Some("`inherit"),
                 reason: Some(Reason::Vocabulary(&$vocab)),
@@ -331,73 +340,40 @@ setting_table!(
     "value-prefix", "value-color"
 );
 
+const SETTING_UNTAGGED: &str = "a setting is tagged: write `` `inherit `` to keep the current value or `` `set v `` to replace it";
+
 static SETTING_STRING: Vocab = Vocab {
     id: Vocabulary::Setting,
-    row: || setting_row(Ty::string()),
-    untagged: "a setting is tagged: write `` `inherit `` to keep the current value or `` `set v `` to replace it",
+    row: |_| setting_row(Ty::string()),
+    untagged: SETTING_UNTAGGED,
     payload: "`` `inherit `` takes no payload; `` `set `` takes a String",
     within: &[],
 };
 
 static SETTING_INT: Vocab = Vocab {
     id: Vocabulary::Setting,
-    row: || setting_row(Ty::int()),
-    untagged: "a setting is tagged: write `` `inherit `` to keep the current value or `` `set v `` to replace it",
+    row: |_| setting_row(Ty::int()),
+    untagged: SETTING_UNTAGGED,
     payload: "`` `inherit `` takes no payload; `` `set `` takes an Int",
     within: &[],
 };
 
+static SETTING_BLOCK: Vocab = Vocab {
+    id: Vocabulary::Setting,
+    row: |b| setting_row(block(b)),
+    untagged: SETTING_UNTAGGED,
+    payload: "`` `inherit `` takes no payload; `` `set `` takes a block of no parameters, `{ … }`",
+    within: &[],
+};
+
+/// A block of no parameters, its grade and result free.
+fn block(b: &mut Binders) -> Ty {
+    Ty::thunk(CompTy::ret(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any))))
+}
+
 fn setting_row(value: Ty) -> Vec<(String, Ty)> {
     vec![("inherit".into(), Ty::unit()), ("set".into(), value)]
 }
-
-/// The plugin manifest's four keys, and the fifth that is refused.
-///
-/// A plugin runs with host authority and the manifest cannot narrow it, so
-/// `capabilities:` earns its own sentence rather than being folded into
-/// "unknown key, here is the list": the advice is the only thing that
-/// message carries.
-static MANIFEST: Table = Table {
-    form: "plugin manifest",
-    keys: &[
-        Key {
-            label: "name",
-            holds: Holds::At(Ty::string),
-            required: true,
-            blank: None,
-            reason: None,
-        },
-        Key {
-            label: "handlers",
-            holds: Holds::Handlers,
-            required: false,
-            blank: None,
-            reason: Some(Reason::Handlers),
-        },
-        Key {
-            label: "hooks",
-            holds: Holds::Decoded,
-            required: false,
-            blank: None,
-            reason: None,
-        },
-        Key {
-            label: "keybindings",
-            holds: Holds::Decoded,
-            required: false,
-            blank: None,
-            reason: None,
-        },
-        Key {
-            label: "capabilities",
-            holds: Holds::Refused(RefusedGrantKey::ManifestCapabilitiesUnenforced),
-            required: false,
-            blank: None,
-            reason: None,
-        },
-    ],
-    factory: true,
-};
 
 /// The table `form` declares.
 pub fn declared(form: Form) -> &'static Table {
@@ -405,7 +381,7 @@ pub fn declared(form: Form) -> &'static Table {
         Form::Within => &WITHIN,
         Form::Grant => &grant::GRANT,
         Form::Rc => &RC,
-        Form::Manifest => &MANIFEST,
+        Form::Manifest => &manifest::MANIFEST,
     }
 }
 
@@ -454,7 +430,7 @@ fn vocab_clash(
 #[cfg(test)]
 mod tests {
     use super::super::error::{OptionsContext, TypeErrorKind, Unwritten};
-    use super::{Form, Holds, Key, Reason, Standing, Table, declared};
+    use super::{Collection, Form, Holds, Key, Reason, Standing, Table, declared};
     use crate::syntax::parser::parse;
     use crate::test_helper::rc_source;
     use crate::{TypeError, elaborator::elaborate, typecheck};
@@ -493,7 +469,7 @@ mod tests {
         }
     }
 
-    fn table_errors(form: Form, src: &str) -> Vec<TypeError> {
+    pub(super) fn table_errors(form: Form, src: &str) -> Vec<TypeError> {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let top = match elaborate(&ast, [], None, &mut crate::compile::no_modules) {
             Ok(top) => top,
@@ -544,7 +520,7 @@ mod tests {
             assert_eq!(pos.start as usize, want, "{form:?} {src:?}");
         }
     }
-    fn checked(form: Form, src: &str) -> crate::ir::Toplevel {
+    pub(super) fn checked(form: Form, src: &str) -> crate::ir::Toplevel {
         let ast = parse(src).expect("parse");
         let top = elaborate(&ast, [], None, &mut crate::compile::no_modules).expect("elaborate");
         typecheck(
@@ -575,7 +551,10 @@ mod tests {
             let [error] = &errors[..] else {
                 panic!("{errors:?}")
             };
-            assert!(matches!(error.reason, Some(Reason::Handlers)));
+            assert!(matches!(
+                error.reason,
+                Some(Reason::Collection(Collection::Handlers))
+            ));
             assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
             let hint = error.hint().expect("handler map spelling");
             assert!(hint.contains("write `[:, foo: { |args| … }]`"), "{hint}");
@@ -660,23 +639,34 @@ mod tests {
         use crate::ir::ValClos;
         use crate::ir::{CompKind, Phrase};
         use crate::ty::Fixings;
-        for (form, returned, accepted, use_text) in [
+        for (form, returned, accepted, (refused, pointer), use_text) in [
             (
                 Form::Rc,
                 rc_source(&[("umask", "$d")]),
                 ValClos::variant("set", Some(ValClos::string("022"))),
+                (ValClos::int(5), ""),
                 "$d",
             ),
             (
                 Form::Rc,
                 rc_source(&[("handlers", "[:, foo: { |a| return $d }]")]),
                 ValClos::UNIT,
+                (ValClos::int(5), ""),
                 "return $d",
+            ),
+            (
+                Form::Rc,
+                rc_source(&[("env", "$d")]),
+                ValClos::map([("A".into(), ValClos::string("1"))]),
+                // An outer-map check alone would let this entry through.
+                (ValClos::map([("A".into(), ValClos::int(1))]), "/A"),
+                "$d",
             ),
             (
                 Form::Manifest,
                 "return { |options| return [name: $d] }".into(),
                 ValClos::string("p"),
+                (ValClos::int(5), ""),
                 "$d",
             ),
             (
@@ -684,6 +674,7 @@ mod tests {
                 "return { |options| return [name: 'p', handlers: [:, foo: { |a| return $d }]] }"
                     .into(),
                 ValClos::UNIT,
+                (ValClos::int(5), ""),
                 "return $d",
             ),
         ] {
@@ -702,8 +693,9 @@ mod tests {
             site.admit(&accepted, &Fixings::default())
                 .unwrap_or_else(|error| panic!("{src}: {error}"));
             let mismatch = site
-                .admit(&ValClos::int(5), &Fixings::default())
+                .admit(&refused, &Fixings::default())
                 .expect_err("the contract must constrain the decoder before execution");
+            assert_eq!(mismatch.failure().pointer, pointer, "{src}");
             let witness = mismatch
                 .witness()
                 .expect("the returned use constrains the decoder");
@@ -712,6 +704,35 @@ mod tests {
                 "{src}: {witness:?}"
             );
         }
+    }
+
+    #[test]
+    fn prompt_and_startup_are_settings_of_a_block() {
+        let block = &super::SETTING_BLOCK;
+        for (label, value, hint) in [
+            ("prompt", "`set { |x| return \"> \" }", block.payload),
+            ("startup", "`set 5", block.payload),
+            ("prompt", "{ return 'x' }", block.untagged),
+        ] {
+            let src = rc_source(&[(label, value)]);
+            let errors = table_errors(Form::Rc, &src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}")
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, block)),
+                "{src}: {:?}",
+                error.reason
+            );
+            assert_eq!(error.hint().as_deref(), Some(hint), "{src}");
+        }
+        checked(
+            Form::Rc,
+            &rc_source(&[
+                ("prompt", "`set { return '> ' }"),
+                ("startup", "`set { echo hi }"),
+            ]),
+        );
     }
 
     #[test]
@@ -758,7 +779,10 @@ mod tests {
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
-        assert!(matches!(error.reason, Some(Reason::Handlers)));
+        assert!(matches!(
+            error.reason,
+            Some(Reason::Collection(Collection::Handlers))
+        ));
         let hint = error.hint().expect("handler command obligation");
         assert!(hint.contains("a handler stands in for a command"), "{hint}");
         assert!(!hint.contains("<computed>"), "{hint}");
@@ -806,7 +830,10 @@ mod tests {
             &src[witness.start as usize..witness.end as usize],
             "from-json"
         );
-        assert!(matches!(error.reason, Some(Reason::Handlers)));
+        assert!(matches!(
+            error.reason,
+            Some(Reason::Collection(Collection::Handlers))
+        ));
         let pos = error.pos.expect("the handlers use");
         assert_eq!(pos.start as usize, src.find("$d").unwrap());
         assert_eq!(&src[pos.start as usize..pos.end as usize], "$d");
@@ -821,14 +848,14 @@ mod tests {
             keys: &[
                 Key {
                     label: "a",
-                    holds: Holds::At(Ty::bool),
+                    holds: Holds::At(|_| Ty::bool()),
                     required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
                     label: "b",
-                    holds: Holds::At(Ty::string),
+                    holds: Holds::At(|_| Ty::string()),
                     required: false,
                     blank: None,
                     reason: None,

@@ -60,7 +60,7 @@ let _by_cmd = [:,
         name: fzf-completion,
         keybindings: [[
             key: tab,
-            guard: !{intercalate '' ['\S\s+\S*', !{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']},
+            guard: `when !{intercalate '' ['\S\s+\S*', !{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']},
             handler: { |_|
                 let [words: ws, current: i, offset: o] = _ed-parse
                 let st = _ed-get

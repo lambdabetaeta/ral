@@ -568,7 +568,7 @@ static TEST_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
     keys: &[
         ral_core::typecheck::table::Key {
             label: "n",
-            holds: ral_core::typecheck::table::Holds::At(Ty::int),
+            holds: ral_core::typecheck::table::Holds::At(|_| Ty::int()),
             required: false,
             blank: None,
             reason: None,
@@ -591,7 +591,7 @@ static REQUIRED_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
     keys: &[
         ral_core::typecheck::table::Key {
             label: "must",
-            holds: ral_core::typecheck::table::Holds::At(Ty::string),
+            holds: ral_core::typecheck::table::Holds::At(|_| Ty::string()),
             required: true,
             blank: None,
             reason: None,

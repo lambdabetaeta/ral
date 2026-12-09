@@ -279,7 +279,7 @@ impl StateFailure {
     pub fn advice(&self) -> Vec<String> {
         match self {
             Self::NoDesk => vec!["only a foreground run has a desk: call it directly, not in `spawn` or a pipeline stage".into()],
-            Self::MissingAmbient(AmbientSetting::User) => vec!["set USER, e.g. `within [env: [USER: \"me\"]] { … }`".into()],
+            Self::MissingAmbient(AmbientSetting::User) => vec!["set USER, e.g. `within [env: [:, USER: me]] { … }`".into()],
             Self::MissingAmbient(AmbientSetting::Home) => vec!["set HOME, or spell out an explicit path".into()],
             Self::WorkerCap(_) => vec!["wait for one to end (`workers` lists them), or cancel work you no longer need".into()],
             Self::GatherClosed => vec!["the newly born worker was cancelled".into()],

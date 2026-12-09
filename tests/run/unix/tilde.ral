@@ -4,7 +4,7 @@ let t = temp-dir
 mkdir -p "$t/sub"
 
 # Under a scoped HOME, so nothing names the host's
-within [env: [HOME: $t]] {
+within [env: [:, HOME: $t]] {
     echo $["~/a b" == "!{home}/a b"]
     echo $["~" == !{home}]
     let h = ~

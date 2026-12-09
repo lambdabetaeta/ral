@@ -1,7 +1,7 @@
 ---
-verified_at_commit: fb2685ab
-verified_at_date: 2026-12-08
-anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
+verified_at_commit: 933726fc
+verified_at_date: 2026-12-09
+anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, TypeRule, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -185,16 +185,27 @@ inference pass, never unified as a record type (SPEC §15.3).**
   `Holds::At` constrains field values via `equate_held`, reaching decoder
   admission sites before end-of-unit sealing; `Holds::Table` recurses on nested
   record literals (anything else is T0079).
+- **A key's type is a `TypeRule`, `fn(&mut Binders) -> Ty`, as a builtin's
+  is.** `Generator::declared` closes it with `Binders::close`, imports it and
+  instantiates it at each occurrence, so a key's type may draw variables: a
+  `` `set `` block or a hook handler leaves its grade and result free. A
+  vocabulary's row is drawn under the same binders.
 - All twelve rc keys and all nested `limits:` and `theme:` keys are required
   (`` `inherit `` / `` `set v ``); a manifest requires `name` and admits a
   written one-parameter factory one level deep; a grant profile requires no key.
 - `Holds::Handlers` checks a written map entry by entry in source-span order
   through `Generator::arm` (rc, manifest, and `within` alike); any other value
-  meets `Map(U([String] → Command))` via `Reason::Handlers`. `Holds::CatchAll`
-  uses `Generator::arm` with `Arm::CatchAll`. Only a written `within` map
-  supplies handled names for body diagnostics.
-- Rc `prompt:`/`startup:` and manifest `hooks:`/`keybindings:` remain
-  `Holds::Decoded`, vetted at installation.
+  meets `Map(U([String] → Command))`. `Holds::CatchAll` uses `Generator::arm`
+  with `Arm::CatchAll`. Only a written `within` map supplies handled names for
+  body diagnostics.
+- `env:` is `Map String` in the rc and `within`. `handlers:` and `env:` refuse
+  under `Reason::Collection`, whose record and list hints are one function.
+- Rc `prompt:`/`startup:` are `Setting(Block)`, a block of no parameters.
+  Manifest `hooks:` is a table of the six events, each handler a function of
+  its event's payload; `keybindings:` is a list of one closed record
+  `[guard, handler, key]`, its guard `` `always `` or `` `when regex ``.
+- Only rc `plugins:` is `Holds::Decoded`: a fresh variable per occurrence,
+  judged by its decoder alone.
 
 ## End-of-unit finalisation and site sealing
 

@@ -8,17 +8,16 @@
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
 use ral_core::protocol::{Ending, Ran, Report, Run};
+use ral_core::shell::runtime::{Chpwd, HookPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
-use ral_core::{HookName, VClosRef, ValClos, View, shell::builtins};
+use ral_core::{VClosRef, ValClos, View, shell::builtins};
 use ral_core::{err, errln, outln};
 use std::sync::Arc;
 
 use super::errfmt::format_plugin_warning;
 use super::host::{Outcome, ReplHost};
 use super::plugin::lock;
-use super::plugin::manifest::HookEvent;
 use super::theme::OutputTheme;
 
 pub(super) enum Step {
@@ -55,33 +54,16 @@ fn print_result(val: &ValClos, theme: &OutputTheme) {
     }
 }
 
-fn record(entries: Vec<(&str, FOValue)>) -> FOValue {
-    FOValue::Map {
-        entries: entries
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    }
-}
-
 /// An input line's run: the terminal leased, as a foreground command has it.
 pub(super) fn line_run(src: &str) -> Run {
     Run::foreground(src, SourceOrigin::named("<stdin>"))
 }
 
-/// Fire lifecycle `event` on every plugin that registers it.  Every
-/// lifecycle hook receives exactly one argument, the event record:
-/// `{src, status}` for `post-exec`, `{old, new}` for `chpwd`.
-fn fire(t: &dyn Transport, host: &Arc<ReplHost>, event: HookEvent, record: &FOValue) {
-    let names = lock(&host.runtime).with_hook(event);
+/// Fire `payload`'s lifecycle event on every plugin that registers it.
+fn fire<P: HookPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload: &P) {
+    let names = lock(&host.runtime).with_hook(P::EVENT);
     for name in names {
-        let hr = host.run_hook(
-            t,
-            HookName::plugin(name, <&str>::from(event)),
-            vec![record.clone()],
-            None,
-            None,
-        );
+        let hr = host.run_plugin_hook(t, &name, payload.clone(), None, None);
         // Printed, not deferred: a lifecycle hook runs with the terminal
         // already stable, and a deferred message would wait for a next prompt
         // the last command before exit never reaches.
@@ -97,15 +79,9 @@ fn fire(t: &dyn Transport, host: &Arc<ReplHost>, event: HookEvent, record: &FOVa
 /// the line to run, or `()` to leave it.  A fault is reported and passed over,
 /// so a faulty hook cannot stop every line.
 fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String) -> String {
-    let names = lock(&host.runtime).with_hook(HookEvent::PreExec);
+    let names = lock(&host.runtime).with_hook(PreExec::EVENT);
     names.into_iter().fold(src, |src, name| {
-        let hr = host.run_hook(
-            t,
-            HookName::plugin(&name, <&str>::from(HookEvent::PreExec)),
-            vec![record(vec![("src", src.clone().encode())])],
-            None,
-            None,
-        );
+        let hr = host.run_plugin_hook(t, &name, PreExec { src: src.clone() }, None, None);
         match hr.outcome {
             Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
                 errln!("{fault}");
@@ -181,28 +157,14 @@ pub(super) fn step(
     if let (Some(old), Ok(Some(new))) = (before, t.cwd())
         && old != new
     {
-        let path = |p: std::path::PathBuf| ral_core::path::shown(p).encode();
-        fire(
-            t,
-            host,
-            HookEvent::Chpwd,
-            &record(vec![("old", path(old)), ("new", path(new))]),
-        );
+        let chpwd = Chpwd {
+            old: ral_core::path::shown(old),
+            new: ral_core::path::shown(new),
+        };
+        fire(t, host, &chpwd);
     }
-    fire(
-        t,
-        host,
-        HookEvent::PostExec,
-        &record(vec![
-            ("src", src.encode()),
-            (
-                "status",
-                FOValue::Int {
-                    value: status.into(),
-                },
-            ),
-        ]),
-    );
+    let status = status.into();
+    fire(t, host, &PostExec { src, status });
     step
 }
 
@@ -212,6 +174,7 @@ mod tests {
     use super::*;
     use crate::repl::plugin::load::harness::dressed;
     use ral_core::carrier::IdentityTransport;
+    use ral_core::shell::runtime::HookEvent;
 
     fn run(line: &str, t: &IdentityTransport, host: &Arc<ReplHost>) {
         step(line, t, host, &OutputTheme::default());

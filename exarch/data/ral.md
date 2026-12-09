@@ -241,7 +241,7 @@ To change an existing file, edit it.
 `within` is an effect handler that runs a block with a changed directory, environment, or handling of a command call:
 
     within [dir: #'exarch'#] { cargo check }
-    within [env: [LOG_LEVEL: #'debug'#]] { convert-all }
+    within [env: [:, LOG_LEVEL: #'debug'#]] { convert-all }
 
 Call `explain within` for command handlers and the full option syntax. A handler stubs a command; confinement comes from `grant`, below.
 
@@ -253,7 +253,7 @@ Call `explain within` for command handlers and the full option syntax. A handler
 
 Call `explain grant` for the capability fields, tagged paths, and examples.
 
-Use `within` instead of `cd`. Paths in results are relative to the `within` directory, so consume them under the same `within`. `env:` values must be scalars.
+Use `within` instead of `cd`. Paths in results are relative to the `within` directory, so consume them under the same `within`. `env:` is a map from variable name to string: quote a number (`[:, PORT: '8080']`).
 
 ## Failure
 

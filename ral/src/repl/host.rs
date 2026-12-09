@@ -15,7 +15,7 @@ use ral_core::io::ansi::{DIM, RESET};
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Ran, Report, Run};
-use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName};
+use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
@@ -110,6 +110,19 @@ impl ReplHost {
         *self.editor.lock_ignore_poison() = ctx;
         let report = dispatch_to_report(t, run, self.clone(), None);
         (report, self.editor.lock_ignore_poison().take())
+    }
+
+    /// Run plugin `plugin`'s handler for `P`'s event on `payload`.
+    pub(super) fn run_plugin_hook<P: HookPayload>(
+        self: &Arc<Self>,
+        t: &dyn Transport,
+        plugin: &str,
+        payload: P,
+        wall: Option<Duration>,
+        ctx: Option<PluginContext>,
+    ) -> HookResult {
+        let name = HookName::plugin(plugin, <&str>::from(P::EVENT));
+        self.run_hook(t, name, vec![payload.encode()], wall, ctx)
     }
 
     pub(super) fn run_hook(
@@ -371,6 +384,7 @@ mod tests {
             KeyNotationFailure, KeybindingFailure, KeybindingFailureNotation, PluginFailure,
             PluginFailureAlreadyLoaded,
         };
+        use ral_core::shell::runtime::Guard;
         let host = ReplHost::new(Arc::default());
         let manifest = Manifest {
             name: "p".into(),
@@ -398,7 +412,7 @@ mod tests {
                     hooks: vec![],
                     keybindings: vec![KeySpec {
                         key: String::new(),
-                        guard: None,
+                        guard: Guard::Always,
                     }],
                 }))
                 .encode(),

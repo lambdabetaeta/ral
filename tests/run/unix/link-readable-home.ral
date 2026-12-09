@@ -39,7 +39,7 @@ within [dir: $d] {
 }
 
 # abbreviate-home: the home directory and what lies under it become `~`
-within [env: [HOME: $d]] {
+within [env: [:, HOME: $d]] {
     assert_eq 'under home' '~/sub/x' !{abbreviate-home "$d/sub/x"}
     assert_eq 'home itself' '~' !{abbreviate-home $d}
     assert_eq 'sibling of home' "$(d)-other/x" !{abbreviate-home "$(d)-other/x"}

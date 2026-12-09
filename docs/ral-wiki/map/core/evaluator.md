@@ -155,8 +155,8 @@ Refined by [[decisions/260925_within-dir-is-local-state|within-dir-is-local-stat
 ## Shell interpretation
 
 - `scope.rs`: `WithinScope::parse` reads `within`'s option record (`dir`,
-  `env`, `handler`, `handlers`); naming either handler key installs a
-  handler frame, even for an empty map. `WithinScope::enter` returns the
+  `env`, `handler`, `handlers`; `env` through `EnvVars::decode`); naming
+  either handler key installs a handler frame, even for an empty map. `WithinScope::enter` returns the
   `WithinUndo` that `Frame::Within` applies on exit. Handler dispatch is
   [[internals/handler-dispatch|deep and self-masking]].
 - `Grant` pushes a capability layer; `Frame::Grant` removes it by position.

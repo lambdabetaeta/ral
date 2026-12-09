@@ -1,6 +1,6 @@
 ---
-generated_at_commit: ed1b37eb
-generated_at_date: 2026-11-12
+generated_at_commit: 933726fc
+generated_at_date: 2026-12-09
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/enquiry.rs, ral/src/repl/prompt.rs, ral/src/repl/config.rs, ral/src/repl/config/, ral/src/repl/theme.rs, ral/src/repl/errfmt.rs, ral/src/repl/cursor.rs, ral/src/boot_builtin.rs, ral/src/surface.rs]
 ---
 
@@ -140,16 +140,22 @@ keeps functions and persistent handlers naming their source for the session.
   `exit N` ends the session with status N; other failures let boot continue.
 - Syntax guarantees result shape and keyset. `rc_config` asserts the record
   carrier; `RcPlan::decode` checks field value shapes and domains, reading
-  the shell only. It vets prompt and startup blocks with `vet_hook` and
-  persistent handlers with `HandlerEntry::vet`. Only after validation does
+  the shell only. It decodes `env:` with `EnvVars::decode`, the decoder
+  `within` shares, which refuses `PWD` and `OLDPWD`, and vets prompt and
+  startup blocks with `vet_hook` and persistent handlers with
+  `HandlerEntry::vet`. Only after validation does
   `RcPlan::apply` install the configuration. A plugin load failure is reported
   and skipped; an `exit` propagates.
 
+`prompt:` and `startup:` are `Setting(Block)`: `` `inherit `` or
+`` `set { … } ``, a block of no parameters whose grade and result are free,
+so a block with a parameter or a non-block is refused statically.
 A `` startup: `set { … } `` registers the `Session/"startup"` hook, and the
 host dispatches it under `Denied` terminal authority — a fresh frame whose
 `let`s do not leak. `` startup: `inherit `` registers nothing.
 
-The rc's `env:` sets environment entries only. Top-level `let`s above the
+The rc's `env:` is a map of strings, `[:, EDITOR: vim]`, applied by
+`overlay_env`; it sets environment entries only. Top-level `let`s above the
 `return` install lexical values and functions with their checked, generalised
 schemes. Persistent command handlers come from its `handlers:` field,
 installed by the host after the rc unit has run and been validated.
@@ -280,7 +286,8 @@ and completion live in
 - `config.rs` — the rc's twelve keys (`env`, `prompt` — registered as the
   `Session/"prompt"` hook — `handlers`, `edit-mode`, `bell`,
   `surface`, `recursion-limit`, `plugins`, `startup`, `theme`, `umask`, `limits`) are declared
-  once, in `Form::Rc`'s table, and `RcPlan::decode` judges them all engine-side,
+  once, in `Form::Rc`'s table, each but `plugins` at a type, and
+  `RcPlan::decode` judges them all engine-side,
   inside the boot builtin, before `RcPlan::apply` commits to the shell and the
   `RcSettings` it answers. Decoder refusal applies no configuration; effects
   and bindings from evaluating the rc remain. The first-run

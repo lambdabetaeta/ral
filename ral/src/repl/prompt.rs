@@ -6,16 +6,15 @@
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
 use ral_core::errln;
 use ral_core::ir::Env;
-use ral_core::shell::runtime::{DefaultPolicy, HookName, HookSig};
+use ral_core::shell::runtime::{DefaultPolicy, HookName, HookPayload, HookSig};
 use ral_core::{Captured, Shell, ValClos};
 use std::sync::Arc;
 
 use super::captured_line;
 use super::host::{Outcome, ReplHost};
-use super::plugin::{lock, manifest::HookEvent};
+use super::plugin::lock;
 
 /// The default prompt.  The boot builtin registers it as the `Session/"prompt"`
 /// hook; a failing prompt falls back to it directly.  The session survives a
@@ -101,15 +100,9 @@ pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
             DEFAULT_PROMPT.to_string()
         }
     };
-    let plugins = lock(&host.runtime).with_hook(HookEvent::Prompt);
+    let plugins = lock(&host.runtime).with_hook(String::EVENT);
     for name in plugins {
-        let hr = host.run_hook(
-            t,
-            HookName::plugin(name, <&str>::from(HookEvent::Prompt)),
-            vec![prompt.clone().encode()],
-            None,
-            None,
-        );
+        let hr = host.run_plugin_hook(t, &name, prompt.clone(), None, None);
         match hr.outcome {
             Outcome::Settled(value) => prompt = prompt_text(value, hr.captured),
             Outcome::Exited => {}
@@ -184,8 +177,9 @@ mod tests {
         reason = "`!{…}` is ral splice syntax in the source under test"
     )]
     fn prompt_block_sees_ambient_reads() {
-        let result =
-            render_src("return { within [env: [USER: 'someone']] { return \"!{user}:!{cwd}\" } }");
+        let result = render_src(
+            "return { within [env: [:, USER: 'someone']] { return \"!{user}:!{cwd}\" } }",
+        );
         // Split at the first colon: a Windows `cwd` carries a drive
         // colon of its own, and it lies to the right of this one.
         let (user, cwd) = result

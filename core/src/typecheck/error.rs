@@ -30,6 +30,45 @@ pub(super) type UnifyResult<T = ()> = Result<T, Box<UnifyError>>;
 /// A failed constraint with the reason it was raised under; boxed, being large.
 pub(super) type Clash = Box<(UnifyError, Reason)>;
 
+/// A map key, whose hint its nouns word.
+#[derive(Debug, Clone, Copy)]
+pub enum Collection {
+    Handlers,
+    Env,
+}
+
+impl Collection {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Handlers => "handlers",
+            Self::Env => "env",
+        }
+    }
+
+    /// What the map relates: "command name to handler".
+    pub(crate) fn relation(self) -> &'static str {
+        match self {
+            Self::Handlers => "command name to handler",
+            Self::Env => "variable name to string",
+        }
+    }
+
+    pub(crate) fn entry(self) -> &'static str {
+        match self {
+            Self::Handlers => "handler",
+            Self::Env => "variable",
+        }
+    }
+
+    /// One entry's label and value, as written.
+    pub(crate) fn example(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Handlers => ("ll", "{ |args| … }"),
+            Self::Env => ("EDITOR", "'…'"),
+        }
+    }
+}
+
 /// A builtin still waiting for arguments where a ready computation is needed.
 #[derive(Debug, Clone)]
 pub struct UnderAppliedBuiltin {
@@ -62,8 +101,10 @@ pub enum Reason {
     Argument,
     /// An arm against the parameters its slot hands it.
     HandlerParams(Standing),
-    /// A handler map against the uniform named-handler type.
-    Handlers,
+    /// A map key's value against the map it declares.
+    Collection(Collection),
+    /// `keybindings:` against its list of bindings; a list, so no `Collection`.
+    Keybindings,
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.
     PipelineStageShape {

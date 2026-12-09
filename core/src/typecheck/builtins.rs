@@ -19,8 +19,8 @@ use crate::ty::{
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-/// A value builtin's type, under binders drawn from the supplied scope.
-pub(crate) type BuiltinTypeRule = fn(&mut Binders) -> Ty;
+/// A type under the binders it draws: a builtin's, or a declared key's.
+pub type TypeRule = fn(&mut Binders) -> Ty;
 
 /// Extra non-typing behaviour a builtin's [`Decl`] carries: which diagnostic
 /// an over-application or a literal misuse earns.
@@ -38,7 +38,7 @@ pub(crate) enum BuiltinDiagnostic {
 #[derive(Debug, Clone, Copy)]
 pub enum Convention {
     /// First-class as `$name`; curried application leaves an η residual while partial.
-    Value(BuiltinTypeRule),
+    Value(TypeRule),
     /// An argv base frame: `[String] → Command`, intercepted, stacked, and
     /// never a value. `^name` bypasses it. Its argv words are gated, not
     /// unified with `String`; the body receives the values themselves.

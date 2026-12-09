@@ -5,14 +5,13 @@
 //! then calls [`dispatch_keybinding`] to run the handler outside the
 //! readline borrow, with a fresh editor context reflecting the current
 //! editor state.  The handler may mutate the buffer, accept the line, or
-//! push a new buffer onto the stack.  The handler receives the record
-//! `[key: Str, mode: Str]`: the bound notation, and the editor's input mode
-//! at the press (`insert`, `command` or `replace`).
+//! push a new buffer onto the stack.  The handler receives a `KeyPress`:
+//! the bound notation, and the editor's input mode at the press (`insert`,
+//! `command` or `replace`).
 
-use ral_core::HookName;
 use ral_core::carrier::Transport;
-use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
+use ral_core::shell::runtime::{HookName, KeyPress};
 use std::sync::Arc;
 
 use super::frontend::EditBuffer;
@@ -68,12 +67,13 @@ pub(super) fn dispatch_keybinding(
     let hr = host.run_hook(
         t,
         HookName::plugin(pk.plugin.clone(), format!("key#{}", pk.binding_idx)),
-        vec![FOValue::Map {
-            entries: vec![
-                ("key".into(), key.encode()),
-                ("mode".into(), pk.mode.to_owned().encode()),
-            ],
-        }],
+        vec![
+            KeyPress {
+                key,
+                mode: pk.mode.to_owned(),
+            }
+            .encode(),
+        ],
         None,
         Some(ctx),
     );

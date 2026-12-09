@@ -57,7 +57,7 @@ return { |options|
         name: "zoxide",
         handlers: [:, z: $_z, zi: $_zi_cmd],
         hooks: [chpwd: $_chpwd],
-        keybindings: [[key: $key, handler: $_zi]],
+        keybindings: [[key: $key, guard: `always, handler: $_zi]],
     ]
 }
 

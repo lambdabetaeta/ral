@@ -3,20 +3,22 @@
 //! written here and nowhere else.
 
 use super::error::{
-    Commitment, CycleVia, OptionsContext, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
-    UnitCall, Unwritten,
+    Collection, Commitment, CycleVia, OptionsContext, Reason, SpreadHead, Standing, TypeError,
+    TypeErrorKind, UnitCall, Unwritten,
 };
-use super::table::Vocab;
+use super::table::{Form, Vocab, declared};
 use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
 use crate::fact::ErrorRecord;
 use crate::ir::{ArithOp, BinaryOp};
 use crate::source::Span;
+use crate::syntax::quote::quote_label;
 use crate::text::{code, indefinite, plural};
 use crate::ty::{
     CompIx, CompShape, Fields, GradeShape, Graph, Ix, Kind, Label, Nodes, RefusedArg, TAG_PREFIX,
     Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
 };
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 impl TypeErrorKind {
@@ -569,33 +571,88 @@ const HANDLER_PARAM_HINT: &str = "a handler is invoked as a command, so its one 
      the argv: a list of strings. Write it `{ |args| … }` and read \
      `$args[0]`, or call the function directly, as in `!{$f 1}`";
 
-fn handlers_hint(kind: &TypeErrorKind) -> String {
-    match kind {
-        TypeErrorKind::TyMismatch { types } => match &types[types.root()[1]].shape {
-            ValShape::Record(fields) => {
-                let name = fields.labels.first().map_or("name", |(label, _)| label);
-                format!(
-                    "`handlers:` is a map from command name to handler, and `[{name}: …]` \
-                     is a record: write `[:, {name}: {{ |args| … }}]`"
-                )
-            }
-            ValShape::List(_) => {
-                "`handlers:` is a map from command name to handler; the empty one is \
-                 `[:]`, and one handler is `[:, ll: { |args| … }]`"
-                    .into()
-            }
-            _ => HANDLER_PARAM_HINT.into(),
-        },
-        TypeErrorKind::CompTyMismatch { types }
-            if matches!(types[types.root()[0]].shape, CompShape::Return(..)) =>
+impl Collection {
+    /// The hint for a clash within one entry.
+    fn element_hint(self, kind: &TypeErrorKind) -> String {
+        match self {
+            Self::Handlers => match kind {
+                TypeErrorKind::CompTyMismatch { types }
+                    if matches!(types[types.root()[0]].shape, CompShape::Return(..)) =>
+                {
+                    format!(
+                        "a handler stands in for a command, so its value is its output; this \
+                         one returns {}: write it, `echo …`",
+                        describe_producer(types, types.root()[1])
+                    )
+                }
+                _ => HANDLER_PARAM_HINT.into(),
+            },
+            Self::Env => "an environment variable's value is a string: quote it (`'3'`), or \
+                          convert it with `str`"
+                .into(),
+        }
+    }
+}
+
+/// The hint for a map key: how to write the map where something else stands,
+/// else its entry's.
+fn collection_hint(collection: Collection, kind: &TypeErrorKind) -> String {
+    let actual = match kind {
+        TypeErrorKind::TyMismatch { types }
+            if matches!(types[types.root()[0]].shape, ValShape::Map(_)) =>
         {
+            Some(&types[types.root()[1]].shape)
+        }
+        _ => None,
+    };
+    let (key, relation) = (collection.key(), collection.relation());
+    let (label, value) = collection.example();
+    match actual {
+        // A clash inside an entry is the entry's, whatever its shape.
+        None | Some(ValShape::Map(_)) => collection.element_hint(kind),
+        Some(ValShape::Record(fields)) => {
+            let name = fields
+                .labels
+                .first()
+                .map_or(Cow::Borrowed("name"), |(first, _)| quote_label(first));
             format!(
-                "a handler stands in for a command, so its value is its output; this one \
-                 returns {}: write it, `echo …`",
-                describe_producer(types, types.root()[1])
+                "`{key}:` is a map from {relation}, and `[{name}: …]` is a record: \
+                 write `[:, {name}: {value}]`"
             )
         }
-        _ => HANDLER_PARAM_HINT.into(),
+        Some(_) => format!(
+            "`{key}:` is a map from {relation}; the empty one is `[:]`, and one {} is \
+             `[:, {label}: {value}]`",
+            collection.entry()
+        ),
+    }
+}
+
+fn option_field_hint(form: &str, key: &str) -> String {
+    format!("{form} {key}: wrong value type")
+}
+
+/// The hint for `keybindings:`: a record where the list is wanted, a binding
+/// without its guard, else the key's.
+fn keybindings_hint(kind: &TypeErrorKind) -> String {
+    match kind {
+        TypeErrorKind::TyMismatch { types }
+            if matches!(
+                types.root().map(|v| &types[v].shape),
+                [ValShape::List(_), ValShape::Record(_)]
+            ) =>
+        {
+            "`keybindings:` is a list of bindings: write \
+             ``[[key: …, guard: `always, handler: …]]``"
+                .into()
+        }
+        TypeErrorKind::RowMissingField { label } if label == "guard" => {
+            "every binding states its guard: `` `always `` claims its key \
+             unconditionally, `` `when '<regex>' `` only where the regex matches left of the \
+             cursor"
+                .into()
+        }
+        _ => option_field_hint(declared(Form::Manifest).form, "keybindings"),
     }
 }
 
@@ -814,6 +871,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                     return Some(hint);
                 }
             }
+            // A tag is a value, so a computation clash is inside a payload.
+            TypeErrorKind::CompTyMismatch { .. } => return Some(vocab.payload.to_string()),
             _ => {}
         }
     }
@@ -1107,8 +1166,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              or put the redirect inside a block (`{ |x| f $x > out }`)"
                 .to_string(),
         ),
-        Reason::OptionField { form, key } => Some(format!("{form} {key}: wrong value type")),
-        Reason::Handlers => Some(handlers_hint(kind)),
+        Reason::OptionField { form, key } => Some(option_field_hint(form, key)),
+        Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
+        Reason::Keybindings => Some(keybindings_hint(kind)),
         Reason::HandlerArm => Some(
             "a handler installed under a name stands in for that command, so it is a block \
              the call runs: `[handlers: [:, deploy: { |args| … }]]`, or a name bound to one"
@@ -1122,10 +1182,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .to_string(),
         ),
         Reason::MapElem => Some(
-            "a map's keys are data, so every value must have the one type; if the \
-             values are genuinely different shapes, write the keys out as labels \
-             (`[a: 1, b: \"two\"]`): that is a record, and a record's fields each \
-             keep their own type"
+            "a map's values share one type, and these differ: make them agree (`'3'` is \
+             the string, `str $n` converts); where a record is accepted instead and the \
+             keys are names, write them as labels (`[a: 1, b: \"two\"]`): a record's \
+             fields each keep their own type"
                 .to_string(),
         ),
         Reason::RecordUpdate { base } => Some(record_update_hint(base.as_deref(), kind)),
@@ -2292,28 +2352,33 @@ mod tests {
             (Ty::record(Row::empty()), "name"),
         ] {
             assert_eq!(
-                guidance(&mismatch(&handlers, &actual), Some(&Reason::Handlers)),
+                guidance(
+                    &mismatch(&handlers, &actual),
+                    Some(&Reason::Collection(Collection::Handlers))
+                ),
                 Some(format!(
                     "`handlers:` is a map from command name to handler, and `[{name}: …]` \
                      is a record: write `[:, {name}: {{ |args| … }}]`"
                 ))
             );
         }
-        assert_eq!(
-            guidance(
-                &mismatch(&handlers, &Ty::list(Ty::int())),
-                Some(&Reason::Handlers)
-            ),
-            Some(
-                "`handlers:` is a map from command name to handler; the empty one is \
-                 `[:]`, and one handler is `[:, ll: { |args| … }]`"
-                    .into()
-            )
-        );
+        for actual in [Ty::list(Ty::int()), Ty::int(), Ty::string()] {
+            assert_eq!(
+                guidance(
+                    &mismatch(&handlers, &actual),
+                    Some(&Reason::Collection(Collection::Handlers))
+                ),
+                Some(
+                    "`handlers:` is a map from command name to handler; the empty one is \
+                     `[:]`, and one handler is `[:, ll: { |args| … }]`"
+                        .into()
+                )
+            );
+        }
         assert_eq!(
             guidance(
                 &producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value)),
-                Some(&Reason::Handlers)
+                Some(&Reason::Collection(Collection::Handlers))
             ),
             Some(
                 "a handler stands in for a command, so its value is its output; this one \
@@ -2321,6 +2386,49 @@ mod tests {
                     .into()
             )
         );
+    }
+
+    #[test]
+    fn env_maps_explain_records_non_maps_and_entries() {
+        let env = Some(&Reason::Collection(Collection::Env));
+        for (label, written) in [("MODE", "MODE"), ("X Y", "'X Y'")] {
+            assert_eq!(
+                guidance(
+                    &mismatch(
+                        &Ty::map(Ty::string()),
+                        &Ty::record(Row::empty()).extend(label, Ty::string())
+                    ),
+                    env
+                ),
+                Some(format!(
+                    "`env:` is a map from variable name to string, and `[{written}: …]` is a \
+                     record: write `[:, {written}: '…']`"
+                ))
+            );
+        }
+        assert_eq!(
+            guidance(&mismatch(&Ty::map(Ty::string()), &Ty::string()), env),
+            Some(
+                "`env:` is a map from variable name to string; the empty one is `[:]`, and \
+                 one variable is `[:, EDITOR: '…']`"
+                    .into()
+            )
+        );
+        // An entry's clash is the entry's, even when the entry is a record or a list.
+        for entry in [
+            Ty::int(),
+            Ty::list(Ty::int()),
+            Ty::record(Row::empty()).extend("a", Ty::int()),
+        ] {
+            assert_eq!(
+                guidance(&mismatch(&Ty::string(), &entry), env),
+                Some(
+                    "an environment variable's value is a string: quote it (`'3'`), or \
+                     convert it with `str`"
+                        .into()
+                )
+            );
+        }
     }
 
     #[test]
@@ -2334,7 +2442,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                guidance(&kind, Some(&Reason::Handlers)),
+                guidance(&kind, Some(&Reason::Collection(Collection::Handlers))),
                 guidance(
                     &kind,
                     Some(&Reason::HandlerParams(Standing::Command("deploy".into())))

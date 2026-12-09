@@ -112,10 +112,9 @@ pub enum PluginFailure {
     /// Escaped native spelling, including quotes.
     NotFile(String),
     OptionsWithoutFactory(PluginFailureOptionsWithoutFactory),
-    UnknownHookEvent(PluginFailureUnknownHookEvent),
     HandlerInstallationEscaped(PluginFailureHandlerInstallationEscaped),
 }
-variant!(PluginFailure { AlreadyLoaded(PluginFailureAlreadyLoaded): "already-loaded", NotFound(PluginFailureNotFound): "not-found", NotFile(String): "not-file", OptionsWithoutFactory(PluginFailureOptionsWithoutFactory): "options-without-factory", UnknownHookEvent(PluginFailureUnknownHookEvent): "unknown-hook-event", HandlerInstallationEscaped(PluginFailureHandlerInstallationEscaped): "handler-installation-escaped" });
+variant!(PluginFailure { AlreadyLoaded(PluginFailureAlreadyLoaded): "already-loaded", NotFound(PluginFailureNotFound): "not-found", NotFile(String): "not-file", OptionsWithoutFactory(PluginFailureOptionsWithoutFactory): "options-without-factory", HandlerInstallationEscaped(PluginFailureHandlerInstallationEscaped): "handler-installation-escaped" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeybindingFailure {
@@ -1028,16 +1027,6 @@ pub struct PluginFailureOptionsWithoutFactory {
     pub plugin: String,
 }
 record!(PluginFailureOptionsWithoutFactory { plugin: "plugin" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginFailureUnknownHookEvent {
-    pub event: String,
-    pub offered: Vec<String>,
-}
-record!(PluginFailureUnknownHookEvent {
-    event: "event",
-    offered: "offered"
-});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginFailureHandlerInstallationEscaped {
@@ -2163,7 +2152,6 @@ impl PluginFailure {
             Self::NotFound(value) => value.describe(),
             Self::NotFile(path) => format!("plugin path {path} is not a regular file"),
             Self::OptionsWithoutFactory(value) => value.describe(),
-            Self::UnknownHookEvent(value) => value.describe(),
             Self::HandlerInstallationEscaped(value) => value.describe(),
         }
     }
@@ -3292,12 +3280,6 @@ impl PluginFailureOptionsWithoutFactory {
     }
 }
 
-impl PluginFailureUnknownHookEvent {
-    pub fn describe(&self) -> String {
-        format!("unknown hook event '{}'", self.event.escape_debug())
-    }
-}
-
 impl PluginFailureHandlerInstallationEscaped {
     pub fn describe(&self) -> String {
         format!(
@@ -3351,7 +3333,7 @@ impl KeybindingFailureGuardRegex {
 impl KeybindingFailureUnguardedBuiltinShadow {
     pub fn describe(&self) -> String {
         format!(
-            "unguarded keybinding '{}' would shadow the built-in {} on every press",
+            "keybinding '{}', guarded `always, would shadow the built-in {} on every press",
             self.key.escape_debug(),
             self.action.describe()
         )
@@ -4670,17 +4652,6 @@ impl PluginFailure {
             Self::OptionsWithoutFactory(_) => {
                 vec!["its entry in the rc's plugins map wants the empty options map `[:]`".into()]
             }
-            Self::UnknownHookEvent(value) => {
-                vec![format!(
-                    "Valid events: {}",
-                    value
-                        .offered
-                        .iter()
-                        .map(|event| format!("'{}'", event.escape_debug()))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )]
-            }
             Self::NotFound(_)
             | Self::NotFile(_)
             | Self::AlreadyLoaded(_)
@@ -4694,7 +4665,7 @@ impl KeybindingFailure {
         match self {
             Self::Notation(value) => value.cause.advice(),
             Self::SequencePrefix(_) => vec!["a key sequence begins with ctrl-x, the prefix the line editor leaves free for sequences".into()],
-            Self::UnguardedBuiltinShadow(_) => vec!["add a 'guard:' regex so unmatched presses fall through".into()],
+            Self::UnguardedBuiltinShadow(_) => vec!["guard it with `when '<regex>' so presses where the regex does not match fall through".into()],
             Self::ReservedAction(_) | Self::GuardRegex(_) => Vec::new(),
         }
     }

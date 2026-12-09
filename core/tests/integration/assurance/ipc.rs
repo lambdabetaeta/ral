@@ -33,7 +33,7 @@ fn confined(root: &Path, offline: bool, args: &[&str], env: &[(&str, &str)]) -> 
         .join(", ");
     run(
         stack([layer(caps)]),
-        &format!("within [env: [{env}]] {{ {} }}", exe.display()),
+        &format!("within [env: [:, {env}]] {{ {} }}", exe.display()),
     )
 }
 

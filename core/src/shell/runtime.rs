@@ -24,6 +24,12 @@ pub(crate) use admit::pointer_token;
 
 pub use crate::typecheck::builtins::Convention;
 
+// Here because the host fires them: the hook events, what each passes its
+// handler, and a keybinding's guard.
+pub use crate::typecheck::table::manifest::{
+    BufferChange, Chpwd, CommandAt, Guard, HookEvent, HookPayload, KeyPress, PostExec, PreExec,
+};
+
 // Shared byte strings.
 pub use crate::data::Bytes;
 

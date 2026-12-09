@@ -43,7 +43,7 @@ try { grant [shell: []] { within [dir: "$root/inner"] { cd sub } } } { |e|
 echo $[!{grant [shell: [], fs: [read: [`absolute "$root/inner"]]] { within [dir: "$root/inner"] { cwd } }} == !{resolve-path "$root/inner"}]
 
 # Every other block shares the ambient cell: a `cd` inside persists
-within [env: [PROBE: x]] { cd "$root/inner" }
+within [env: [:, PROBE: x]] { cd "$root/inner" }
 cwd-is "$root/inner"
 grant [exec: [allow: []]] { cd "$root/outer" }
 cwd-is "$root/outer"

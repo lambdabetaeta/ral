@@ -21,7 +21,7 @@ use crate::shell::runtime::{Error, Mooring, Shell};
 use crate::source::Spanned;
 use crate::ty::Site;
 use crate::typecheck::builtins::{
-    BuiltinDiagnostic, BuiltinTypeRule, Convention, Decl, LANGUAGE_CONSTANTS, Manifest,
+    BuiltinDiagnostic, Convention, Decl, LANGUAGE_CONSTANTS, Manifest, TypeRule,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -148,7 +148,7 @@ impl BuiltinEntry {
     /// A value row: applied at the arity `rule` declares.
     pub const fn new(
         name: Cow<'static, str>,
-        rule: BuiltinTypeRule,
+        rule: TypeRule,
         doc: &'static str,
         body: BuiltinBody,
     ) -> Self {
@@ -159,7 +159,7 @@ impl BuiltinEntry {
     /// `body`, which admits it against the checker's [`Site`].
     pub const fn boundary(
         name: Cow<'static, str>,
-        type_rule: BuiltinTypeRule,
+        type_rule: TypeRule,
         doc: &'static str,
         body: BoundaryFn,
     ) -> Self {

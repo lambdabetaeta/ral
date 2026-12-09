@@ -165,7 +165,7 @@ fn a_deny_holds_a_link_retargeted_at_a_name_that_is_not_unicode_likewise() {
 fn xdg_reads_the_overlay_environment() {
     let (_tmp, dir) = fixture();
     let body = format!(
-        "within [env: [XDG_CONFIG_HOME: '{}']] {{ absolute-path 'xdg:config/probe' }}",
+        "within [env: [:, XDG_CONFIG_HOME: '{}']] {{ absolute-path 'xdg:config/probe' }}",
         dir.display()
     );
     assert_eq!(shown(&dir, &body), format!("{}/probe", dir.display()));
@@ -221,7 +221,7 @@ fn glob_does_not_parse_sigil_expansions_as_patterns() {
     std::fs::write(dir.join("base1/wrong.txt"), "").unwrap();
     for (key, sigil) in [("HOME", "~"), ("XDG_CONFIG_HOME", "xdg:config")] {
         let body = format!(
-            "within [env: [{key}: '{}']] {{ glob '{sigil}/[az].txt' }}",
+            "within [env: [:, {key}: '{}']] {{ glob '{sigil}/[az].txt' }}",
             base.display()
         );
         let expected = format!(

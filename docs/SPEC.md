@@ -1493,7 +1493,7 @@ remains one argument.
 
 ### 6.7. External commands
 
-A bare external name uses the effective `PATH`. A `within [env: [PATH: …]]`
+A bare external name uses the effective `PATH`. A `within [env: [:, PATH: …]]`
 scope changes that search for its body. ral resolves the command once, then
 starts that program with the current logical directory, environment, redirects,
 and capability restrictions.
@@ -2403,7 +2403,7 @@ ral uses two kinds of scope for two different purposes:
 let place = 'definition'
 let show = { echo $place }
 
-within [env: [MODE: 'test']] {
+within [env: [:, MODE: 'test']] {
     let place = 'call site'
     show                 # prints "definition"
     echo !{env}[MODE]    # prints "test"
@@ -2419,7 +2419,7 @@ within [env: [MODE: 'test']] {
 ```ral
 within [
     dir: 'project',
-    env: [MODE: 'test', RETRIES: 3],
+    env: [:, MODE: 'test', RETRIES: '3'],
     handlers: [:, deploy: { |args| to-json [mock: true, args: $args] }],
     handler: { |name args|
         fail "unexpected command: $name"
@@ -2433,7 +2433,7 @@ The options are written in `within`'s own bracket, and it accepts exactly four
 names:
 
 - `dir` — the effective working directory;
-- `env` — environment-variable overrides;
+- `env` — a map from variable name to string, overriding the environment;
 - `handlers` — a map from command name to handler;
 - `handler` — one catch-all command handler.
 
@@ -2447,7 +2447,7 @@ be computed.
 
 ```ral
 let d = 'project'
-within [dir: $d, env: [MODE: 'test']] { build }
+within [dir: $d, env: [:, MODE: 'test']] { build }
 ```
 
 A bundle built elsewhere (`within $opts { … }`), a spread into the bracket, and
@@ -2508,17 +2508,17 @@ An empty path, a missing path, a non-directory, or a path denied by the active f
 
 ### 9.3. Environment scope
 
-`env` is a record or a map from variable names to values: `[PATH: …]` and `[$name: …]` both serve. Each value must be a string, integer, float, or Boolean; non-string scalars are converted to strings.
+`env` is a map from variable name to string, `Map String`: write `[:, NAME: 'value']`, or `[$name: …]` for a computed name. A record such as `[PATH: …]` is refused with the map spelling. Nothing is converted: quote a number (`'3'`) or convert it with `str`. Any other value — a number, list, map, block, or handle — is a type error. `[:]` overrides nothing.
 
 ```ral
-within [env: [PATH: 'tools:/usr/bin', DEBUG: true]] {
+within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] {
     build
 }
 ```
 
 An inner overlay shadows the same key in an outer overlay. Other keys remain inherited. The effective overlay is used by `env`, `user`, `home`, home and XDG resolution, `PATH` lookup, capability-path resolution, and external child environments.
 
-`PWD` and `OLDPWD` cannot be set through `within env`. `PWD` is ral’s logical cwd, so use `cd` or `within dir` instead; ral keeps no previous directory, so there is no `OLDPWD`. Lists, maps, blocks, handles, and other non-scalar environment values are rejected.
+`PWD` and `OLDPWD` cannot be set through `within env`: naming either is refused before the body runs. `PWD` is ral’s logical cwd, so use `cd` or `within dir` instead; ral keeps no previous directory, so there is no `OLDPWD`. An overlay sets variables and never removes one.
 
 The previous environment overlay is restored exactly when the scope ends. A spawned worker receives a snapshot of the overlay in force at birth; later changes in either shell do not cross back.
 
@@ -2714,7 +2714,7 @@ failure's status, derived from its cause and not stored beside it.
 `env` combines the host process environment with any active ral overrides. An inner override wins:
 
 ```ral
-within [env: [MODE: 'test', USER: 'builder']] {
+within [env: [:, MODE: 'test', USER: 'builder']] {
     echo !{env}[MODE]
     echo !{user}
 }
@@ -4992,8 +4992,10 @@ At every depth, a nested table must itself be a record literal, at forms and
 in files alike. A bound table, spread, computed table, map, or `()` is T0079
 (`TableNotWritten`). Write the keys and compute only the values:
 `grant [exec: [allow: $targets]]`, not `grant [exec: $table]`.
-The keys of collections — `handlers:`, `env:`, and `plugins:` —
-are data, not nested-table keys, and are outside this restriction.
+A key whose own keys are data is a map, outside this restriction:
+`handlers:` (command names) and `env:` (variable names). A key whose own keys
+are a closed vocabulary is a table: `limits:`, `theme:`, and a manifest's
+`hooks:`. `plugins:` is a map from plugin name to options (§15.5).
 
 `Generator::check_options` checks each written key with `check_option`.
 Unknown keys are T0076, refused keys T0026, duplicate keys T0022. Missing
@@ -5016,29 +5018,32 @@ skeleton writes every key at its empty value.
 
 `Setting(T)` is the closed variant ``[`inherit, `set T]``. `` `inherit ``
 keeps what ral or the system already has; `` `set v `` overrides it.
+`Block` is `U(F α)`, a block of no parameters, its grade and result free.
 The empty values are exactly:
 
 | Key | Empty value | Meaning |
 |---|---|---|
 | `umask` | `` `inherit `` | `Setting(String)`: keep the process umask, or set 1–4 octal digits at most `0777`, e.g. `` `set '0022' ``. Applies to ral's own creates and every child. |
 | `limits` | `` [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit] `` | Each key is `Setting(Int)`: keep ral's limit for children, or set a non-negative soft limit no greater than ral's hard limit. ral's own limits stay unchanged; a grant's limits win. |
-| `env` | `[:]` | Set environment entries. `PWD` and `OLDPWD` are ignored: ral derives `PWD` from its logical working directory and keeps no `OLDPWD`. |
-| `prompt` | `` `inherit `` | Keep ral's built-in prompt, or `` `set { … } `` to install a zero-argument base-prompt body. |
+| `env` | `[:]` | `Map String`: export variables, e.g. `[:, EDITOR: 'vim']`; nothing is converted, so quote a number. `PWD` and `OLDPWD` are refused, which refuses the rc: ral derives `PWD` from its logical working directory and keeps no `OLDPWD`. |
+| `prompt` | `` `inherit `` | `Setting(Block)`: keep ral's built-in prompt, or `` `set { … } `` to install a base-prompt body. |
 | `handlers` | `[:]` | `Map(U([String] → Command))`: install command handlers (§9.4); use `let` above the `return` for lexical values and functions. |
 | `edit-mode` | `emacs` | `String`: `emacs` or `vi`. |
 | `bell` | `false` | `Bool`: enable or disable the audible line-editor bell. |
 | `surface` | `readline` | `String`: `minimal` or `readline`. |
 | `recursion-limit` | `` `inherit `` | `Setting(Int)`: keep `--recursion-limit`, else `DEFAULT_STACK_LIMIT` (`100000`), or set a positive function-call recursion limit. |
 | `plugins` | `[:]` | Names each plugin and its options; loaded before the first prompt (§15.5). |
-| `startup` | `` `inherit `` | No startup block, or `` `set { … } `` to run a zero-argument block once after the configuration is applied. |
+| `startup` | `` `inherit `` | `Setting(Block)`: no startup block, or `` `set { … } `` to run a block once after the configuration is applied. |
 | `theme` | `` [value-prefix: `inherit, value-color: `inherit] `` | Both keys are `Setting(String)`: keep `"=> "` and yellow respectively, or set a prefix and a colour (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, or `none`). |
 
-The rc decoder validates `prompt:`, `startup:`, and collection value shapes;
-setting domains such as octal masks, positive recursion limits, limit bounds,
-and colour names remain runtime checks. `prompt:` and `startup:` and a
-manifest's `hooks:` and `keybindings:` have no static hook-type obligation;
-installation still infers closure types and checks hook arity. The built-in
-base prompt is itself a host-made thunk, not a declared native. Windows accepts
+`prompt:`, `startup:`, and `env:` are checked with the rest of the rc: a
+parameter on a `prompt:` or `startup:` block, an untagged block, a non-string
+`env:` value, or a record for a map is refused before the rc runs. Setting
+domains such as octal masks, positive recursion limits, limit bounds, and
+colour names, and `env:`'s reserved names, remain runtime checks of the rc
+decoder, which shares `env:`'s with `within` (§9.3); installation still vets
+each hook. The built-in base prompt is itself a host-made thunk, not a
+declared native. Windows accepts
 `` umask: `inherit `` and an all-`` `inherit `` `limits:`, refusing only actual
 settings.
 Top-level `let`s above the `return` install session bindings with their checked,
@@ -5049,7 +5054,7 @@ let work = '/srv/work'
 return [
     umask: `inherit,
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit],
-    env: [EDITOR: 'vim', PAGER: 'less'],
+    env: [:, EDITOR: 'vim', PAGER: 'less'],
     prompt: `set { return "!{abbreviate-home !{cwd}} ❯ " },
     handlers: [:, ll: { |args| ls -lh ...$args }],
     edit-mode: vi,
@@ -5123,6 +5128,7 @@ return { |options|
         hooks: [buffer-change: $change],
         keybindings: [[
             key: $key,
+            guard: `always,
             handler: { |_event| _ed-insert 'hello' },
         ]],
         handlers: [:, hi: { |args| echo 'hello' ...$args }],
@@ -5135,14 +5141,18 @@ The manifest schema is:
 ```text
 [
     name: String,
-    hooks?: Map<String, Block>,
-    keybindings?: List<[key: String, handler: Block, guard?: String]>,
+    hooks?: [buffer-change?: Hook, complete?: Hook, pre-exec?: Hook,
+             post-exec?: Hook, chpwd?: Hook, prompt?: Hook],
+    keybindings?: List<[key: String, guard: `always | `when String, handler: Hook]>,
     handlers?: Map(U([String] → Command)),
 ]
 ```
 
-`name` is required; the other fields are optional and default to empty
-collections. These four are the manifest's whole keyset. Unknown keys are
+A `Hook` is `U(P → F α)`, a block of one parameter whose type `P` its event
+fixes (§15.6), its grade and result free. `hooks:` is a table, so each event
+is optional and an unknown event is T0076. `name` is required; the other
+fields are optional and default to empty collections. These four are the
+manifest's whole keyset. Unknown keys are
 T0076, and a missing `name`, including `return ()`, is T0081. Both are refused
 before the file runs. `return { [name: 'example'] }` and
 `return { |a b| [name: 'example'] }` are T0077, as is a factory made by
@@ -5159,8 +5169,15 @@ Unresolved field and member shapes, domains, and install-time checks remain
 runtime questions; the result's shape and keyset do not.
 Each declared field is checked exactly: ral does not stringify a value of the wrong
 type or silently drop a malformed handler. Hook and keybinding handlers each
-take exactly one argument. Unknown hook names, wrong handler arity, invalid
-key notation, invalid guard regexes, and handler conflicts are load errors.
+take exactly one argument, of their event's payload type, and every binding
+states its guard. An unknown event is refused before the file runs, and so,
+in the handlers and bindings the plugin file writes or imports, are a wrong
+arity, a payload field that does not exist, and a missing guard. A value a
+factory takes from its options is not held to these types, since the rc's
+`plugins:` values are decoded, not checked: there a wrong arity or a missing
+guard is a load error, and a read of a missing payload field fails when the
+hook fires. Invalid key notation, invalid guard regexes, and handler conflicts
+are load errors.
 Validation and registration are atomic; a rejected load leaves no hooks,
 keybindings, or handlers installed.
 
@@ -5211,24 +5228,29 @@ handler. `explain name` still reports it, under `shadows:`.
 
 ### 15.6. Hook and keybinding events
 
-Every plugin hook takes exactly one argument, and registration checks this
-arity. In particular, lifecycle fields are not passed as separate positional
-arguments: `pre-exec`, `post-exec`, and `chpwd` each receive one event record.
-The recognized hooks are:
+Every plugin hook takes exactly one argument, its event's payload. In
+particular, lifecycle fields are not passed as separate positional arguments:
+`pre-exec`, `post-exec`, and `chpwd` each receive one event record. The
+manifest's table declares each payload, so a hook the plugin file writes or
+imports is checked against it when the manifest is checked, before the plugin
+runs: an unknown event, a wrong arity, and a read of a payload field that does
+not exist are static refusals. A hook taken from a factory's options is not
+(§15.5). A hook's result is not checked statically; the host reads it when the
+hook fires, as below. The recognized hooks are:
 
-| Hook | Argument and result | Time |
-|---|---|---|
-| `buffer-change` | `[old: String]`; returns `Unit` | After the text or cursor changes. |
-| `complete` | `[words: [String], current: Int, offset: Int]`; returns `[String]` or `[[replacement: String, display: String]]` | When completions are requested, before the editor's own. |
-| `pre-exec` | `[src: String]`; returns the line to run (`String`), or `Unit` | Before one complete prompt input is evaluated. |
-| `post-exec` | `[src: String, status: Int]`; returns `Unit` | After evaluation settles. |
-| `chpwd` | `[old: String, new: String]`; returns `Unit` | After an input line that leaves the session working directory changed. |
-| `prompt` | The current prompt `String`; returns a `String` | Before each prompt render. |
+| Hook | Payload | Result | Time |
+|---|---|---|---|
+| `buffer-change` | `[old: String]` | Ignored. | After the text or cursor changes. |
+| `complete` | `[words: [String], current: Int, offset: Int]` | A non-empty list of candidates claims the word; anything else passes. | When completions are requested, before the editor's own. |
+| `pre-exec` | `[src: String]` | A `String` replaces the line; anything else leaves it. | Before one complete prompt input is evaluated. |
+| `post-exec` | `[src: String, status: Int]` | Ignored. | After evaluation settles. |
+| `chpwd` | `[old: String, new: String]` | Ignored. | After an input line that leaves the session working directory changed. |
+| `prompt` | The current prompt, a `String` | The next prompt, read like the session prompt. | Before each prompt render. |
 
-The value of a `buffer-change`, `post-exec`, or `chpwd` hook is ignored. The
-`prompt` hook is deliberately different: it is a string transformer, read like
-the session prompt (a returned value, else the captured standard output), so
-each successful result becomes the next plugin's input.
+The `prompt` hook is a string transformer, read like the session prompt
+(§15.3): a returned value of any type becomes the prompt in its display form,
+so `return 7` renders `7`, and `()` yields the hook's captured standard output.
+Each successful result becomes the next plugin's input.
 
 Hooks run in plugin load order. A failed lifecycle hook is reported but does
 not prevent later plugins' hooks from running or replace the command's status.
@@ -5263,7 +5285,8 @@ that plugin's hook for the rest of the session and prints a notice.
 
 A keybinding handler receives `[key: String, mode: String]`: the binding's key
 notation, and the editor's input mode at the press, `insert`, `command`, or
-`replace` (`insert` throughout emacs). A hook reads the editor only through the
+`replace` (`insert` throughout emacs). It too is checked against this payload
+when the manifest is checked. A hook reads the editor only through the
 `_ed-*` builtins.
 
 A key notation is one or more chords separated by spaces:
@@ -5288,13 +5311,15 @@ leaves free for sequences. Ctrl-C and Ctrl-D, with
 no other modifier, are reserved and cannot be bound, alone or in a sequence.
 
 Keybindings form one ordered table: plugin load order, then manifest order,
-then the frontend's built-in action. A `guard` is a regular expression matched
-against the text left of the cursor. A binding claims its keys only when the
-guard matches. Every unmodified key except F1 through F12 already has an editor
-action and therefore requires a guard. Modified chords and function keys may
-be unguarded. A binding that can never fire loads with a warning naming the
-binding that claims its keys first: an earlier unguarded binding on the same
-keys, or an unguarded binding on a proper prefix of its sequence.
+then the frontend's built-in action. Every binding states its `guard`, and a
+missing one is a static refusal. `` `always `` claims the binding's keys
+unconditionally; `` `when '<regex>' `` claims them only where the regular
+expression matches the text left of the cursor. Every unmodified key except F1
+through F12 already has an editor action and therefore requires
+`` `when ``. Modified chords and function keys may be `` `always ``. A binding
+that can never fire loads with a warning naming the binding that claims its
+keys first: an earlier `` `always `` binding on the same keys, or an
+`` `always `` binding on a proper prefix of its sequence.
 
 The minimal frontend does not dispatch buffer-change or complete hooks or
 editor keybindings and cannot display ghost text or highlights. Plugin handlers and
@@ -6519,7 +6544,8 @@ checking the body for diagnostics alone; a computed map imports none. The
 catch-all is checked by the same arm rule. Other
 `handlers:` values take one equation against `Map(U([String] → Command))`.
 Rc and manifest maps use the same arm-by-arm or whole-map check (§15.3).
-`grant` checks known capability fields.
+`env:` takes one equation against `Map String` (§9.3). `grant` checks known
+capability fields.
 
 Every named handler has one type, independent of its name and Σ. The
 catch-all adds the command name as its first parameter. `Command` is `F_w Unit`:

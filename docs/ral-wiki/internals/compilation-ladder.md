@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 6ba9cadd
-verified_at_date: 2026-12-07
+verified_at_commit: 933726fc
+verified_at_date: 2026-12-09
 anchors: [Unifier, Generator, SiteMap, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Scheme, run_phrases]
 ---
 
@@ -100,8 +100,11 @@ environment to find the written tail (SPEC §15.3).
 - Only a manifest admits a written one-parameter factory, one level deep;
   its body's tail is checked as the manifest's options, not as another factory,
   and refusal advice names the factory body.
-- Collection keys (`handlers:`, `env:`, `plugins:`) are data,
-  not nested tables. A written handler map is checked arm by arm.
+- A key whose keys are data is a map, not a nested table: `handlers:` and
+  `env:` (`Map String`). A closed vocabulary is a table: `limits:`, `theme:`,
+  the manifest's `hooks:`. A written handler map is checked arm by arm. Each
+  key's type is a rule instantiated at its occurrence, as a builtin's is; only
+  rc `plugins:` imposes nothing and is left to its decoder.
 - Field equations are ordinary uses during inference and reach decoder
   admission sites before end-of-unit sealing. Syntax establishes the host
   result's shape and keyset; rc and manifest decoders retain value-shape,

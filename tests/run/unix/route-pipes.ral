@@ -27,10 +27,10 @@ let feed = { |k| echo a | !$k }
 feed { /bin/cat }
 
 # A reader anywhere in a block stage, not just its last statement, takes the pipe
-echo foo | within [env: [X: 'y']] { from-lines; return () }
-echo foo | within [env: [X: 'y']] { let got = !{from-lines}; length $got }
+echo foo | within [env: [:, X: 'y']] { from-lines; return () }
+echo foo | within [env: [:, X: 'y']] { let got = !{from-lines}; length $got }
 # ... and a stage that never reads leaves the bytes unread
-echo foo | within [env: [X: 'y']] { let n = [1]; length $n }
+echo foo | within [env: [:, X: 'y']] { let n = [1]; length $n }
 
 # A block literal in stage position is a value; forcing it makes it a stage
 let reader = { from-line }

@@ -17,7 +17,7 @@ let unrunnable = { |e|
 within [dir: $dir] {
     try { ./not-executable; fail 'ran' } { |e| unrunnable $e }
 }
-within [env: [PATH: "$dir:/bin:/usr/bin"]] {
+within [env: [:, PATH: "$dir:/bin:/usr/bin"]] {
     try { not-executable; fail 'ran' } { |e| unrunnable $e }
 }
 rm -rf $dir

@@ -82,6 +82,50 @@ fn rc_bad_literal_key_fails_the_whole_file() {
     );
 }
 
+/// `env:` exports each variable to the session.
+#[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "`!{…}` is ral splice syntax in the source under test"
+)]
+fn rc_env_sets_a_variable() {
+    let (_dir, env) = rc_home(&rc_source(&[("env", "[:, EDITOR: rc-editor]")]));
+    let out = repl(&["-i"], &env, "echo !{env}[EDITOR]\n");
+    assert!(out.stdout.contains("rc-editor"), "{out:?}");
+}
+
+/// `env:` is a map of strings: a list value refuses the rc before it runs.
+#[test]
+fn rc_env_non_string_value_is_a_static_error() {
+    let (_dir, env) = rc_home(&format!(
+        "echo must-not-run\n{}",
+        rc_source(&[("env", "[:, FOO: [1, 2]]")])
+    ));
+    let out = repl(&["-i"], &env, "echo alive\n");
+    assert!(
+        out.stderr.contains("skipped, since it does not compile"),
+        "{out:?}"
+    );
+    assert!(!out.stdout.contains("must-not-run"), "{out:?}");
+    assert!(out.stdout.contains("alive"), "{out:?}");
+}
+
+/// `PWD` is the shell's own: naming it in `env:` refuses the whole rc.
+#[test]
+fn rc_env_reserved_name_refuses_the_rc() {
+    let (_dir, env) = rc_home(&rc_source(&[("env", "[:, PWD: x]")]));
+    let rc = env[0].1.join("ral/rc");
+    let out = repl(&["-i"], &env, "echo alive\n");
+    assert!(
+        out.stderr.contains(&format!(
+            r#"{}: rc: field "env": field "PWD": environment variable PWD is reserved. The rc was not applied"#,
+            rc.display()
+        )),
+        "{out:?}"
+    );
+    assert!(out.stdout.contains("alive"), "{out:?}");
+}
+
 #[test]
 fn empty_rc_reports_its_path_and_keeps_the_shell_live() {
     let (_dir, env) = rc_home("");

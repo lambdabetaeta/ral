@@ -27,7 +27,7 @@ use ral_core::fact::DecodeFailure;
 use ral_core::path::CwdPath;
 use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
 use ral_core::protocol::probe::PathEntry;
-use ral_core::record;
+use ral_core::shell::runtime::CommandAt;
 use ral_core::source::Span as ByteSpan;
 use ral_core::syntax::lexer::{Lexeme, OpenLexemes, Token, lex_open};
 use ral_core::syntax::quote_word;
@@ -413,21 +413,6 @@ fn extends(name: &str, needle: &str) -> bool {
 }
 
 // ── The simple command at the cursor ─────────────────────────────────────────
-
-/// The simple command around the cursor: `words[current]` is the word
-/// being typed, starting at char `offset`.
-#[derive(Debug, Default)]
-pub(super) struct CommandAt {
-    pub(super) words: Vec<String>,
-    pub(super) current: usize,
-    pub(super) offset: usize,
-}
-
-record!(typed CommandAt {
-    words: "words",
-    current: "current",
-    offset: "offset",
-});
 
 /// Boundaries of the editor's simple command.
 fn separates(tok: &Token) -> bool {

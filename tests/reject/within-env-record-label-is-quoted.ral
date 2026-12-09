@@ -1,0 +1,4 @@
+# codes: T0010
+# status: 1
+# contains: write `[:, 'X Y': '…']`
+within [env: ["X Y": test]] { echo hi }

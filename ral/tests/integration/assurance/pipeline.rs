@@ -244,7 +244,7 @@ fn grant_exec_bare_name_resolves_on_the_scoped_path_at_decode() {
     // interpreter is admitted too.  The grant is decoded under the scoped
     // PATH, so `name git` names the fake.
     let script = format!(
-        "within [env: [PATH: '{0}']] {{ grant [exec: [allow: [`name git, `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ git }} }}",
+        "within [env: [:, PATH: '{0}']] {{ grant [exec: [allow: [`name git, `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ git }} }}",
         dir.path().to_string_lossy()
     );
     let o = run(&script);
@@ -264,7 +264,7 @@ fn grant_exec_bare_name_is_not_redirected_by_a_path_scoped_inside_the_body() {
 
     // `name git` was resolved on the outer PATH, so the planted git is not it.
     let script = format!(
-        "grant [exec: [allow: [`name git, `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ within [env: [PATH: '{0}']] {{ git }} }}",
+        "grant [exec: [allow: [`name git, `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ within [env: [:, PATH: '{0}']] {{ git }} }}",
         dir.path().to_string_lossy()
     );
     let o = run(&script);
@@ -286,7 +286,7 @@ fn grant_exec_explicit_path_allows_scoped_path_command() {
     // sandbox can actually exec the spoofed git from /tmp/...  Allowing the
     // script does not allow its `#!` interpreter, so the grant names /bin/sh.
     let script = format!(
-        "within [env: [PATH: '{0}']] {{ grant [exec: [allow: [`absolute '{1}', `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ git }} }}",
+        "within [env: [:, PATH: '{0}']] {{ grant [exec: [allow: [`absolute '{1}', `absolute /bin/sh]], fs: [read: [`absolute '{0}']]] {{ git }} }}",
         dir.path().to_string_lossy(),
         fake_git.to_string_lossy()
     );

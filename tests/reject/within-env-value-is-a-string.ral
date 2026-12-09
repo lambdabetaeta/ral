@@ -1,0 +1,4 @@
+# codes: T0010
+# status: 1
+# contains: an environment variable's value is a string
+within [env: [:, RETRIES: 3]] { echo hi }

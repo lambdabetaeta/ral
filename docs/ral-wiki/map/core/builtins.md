@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 933726fc
+generated_at_date: 2026-12-09
 covers_paths: [core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 
@@ -40,8 +40,9 @@ Settled<ValClos>`, or a `Captured` closure of the same shape for a host frontend
 with state to carry — so the run's mooring arrives beside the shell
 ([[map/core/shell-state|shell-state]]): it is how a body surfaces an event,
 enquires, or starts a nested run parented under the run that called it. The
-value convention's type rule is a `BuiltinTypeRule`, a scheme factory —
-`fn(&mut Binders) -> Ty`, closed by `Binders::close` — and nothing else. The streaming reducer
+value convention's type rule is a `TypeRule`, a scheme factory —
+`fn(&mut Binders) -> Ty`, closed by `Binders::close` — and nothing else; a
+host file's declared keys are typed by the same rule. The streaming reducer
 `fold-lines` is an ordinary one whose factory (`scheme::fold_lines`) is a
 plain scheme ([[map/core/typecheck|typecheck]]);
 there is no separate reducer arm. Beside it sits an optional diagnostic facet,

@@ -17,7 +17,7 @@ use ral_core::fact::{
     InvalidCause, InvalidFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure,
     Reason, ShapeFailure, UnexpectedPayload, UnknownTag, ValueShape,
 };
-use ral_core::shell::runtime::{Break, Mooring, Settled};
+use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
 use ral_core::ty::Site;
 use ral_core::ty::{
     Binders, CompTy, Grade, Kind, Ty, Typed, closed_record, closed_variant, open_record,
@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::super::captured_line;
-use super::super::completion::{CommandAt, parse_at};
+use super::super::completion::parse_at;
 use super::super::enquiry::{ClipboardReq, Data, EditorOp, EditorSnapshot, Gated, HighlightReq};
 use super::super::highlight_style::{style_ansi, style_names};
 

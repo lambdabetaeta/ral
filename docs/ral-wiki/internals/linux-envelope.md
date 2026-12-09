@@ -1,7 +1,7 @@
 ---
 generated_at_commit: 40af72fb
-verified_at_commit: 40af72fb
-verified_at_date: 2026-11-09
+verified_at_commit: 933726fc
+verified_at_date: 2026-12-09
 anchors: [Binds, render_objects, bwrap_argv, bwrap_command, Slot, HostEnvelope, render_dev, GpuNodes, cgroup_tree, Baseline, Pinned, pin_envelope, InfoFd, Layer, Shown, Deny::read, EnvelopedLaunch, EnvelopedLaunch::spawn, Launch::born, ProgramLaunch, Placement, PreparedTerminalLoan::guard, TerminalHold]
 ---
 
@@ -337,7 +337,7 @@ and `spawn::a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interf
 **The launcher is exactly as trustworthy as the file it is, so ral never picks
 that file by name at spawn time.** At spawn, the only environment in scope is the
 payload's, including any `PATH` override. `Command::new("bwrap")` would let a
-`within [env: [PATH: …]]`, or a planted binary earlier on `PATH`, run code before
+`within [env: [:, PATH: …]]`, or a planted binary earlier on `PATH`, run code before
 any confinement.
 
 - **`authority::sandbox::boot` pins bwrap before any shell exists** (`authority::sandbox::linux::pin_envelope`).

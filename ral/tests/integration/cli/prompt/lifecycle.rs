@@ -203,7 +203,7 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
             std::fs::write(
                 dir.path().join("reedit.ral"),
                 r"
-                return [name: 'reedit', keybindings: [[key: 'ctrl-t', handler: { |ctx|
+                return [name: 'reedit', keybindings: [[key: 'ctrl-t', guard: `always, handler: { |ctx|
                     let st = _ed-get
                     to-string $st[text] > received
                     _ed-set [text: `set 'NEW', cursor: `set 3]
@@ -318,7 +318,7 @@ fn stock_zoxide_key_accepts_a_crlf_selector_path() {
             ("prompt", "`set { 'P> ' }"),
             (
                 "env",
-                &format!("[SELECTED_DIRECTORY: '{}']", destination.display()),
+                &format!("[:, SELECTED_DIRECTORY: '{}']", destination.display()),
             ),
             (
                 "plugins",

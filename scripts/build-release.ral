@@ -100,7 +100,7 @@ let flags_of = { |feats| return !{map { |f| return "--features=$f" } $feats} }
 let host_build = { |target pkg name feats sign|
     echo ''
     echo "!{styled cyan '==>'} !{styled yellow $name} !{styled dim '(host cargo)'}"
-    within [env: [CARGO_TARGET_DIR: $target]] {
+    within [env: [:, CARGO_TARGET_DIR: $target]] {
         cargo build --release -p $pkg ...!{flags_of $feats}
     }
     let dst = "$cache_dir/binaries/$name"

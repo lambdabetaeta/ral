@@ -1,8 +1,19 @@
 ---
 status: accepted
-generated_at_commit: ed1b37eb
-generated_at_date: 2026-11-12
+generated_at_commit: 933726fc
+generated_at_date: 2026-12-09
 ---
+
+> **Amended 2026-12-09 — every key has a type.** A key's type is a
+> `TypeRule`, `fn(&mut Binders) -> Ty`, closed and instantiated at each
+> occurrence as a builtin's scheme is, and a vocabulary's row is drawn under
+> the same binders, so a declared type may be polymorphic. `env:` is
+> `Map String` in the rc and `within`; rc `prompt:` and `startup:` are
+> `Setting(Block)`; the manifest's `hooks:` is a table of its events, each
+> handler a function of its event's payload, and `keybindings:` a list of one
+> closed record whose guard is stated. Only rc `plugins:` is `Holds::Decoded`.
+> A key whose keys are data is a map; a closed vocabulary is a table. The
+> table itself still never becomes a unified record type.
 
 > **Amended 2026-12-07 — single pass.** Under
 > [[decisions/261206_single-pass-graph-hm|single-pass graph HM]] there are

@@ -46,7 +46,7 @@ but `return $manifest`, spread manifests, and computed factories are refused
 ```
 { |options| [
     name: fzf-files,
-    keybindings: [[key: !{get $options key ctrl-t}, handler: { |_| … }]],
+    keybindings: [[key: !{get $options key ctrl-t}, guard: `always, handler: { |_| … }]],
 ] }
 ```
 
@@ -57,8 +57,8 @@ no options schema, and options may hold blocks (SPEC §15.5).
 | Field | Meaning |
 |---|---|
 | `name` | required; unique among loaded plugins |
-| `hooks` | `[event: handler, …]` (section 4) |
-| `keybindings` | `[[key: Str, handler: block, guard?: Str], …]` (section 5) |
+| `hooks` | `[event: handler, …]`, a table of the six events (section 5) |
+| `keybindings` | `` [[key: Str, guard: `always \| `when Str, handler: block], …] `` (section 6) |
 | `handlers` | `[:, name: handler, …]`, or `[:]` for none (SPEC §9.4) |
 
 The keyset is closed. In particular `capabilities:` is not an unknown key
@@ -76,8 +76,17 @@ not table keys. A record such as `[hi: …]` is refused; write
 locally checked handlers. A module's exports have decided schemes, so an
 imported handler is held to the same command type statically.
 Persistent handlers are also vetted by actual name at installation.
-Hooks and keybindings retain host validation; their results do not enter
-typed code unchecked.
+
+`hooks:` is a table, so a misspelled event is refused like a misspelled
+manifest key. Each hook handler is checked against what its event passes
+it, and each keybinding handler against `[key: Str, mode: Str]`, so a
+handler of the wrong arity, one reading a field its payload lacks, or a
+binding without a guard, is refused before the file runs. This covers
+what the plugin file writes or imports, not what a factory takes from
+its options: rc `plugins:` values are decoded, not checked, so there a
+wrong arity or a missing guard is a load error, and a misread field fails
+when the hook fires. A handler's result is not checked statically: the
+host reads it when the hook fires.
 
 ## 2 Authority
 
@@ -168,9 +177,9 @@ The file is checked against Σ (natives and the prelude) and evaluated under
 table. It sees neither rc helpers nor session bindings, and its own
 helper `let`s never reach the session. A helper shared with the rc belongs
 in a module; either file may `use` it. The plugin's value is its tail.
-A factory is applied to its options, and the result is parsed: handler
-arity, hook names, key notation, guard regexes, and handler collisions are
-all checked before anything is installed. Persistent command handlers already checked statically are
+A factory is applied to its options, and the result is parsed: key
+notation, guard regexes, and handler collisions are all checked before
+anything is installed. Persistent command handlers already checked statically are
 vetted again against their actual names at installation, yielding only a
 verdict, no stored scheme. Hooks and handlers are then committed and the
 host told; if the host refuses the manifest, the whole namespace is rolled
@@ -193,10 +202,12 @@ their records, and their exact semantics are SPEC §15.6; the design
 points are these.
 
 **One argument.** Every handler takes exactly one: an event record, or
-for `prompt` the prompt string. Registration checks the arity, so a
-handler of any other shape is a load error, not a run-time surprise. A
-record carries only what the event alone knows (`buffer-change` gives the
-old buffer, not the new one); the editor is read through `_ed-*`.
+for `prompt` the prompt string. The manifest is checked against each
+event's payload, so a handler the file writes or imports that takes
+any other arity, or reads a field its record lacks, refuses the plugin
+before it runs (section 1). A record carries only what the event alone
+knows (`buffer-change` gives the old buffer,
+not the new one); the editor is read through `_ed-*`.
 
 | Event | Role |
 |---|---|
@@ -241,7 +252,8 @@ with one notice. A slow handler thus costs the user at most one stutter.
 
 `prompt` is the one event that is a transformer of a string rather than
 an event record, and it is read like the session prompt: a returned value
-is the prompt, and otherwise captured output is.
+of any type is the prompt in its display form, and `()` yields the
+captured output.
 
 ```
 hooks: [
@@ -274,20 +286,22 @@ depend on raw-mode editing and work there (SPEC §15.6).
 
 ## 6 Keybindings
 
-A keybinding is `[key: Str, handler: block, guard?: Str]`. The design
+A keybinding is ``[key: Str, guard: `always | `when Str, handler: block]``,
+and every binding states its guard. The design
 is one ordered dispatch table shared by every frontend, so that
 precedence is decided once and the frontends cannot disagree: plugins in
 load order, manifest order within a plugin, and the editor's built-in
 action as the tail.
 
 **A guard decides, not the handler.** A press runs the first entry whose
-keys match and whose `guard`, a regex tested against the text left of the
-cursor, allows. Whether a binding claims a press is settled before its
+keys match and whose guard allows: `` `always `` allows every press, and
+`` `when '<regex>' `` only one where the regex matches the text left of
+the cursor. Whether a binding claims a press is settled before its
 handler runs, and the handler's return value carries nothing. There is
 no fallthrough protocol for a handler to forget or get wrong. Several
-guarded bindings on one key compose as an ordered pattern match, and an
-unmatched press does the built-in thing: a guarded `tab` cooperates with
-ral's own completion.
+`` `when `` bindings on one key compose as an ordered pattern match, and an
+unmatched press does the built-in thing: a `` `when ``-guarded `tab`
+cooperates with ral's own completion.
 
 **Key notation has one spelling per key** (SPEC §15.6): chords are
 `modifier-…-key`, a sequence is chords separated by spaces. Where a
@@ -302,14 +316,14 @@ written two ways would be bound twice and fire once.
   hatches and cannot be bound. A wedged handler on either would leave no
   way to stop it or to leave the shell.
 - An unmodified key other than `f1` to `f12` carries a built-in editing
-  action, so binding it requires a `guard`; otherwise the binding would
-  shadow typing on every press. Modified chords and function keys may be
-  unguarded, since replacing the editor default (`ctrl-t`, `alt-c`,
-  `ctrl-r`) is the point.
+  action, so binding it requires a `` `when `` guard; otherwise the binding
+  would shadow typing on every press. Modified chords and function keys may
+  be bound `` `always ``, since replacing the editor default (`ctrl-t`,
+  `alt-c`, `ctrl-r`) is the point.
 - A sequence begins with `ctrl-x`, the prefix the line editor leaves free.
 - A binding that can never fire loads with a warning naming what claims
-  its keys first: an earlier unguarded binding on the same keys, or an
-  unguarded binding on a proper prefix of the sequence, wherever loaded.
+  its keys first: an earlier `` `always `` binding on the same keys, or an
+  `` `always `` binding on a proper prefix of the sequence, wherever loaded.
 
 A handler receives `[key: Str, mode: Str]`: the binding's notation and the
 editor's input mode at the press (`insert`, `command`, `replace`; always
@@ -428,8 +442,8 @@ loaded in CI (`just test`).
   the exit statuses) is one module, `plugins/lib/fzf.ral`, bound with
   `use` at each plugin's top level, where the path resolves beside the
   plugin file.
-- `fzf-completion.ral`: `**`-trigger completion on a guarded `tab`, so a
-  plain Tab still reaches ral's completer.
+- `fzf-completion.ral`: `**`-trigger completion on a `` `when ``-guarded
+  `tab`, so a plain Tab still reaches ral's completer.
 
 `fzf-cd` shows the whole shape: a factory, one keybinding, the shared
 picker with a continuation that runs only on a selection, and the
@@ -440,7 +454,7 @@ let [pick: pick, var: var] = use 'lib/fzf.ral'
 
 { |options| [
     name: fzf-cd,
-    keybindings: [[key: !{get $options key alt-c}, handler: { |_|
+    keybindings: [[key: !{get $options key alt-c}, guard: `always, handler: { |_|
         pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{var FZF_ALT_C_OPTS ''} +m" `walk !{var FZF_ALT_C_COMMAND ''} [] { |[d]|
             _ed-push
             _ed-set [text: `set "cd !{ral-quote !{absolute-path $d}}", cursor: `keep]

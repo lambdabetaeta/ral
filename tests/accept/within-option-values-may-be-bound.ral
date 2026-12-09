@@ -1,5 +1,5 @@
 let d = "/tmp"
-let e = [KEY: "val"]
+let e = [:, KEY: "val"]
 let h = { |n a| echo caught }
 within [dir: $d, env: $e, handler: $h] { return "ok" }
 grant [net: !{ return `offline }, fs: [read: [`absolute $d]]] { return "ok" }

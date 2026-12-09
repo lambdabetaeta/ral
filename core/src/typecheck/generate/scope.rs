@@ -4,7 +4,8 @@ use super::control::JoinArm;
 use super::{Expected, Generator, written};
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
+use crate::ty::Binders;
+use crate::typecheck::builtins::{Arm, TypeRule, audit_record, handlers_ty};
 use crate::typecheck::error::{OptionsContext, Reason, TypeErrorKind, Unwritten};
 use crate::typecheck::table::{Form, Holds, Table, declared};
 use crate::typecheck::unify::{CompId, GradeId, TyId};
@@ -64,6 +65,13 @@ fn unwritten(comp: &Comp) -> Unwritten {
 }
 
 impl Generator {
+    /// A declared key's type: `rule` closed, imported and instantiated here,
+    /// as a builtin's scheme is.
+    fn declared(&mut self, rule: TypeRule) -> TyId {
+        let scheme = self.u.import_scheme(&Binders::close(rule));
+        self.u.instantiate(scheme)
+    }
+
     pub(super) fn diagnose_unwritten(
         &mut self,
         table: &'static Table,
@@ -194,9 +202,9 @@ impl Generator {
         };
         match key.holds {
             Holds::CatchAll => self.arm(value, Arm::CatchAll, at),
-            Holds::At(mint) => {
+            Holds::At(rule) => {
                 let (found, node) = self.val(value, at);
-                let declared = self.u.embed_ty(&mint());
+                let declared = self.declared(rule);
                 self.equate_held(declared, found, table, key);
                 node
             }
@@ -366,7 +374,7 @@ mod tests {
         factory: false,
         keys: &[Key {
             label: "flag",
-            holds: Holds::At(Ty::bool),
+            holds: Holds::At(|_| Ty::bool()),
             required: false,
             blank: None,
             reason: None,
@@ -378,7 +386,7 @@ mod tests {
         factory: false,
         keys: &[Key {
             label: "flag",
-            holds: Holds::At(Ty::bool),
+            holds: Holds::At(|_| Ty::bool()),
             required: true,
             blank: None,
             reason: None,
@@ -553,21 +561,21 @@ mod tests {
             keys: &[
                 Key {
                     label: "later",
-                    holds: Holds::At(Ty::string),
+                    holds: Holds::At(|_| Ty::string()),
                     required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
                     label: "early",
-                    holds: Holds::At(Ty::bool),
+                    holds: Holds::At(|_| Ty::bool()),
                     required: false,
                     blank: None,
                     reason: None,
                 },
                 Key {
                     label: "required",
-                    holds: Holds::At(Ty::string),
+                    holds: Holds::At(|_| Ty::string()),
                     required: true,
                     blank: None,
                     reason: None,
@@ -637,7 +645,9 @@ mod tests {
         assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
         assert_eq!(
             store.shown_ty(unknown),
-            shown(&Ty::list(crate::typecheck::table::EXEC_TARGET.ty()))
+            shown(&Ty::list(
+                crate::typecheck::table::EXEC_TARGET.ty(&mut Binders::default())
+            ))
         );
     }
 
@@ -1294,14 +1304,14 @@ mod tests {
                 keys: &[
                     Key {
                         label: "flag",
-                        holds: Holds::At(Ty::bool),
+                        holds: Holds::At(|_| Ty::bool()),
                         required: true,
                         blank: None,
                         reason: None,
                     },
                     Key {
                         label: "other",
-                        holds: Holds::At(Ty::bool),
+                        holds: Holds::At(|_| Ty::bool()),
                         required: false,
                         blank: None,
                         reason: None,

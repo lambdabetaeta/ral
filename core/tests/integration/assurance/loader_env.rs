@@ -91,7 +91,7 @@ fn within_overrides_never_reach_a_confined_child() {
     let out = stripped(
         &proof,
         &format!(
-            "within [env: [{vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ printenv }} }}"
+            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ printenv }} }}"
         ),
     );
     admitted(&proof, &out, "RAL_LOADER_WITHIN=present");
@@ -161,7 +161,7 @@ fn within_overrides_never_reach_a_confined_child() {
     let out = run(
         stack([]),
         &format!(
-            "within [env: [{vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ /usr/bin/printenv }} }}"
+            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ /usr/bin/printenv }} }}"
         ),
     );
     admitted(&proof, &out, "RAL_LOADER_WITHIN=present");

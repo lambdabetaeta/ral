@@ -2,7 +2,7 @@
 # its spawner, and external processes inside it keep their own wiring
 
 # within [env:] reaches the worker
-within [env: [MY_DYN_VAR: hello-from-dyn]] {
+within [env: [:, MY_DYN_VAR: hello-from-dyn]] {
     let h1 = spawn { printenv MY_DYN_VAR }
     await $h1
 }

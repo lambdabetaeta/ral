@@ -9,7 +9,7 @@ if $[!{absolute-path 'a/../b'} == "$t/b"] { echo 'cd anchors' }
 if $[!{absolute-path './c'} == "$t/c"] { echo 'cd persists' }
 
 # `~` expands against the scoped HOME overlay, not the host's.
-within [env: [HOME: '/ral-home-probe']] {
+within [env: [:, HOME: '/ral-home-probe']] {
     if $[!{absolute-path '~/x'} == '/ral-home-probe/x'] { echo 'scoped home' }
     if $[!{absolute-path '~'} == '/ral-home-probe'] { echo 'bare tilde' }
 }

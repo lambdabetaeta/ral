@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
+generated_at_commit: 933726fc
+generated_at_date: 2026-12-09
 ---
 
 # Records and maps
@@ -22,7 +22,8 @@ Both use `Value::Map`, an ordered collection of `String → Value` pairs
 
 Both iterate sorted by key; written order is not data. Ordered data belongs
 in a list. A set is `Map Unit`, as in `[:, alice: (), bob: ()]`.
-`handlers:` is a map because its keys are command names, which are data, not labels.
+`handlers:` and `env:` are maps because their keys, command and variable
+names, are data, not labels.
 
 ## The alphabet is shared
 
@@ -92,8 +93,11 @@ generation; nested tables are written records too (SPEC §15.3).
 spread or bound record cannot stand for the file's options.
 `()` denotes empty options only where no key is required: a grant profile,
 not the total rc or a manifest requiring `name`.
-Collection keys, including command names in `handlers:`, remain data;
-`[]` remains a list, not an empty record.
+**A key whose keys are data is a map; a key whose keys are a closed
+vocabulary is a table.** `handlers:` (command names) and `env:` (variable
+names, each value a string) are maps, written `[:, ll: …]`; `limits:`,
+`theme:` and `hooks:` (the six hook events) are tables, written records
+checked key by key. `[]` remains a list, not an empty record.
 
 ## Refusals explain the key
 

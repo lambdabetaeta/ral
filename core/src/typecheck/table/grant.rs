@@ -10,7 +10,7 @@ use super::{Holds, Key, Table, Vocab};
 use crate::authority::grant::freeze::{Anchor, Selector};
 use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
 use crate::fact::{RefusedGrantKey, Vocabulary};
-use crate::ty::Ty;
+use crate::ty::{Binders, Ty};
 use crate::typecheck::error::Reason;
 use strum::VariantArray;
 
@@ -184,56 +184,54 @@ pub(crate) static SHELL: Vocab = Vocab {
 
 type Tags = Vec<(String, Ty)>;
 
-fn nullary<V: VariantArray + Copy + Into<&'static str>>() -> Tags {
+fn nullary<V: VariantArray + Copy + Into<&'static str>>(_: &mut Binders) -> Tags {
     V::VARIANTS
         .iter()
         .map(|&v| (v.into().to_string(), Ty::unit()))
         .collect()
 }
 
-fn place_row() -> Tags {
+fn place_row(_: &mut Binders) -> Tags {
     Anchor::all()
         .map(|a| (a.tag().into_owned(), Ty::string()))
         .collect()
 }
 
-fn dir_target_row() -> Tags {
+fn dir_target_row(b: &mut Binders) -> Tags {
     let selectors = Selector::names().map(|n| (n.to_string(), Ty::unit()));
-    place_row().into_iter().chain(selectors).collect()
+    place_row(b).into_iter().chain(selectors).collect()
 }
 
-fn exec_target_row() -> Tags {
+fn exec_target_row(b: &mut Binders) -> Tags {
     let name = ("name".to_string(), Ty::string());
+    let places = place_row(b);
     let nested = EXEC_TARGET
         .within
         .iter()
-        .map(|&(tag, v)| (tag.to_string(), v.ty()));
-    std::iter::once(name)
-        .chain(place_row())
-        .chain(nested)
-        .collect()
+        .map(|&(tag, v)| (tag.to_string(), v.ty(b)));
+    std::iter::once(name).chain(places).chain(nested).collect()
 }
 
-fn net() -> Ty {
-    NET.ty()
+fn net(b: &mut Binders) -> Ty {
+    NET.ty(b)
 }
 
-fn gpu() -> Ty {
-    GPU.ty()
+fn gpu(b: &mut Binders) -> Ty {
+    GPU.ty(b)
 }
 
-fn editor() -> Ty {
-    Ty::list(EDITOR.ty())
+fn editor(b: &mut Binders) -> Ty {
+    Ty::list(EDITOR.ty(b))
 }
 
-fn shell() -> Ty {
-    Ty::list(SHELL.ty())
+fn shell(b: &mut Binders) -> Ty {
+    Ty::list(SHELL.ty(b))
 }
 
-fn places() -> Ty {
-    Ty::list(PLACE.ty())
+fn places(b: &mut Binders) -> Ty {
+    Ty::list(PLACE.ty(b))
 }
 
-fn exec_targets() -> Ty {
-    Ty::list(EXEC_TARGET.ty())
+fn exec_targets(b: &mut Binders) -> Ty {
+    Ty::list(EXEC_TARGET.ty(b))
 }

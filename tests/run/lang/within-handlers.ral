@@ -44,7 +44,7 @@ within [handlers: [:, cat: { |args| echo 'handler-cat' }]] {
 }
 
 # Combined keys
-within [env: [MY_VAR: scoped], handlers: [:, mycmd: { |args| let v = !{env}[MY_VAR]; echo "env=$v" }]] {
+within [env: [:, MY_VAR: scoped], handlers: [:, mycmd: { |args| let v = !{env}[MY_VAR]; echo "env=$v" }]] {
     mycmd
 }
 

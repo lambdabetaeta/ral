@@ -128,11 +128,7 @@ fn unknown_tag(vocab: &Vocab, tag: &str) -> Error {
 }
 
 fn untagged(vocab: &Vocab, value: VClosRef<'_>) -> Error {
-    shape(
-        value,
-        Expected::Tags((vocab.row)().into_iter().map(|(tag, _)| tag).collect()),
-    )
-    .with_hint(vocab.untagged)
+    shape(value, Expected::Tags(vocab.names())).with_hint(vocab.untagged)
 }
 
 fn list_of(value: VClosRef<'_>) -> Result<ListRef<'_>, Error> {
@@ -659,7 +655,7 @@ mod tests {
     }
 
     fn tags(vocab: &Vocab) -> Expected {
-        Expected::Tags((vocab.row)().into_iter().map(|(tag, _)| tag).collect())
+        Expected::Tags(vocab.names())
     }
 
     fn exec_refusal(exec_value: ValClos) -> Error {

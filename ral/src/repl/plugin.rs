@@ -31,18 +31,18 @@ use ral_core::fact::{HostFailure, PluginFailure, PluginFailureAlreadyLoaded, Ral
 
 pub(super) use self::router::{KeyChord, KeyName, KeyRouter, Resolution};
 
-use ral_core::HookName;
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::errln;
 use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
+use ral_core::shell::runtime::{BufferChange, CommandAt, HookEvent, HookPayload};
 use ral_core::sync::LockExt as _;
 use ral_core::ty::{Ty, Typed};
 use std::time::Duration;
 
 use self::editor::{EditorState, HighlightSpan, PluginContext};
-use self::manifest::{HookEvent, LoadedPlugin, Manifest};
+use self::manifest::{LoadedPlugin, Manifest};
 use super::completion::{Candidate, parse_at};
 use super::enquiry::PluginNote;
 use super::errfmt::{format_plugin_disabled, format_plugin_warning};
@@ -244,43 +244,30 @@ impl HookHealth {
     }
 }
 
-/// A braked hook: its event, and the wall each run must beat.
-#[derive(Clone, Copy)]
-struct Brake {
-    event: HookEvent,
-    budget: Duration,
-}
-
 /// Foreground wall for a single buffer-change hook run: a hook that runs this
 /// long on one keystroke has overrun its keystroke budget and trips the
 /// breaker. The wall is cooperative — the machine polls cancellation at
 /// every step, so any handler doing ordinary work (iteration, command
 /// spawns, recursion) is preempted at the next step.
-const BUFFER_CHANGE: Brake = Brake {
-    event: HookEvent::BufferChange,
-    budget: Duration::from_millis(100),
-};
+const BUFFER_CHANGE: Duration = Duration::from_millis(100);
 
 /// The same wall, longer, for a `complete` hook, which runs on a Tab press and
 /// may consult the disk or a command.
-const COMPLETE: Brake = Brake {
-    event: HookEvent::Complete,
-    budget: Duration::from_millis(500),
-};
+const COMPLETE: Duration = Duration::from_millis(500);
 
 /// Consecutive faults that trip the breaker.
 const FAULT_LIMIT: u32 = 3;
 
-/// Run `name`'s `brake` hook on `arg` against the buffer `line`, the cursor at
-/// char `pos`: the plugin's state cell goes in and back out, a fault is
-/// deferred, and the outcome is folded into the breaker, which defers its one
-/// disable notice.
-fn run_braked(
+/// Run `name`'s hook for `payload`'s event within `budget`, against the buffer
+/// `line`, the cursor at char `pos`: the plugin's state cell goes in and back
+/// out, a fault is deferred, and the outcome is folded into the breaker, which
+/// defers its one disable notice.
+fn run_braked<P: HookPayload>(
     t: &dyn Transport,
     host: &Arc<ReplHost>,
     name: &str,
-    Brake { event, budget }: Brake,
-    arg: FOValue,
+    budget: Duration,
+    payload: P,
     line: &str,
     pos: usize,
 ) -> HookResult {
@@ -298,13 +285,7 @@ fn run_braked(
         state_cell,
         ..PluginContext::default()
     };
-    let mut hr = host.run_hook(
-        t,
-        HookName::plugin(name, <&str>::from(event)),
-        vec![arg],
-        Some(budget),
-        Some(ctx),
-    );
+    let mut hr = host.run_plugin_hook(t, name, payload, Some(budget), Some(ctx));
     let mut rt = lock(&host.runtime);
     if let Some(ctx) = &mut hr.ctx {
         rt.write_back_state_cell(name, ctx.state_cell.take());
@@ -315,7 +296,7 @@ fn run_braked(
     }
     if let Some(p) = rt.plugins.iter_mut().find(|p| p.name == name)
         && p.health
-            .entry(event)
+            .entry(P::EVENT)
             .or_default()
             .record_outcome(&hr.outcome)
     {
@@ -324,7 +305,7 @@ fn run_braked(
         } else {
             format!("failed {FAULT_LIMIT} times in a row")
         };
-        let msg = format_plugin_disabled(name, event.into(), &why);
+        let msg = format_plugin_disabled(name, P::EVENT.into(), &why);
         rt.diagnostics.messages.push(msg);
     }
     hr
@@ -354,15 +335,13 @@ pub(super) fn run_buffer_change_hooks(
         }
         let old = std::mem::replace(&mut rt.hooks.previous.text, line.to_string());
         rt.hooks.previous.cursor = pos;
-        (old, rt.with_hook(HookEvent::BufferChange))
+        (old, rt.with_hook(BufferChange::EVENT))
     };
-    let arg = FOValue::Map {
-        entries: vec![("old".into(), old.encode())],
-    };
+    let payload = BufferChange { old };
     let mut ghost: Option<String> = None;
     let mut spans: Vec<HighlightSpan> = Vec::new();
     for name in handlers {
-        let hr = run_braked(t, host, &name, BUFFER_CHANGE, arg.clone(), line, pos);
+        let hr = run_braked(t, host, &name, BUFFER_CHANGE, payload.clone(), line, pos);
         if let Some(ctx) = hr.ctx {
             ghost = ctx.outputs.ghost_text.or(ghost);
             spans.extend(ctx.outputs.highlight_spans);
@@ -383,16 +362,15 @@ pub(super) fn run_complete_hooks(
     line: &str,
     pos: usize,
 ) -> Option<(usize, Vec<Candidate>)> {
-    let handlers = lock(&host.runtime).with_hook(HookEvent::Complete);
+    let handlers = lock(&host.runtime).with_hook(CommandAt::EVENT);
     if handlers.is_empty() {
         return None;
     }
     let pos = byte_to_char(line, pos);
     let at = parse_at(line, pos)?;
     let start = char_to_byte(line, at.offset);
-    let arg = at.encode();
     handlers.into_iter().find_map(|name| {
-        match run_braked(t, host, &name, COMPLETE, arg.clone(), line, pos).outcome {
+        match run_braked(t, host, &name, COMPLETE, at.clone(), line, pos).outcome {
             Outcome::Settled(FOValue::Unit) => None,
             Outcome::Settled(value) => match Vec::<Candidate>::decode(&value) {
                 Ok(found) => (!found.is_empty()).then_some((start, found)),

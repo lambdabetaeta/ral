@@ -1,0 +1,4 @@
+# codes: T0010
+# status: 1
+# contains: the empty one is `[:]`, and one variable is `[:, EDITOR: '…']`
+within [env: "test"] { echo hi }

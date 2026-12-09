@@ -491,12 +491,14 @@ Use `within` for a scoped directory or environment:
         make -j !{nproc}
     }
 
-    within [env: [RUST_LOG: debug, PORT: 8080]] {
+    within [env: [:, RUST_LOG: debug, PORT: '8080']] {
         cargo run
     }
 
-The old directory and environment return at the closing brace. Functions
-called inside the block see the active overrides, even if defined elsewhere.
+`env:` is a map from variable name to string, so a number is quoted: nothing
+is converted for you. The old directory and environment return at the closing
+brace. Functions called inside the block see the active overrides, even if
+defined elsewhere.
 
 `use` links a module when your script is checked, then runs it when reached
 and returns its public bindings:
@@ -896,7 +898,7 @@ that turn data back into source text.
 | <code>a &#124;&#124; b</code> | `a ? b` |
 | `set -e` | always on |
 | `$@` | `args`; forward with `...!{args}` |
-| `export KEY=value` | `within [env: [KEY: value]] { … }` |
+| `export KEY=value` | `within [env: [:, KEY: value]] { … }` |
 | `cd dir` in a script | `within [dir: dir] { … }` |
 | `trap cleanup EXIT` | `with-temp-dir { |dir| body }` for temporary work; `guard ACQUIRE BODY RELEASE` otherwise |
 | heredoc | `command << #'…'#` |

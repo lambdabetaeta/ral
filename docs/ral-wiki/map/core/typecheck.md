@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a35ae9c0
+generated_at_commit: 933726fc
 generated_at_date: 2026-12-09
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -111,11 +111,14 @@ their `CompId`/`TyId` nodes in `Unifier`.
   `file_options` follows elaborated binds and sequences to a written tail; only
   a manifest admits a written one-parameter factory, one level deep.
   `check_options` checks keys in source-span order with `check_option` inline
-  (`Holds::Table` recurses on record literals; `Holds::At` uses `equate_held`;
+  (`Holds::Table` recurses on record literals; `Holds::At` instantiates its
+  rule through `Generator::declared` and uses `equate_held`;
   `Holds::Handlers` checks a written map in source-span order via `arm` and any
   other value against `Map(U([String] → Command))`; `Holds::CatchAll` uses `arm`
-  with `Arm::CatchAll`; rc `prompt`/`startup` and manifest `hooks`/`keybindings`
-  stay `Holds::Decoded`). `body_block` checks scope bodies against an upfront
+  with `Arm::CatchAll`; only rc `plugins` is `Holds::Decoded`).
+  `Generator::declared` closes a `TypeRule` with `Binders::close`, imports and
+  instantiates it, as a builtin's scheme is: the one place a declared type
+  enters the unifier. `body_block` checks scope bodies against an upfront
   ready producer (`F^g α`), which `audit` and `spawn` reuse directly.
 - `env.rs`: `TyEnv` maps bound names to `(SchemeId, BindingOrigin)` (`Plain`,
   `Residual(Arc<Scheme>)`, `Recursive`, or `Called(String)`), plus handled-name
@@ -155,7 +158,7 @@ their `CompId`/`TyId` nodes in `Unifier`.
   backs `snapshot_scheme`, `snapshot_site` (keeping witnesses) and the
   diagnostic snapshots `show_tys`/`show_comps`, which freeze several roots into
   one `Graph<[_; N]>`.
-- `builtins.rs`: `Decl`, `Manifest`, `Convention::{Value(BuiltinTypeRule),
+- `builtins.rs`: `Decl`, `Manifest`, `Convention::{Value(TypeRule),
   Argv}`, and one cached `(Arc<Scheme>, Spine)` per row closed by
   `Binders::close` without a live unifier. `Argv` derives `U([String] →
   Command)` from `Arm::Named(name).ty()`, and `Arm::params` embeds that type's
@@ -164,14 +167,31 @@ their `CompId`/`TyId` nodes in `Unifier`.
   data-constrained type variables and deep row variables
   ([[invariants/fixed-arity|fixed arity]], [[map/core/builtins|builtins]]).
 - `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`,
-  and enum-derived vocabularies (`RC`, `LIMITS`, `THEME`, `MANIFEST`, `GRANT`).
-  `unify_held` equates a field with its declared type once, refining a failed
+  and enum-derived vocabularies (`WITHIN`, `RC`, `LIMITS`, `THEME`, `GRANT`).
+  `Holds::At` carries a `TypeRule`, and `Vocab::row` is drawn under the same
+  `Binders` (`Vocab::ty`; `Vocab::names` draws it under fresh binders for the
+  bare tags), so a key's type or a row's payload may be polymorphic.
+  `SETTING_BLOCK` is `Setting(Block)`, a block of no parameters with grade and
+  result free, for rc `prompt` and `startup`; `env` is `Map String` in `WITHIN`
+  and `RC`. `unify_held` equates a field with its declared type once, refining a failed
   vocabulary equation through `vocab_clash` (`Unifier::variant_payload_at` and
   `probe`) to the innermost nested vocabulary whose payload clashed; no declared
   table becomes a unified record type.
+- `table/manifest.rs`: the plugin manifest's table, `MANIFEST`, and every type
+  it names. One `hook_events!` row per event spells its variant, payload and
+  label, and the macro emits both `HookEvent` and the `HOOKS` table, each
+  event's handler a function of its payload. The payloads are `Typed`
+  records — `BufferChange`, `CommandAt`, `PreExec`, `PostExec`, `Chpwd`,
+  `KeyPress`; `prompt`'s is the `String` — and `Guard` (`` `always `` or
+  `` `when regex ``) is a `Typed` variant. `keybindings` is a list of one
+  closed record `[guard, handler, key]`. `shell::runtime` re-exports them for
+  the host, whose dispatchers encode the payloads
+  ([[map/repl/plugins|plugins]]).
 - `error.rs`: `TypeError` (with `reason`, `weak`, `unit` and `committed:
   Option<Commitment>`), `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`,
-  `Unwritten`, `OptionsContext`; kinds include `OptionsMissing` (T0081),
+  `Unwritten`, `OptionsContext`, `Collection` (`Handlers`, `Env`: a map key,
+  whose nouns word its hint); reasons include `Collection(Collection)` and
+  `Keybindings`, a list's and so not a `Collection`; kinds include `OptionsMissing` (T0081),
   `OptionsNotWritten` (T0077), `TableNotWritten` (T0079) and `ExecArgNotText`
   (retaining whether a head was handled where written). A kind that shows
   types holds a multi-root `Graph` (`TyMismatch { types: Graph<[ValIx; 2]> }`,
@@ -179,7 +199,10 @@ their `CompId`/`TyId` nodes in `Unifier`.
 - `explain.rs`: pure rendering of errors and hints over those graphs, through
   `ty::show`. A `committed` clash is explained by its binding
   (`commitment_note`), replacing the generic guidance; `CallsReturnedBlock`
-  shows both explicit spellings.
+  shows both explicit spellings. `collection_hint` is the one hint for a map
+  key: a record, or any other non-map, where the map is wanted, worded by
+  the `Collection`'s nouns, else `Collection::element_hint`; `keybindings_hint`
+  names the list spelling and a missing `guard`.
 
 The type language, schemes, and site data live below this module in
 [[map/core/ty|ty]]. Formal rules: `docs/SPEC.md` §§17.3–17.9.

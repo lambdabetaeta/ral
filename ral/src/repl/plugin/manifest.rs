@@ -8,31 +8,18 @@
 use super::HookHealth;
 use super::router::{CTRL_X, KeyChord, builtin_action, parse_key_notation, reserved_action};
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::{
     DataStep, Expected, HostFailure, InvalidCause, InvalidFailure, KeybindingFailure,
     KeybindingFailureGuardRegex, KeybindingFailureNotation, KeybindingFailureReservedAction,
-    KeybindingFailureSequencePrefix, KeybindingFailureUnguardedBuiltinShadow, PluginFailure,
-    PluginFailureUnknownHookEvent, RalFailure, Reason, ShapeFailure, ValueShape,
+    KeybindingFailureSequencePrefix, KeybindingFailureUnguardedBuiltinShadow, RalFailure, Reason,
+    ShapeFailure, ValueShape,
 };
-use ral_core::{MapRef, VClosRef, ValClos, View, label, record};
+use ral_core::shell::runtime::{Guard, HookEvent};
+use ral_core::{MapRef, VClosRef, ValClos, View, record};
 use std::collections::HashMap;
-use strum::{IntoStaticStr, VariantArray};
-
-/// Hook events recognised in manifests.  Typos are load errors so a
-/// plugin cannot silently register a handler that never fires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub(crate) enum HookEvent {
-    BufferChange,
-    Complete,
-    PreExec,
-    PostExec,
-    Chpwd,
-    Prompt,
-}
-
-label!(HookEvent);
+use strum::VariantArray;
 
 /// A manifest's first-order part: what the host needs to route keys and
 /// fire hooks.  Handlers never cross; they stay registered engine-side.
@@ -53,7 +40,7 @@ record!(Manifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeySpec {
     pub(crate) key: String,
-    pub(crate) guard: Option<String>,
+    pub(crate) guard: Guard,
 }
 
 record!(KeySpec {
@@ -62,10 +49,10 @@ record!(KeySpec {
 });
 
 /// One keybinding, validated.  `chords` is the parsed form of `key`: one
-/// chord, or a sequence beginning with ctrl-x; `guard`, when present, is a
-/// regex the binding claims its keys under only when it matches the text left
-/// of the cursor, otherwise dispatch falls to the next table entry or the
-/// editor's built-in action.
+/// chord, or a sequence beginning with ctrl-x; `guard`, when present, is the
+/// compiled `Guard::When` regex: the binding claims its keys only where it
+/// matches the text left of the cursor, otherwise dispatch falls to the next
+/// table entry or the editor's built-in action.
 #[derive(Debug, Clone)]
 pub(crate) struct KeyBinding {
     pub(crate) key: String,
@@ -97,20 +84,16 @@ impl KeySpec {
                 KeybindingFailureSequencePrefix { key: key.clone() },
             ));
         }
-        let guard = self
-            .guard
-            .as_deref()
-            .map(|pattern| {
-                regex::Regex::new(pattern).map_err(|error| {
-                    KeybindingFailure::GuardRegex(KeybindingFailureGuardRegex {
-                        key: key.clone(),
-                        pattern: pattern.into(),
-                        cause: ral_core::shell::builtins::util::regex_failure(pattern, &error)
-                            .cause,
-                    })
+        let guard = match &self.guard {
+            Guard::Always => None,
+            Guard::When(pattern) => Some(regex::Regex::new(pattern).map_err(|error| {
+                KeybindingFailure::GuardRegex(KeybindingFailureGuardRegex {
+                    key: key.clone(),
+                    pattern: pattern.clone(),
+                    cause: ral_core::shell::builtins::util::regex_failure(pattern, &error).cause,
                 })
-            })
-            .transpose()?;
+            })?),
+        };
         if guard.is_none()
             && let [chord] = chords.as_slice()
             && let Some(action) = builtin_action(*chord)
@@ -229,14 +212,8 @@ pub(super) fn parse(map: MapRef<'_>) -> Result<(Manifest, ManifestHandlers), Err
     };
     let hooks = match map.get("hooks") {
         Some(value) => match value.view() {
-            View::Map(m) => parse_hooks(m)?,
-            _ => {
-                return Err(expected_at(
-                    vec![DataStep::Field("hooks".into())],
-                    value,
-                    Expected::Shape(ValueShape::Map),
-                ));
-            }
+            View::Map(m) => parse_hooks(m),
+            _ => unreachable!("the checker holds `hooks:` to a written table (SPEC §15.5)"),
         },
         None => Vec::new(),
     };
@@ -266,7 +243,7 @@ pub(super) fn parse(map: MapRef<'_>) -> Result<(Manifest, ManifestHandlers), Err
     Ok((manifest, handlers))
 }
 
-fn parse_hooks(entries: MapRef<'_>) -> Result<Vec<(HookEvent, ValClos)>, Error> {
+fn parse_hooks(entries: MapRef<'_>) -> Vec<(HookEvent, ValClos)> {
     entries
         .iter()
         .map(|(name, value)| {
@@ -274,19 +251,10 @@ fn parse_hooks(entries: MapRef<'_>) -> Result<Vec<(HookEvent, ValClos)>, Error> 
                 .iter()
                 .copied()
                 .find(|&e| <&str>::from(e) == name)
-                .ok_or_else(|| {
-                    super::refusal(PluginFailure::UnknownHookEvent(
-                        PluginFailureUnknownHookEvent {
-                            event: name.into(),
-                            offered: HookEvent::VARIANTS
-                                .iter()
-                                .copied()
-                                .map(|e| <&str>::from(e).into())
-                                .collect(),
-                        },
-                    ))
-                })?;
-            Ok((event, value.into_owned()))
+                .unwrap_or_else(|| {
+                    unreachable!("the checker admits only HOOKS' events (SPEC §15.6)")
+                });
+            (event, value.into_owned())
         })
         .collect()
 }
@@ -345,17 +313,16 @@ fn parse_keybindings<'a>(
             }
         };
         let guard = match map.get("guard") {
-            Some(value) => match value.view() {
-                View::String(g) => Some(g.to_string()),
-                _ => {
-                    return Err(expected_at(
-                        field_path("guard"),
-                        value,
-                        Expected::Shape(ValueShape::String),
-                    ));
-                }
-            },
-            None => None,
+            Some(value) => FOValue::try_from(value)
+                .map_err(|cause| InvalidCause::NonData(cause.into()))
+                .and_then(|data| Guard::decode(&data).map_err(InvalidCause::Decode))
+                .map_err(|cause| invalid_at(field_path("guard"), cause))?,
+            None => {
+                return Err(invalid_at(
+                    path(),
+                    InvalidCause::MissingField("guard".into()),
+                ));
+            }
         };
         let spec = KeySpec { key, guard };
         spec.bind().map_err(keybinding_refusal)?;
@@ -400,14 +367,15 @@ mod tests {
         cause
     }
 
-    /// Every statically admitted key reaches its decoder arm.
+    /// Every statically admitted key reaches its decoder arm.  A table is
+    /// written out, so no ill-shaped value reaches its arm.
     #[test]
     fn every_declared_manifest_key_is_handled_by_parse() {
         use ral_core::typecheck::table::Holds;
 
         let table = ral_core::typecheck::table::declared(ral_core::typecheck::Form::Manifest);
         for key in table.keys {
-            if matches!(key.holds, Holds::Refused(_)) {
+            if matches!(key.holds, Holds::Refused(_) | Holds::Table(_)) {
                 continue;
             }
             let mut fields = vec![(key.label.into(), ValClos::int(42))];
@@ -532,7 +500,7 @@ mod tests {
         let mut shell = ral_core::test_helper::core_shell();
         let value = crate::repl::eval(
             &mut shell,
-            "let message = 'kept'; return [name: p, hooks: [prompt: { |_event| return $message }], keybindings: [[key: ctrl-t, handler: { |_event| return $message }]], handlers: [:, custom: { |args| return $message }]]",
+            "let message = 'kept'; return [name: p, hooks: [prompt: { |_event| return $message }], keybindings: [[key: ctrl-t, guard: `always, handler: { |_event| return $message }]], handlers: [:, custom: { |args| return $message }]]",
         );
         let (manifest, handlers) = parse(value.as_map("manifest").unwrap()).unwrap();
         assert_eq!(manifest.name, "p");
@@ -568,15 +536,55 @@ mod tests {
         parse_keybindings(std::iter::once(VClosRef::from(entry)))
     }
 
-    fn keybinding_entry(key: &str, guard: Option<&str>) -> ValClos {
-        let mut fields = vec![
+    fn keybinding_entry(key: &str, guard: Guard) -> ValClos {
+        ValClos::map(vec![
             ("key".into(), ValClos::string(key)),
             ("handler".into(), dummy_block()),
-        ];
-        if let Some(g) = guard {
-            fields.push(("guard".into(), ValClos::string(g)));
-        }
-        ValClos::map(fields)
+            ("guard".into(), ValClos::from(guard.encode())),
+        ])
+    }
+
+    fn when(pattern: &str) -> Guard {
+        Guard::When(pattern.into())
+    }
+
+    fn guard_path() -> Vec<DataStep> {
+        vec![
+            DataStep::Field("keybindings".into()),
+            DataStep::Index(0_usize.into()),
+            DataStep::Field("guard".into()),
+        ]
+    }
+
+    /// A binding without a guard is refused: absence is not `always`.
+    #[test]
+    fn missing_guard_is_load_error() {
+        let entry = ValClos::map(vec![
+            ("key".into(), ValClos::string("ctrl-t")),
+            ("handler".into(), dummy_block()),
+        ]);
+        let err = parse_entry(&entry).unwrap_err();
+        assert_eq!(invalid_reason(&err).path, guard_path()[..2]);
+        assert_eq!(
+            invalid_reason(&err).cause,
+            InvalidCause::MissingField("guard".into())
+        );
+    }
+
+    /// A guard that is not a `Guard` is refused at its field, by `Guard`'s decoder.
+    #[test]
+    fn ill_shaped_guard_is_load_error() {
+        let entry = ValClos::map(vec![
+            ("key".into(), ValClos::string("ctrl-t")),
+            ("handler".into(), dummy_block()),
+            ("guard".into(), ValClos::string("x")),
+        ]);
+        let err = parse_entry(&entry).unwrap_err();
+        assert_eq!(invalid_reason(&err).path, guard_path());
+        assert!(
+            matches!(invalid_reason(&err).cause, InvalidCause::Decode(_)),
+            "{err:?}"
+        );
     }
 
     /// Every manifest field with a declared type rejects a value of any
@@ -587,7 +595,6 @@ mod tests {
         for (field, expected) in [
             ("name", ValueShape::String),
             ("handlers", ValueShape::Map),
-            ("hooks", ValueShape::Map),
             ("keybindings", ValueShape::List),
         ] {
             let mut fields = vec![(field.into(), ValClos::int(42))];
@@ -640,7 +647,7 @@ mod tests {
     /// An invalid guard regex is a load error naming the key.
     #[test]
     fn invalid_guard_regex_is_load_error() {
-        let err = parse_entry(&keybinding_entry("ctrl-t", Some("(")))
+        let err = parse_entry(&keybinding_entry("ctrl-t", when("(")))
             .expect_err("malformed regex must be rejected");
         assert!(
             err.describe().contains("ctrl-t") && err.describe().contains("guard"),
@@ -660,7 +667,7 @@ mod tests {
             ("up", BuiltinKeyAction::HistoryNavigation),
             ("t", BuiltinKeyAction::TextInsertion),
         ] {
-            let err = parse_entry(&keybinding_entry(key, None)).unwrap_err();
+            let err = parse_entry(&keybinding_entry(key, Guard::Always)).unwrap_err();
             assert_eq!(
                 keybinding_reason(&err),
                 &KeybindingFailure::UnguardedBuiltinShadow(
@@ -684,14 +691,14 @@ mod tests {
     #[test]
     fn guarded_builtin_chord_parses() {
         let (out, _) =
-            parse_entry(&keybinding_entry("enter", Some(r"^git "))).expect("guarded enter parses");
+            parse_entry(&keybinding_entry("enter", when(r"^git "))).expect("guarded enter parses");
         assert_eq!(out.len(), 1);
     }
 
     /// Interrupt and EOF are reserved outright — a guard does not help.
     #[test]
     fn reserved_chords_are_rejected_guard_or_not() {
-        for (key, guard) in [("ctrl-c", Some(r"\S")), ("ctrl-d", None)] {
+        for (key, guard) in [("ctrl-c", when(r"\S")), ("ctrl-d", Guard::Always)] {
             let err = parse_entry(&keybinding_entry(key, guard))
                 .expect_err("reserved chord must be rejected");
             assert!(
@@ -706,10 +713,10 @@ mod tests {
     /// free; anything else is refused, guard or not.
     #[test]
     fn key_sequences_begin_with_ctrl_x() {
-        let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-e", None)).unwrap();
+        let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-e", Guard::Always)).unwrap();
         assert_eq!(out.len(), 1);
         for key in ["escape escape", "alt-x y", "ctrl-alt-x y"] {
-            let err = parse_entry(&keybinding_entry(key, Some("x"))).unwrap_err();
+            let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();
             assert_eq!(
                 keybinding_reason(&err),
                 &KeybindingFailure::SequencePrefix(KeybindingFailureSequencePrefix {
@@ -729,17 +736,18 @@ mod tests {
     /// itself the key.
     #[test]
     fn shift_with_a_character_is_load_error() {
-        let err = parse_entry(&keybinding_entry("shift-a", Some("x"))).unwrap_err();
+        let err = parse_entry(&keybinding_entry("shift-a", when("x"))).unwrap_err();
         assert!(
             matches!(keybinding_reason(&err), KeybindingFailure::Notation(KeybindingFailureNotation { cause: ral_core::fact::KeyNotationFailure::ShiftedCharacter(fact), .. }) if fact.character == "a" && !fact.control && !fact.alt)
         );
         assert!(err.reason.advice().iter().any(|hint| hint.contains("'A'")));
-        parse_entry(&keybinding_entry("shift-f5", None)).unwrap();
+        parse_entry(&keybinding_entry("shift-f5", Guard::Always)).unwrap();
     }
 
     /// Reserved means exactly ctrl-c / ctrl-d: another modifier frees the chord.
     #[test]
     fn ctrl_alt_c_is_not_reserved() {
-        parse_entry(&keybinding_entry("ctrl-alt-c", None)).expect("ctrl-alt-c binds unguarded");
+        parse_entry(&keybinding_entry("ctrl-alt-c", Guard::Always))
+            .expect("ctrl-alt-c binds unguarded");
     }
 }

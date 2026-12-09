@@ -41,13 +41,15 @@ return [
         stack-bytes: `inherit,
     ],
 
-    # Environment variables set in every child process.
-    env: [
+    # Environment variables set in every child process: a map from name to
+    # string, so quote numbers. PWD and OLDPWD are the shell's and refused.
+    env: [:,
         EDITOR: vim,
         PAGER:  less,
     ],
 
-    # `inherit keeps ral's prompt; `set takes a block returning a string.
+    # `inherit keeps ral's prompt; `set takes a block of no parameters whose
+    # returned value, or else its output, is the prompt.
     prompt: `set {
         let lbracket = '['
         let rbracket = ']'
@@ -69,7 +71,8 @@ return [
         autosuggestion: [:],
     ],
 
-    # `inherit runs no startup block; `set runs this once after the rc is applied.
+    # `inherit runs no startup block; `set takes a block of no parameters,
+    # run once after the rc is applied.
     startup: `set { echo 'ready' },
 
     # `inherit keeps '=> ' and yellow; `set overrides each independently.

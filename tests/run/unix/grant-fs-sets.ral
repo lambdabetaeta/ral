@@ -39,11 +39,11 @@ echo !{from-string < "$inside/kept.txt"}
 let linked = grant [fs: [read: [`absolute $inside]]] { use '../../lib/modules/values.ral' }
 echo $linked[version]
 grant [fs: [read: [`absolute $inside], write: [`absolute $inside]]] {
-    within [env: [MODULE_WITNESS: "$inside/witness.txt"]] { use '../../lib/modules/write-witness.ral' }
+    within [env: [:, MODULE_WITNESS: "$inside/witness.txt"]] { use '../../lib/modules/write-witness.ral' }
 }
 echo !{from-string < "$inside/witness.txt"}
 denied { grant [fs: [write: [`absolute $inside]]] {
-    within [env: [MODULE_WITNESS: "$outside/witness.txt"]] { use '../../lib/modules/write-witness.ral' }
+    within [env: [:, MODULE_WITNESS: "$outside/witness.txt"]] { use '../../lib/modules/write-witness.ral' }
 } }
 echo !{exists "$outside/witness.txt"}
 

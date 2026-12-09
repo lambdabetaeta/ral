@@ -1,9 +1,10 @@
-//! The decoders of a builtin's arguments.
+//! The decoders of a builtin's arguments, and of `env:`.
 
 use super::{Break, Error};
+use crate::environ::EnvVars;
 use crate::fact::{
-    BlockRole, CodecFailure, CodecFailureUtf8, Expected, IllTyped, InvalidCause, InvalidFailure,
-    Reason, ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
+    BlockRole, CodecFailure, CodecFailureUtf8, Expected, Found, IllTyped, InvalidCause,
+    InvalidFailure, Reason, ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::handle::HandleInner;
 use crate::ir::{Comp, Env, ListRef, MapRef, VClosRef, ValClos, View};
@@ -108,6 +109,40 @@ impl ValClos {
     }
 }
 
+impl EnvVars {
+    /// `env:` as the rc and `within` write it.
+    ///
+    /// # Errors
+    /// `value` is not a map, one of its values is not a string, or it names a
+    /// reserved variable; each refusal is `ctx`'s, at `env`.
+    pub fn decode(value: VClosRef<'_>, ctx: &str) -> Result<Self, Error> {
+        let shape = |expected, found: Found| {
+            InvalidCause::Shape(ShapeFailure {
+                expected: Expected::Shape(expected),
+                found,
+            })
+        };
+        let refuse = |failure: InvalidFailure| {
+            Error::new(Reason::Invalid(Box::new(failure.field("env".into()))))
+        };
+        let View::Map(entries) = value.view() else {
+            return Err(refuse(InvalidFailure::new(
+                ctx.into(),
+                shape(ValueShape::Map, value.found()),
+            )));
+        };
+        entries.iter().try_fold(Self::new(), |mut env, (name, v)| {
+            let refuse = |cause| refuse(InvalidFailure::new(ctx.into(), cause).field(name.into()));
+            let View::String(text) = v.view() else {
+                return Err(refuse(shape(ValueShape::String, v.found())));
+            };
+            env.insert(name.into(), text.as_str().into())
+                .map_err(|reserved| refuse(InvalidCause::ReservedEnvironment(reserved.into())))?;
+            Ok(env)
+        })
+    }
+}
+
 /// An invalid input at its owning operation.
 pub(crate) fn invalid(operation: &str, cause: InvalidCause) -> Error {
     Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
@@ -163,7 +198,7 @@ pub(crate) fn decode_utf8_strict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{Count, Found};
+    use crate::fact::Count;
 
     #[test]
     fn coercions_keep_typed_expectations_and_bounded_previews() {

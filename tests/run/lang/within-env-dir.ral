@@ -1,6 +1,6 @@
 # Within [env:] and [dir:] scope what children and the shell see
 
-within [env: [TEST_VAR: hello]] {
+within [env: [:, TEST_VAR: hello]] {
     printenv TEST_VAR
 }
 
@@ -8,8 +8,8 @@ within [env: [TEST_VAR: hello]] {
 try { printenv TEST_VAR | from-string } { |_| echo 'TEST_VAR correctly unset'; return "" }
 
 # Nested env
-within [env: [A: 1]] {
-    within [env: [B: 2]] {
+within [env: [:, A: '1']] {
+    within [env: [:, B: '2']] {
         printenv A
         printenv B
     }
@@ -31,7 +31,7 @@ rm -rf $target
 
 # An option's value may be computed elsewhere; the empty option set is the
 # form's own bracket.
-let bound_env = [BOUND_VAR: bound]
+let bound_env = [:, BOUND_VAR: bound]
 within [env: $bound_env] {
     printenv BOUND_VAR
 }
@@ -42,7 +42,7 @@ within [] {
 
 # Bad options are errors
 try { within [dir: '/nonexistent_dir_xyz'] { echo bad } } { |_| echo 'missing dir refused' }
-try { within [env: [PWD: '/tmp']] { echo bad } } { |_| echo 'PWD refused' }
-try { within [env: [OLDPWD: '/tmp']] { echo bad } } { |_| echo 'OLDPWD refused' }
+try { within [env: [:, PWD: '/tmp']] { echo bad } } { |_| echo 'PWD refused' }
+try { within [env: [:, OLDPWD: '/tmp']] { echo bad } } { |_| echo 'OLDPWD refused' }
 
 echo 'within env/dir tests done'
