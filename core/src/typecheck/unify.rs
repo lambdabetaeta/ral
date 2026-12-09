@@ -411,38 +411,35 @@ impl Unifier {
         }
     }
 
-    pub(crate) fn variant_payload_under_lists(&self, mut id: TyId, tag: &str) -> Option<TyId> {
-        let mut seen = HashSet::new();
-        loop {
-            let r = self.root(id);
-            if !seen.insert(r) {
-                return None;
-            }
-            match self.root_slot(r).desc {
-                ValDesc::List(elem) => id = elem,
-                ValDesc::Variant(row) => {
-                    let mut cur = row;
-                    while let RowDesc::Extend(label, payload, rest) = self.desc(cur) {
-                        if matches!(label, Label::Case(name) if name == tag) {
-                            return Some(*payload);
-                        }
-                        cur = *rest;
-                    }
-                    return None;
+    pub(crate) fn variant_payload_at(
+        &self,
+        mut declared: TyId,
+        mut found: TyId,
+        tag: &str,
+    ) -> Option<(TyId, TyId)> {
+        for _ in 0..self.tys.len() {
+            match (self.desc(declared), self.desc(found)) {
+                (ValDesc::List(d), ValDesc::List(f)) => {
+                    declared = *d;
+                    found = *f;
                 }
-                ValDesc::Free { .. }
-                | ValDesc::Unit
-                | ValDesc::Bool
-                | ValDesc::Int
-                | ValDesc::Float
-                | ValDesc::String
-                | ValDesc::Bytes
-                | ValDesc::Map(_)
-                | ValDesc::Handle(..)
-                | ValDesc::Record(_)
-                | ValDesc::Thunk(_) => return None,
+                (ValDesc::Variant(d), ValDesc::Variant(f)) => {
+                    return Some((self.case_payload(*d, tag)?, self.case_payload(*f, tag)?));
+                }
+                _ => return None,
             }
         }
+        None
+    }
+
+    fn case_payload(&self, mut row: RowId, tag: &str) -> Option<TyId> {
+        while let RowDesc::Extend(label, payload, rest) = self.desc(row) {
+            if matches!(label, Label::Case(name) if name == tag) {
+                return Some(*payload);
+            }
+            row = *rest;
+        }
+        None
     }
 
     // --- Producer grade improvement ---

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: fb2685ab
-generated_at_date: 2026-12-08
+generated_at_commit: a35ae9c0
+generated_at_date: 2026-12-09
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
 
@@ -127,7 +127,7 @@ their `CompId`/`TyId` nodes in `Unifier`.
   per sort (`Rank`, `Root<D>`, `Slot<I>`, `Sort`), the grade watch table, the
   region depth, and the undo trail (`Undo`) — uniting classes by size under a
   path-compressing `find` and rolling back slot writes and `grade_watchers`
-  edits atomically on `Err` (`transactional`). `Rank` (`Weak(WeakSource)`,
+  edits atomically on `Err` (`transactional`, `probe`). `Rank` (`Weak(WeakSource)`,
   `Region(NonZeroU32)` starting at `TOP = 1`, `Generic`) couples weak status and
   its provenance in one sum type.
 - `unify.rs`: CBPV, row, kind, and grade unification over `Unifier`. Failed
@@ -165,8 +165,10 @@ their `CompId`/`TyId` nodes in `Unifier`.
   ([[invariants/fixed-arity|fixed arity]], [[map/core/builtins|builtins]]).
 - `table.rs` and `table/`: `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)`,
   and enum-derived vocabularies (`RC`, `LIMITS`, `THEME`, `MANIFEST`, `GRANT`).
-  `unify_held` and `unify_vocab` check field equations inline against `&mut
-  Unifier`; no declared table becomes a unified record type.
+  `unify_held` equates a field with its declared type once, refining a failed
+  vocabulary equation through `vocab_clash` (`Unifier::variant_payload_at` and
+  `probe`) to the innermost nested vocabulary whose payload clashed; no declared
+  table becomes a unified record type.
 - `error.rs`: `TypeError` (with `reason`, `weak`, `unit` and `committed:
   Option<Commitment>`), `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`,
   `Unwritten`, `OptionsContext`; kinds include `OptionsMissing` (T0081),

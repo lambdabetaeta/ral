@@ -4,6 +4,7 @@
 
 use super::{AnyId, CompId, GradeId, RowId, TyId, Unifier, WeakSource};
 use crate::source::Span;
+use std::convert::Infallible;
 use std::hash::Hash;
 use std::num::NonZeroU32;
 
@@ -307,6 +308,11 @@ impl Unifier {
             self.trail.clear();
         }
         result
+    }
+
+    pub(crate) fn probe<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let Err(out) = self.transactional(|u| Err::<Infallible, T>(f(u)));
+        out
     }
 
     pub(super) fn push_watch(&mut self, ty_root: TyId, grade: GradeId) {

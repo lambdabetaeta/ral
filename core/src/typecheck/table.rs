@@ -11,7 +11,7 @@ use std::fmt;
 
 pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 
-use super::error::{Clash, Reason, Standing};
+use super::error::{Clash, Reason, Standing, UnifyError};
 use super::unify::{TyId, Unifier};
 use crate::fact::{
     GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
@@ -58,8 +58,8 @@ pub struct Vocab {
     pub untagged: &'static str,
     /// Advice for a tag whose payload is the wrong type.
     pub payload: &'static str,
-    /// Tags whose payload is a vocabulary of its own, held to it first so that
-    /// a clash inside the payload is worded by the row it met.
+    /// Tags whose payload is a vocabulary of its own, so a clash inside it is
+    /// worded by the row it met.
     pub within: &'static [(&'static str, &'static Self)],
 }
 
@@ -417,9 +417,8 @@ pub(super) fn field_reason(table: &Table, key: &Key) -> Reason {
     })
 }
 
-/// A value against what `key` of `table` holds it to, the failure worded by
-/// the vocabulary it met: those nested in the value first, so a clash inside
-/// a `dir` payload is the payload's and not the list's.
+/// A value against what `key` of `table` holds it to, refining a failed
+/// vocabulary equation to the innermost nested vocabulary whose payload clashed.
 pub(super) fn unify_held(
     u: &mut Unifier,
     table: &'static Table,
@@ -427,28 +426,29 @@ pub(super) fn unify_held(
     declared: TyId,
     found: TyId,
 ) -> Result<(), Clash> {
-    match &key.reason {
-        Some(Reason::Vocabulary(vocab)) => unify_vocab(u, vocab, declared, found),
-        _ => u
-            .unify_ty(declared, found)
-            .map_err(|err| Box::new((*err, field_reason(table, key)))),
-    }
+    u.unify_ty(declared, found)
+        .map_err(|err| match &key.reason {
+            Some(Reason::Vocabulary(vocab)) => vocab_clash(u, vocab, declared, found, err),
+            _ => Box::new((*err, field_reason(table, key))),
+        })
 }
 
-fn unify_vocab(
+fn vocab_clash(
     u: &mut Unifier,
     vocab: &'static Vocab,
     declared: TyId,
     found: TyId,
-) -> Result<(), Clash> {
-    for &(tag, inner) in vocab.within {
-        if let Some(payload) = u.variant_payload_under_lists(found, tag) {
-            let inner_ty = u.embed_ty(&inner.ty());
-            unify_vocab(u, inner, inner_ty, payload)?;
-        }
-    }
-    u.unify_ty(declared, found)
-        .map_err(|err| Box::new((*err, Reason::Vocabulary(vocab))))
+    outer: Box<UnifyError>,
+) -> Clash {
+    vocab
+        .within
+        .iter()
+        .find_map(|&(tag, inner)| {
+            let (inner_decl, inner_found) = u.variant_payload_at(declared, found, tag)?;
+            let err = u.probe(|u| u.unify_ty(inner_decl, inner_found).err())?;
+            Some(vocab_clash(u, inner, inner_decl, inner_found, err))
+        })
+        .unwrap_or_else(|| Box::new((*outer, Reason::Vocabulary(vocab))))
 }
 
 #[cfg(test)]
@@ -855,5 +855,87 @@ mod tests {
         let pos = error.pos.expect("second use");
         assert_eq!(pos.start as usize, src.rfind("$x").unwrap());
         assert_eq!(&src[pos.start as usize..pos.end as usize], "$x");
+    }
+
+    fn script_errors(src: &str) -> Vec<TypeError> {
+        let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
+        let top = elaborate(&ast, [], None, &mut crate::compile::no_modules).expect("elaborate");
+        typecheck(
+            &top,
+            crate::test_helper::core_schemes(),
+            crate::typecheck::Unit::Script,
+        )
+        .expect_err("expected type errors")
+    }
+
+    #[test]
+    fn vocabulary_refinement_terminates_on_cyclic_lists() {
+        use crate::fact::Vocabulary;
+        for (rhs, expected_vocab) in [
+            ("[$x]", Vocabulary::ExecTarget),
+            ("[`dir $x]", Vocabulary::DirTarget),
+        ] {
+            let src = format!(
+                "let f = {{ |x| let y = if true {{ return $x }} else {{ return {rhs} }}; \
+                 grant [exec: [allow: $y]] {{ echo hi }} }}"
+            );
+            let errors = script_errors(&src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}");
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == expected_vocab),
+                "{src}: {:?}",
+                error.reason
+            );
+        }
+    }
+
+    #[test]
+    fn nested_vocabulary_matches_only_at_declared_list_depth() {
+        use crate::fact::Vocabulary;
+        for wrong_depth in ["`dir 42", "[[`dir 42]]", "[[`dir `name git]]"] {
+            let src = format!("grant [exec: [allow: {wrong_depth}]] {{ return 1 }}");
+            let errors = script_errors(&src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}");
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == Vocabulary::ExecTarget),
+                "{src}: {:?}",
+                error.reason
+            );
+        }
+        for (at_depth, want_hint) in [
+            ("[`dir 42]", super::DIR_TARGET.untagged),
+            ("[`dir `cwd 42]", super::DIR_TARGET.payload),
+        ] {
+            let src = format!("grant [exec: [allow: {at_depth}]] {{ return 1 }}");
+            let errors = script_errors(&src);
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}");
+            };
+            assert!(
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == Vocabulary::DirTarget),
+                "{src}: {:?}",
+                error.reason
+            );
+            assert_eq!(error.hint().as_deref(), Some(want_hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn failed_vocabulary_options_do_not_leak_nested_payload_bindings() {
+        for allow in ["[[`dir $z]]", "[`dir $z, `bogus]"] {
+            let src = format!(
+                "let f = {{ |z| grant [exec: [allow: {allow}]] {{ return 1 }}; return $[1 + $z] }}"
+            );
+            let errors = script_errors(&src);
+            let [error] = &errors[..] else {
+                panic!("{src} leaked a binding into `$z`: {errors:?}");
+            };
+            let pos = error.pos.expect("located at allow:");
+            assert_eq!(&src[pos.start as usize..pos.end as usize], allow);
+        }
     }
 }
