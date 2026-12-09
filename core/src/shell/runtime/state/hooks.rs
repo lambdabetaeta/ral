@@ -8,6 +8,9 @@
 //! which looks it up here and applies it. The table is a namespace apart from
 //! the lexical scope and the handler stack: a hook is never resolved by
 //! `$name` and never consulted at command position.
+//!
+//! Beside it, the hook events a plugin manifest names, what each passes its
+//! handler, and a keybinding's guard.
 
 use crate::fact::{
     BlockRole, HookArity, HookNotFunction, HookRef, HookRegistrationFailure, HookSignature,
@@ -17,10 +20,14 @@ use crate::io::RunIo;
 use crate::ir::{Binding, ValClos, View};
 use crate::process::RequestedTerminalAccess;
 use crate::shell::runtime::{Shell, ill_typed};
+use crate::ty::Typed;
+use crate::{label, record, variant};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt;
+use strum::{EnumString, IntoStaticStr, VariantArray};
+
 // ── Hook identity ───────────────────────────────────────────────────────
 
 /// The unique name a plugin was loaded under.
@@ -72,6 +79,131 @@ impl fmt::Display for HookName {
         }
     }
 }
+
+// ── Hook events ─────────────────────────────────────────────────────────
+
+/// What a hook event passes its handler; the payload fixes the event, so a
+/// dispatcher cannot pass one event's payload to another's handlers.
+pub trait HookPayload: Typed {
+    const EVENT: HookEvent;
+}
+
+/// Every hook event, a row each: its variant, its payload, its manifest label.
+/// `$then` receives the rows, so `HookEvent` here and the checker's `hooks:`
+/// table are one list.  Payloads are distinct, as each is its event's
+/// [`HookPayload`], and fully qualified, so every invocation site names the
+/// same types.
+macro_rules! hook_events {
+    ($then:ident) => {
+        $then! {
+            BufferChange($crate::shell::runtime::BufferChange): "buffer-change",
+            Complete($crate::shell::runtime::CommandAt): "complete",
+            PreExec($crate::shell::runtime::PreExec): "pre-exec",
+            PostExec($crate::shell::runtime::PostExec): "post-exec",
+            Chpwd($crate::shell::runtime::Chpwd): "chpwd",
+            // `String` is the prompt's by this row alone: no other event may take it.
+            Prompt(::std::string::String): "prompt",
+        }
+    };
+}
+pub(crate) use hook_events;
+
+macro_rules! hook_event_enum {
+    ($($event:ident($payload:ty): $label:literal),+ $(,)?) => {
+        /// Hook events recognised in manifests.  A typo is a static error, so a
+        /// plugin cannot register a handler that never fires.
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, Hash, EnumString, IntoStaticStr, VariantArray,
+        )]
+        pub enum HookEvent {
+            $(#[strum(serialize = $label)] $event),+
+        }
+
+        $(impl HookPayload for $payload {
+            const EVENT: HookEvent = HookEvent::$event;
+        })+
+    };
+}
+
+hook_events!(hook_event_enum);
+label!(HookEvent);
+
+// What each hook event passes its handler.
+
+#[derive(Clone, Debug)]
+pub struct BufferChange {
+    pub old: String,
+}
+
+record!(typed BufferChange { old: "old" });
+
+/// The simple command around the cursor: `words[current]` is the word
+/// being typed, starting at char `offset`; the default, no command.
+#[derive(Clone, Debug, Default)]
+pub struct CommandAt {
+    pub words: Vec<String>,
+    pub current: usize,
+    pub offset: usize,
+}
+
+record!(typed CommandAt {
+    words: "words",
+    current: "current",
+    offset: "offset",
+});
+
+#[derive(Clone, Debug)]
+pub struct PreExec {
+    pub src: String,
+}
+
+record!(typed PreExec { src: "src" });
+
+#[derive(Clone, Debug)]
+pub struct PostExec {
+    pub src: String,
+    pub status: i64,
+}
+
+record!(typed PostExec {
+    src: "src",
+    status: "status",
+});
+
+#[derive(Clone, Debug)]
+pub struct Chpwd {
+    pub old: String,
+    pub new: String,
+}
+
+record!(typed Chpwd {
+    old: "old",
+    new: "new",
+});
+
+#[derive(Clone, Debug)]
+pub struct KeyPress {
+    pub key: String,
+    pub mode: String,
+}
+
+record!(typed KeyPress {
+    key: "key",
+    mode: "mode",
+});
+
+/// Where a binding claims its key: always, or only where the regex matches
+/// left of the cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Guard {
+    Always,
+    When(String),
+}
+
+variant!(typed Guard {
+    Always: "always",
+    When(String): "when",
+});
 
 // ── Hook signature ──────────────────────────────────────────────────────
 

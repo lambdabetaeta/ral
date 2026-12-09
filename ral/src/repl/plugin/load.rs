@@ -327,38 +327,41 @@ mod tests {
         .expect("two bindings on one key must not collide");
     }
 
-    /// A non-function handler is refused by the install check, naming the handler.
+    /// Options reach a factory's manifest unchecked, so registration is their
+    /// boundary: a binary hook is refused naming plugin, event and arity; a
+    /// non-function handler is refused after the hook registered, and the load
+    /// rolls that hook back.
     #[test]
-    fn non_function_handler_is_refused_at_install() {
-        let mut shell = ral_core::test_helper::core_shell();
-        let Err(error) = install_bindings(
-            &[("foo".into(), ValClos::int(3))],
-            &mut Vec::new(),
-            &mut shell,
-        ) else {
-            panic!("an Int handler must be refused")
-        };
-        assert!(
-            error.describe().contains("handler: field \"foo\""),
-            "{}",
-            error.describe()
-        );
-    }
-
-    /// A two-parameter lifecycle handler is rejected at load, with an error
-    /// naming the hook and the arity mismatch.
-    #[test]
-    fn two_parameter_lifecycle_handler_is_rejected() {
+    fn registration_refuses_option_supplied_handlers_and_rolls_back() {
         use ral_core::fact::{
             HookArity, HookRef, HookRegistrationFailure, HookSignature, PluginHookRef,
         };
-        let mut shell = ral_core::test_helper::core_shell();
-        let h = crate::repl::eval(&mut shell, "{ |_src _status| return () }");
-        let err =
-            register_plugin_hooks("p", &hooks_only(vec![(HookEvent::PostExec, h)]), &mut shell)
-                .unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin.ral");
+        std::fs::write(
+            &path,
+            "return { |options| return [name: p, hooks: [post-exec: $options[hook]], handlers: [:, foo: $options[handler]]] }",
+        )
+        .unwrap();
+        let load = |hook: &str, handler: &str| {
+            let mut shell = ral_core::test_helper::core_shell();
+            let options =
+                crate::repl::eval(&mut shell, &format!("[hook: {hook}, handler: {handler}]"));
+            let Err(Break::Error(error)) = load_plugin(
+                &ral_core::path::shown(&path),
+                options.as_map("options").unwrap(),
+                &Mooring::adrift(),
+                &mut shell,
+            ) else {
+                panic!("the load must be refused: {hook}, {handler}")
+            };
+            assert!(!shell.has_hook(&HookName::plugin("p", "post-exec")));
+            assert!(!shell.has_handler("foo"));
+            error
+        };
+        let error = load("{ |_src _status| return () }", "{ |_args| return () }");
         assert_eq!(
-            err.reason,
+            error.reason,
             Reason::State(Box::new(StateFailure::HookRegistration(
                 HookRegistrationFailure::Arity(HookArity {
                     name: HookRef::Plugin(PluginHookRef {
@@ -370,6 +373,12 @@ mod tests {
                     signature: HookSignature::Hook("post-exec".into()),
                 })
             )))
+        );
+        let error = load("{ |_ev| return () }", "3");
+        assert!(
+            error.describe().contains("handler: field \"foo\""),
+            "{}",
+            error.describe()
         );
     }
 

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 933726fc
+generated_at_commit: 224fd18b
 generated_at_date: 2026-12-09
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -176,21 +176,19 @@ their `CompId`/`TyId` nodes in `Unifier`.
   and `RC`. `unify_held` equates a field with its declared type once, refining a failed
   vocabulary equation through `vocab_clash` (`Unifier::variant_payload_at` and
   `probe`) to the innermost nested vocabulary whose payload clashed; no declared
-  table becomes a unified record type.
-- `table/manifest.rs`: the plugin manifest's table, `MANIFEST`, and every type
-  it names. One `hook_events!` row per event spells its variant, payload and
-  label, and the macro emits both `HookEvent` and the `HOOKS` table, each
-  event's handler a function of its payload. The payloads are `Typed`
-  records — `BufferChange`, `CommandAt`, `PreExec`, `PostExec`, `Chpwd`,
-  `KeyPress`; `prompt`'s is the `String` — and `Guard` (`` `always `` or
-  `` `when regex ``) is a `Typed` variant. `keybindings` is a list of one
-  closed record `[guard, handler, key]`. `shell::runtime` re-exports them for
-  the host, whose dispatchers encode the payloads
-  ([[map/repl/plugins|plugins]]).
+  table becomes a unified record type. `free_ret` is a computation of grade
+  and result free: a `Setting(Block)` block is a thunk of it, a hook handler a
+  thunk of a function into it.
+- `table/manifest.rs`: the plugin manifest's table, `MANIFEST`. Its `HOOKS`
+  table is `hook_table`, applied by `hook_events!` to the hook events' rows,
+  which live host-side with `HookEvent`, the payloads and `Guard`
+  ([[map/core/shell-state|shell-state]]): each event's handler a function of
+  its payload. `keybindings` is a list of one closed record
+  `[guard, handler, key]`, its handler a function of `KeyPress`.
 - `error.rs`: `TypeError` (with `reason`, `weak`, `unit` and `committed:
   Option<Commitment>`), `TypeErrorKind`, `Reason`, `Standing`, `UnitCall`,
-  `Unwritten`, `OptionsContext`, `Collection` (`Handlers`, `Env`: a map key,
-  whose nouns word its hint); reasons include `Collection(Collection)` and
+  `Unwritten`, `OptionsContext`, `Collection` (`Handlers`, `Env`: a map
+  key); reasons include `Collection(Collection)` and
   `Keybindings`, a list's and so not a `Collection`; kinds include `OptionsMissing` (T0081),
   `OptionsNotWritten` (T0077), `TableNotWritten` (T0079) and `ExecArgNotText`
   (retaining whether a head was handled where written). A kind that shows
@@ -201,7 +199,8 @@ their `CompId`/`TyId` nodes in `Unifier`.
   (`commitment_note`), replacing the generic guidance; `CallsReturnedBlock`
   shows both explicit spellings. `collection_hint` is the one hint for a map
   key: a record, or any other non-map, where the map is wanted, worded by
-  the `Collection`'s nouns, else `Collection::element_hint`; `keybindings_hint`
+  `Collection`'s nouns (`key`, `relation`, `entry`, `example`), else
+  `Collection::element_hint`; `keybindings_hint`
   names the list spelling and a missing `guard`.
 
 The type language, schemes, and site data live below this module in

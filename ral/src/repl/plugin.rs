@@ -530,26 +530,17 @@ mod tests {
         );
     }
 
-    /// An empty list claims nothing: the engine answers.
+    /// An empty list or `()` claims nothing, silently: the engine answers.
     #[test]
-    fn an_empty_complete_list_passes_to_the_engine() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| return [] }")]);
-        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        assert_eq!(
-            lock(&host.runtime).diagnostics.messages,
-            Vec::<String>::new()
-        );
-    }
-
-    /// `()` passes, silently.
-    #[test]
-    fn a_unit_complete_return_passes_silently() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| return () }")]);
-        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        assert_eq!(
-            lock(&host.runtime).diagnostics.messages,
-            Vec::<String>::new()
-        );
+    fn an_empty_or_unit_complete_return_passes_silently() {
+        for handler in ["{ |_at| return [] }", "{ |_at| return () }"] {
+            let (t, host, _) = dressed(&[("p", HookEvent::Complete, handler)]);
+            assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
+            assert_eq!(
+                lock(&host.runtime).diagnostics.messages,
+                Vec::<String>::new()
+            );
+        }
     }
 
     /// A value of the wrong shape passes, with one warning deferred.

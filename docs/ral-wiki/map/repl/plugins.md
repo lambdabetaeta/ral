@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 933726fc
+generated_at_commit: 224fd18b
 generated_at_date: 2026-12-09
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/repl/enquiry.rs]
 ---
@@ -22,8 +22,8 @@ the runtime, that page owns the rendering.
 
 A *hook* is a handler a plugin's manifest names for one of six events (the
 `HookEvent` enum, whose labels are the keys of the manifest's `hooks:` table;
-both are emitted by one `hook_events!` row per event in core's
-`typecheck/table/manifest.rs`, [[map/core/typecheck|typecheck]]),
+both come from one `hook_events!` row per event in core's
+`shell/runtime/state/hooks.rs`, [[map/core/shell-state|shell-state]]),
 registered into the shell's hook table under `HookName::plugin(name, event)`
 by the load builtin, with the policy its event needs
 (`load.rs::register_plugin_hooks`, an exhaustive match on the event): all as `HookSig::Hook { kind }`, all
@@ -220,8 +220,9 @@ earlier, or on a proper prefix wherever loaded.
   Its runtime carrier is a map; `parse(MapRef)` splits it into the first-order
   `Manifest` (`{name, hooks, keybindings: [{key, guard}]}`) the host is told
   and the `ManifestHandlers` (hook, keybinding, and command-handler values)
-  the engine keeps. A `KeySpec` carries a core `Guard`, decoded by
-  `Guard::decode`, and is validated at load — notation parsed, a
+  the engine keeps. A `KeySpec`'s `key` and core `Guard` are decoded as data
+  (`data_field`; the handler, a block, is the one field that is not), and it
+  is validated at load — notation parsed, a
   `` `when `` regex compiled (`` `always `` is unguarded):
   `ctrl-c`/`ctrl-d` are reserved outright, as any chord of a sequence
   (`reserved_action`, the session's escape hatches); a sequence not beginning

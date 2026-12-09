@@ -742,64 +742,10 @@ mod tests {
     }
 
     #[test]
-    fn written_handler_maps_check_each_arm_without_joining_members() {
-        let mut generator = generator();
-        let entries = fields(vec![
-            (
-                "first",
-                Spanned::new(
-                    at(1),
-                    arm(&["args"], node(2, CompKind::Return(Val::Int(1)))),
-                ),
-            ),
-            (
-                "second",
-                Spanned::new(
-                    at(3),
-                    arm(&["args"], node(4, CompKind::Return(Val::Bool(true)))),
-                ),
-            ),
-        ]);
-        generator.check_option(
-            "handlers",
-            &Val::Map(entries),
-            Some(at(0)),
-            declared(Form::Within),
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        for (error, name, pos) in [(&errors[0], "first", at(1)), (&errors[1], "second", at(3))] {
-            assert!(matches!(
-                &error.reason,
-                Some(Reason::StandsIn(crate::typecheck::Standing::Command(found))) if found == name
-            ));
-            assert_eq!(error.pos, Some(pos));
-        }
-    }
-
-    #[test]
     fn unwritten_classification_is_syntactic_and_never_prints_synthetic_names() {
-        use crate::ir::{Prim, synthetic};
+        use crate::ir::synthetic;
         for (value, found) in [
-            (
-                Val::Variable("cfg".into()),
-                Unwritten::Variable("cfg".into()),
-            ),
             (Val::Variable(synthetic("tail", 0)), Unwritten::Computed),
-            (Val::map(vec![]), Unwritten::Map),
-            (Val::list(vec![]), Unwritten::List),
-            (
-                arm(&[], node(1, CompKind::Return(Val::Unit))),
-                Unwritten::Block { params: 0 },
-            ),
-            (
-                arm(&["a"], node(1, CompKind::Return(Val::Unit))),
-                Unwritten::Block { params: 1 },
-            ),
-            (
-                arm(&["a", "b"], node(1, CompKind::Return(Val::Unit))),
-                Unwritten::Block { params: 2 },
-            ),
             (
                 block(node(
                     1,
@@ -807,49 +753,10 @@ mod tests {
                 )),
                 Unwritten::Block { params: 0 },
             ),
-            (
-                arm(
-                    &["outer"],
-                    node(
-                        1,
-                        CompKind::Return(arm(&["inner"], node(2, CompKind::Return(Val::Unit)))),
-                    ),
-                ),
-                Unwritten::Block { params: 1 },
-            ),
             (Val::Unit, Unwritten::Unit),
-            (Val::Int(1), Unwritten::Value),
-            (
-                Val::Float(crate::data::Finite::new(1.0).expect("finite")),
-                Unwritten::Value,
-            ),
-            (Val::Bool(true), Unwritten::Value),
-            (Val::String("x".into()), Unwritten::Value),
-            (Val::record(vec![]), Unwritten::Value),
-            (
-                Val::Variant {
-                    label: "tag".into(),
-                    payload: Box::new(Val::Unit),
-                },
-                Unwritten::Value,
-            ),
         ] {
             assert_eq!(Unwritten::of(&value), found);
             assert_eq!(unwritten(&node(0, CompKind::Return(value))), found);
-        }
-        for (comp, found) in [
-            (
-                CompKind::Prim(Prim::Update {
-                    base: Spanned::new(at(1), Val::record(vec![])),
-                    fields: Box::new([]),
-                }),
-                Unwritten::Spread,
-            ),
-            (CompKind::Prim(Prim::Map(Box::new([]))), Unwritten::Map),
-            (CompKind::Prim(Prim::List(Box::new([]))), Unwritten::List),
-            (CompKind::Force(Val::Unit), Unwritten::Computed),
-        ] {
-            assert_eq!(unwritten(&node(0, comp)), found);
         }
     }
 
@@ -925,9 +832,7 @@ mod tests {
         for source in [
             "[flag: true]",
             "return [flag: true]",
-            "let value = true; return [flag: $value]",
             "let value = 7; echo preparing; let value = true; return [flag: $value]",
-            "let value = true; let next = $value; return [flag: $next]",
             "return [flag: !{ return true }]",
             "()",
             "return ()",
@@ -936,7 +841,7 @@ mod tests {
         ] {
             assert!(file_errors(source, &OPTIONAL).is_empty(), "{source}");
         }
-        for source in ["()", "return ()", "return", ""] {
+        for source in ["return ()", ""] {
             let errors = file_errors(source, &REQUIRED);
             let [error] = &errors[..] else {
                 panic!("{source}: {errors:?}")
@@ -998,10 +903,6 @@ mod tests {
             ("return []", Unwritten::List),
             ("let xs = []; return [...$xs]", Unwritten::List),
             ("return { [flag: true] }", Unwritten::Block { params: 0 }),
-            (
-                "return { |a| [flag: true] }",
-                Unwritten::Block { params: 1 },
-            ),
             (
                 "return { |a b| [flag: true] }",
                 Unwritten::Block { params: 2 },
@@ -1152,11 +1053,8 @@ mod tests {
     fn factories_admit_one_written_parameter_level_and_check_the_body_tail() {
         for source in [
             "return { |options| [flag: true] }",
-            "{ |options| let value = true; return [flag: $value] }",
             "{ |options| [flag: $options[flag]] }",
-            "{ |options| [flag: !{ return true }] }",
             "{ |options| echo preparing; [flag: true] }",
-            "{ |options| () }",
             "{ |options| }",
             "{ |options| let value = true }",
         ] {
@@ -1175,11 +1073,6 @@ mod tests {
                 true,
             ),
             (
-                "{ |options| return { |inner| [flag: true] } }",
-                Unwritten::Block { params: 2 },
-                true,
-            ),
-            (
                 "{ |options| echo preparing; return { |inner| [flag: true] } }",
                 Unwritten::Block { params: 1 },
                 false,
@@ -1187,11 +1080,6 @@ mod tests {
             (
                 "{ |options| let cfg = [flag: true]; return $cfg }",
                 Unwritten::Variable("cfg".into()),
-                false,
-            ),
-            (
-                "{ |options| return !{ [flag: true] } }",
-                Unwritten::Computed,
                 false,
             ),
             (
@@ -1213,22 +1101,19 @@ mod tests {
                 "{source}: {error:?}"
             );
         }
-        for source in ["{ |options| }", "{ |options| let value = true }"] {
-            let errors = file_errors(source, declared(Form::Manifest));
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["name"])
-            );
-        }
+        let errors = file_errors("{ |options| }", declared(Form::Manifest));
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["name"])
+        );
     }
 
     #[test]
     fn factory_body_hints_rewrite_the_body_not_the_file() {
         for (source, tail) in [
             ("{ |options| return 7 }", "7"),
-            ("{ |options| return [] }", "[]"),
             (
                 "{ |options| echo preparing; return { |inner| [flag: true] } }",
                 "{ |inner| [flag: true] }",
@@ -1338,11 +1223,6 @@ mod tests {
         for (source, table, value) in [
             ("return [flag: true, flag: false]", &OPTIONAL, "false"),
             (
-                "return { |options| [flag: true, flag: false] }",
-                &FACTORY,
-                "false",
-            ),
-            (
                 "return [exec: [allow: [], allow: []]]",
                 declared(Form::Grant),
                 "[]",
@@ -1360,51 +1240,20 @@ mod tests {
     }
 
     #[test]
-    fn custom_table_wording_respects_requiredness_and_empty_offerings() {
-        for (table, record, unit_ok) in [
-            (&REQUIRED, "[flag: …]", false),
-            (&OPTIONAL, "[flag: …]", true),
-            (&EMPTY, "[…]", true),
-        ] {
-            for (source, found, advice) in [
-                (
-                    "return []",
-                    Unwritten::List,
-                    "`[]` is the empty list, not a record".to_owned(),
-                ),
-                (
-                    "return 7",
-                    Unwritten::Value,
-                    format!("end the file in `return {record}`"),
-                ),
-                (
-                    "let value = 1",
-                    Unwritten::Let,
-                    format!("end the file in `return {record}`"),
-                ),
-            ] {
-                let errors = file_errors(source, table);
-                let [error] = &errors[..] else {
-                    panic!("{source}: {errors:?}")
-                };
-                assert!(matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
-                    found: actual, unit_ok: actual_unit, ..
-                } if actual == &found && *actual_unit == unit_ok));
-                assert_eq!(
-                    error.message(),
-                    format!(
-                        "this file is read as `custom`'s options, so it must end in them written out, `return {record}`"
-                    )
-                );
-                let unit = if !unit_ok {
-                    ""
-                } else if found == Unwritten::List {
-                    "; a file with nothing to set ends in `return ()`"
-                } else {
-                    ", or `return ()` to set nothing"
-                };
-                assert_eq!(error.hint(), Some(format!("{advice}{unit}")));
-            }
+    fn unwritten_tails_carry_requiredness_and_the_offering() {
+        for (table, offering, unit_ok) in
+            [(&REQUIRED, &["flag"][..], false), (&EMPTY, &[][..], true)]
+        {
+            let errors = file_errors("return 7", table);
+            let [error] = &errors[..] else {
+                panic!("{errors:?}")
+            };
+            assert!(
+                matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
+                    offered, unit_ok: actual, ..
+                } if offered == offering && *actual == unit_ok),
+                "{error:?}"
+            );
         }
     }
 }

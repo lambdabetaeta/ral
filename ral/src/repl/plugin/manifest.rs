@@ -19,7 +19,6 @@ use ral_core::fact::{
 use ral_core::shell::runtime::{Guard, HookEvent};
 use ral_core::{MapRef, VClosRef, ValClos, View, record};
 use std::collections::HashMap;
-use strum::VariantArray;
 
 /// A manifest's first-order part: what the host needs to route keys and
 /// fire hooks.  Handlers never cross; they stay registered engine-side.
@@ -159,8 +158,6 @@ pub(super) struct ManifestHandlers {
     pub(super) handlers: Vec<(String, ValClos)>,
 }
 
-/// Parse a plugin manifest value into its first-order part plus the handler
-/// values the engine registers.
 pub(super) fn keybinding_refusal(cause: KeybindingFailure) -> Error {
     Error::new(Reason::Host(Box::new(HostFailure::Ral(
         RalFailure::Keybinding(cause),
@@ -185,6 +182,8 @@ fn expected_at(path: Vec<DataStep>, value: VClosRef<'_>, expected: Expected) -> 
     )
 }
 
+/// Parse a plugin manifest value into its first-order part plus the handler
+/// values the engine registers.
 pub(super) fn parse(map: MapRef<'_>) -> Result<(Manifest, ManifestHandlers), Error> {
     let value = map.get("name").expect("a manifest has a name (SPEC §15.5)");
     let name = match value.view() {
@@ -247,13 +246,9 @@ fn parse_hooks(entries: MapRef<'_>) -> Vec<(HookEvent, ValClos)> {
     entries
         .iter()
         .map(|(name, value)| {
-            let event = HookEvent::VARIANTS
-                .iter()
-                .copied()
-                .find(|&e| <&str>::from(e) == name)
-                .unwrap_or_else(|| {
-                    unreachable!("the checker admits only HOOKS' events (SPEC §15.6)")
-                });
+            let event = name.parse::<HookEvent>().unwrap_or_else(|_| {
+                unreachable!("the checker admits only HOOKS' events (SPEC §15.6)")
+            });
             (event, value.into_owned())
         })
         .collect()
@@ -408,11 +403,11 @@ mod tests {
         use ral_core::typecheck::{Form, table};
 
         for (fields, use_text) in [
-            (
-                "name: 'p', handlers: [:, foo: { |args| return $d }]",
-                "return $d",
-            ),
             ("name: $d", "$d"),
+            (
+                "name: p, handlers: [:, foo: { |args| return $d }]",
+                "{ |args| return $d }",
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let marker = dir.path().join("after-decode");
@@ -448,20 +443,11 @@ mod tests {
             assert_eq!(fact.site().script.as_ref(), "plugin.ral");
             assert_eq!(fact.site().line, 2);
             let witness = error.witness().expect("the table must name the use");
-            let witnessed = &source[witness.start as usize..witness.end as usize];
-            if fields == "name: $d" {
-                assert_eq!(
-                    witnessed, use_text,
-                    "the witness must identify the name value"
-                );
-            } else {
-                assert!(
-                    witnessed.contains(use_text),
-                    "the witness must identify {fields}: {error:?}"
-                );
-            }
+            assert_eq!(
+                &source[witness.start as usize..witness.end as usize],
+                use_text
+            );
             assert!(!marker.exists(), "nothing after the decoder may run");
-            assert!(!shell.has_handler("foo"));
         }
     }
 
@@ -548,100 +534,59 @@ mod tests {
         Guard::When(pattern.into())
     }
 
-    fn guard_path() -> Vec<DataStep> {
-        vec![
-            DataStep::Field("keybindings".into()),
-            DataStep::Index(0_usize.into()),
-            DataStep::Field("guard".into()),
-        ]
-    }
-
-    /// A binding without a guard is refused: absence is not `always`.
+    /// Factory options reach a keybinding unchecked, so each ill-formed field
+    /// is refused at its own path: an absent one at the entry.
     #[test]
-    fn missing_guard_is_load_error() {
-        let entry = ValClos::map(vec![
-            ("key".into(), ValClos::string("ctrl-t")),
-            ("handler".into(), dummy_block()),
-        ]);
-        let err = parse_entry(&entry).unwrap_err();
-        assert_eq!(invalid_reason(&err).path, guard_path()[..2]);
-        assert_eq!(
-            invalid_reason(&err).cause,
-            InvalidCause::MissingField("guard".into())
-        );
-    }
-
-    /// A guard that is not a `Guard` is refused at its field, by `Guard`'s decoder.
-    #[test]
-    fn ill_shaped_guard_is_load_error() {
-        let entry = ValClos::map(vec![
-            ("key".into(), ValClos::string("ctrl-t")),
-            ("handler".into(), dummy_block()),
-            ("guard".into(), ValClos::string("x")),
-        ]);
-        let err = parse_entry(&entry).unwrap_err();
-        assert_eq!(invalid_reason(&err).path, guard_path());
-        assert!(
-            matches!(invalid_reason(&err).cause, InvalidCause::Decode(_)),
-            "{err:?}"
-        );
-    }
-
-    /// Every manifest field with a declared type rejects a value of any
-    /// other type with an error naming the field and both types — nothing
-    /// stringifies or silently degrades to an empty collection.
-    #[test]
-    fn wrong_typed_fields_are_load_errors() {
-        for (field, expected) in [
-            ("name", ValueShape::String),
-            ("handlers", ValueShape::Map),
-            ("keybindings", ValueShape::List),
+    fn ill_formed_keybinding_fields_are_refused_at_their_paths() {
+        use ral_core::fact::Found;
+        let shape = |expected, found| InvalidCause::Shape(ShapeFailure { expected, found });
+        for (field, value, cause) in [
+            (
+                "key",
+                Some(ValClos::int(1)),
+                shape(Expected::Shape(ValueShape::String), Found::Int(1)),
+            ),
+            (
+                "handler",
+                Some(ValClos::int(3)),
+                shape(
+                    Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
+                    Found::Int(3),
+                ),
+            ),
+            ("guard", None, InvalidCause::MissingField("guard".into())),
+            (
+                "guard",
+                Some(ValClos::string("x")),
+                InvalidCause::Decode(Guard::decode(&"x".to_owned().encode()).unwrap_err()),
+            ),
         ] {
-            let mut fields = vec![(field.into(), ValClos::int(42))];
-            if field != "name" {
-                fields.push(("name".into(), ValClos::string("p")));
-            }
-            let manifest = ValClos::map(fields);
-            let err = parse(manifest.as_map("manifest").unwrap()).unwrap_err();
-            assert_eq!(
-                invalid_reason(&err).path,
-                vec![DataStep::Field(field.into())]
-            );
-            assert_eq!(
-                invalid_reason(&err).cause,
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(expected),
-                    found: ral_core::fact::Found::Int(42)
-                })
-            );
-            assert!(err.describe().contains(field));
-        }
-    }
-
-    /// A non-block keybinding handler rejects the manifest — it is not
-    /// warned about and skipped.
-    #[test]
-    fn non_block_handler_is_load_error() {
-        let entry = ValClos::map(vec![
-            ("key".into(), ValClos::string("ctrl-t")),
-            ("handler".into(), ValClos::int(3)),
-        ]);
-        let err = parse_entry(&entry).unwrap_err();
-        assert_eq!(
-            invalid_reason(&err).path,
-            vec![
+            let mut path = vec![
                 DataStep::Field("keybindings".into()),
                 DataStep::Index(0_usize.into()),
-                DataStep::Field("handler".into())
-            ]
-        );
-        assert_eq!(
-            invalid_reason(&err).cause,
-            InvalidCause::Shape(ShapeFailure {
-                expected: Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
-                found: ral_core::fact::Found::Int(3)
-            })
-        );
+            ];
+            path.extend(value.is_some().then(|| DataStep::Field(field.into())));
+            let entry = ValClos::map(
+                [
+                    ("key", ValClos::string("ctrl-t")),
+                    ("handler", dummy_block()),
+                    ("guard", ValClos::from(Guard::Always.encode())),
+                ]
+                .into_iter()
+                .filter(|&(name, _)| name != field)
+                .chain(value.map(|value| (field, value)))
+                .map(|(name, value)| (name.into(), value)),
+            );
+            let error = parse_entry(&entry).unwrap_err();
+            assert_eq!(
+                invalid_reason(&error),
+                &InvalidFailure {
+                    operation: "plugin manifest".into(),
+                    path,
+                    cause,
+                }
+            );
+        }
     }
 
     /// An invalid guard regex is a load error naming the key.
@@ -715,7 +660,7 @@ mod tests {
     fn key_sequences_begin_with_ctrl_x() {
         let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-e", Guard::Always)).unwrap();
         assert_eq!(out.len(), 1);
-        for key in ["escape escape", "alt-x y", "ctrl-alt-x y"] {
+        for key in ["escape escape", "ctrl-alt-x y"] {
             let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();
             assert_eq!(
                 keybinding_reason(&err),

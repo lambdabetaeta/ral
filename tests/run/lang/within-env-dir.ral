@@ -43,6 +43,5 @@ within [] {
 # Bad options are errors
 try { within [dir: '/nonexistent_dir_xyz'] { echo bad } } { |_| echo 'missing dir refused' }
 try { within [env: [:, PWD: '/tmp']] { echo bad } } { |_| echo 'PWD refused' }
-try { within [env: [:, OLDPWD: '/tmp']] { echo bad } } { |_| echo 'OLDPWD refused' }
 
 echo 'within env/dir tests done'

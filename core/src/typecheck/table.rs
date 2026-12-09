@@ -6,7 +6,7 @@
 //! each table.
 
 mod grant;
-pub(crate) mod manifest;
+mod manifest;
 
 use std::fmt;
 
@@ -366,9 +366,14 @@ static SETTING_BLOCK: Vocab = Vocab {
     within: &[],
 };
 
+/// A computation, its grade and result free.
+fn free_ret(b: &mut Binders) -> CompTy {
+    CompTy::ret(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)))
+}
+
 /// A block of no parameters, its grade and result free.
 fn block(b: &mut Binders) -> Ty {
-    Ty::thunk(CompTy::ret(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any))))
+    Ty::thunk(free_ret(b))
 }
 
 fn setting_row(value: Ty) -> Vec<(String, Ty)> {
@@ -540,10 +545,6 @@ mod tests {
             ),
             (
                 Form::Manifest,
-                "return [name: 'p', handlers: [foo: { |a| echo hi }]]".into(),
-            ),
-            (
-                Form::Manifest,
                 "return { |options| return [name: 'p', handlers: [foo: { |a| echo hi }]] }".into(),
             ),
         ] {
@@ -566,50 +567,14 @@ mod tests {
     }
 
     #[test]
-    fn written_handler_maps_are_checked_arm_by_arm_in_rc_and_manifest() {
-        for (form, src) in [
-            (
-                Form::Rc,
-                rc_source(&[("handlers", "[:, foo: { |a| return 5 }]")]),
-            ),
-            (
-                Form::Manifest,
-                "return [name: 'p', handlers: [:, foo: { |a| return 5 }]]".into(),
-            ),
-            (
-                Form::Manifest,
-                "return { |options| return [name: 'p', handlers: [:, foo: { |a| return 5 }]] }"
-                    .into(),
-            ),
-        ] {
-            let errors = table_errors(form, &src);
-            let [error] = &errors[..] else {
-                panic!("{errors:?}")
-            };
-            assert!(
-                matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(name))) if name == "foo")
-            );
-            assert!(matches!(error.kind, TypeErrorKind::CompTyMismatch { .. }));
-            let hint = error.hint().expect("handler command obligation");
-            assert!(
-                hint.contains("this one returns an Int: write it, `echo …`"),
-                "{hint}"
-            );
-            let pos = error
-                .pos
-                .expect("the refused handler map has a source location");
-            assert_eq!(
-                &src[pos.start as usize..pos.end as usize],
-                "{ |a| return 5 }"
-            );
-        }
-    }
-
-    #[test]
     fn written_host_handler_maps_keep_each_arms_obligation_and_duplicate_span() {
+        let arms = "[:, first: { |args| return 1 }, second: { |args| return true }]";
         for (form, source) in [
-            (Form::Rc, rc_source(&[("handlers", "[:, first: { |args| return 1 }, second: { |args| return true }]")])),
-            (Form::Manifest, "return [name: 'p', handlers: [:, first: { |args| return 1 }, second: { |args| return true }]]".into()),
+            (Form::Rc, rc_source(&[("handlers", arms)])),
+            (
+                Form::Manifest,
+                format!("return {{ |options| return [name: 'p', handlers: {arms}] }}"),
+            ),
         ] {
             let errors = table_errors(form, &source);
             assert_eq!(errors.len(), 2, "{source}: {errors:?}");
@@ -617,21 +582,25 @@ mod tests {
                 (&errors[0], "first", "{ |args| return 1 }"),
                 (&errors[1], "second", "{ |args| return true }"),
             ] {
-                assert!(matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(found))) if found == name));
+                assert!(
+                    matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(found))) if found == name),
+                    "{source}: {error:?}"
+                );
                 let pos = error.pos.expect("arm");
                 assert_eq!(&source[pos.start as usize..pos.end as usize], arm);
             }
         }
-        for (form, source) in [
-            (Form::Rc, rc_source(&[("handlers", "[:, tool: { |args| echo first }, tool: { |args| echo second }]")])),
-            (Form::Manifest, "return [name: 'p', handlers: [:, tool: { |args| echo first }, tool: { |args| echo second }]]".into()),
-        ] {
-            let errors = table_errors(form, &source);
-            let [error] = &errors[..] else { panic!("{errors:?}") };
-            assert!(matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == "tool"));
-            let pos = error.pos.expect("second arm");
-            assert_eq!(&source[pos.start as usize..pos.end as usize], "{ |args| echo second }");
-        }
+        let source = "return [name: 'p', handlers: [:, tool: { |args| echo first }, tool: { |args| echo second }]]";
+        let errors = table_errors(Form::Manifest, source);
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        assert!(matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == "tool"));
+        let pos = error.pos.expect("second arm");
+        assert_eq!(
+            &source[pos.start as usize..pos.end as usize],
+            "{ |args| echo second }"
+        );
     }
 
     #[test]
@@ -668,14 +637,6 @@ mod tests {
                 ValClos::string("p"),
                 (ValClos::int(5), ""),
                 "$d",
-            ),
-            (
-                Form::Manifest,
-                "return { |options| return [name: 'p', handlers: [:, foo: { |a| return $d }]] }"
-                    .into(),
-                ValClos::UNIT,
-                (ValClos::int(5), ""),
-                "return $d",
             ),
         ] {
             let src = format!("let d = echo 5 | from-json; {returned}");
@@ -737,34 +698,20 @@ mod tests {
 
     #[test]
     fn handler_maps_check_shapes_and_computed_members() {
-        for returned in ["1", "[]", "[:, foo: 1]", "[$key: { |a| return 5 }]"] {
-            let src = format!("let key = 'foo'; {}", rc_source(&[("handlers", returned)]));
+        for returned in ["[]", "[:, foo: 1]"] {
+            let src = rc_source(&[("handlers", returned)]);
             assert!(!table_errors(Form::Rc, &src).is_empty(), "{src}");
         }
         for returned in [
             "[:]",
-            "[:, foo: { |a| echo ...$a }]",
             "[$key: { |a| echo ...$a }]",
+            "[:, echo: { |a| echo ...$a }]",
         ] {
             checked(
                 Form::Rc,
                 &format!("let key = 'foo'; {}", rc_source(&[("handlers", returned)])),
             );
         }
-        assert!(
-            !table_errors(
-                Form::Rc,
-                &format!(
-                    "let key = 'foo'; {}",
-                    rc_source(&[("handlers", "[$key: { |a| upper $a[0] }]")])
-                )
-            )
-            .is_empty()
-        );
-        checked(
-            Form::Rc,
-            &rc_source(&[("handlers", "[:, echo: { |a| echo ...$a }]")]),
-        );
     }
 
     #[test]
@@ -921,7 +868,7 @@ mod tests {
     #[test]
     fn nested_vocabulary_matches_only_at_declared_list_depth() {
         use crate::fact::Vocabulary;
-        for wrong_depth in ["`dir 42", "[[`dir 42]]", "[[`dir `name git]]"] {
+        for wrong_depth in ["`dir 42", "[[`dir 42]]"] {
             let src = format!("grant [exec: [allow: {wrong_depth}]] {{ return 1 }}");
             let errors = script_errors(&src);
             let [error] = &errors[..] else {

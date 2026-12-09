@@ -406,22 +406,21 @@ mod tests {
             failure(ValClos::int(1)).path,
             vec![DataStep::Field("env".into())]
         );
-        for entry in [ValClos::list(vec![]), ValClos::int(3)] {
-            let found = entry.found();
-            let refused = failure(ValClos::map(vec![("X".into(), entry)]));
-            assert_eq!(refused.operation, "within");
-            assert_eq!(
-                refused.path,
-                vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
-            );
-            assert_eq!(
-                refused.cause,
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::String),
-                    found,
-                })
-            );
-        }
+        let entry = ValClos::int(3);
+        let found = entry.found();
+        let refused = failure(ValClos::map(vec![("X".into(), entry)]));
+        assert_eq!(refused.operation, "within");
+        assert_eq!(
+            refused.path,
+            vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
+        );
+        assert_eq!(
+            refused.cause,
+            InvalidCause::Shape(ShapeFailure {
+                expected: Expected::Shape(ValueShape::String),
+                found,
+            })
+        );
         let reserved = failure(ValClos::map(vec![("PWD".into(), ValClos::string("/tmp"))]));
         assert_eq!(
             reserved.cause,

@@ -262,7 +262,14 @@ each settled source run:
   `seed_cwd` for an in-process front end.
 - `hooks.rs` — the hook table: named run roots (block, lambda or builtin),
   `vet_hook` / `register_hook`, plugin ledger, dispatched by `Program::Hook`
-  under each hook's `DefaultPolicy`.
+  under each hook's `DefaultPolicy`. Beside it, what a plugin's hooks are
+  passed: one `hook_events!` row per event spells its variant, payload and
+  label once, and is applied both here, to emit `HookEvent` and each
+  payload's `HookPayload`, and by the checker, to emit its `hooks:` table
+  ([[map/core/typecheck|typecheck]]). The payloads are `Typed` records —
+  `BufferChange`, `CommandAt`, `PreExec`, `PostExec`, `Chpwd`, `KeyPress`;
+  `prompt`'s is the `String`, by its row alone — and `Guard` (`` `always ``
+  or `` `when regex ``) is a `Typed` variant.
 - `context.rs`, `json.rs`, `notice.rs`, `workers.rs`, `bindings.rs`.
 
 Startup seeding is `shell::boot::seed_host_env`: env overrides

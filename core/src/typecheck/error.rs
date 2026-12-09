@@ -30,43 +30,11 @@ pub(super) type UnifyResult<T = ()> = Result<T, Box<UnifyError>>;
 /// A failed constraint with the reason it was raised under; boxed, being large.
 pub(super) type Clash = Box<(UnifyError, Reason)>;
 
-/// A map key, whose hint its nouns word.
+/// A map key whose hint `explain.rs` words.
 #[derive(Debug, Clone, Copy)]
 pub enum Collection {
     Handlers,
     Env,
-}
-
-impl Collection {
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            Self::Handlers => "handlers",
-            Self::Env => "env",
-        }
-    }
-
-    /// What the map relates: "command name to handler".
-    pub(crate) fn relation(self) -> &'static str {
-        match self {
-            Self::Handlers => "command name to handler",
-            Self::Env => "variable name to string",
-        }
-    }
-
-    pub(crate) fn entry(self) -> &'static str {
-        match self {
-            Self::Handlers => "handler",
-            Self::Env => "variable",
-        }
-    }
-
-    /// One entry's label and value, as written.
-    pub(crate) fn example(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Handlers => ("ll", "{ |args| … }"),
-            Self::Env => ("EDITOR", "'…'"),
-        }
-    }
 }
 
 /// A builtin still waiting for arguments where a ready computation is needed.

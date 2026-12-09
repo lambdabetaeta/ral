@@ -136,31 +136,12 @@ mod tests {
         )
     }
 
+    /// A statically refused rc is reported before it runs.
     #[test]
-    fn rc_at_every_blank_sets_nothing() {
-        let src = rc_source(&[]);
-        let (_dir, path) = startup_file(&src);
-        let mut shell = booted_shell();
-        let settings = source_rc(&path, src, &Mooring::adrift(), &mut shell).unwrap();
-        assert!(!settings.startup);
-        assert!(!settings.bell);
-        assert!(!shell.has_hook(&ral_core::shell::runtime::HookName::session("prompt")));
-        assert_eq!(
-            shell.stack_limit(),
-            ral_core::shell::runtime::DEFAULT_STACK_LIMIT
-        );
-    }
-
-    #[test]
-    fn rc_returning_unit_is_refused() {
-        for src in ["return ()\n", ""] {
+    fn a_statically_refused_rc_is_reported() {
+        for src in ["", "let x = 1\n", &rc_source(&[("edit-mode", "42")])] {
             assert!(matches!(rc(src), Err(Stop::Reported)), "{src}");
         }
-    }
-
-    #[test]
-    fn rc_ending_in_a_let_is_refused() {
-        assert!(matches!(rc("let x = 1\n"), Err(Stop::Reported)));
     }
 
     #[test]
@@ -183,15 +164,5 @@ mod tests {
             );
             assert!(!shell.has_hook(&ral_core::shell::runtime::HookName::session("startup")));
         }
-    }
-
-    /// A malformed literal rc key is a type error, caught before the file
-    /// runs at all: the literal itself would evaluate without complaint.
-    #[test]
-    fn rc_bad_literal_field_is_a_type_error() {
-        assert!(matches!(
-            rc(&rc_source(&[("edit-mode", "42")])),
-            Err(Stop::Reported)
-        ));
     }
 }

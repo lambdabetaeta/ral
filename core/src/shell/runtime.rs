@@ -24,12 +24,6 @@ pub(crate) use admit::pointer_token;
 
 pub use crate::typecheck::builtins::Convention;
 
-// Here because the host fires them: the hook events, what each passes its
-// handler, and a keybinding's guard.
-pub use crate::typecheck::table::manifest::{
-    BufferChange, Chpwd, CommandAt, Guard, HookEvent, HookPayload, KeyPress, PostExec, PreExec,
-};
-
 // Shared byte strings.
 pub use crate::data::Bytes;
 
@@ -75,7 +69,11 @@ pub use mooring::{
 
 mod state;
 pub(crate) use state::Context;
-pub use state::hooks::{DefaultPolicy, Hook, HookName, HookSig, Namespace, RegisterError};
+pub(crate) use state::hooks::hook_events;
+pub use state::hooks::{
+    BufferChange, Chpwd, CommandAt, DefaultPolicy, Guard, Hook, HookEvent, HookName, HookPayload,
+    HookSig, KeyPress, Namespace, PostExec, PreExec, RegisterError,
+};
 pub(crate) use state::json::RawContext;
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{Image, Terms};

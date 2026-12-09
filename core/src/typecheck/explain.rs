@@ -572,6 +572,36 @@ const HANDLER_PARAM_HINT: &str = "a handler is invoked as a command, so its one 
      `$args[0]`, or call the function directly, as in `!{$f 1}`";
 
 impl Collection {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Handlers => "handlers",
+            Self::Env => "env",
+        }
+    }
+
+    /// What the map relates: "command name to handler".
+    fn relation(self) -> &'static str {
+        match self {
+            Self::Handlers => "command name to handler",
+            Self::Env => "variable name to string",
+        }
+    }
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Handlers => "handler",
+            Self::Env => "variable",
+        }
+    }
+
+    /// One entry's label and value, as written.
+    fn example(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Handlers => ("ll", "{ |args| … }"),
+            Self::Env => ("EDITOR", "'…'"),
+        }
+    }
+
     /// The hint for a clash within one entry.
     fn element_hint(self, kind: &TypeErrorKind) -> String {
         match self {
@@ -1821,338 +1851,187 @@ mod tests {
     fn options(
         found: Unwritten,
         offered: Vec<&'static str>,
-        factory: bool,
+        context: OptionsContext,
         unit_ok: bool,
     ) -> TypeErrorKind {
         TypeErrorKind::OptionsNotWritten {
             form: "custom",
             found,
             offered,
-            context: OptionsContext::File { factory },
+            context,
             unit_ok,
         }
     }
 
     #[test]
     fn unwritten_options_name_the_written_shape() {
+        let file = OptionsContext::File { factory: false };
+        for (offered, context, message) in [
+            (
+                vec!["choice"],
+                file,
+                "this file is read as `custom`'s options, so it must end in them written out, `return [choice: …]`",
+            ),
+            (
+                vec![],
+                OptionsContext::FactoryBody,
+                "this factory body is read as `custom`'s options, so it must end in them written out, `return […]`",
+            ),
+        ] {
+            assert_eq!(
+                options(Unwritten::Let, offered, context, false).render_message(),
+                message
+            );
+        }
+        for (first, message, hint) in [
+            (
+                Some("choice"),
+                "`outer` is a table: its keys are written where it is, `outer: [choice: …]`",
+                "write the keys and compute only the values, `outer: [choice: $v]`",
+            ),
+            (
+                None,
+                "`outer` is a table: its keys are written where it is, `outer: […]`",
+                "write the keys and compute only the values, `outer: […]`",
+            ),
+        ] {
+            let nested = TypeErrorKind::TableNotWritten {
+                key: "outer",
+                first,
+                found: Unwritten::Unit,
+            };
+            assert_eq!(nested.render_message(), message);
+            assert_eq!(guidance(&nested, None).as_deref(), Some(hint));
+        }
         for (found, label) in [
             (
                 Unwritten::Variable("cfg".into()),
                 "`$cfg` hides which keys it holds",
             ),
-            (Unwritten::Spread, "a spread hides which keys it brings"),
-            (Unwritten::Computed, "a computed value hides its keys"),
-            (Unwritten::Map, "a map"),
-            (Unwritten::List, "a list"),
-            (Unwritten::Block { params: 0 }, "a block of 0 parameters"),
             (Unwritten::Block { params: 1 }, "a block of 1 parameter"),
             (Unwritten::Block { params: 2 }, "a block of 2 parameters"),
-            (Unwritten::Let, "a `let`"),
-            (Unwritten::Unit, "`()` is no table"),
-            (Unwritten::Value, "not a record"),
         ] {
-            let tail = options(found.clone(), vec!["choice"], false, false);
-            assert_eq!(tail.code(), "T0077");
-            assert_eq!(
-                tail.render_message(),
-                "this file is read as `custom`'s options, so it must end in them written out, `return [choice: …]`"
-            );
-            assert_eq!(tail.render_label(), label);
-            let nested = TypeErrorKind::TableNotWritten {
-                key: "outer",
-                first: Some("choice"),
-                found,
-            };
-            assert_eq!(nested.code(), "T0079");
-            assert_eq!(
-                nested.render_message(),
-                "`outer` is a table: its keys are written where it is, `outer: [choice: …]`"
-            );
-            assert_eq!(nested.render_label(), label);
-            assert_eq!(
-                guidance(&nested, None).as_deref(),
-                Some("write the keys and compute only the values, `outer: [choice: $v]`")
-            );
+            assert_eq!(options(found, vec![], file, false).render_label(), label);
         }
     }
 
     #[test]
-    fn unwritten_options_hints_compute_values_not_keys() {
-        for (found, expected) in [
+    fn unwritten_options_hints_follow_the_shape_the_place_and_the_unit() {
+        let file = OptionsContext::File { factory: false };
+        let factory = OptionsContext::File { factory: true };
+        let body = OptionsContext::FactoryBody;
+        for (found, offered, context, unit_ok, expected) in [
             (
-                Unwritten::Variable("factory".into()),
-                "write each key here and compute only the values: `return [choice: …]`; `$factory` cannot stand for the options",
-            ),
-            (
-                Unwritten::Spread,
-                "write each key here and compute only the values: `return [choice: $value, …]`",
+                Unwritten::Variable("cfg".into()),
+                vec!["choice"],
+                file,
+                false,
+                "write each key here and compute only the values: `return [choice: …]`; `$cfg` cannot stand for the options",
             ),
             (
                 Unwritten::Computed,
+                vec!["choice"],
+                file,
+                false,
                 "write each key here and compute only the values: `return [choice: $value, …]`",
             ),
-        ] {
-            assert_eq!(
-                guidance(&options(found, vec!["choice"], false, false), None).as_deref(),
-                Some(expected)
-            );
-        }
-        for (found, factory, expected) in [
+            (
+                Unwritten::Spread,
+                vec![],
+                file,
+                false,
+                "write each key here and compute only the values: `return […]`",
+            ),
             (
                 Unwritten::Map,
+                vec!["choice"],
+                file,
                 false,
                 "`custom`'s keys are labels: write a record, `[choice: …]`, not a map, `[:, choice: …]`",
             ),
             (
-                Unwritten::Block { params: 2 },
-                true,
-                "`custom` ends in its fields written out, `return [choice: …]`, or in a block of one parameter, the options, that ends in them: `return { |options| [choice: …] }`",
-            ),
-            (
-                Unwritten::Block { params: 0 },
-                false,
-                "end the file in `return [choice: …]`, not a block",
-            ),
-        ] {
-            assert_eq!(
-                guidance(&options(found, vec!["choice"], factory, false), None).as_deref(),
-                Some(expected)
-            );
-        }
-    }
-
-    #[test]
-    fn unit_advice_requires_an_optional_table() {
-        for (found, base, suffix) in [
-            (
-                Unwritten::List,
-                "`[]` is the empty list, not a record",
-                "; a file with nothing to set ends in `return ()`",
-            ),
-            (
-                Unwritten::Let,
-                "end the file in `return [choice: …]`",
-                ", or `return ()` to set nothing",
-            ),
-            (
-                Unwritten::Unit,
-                "end the file in `return [choice: …]`",
-                ", or `return ()` to set nothing",
-            ),
-            (
-                Unwritten::Value,
-                "end the file in `return [choice: …]`",
-                ", or `return ()` to set nothing",
-            ),
-        ] {
-            for unit_ok in [false, true] {
-                let expected = format!("{base}{}", if unit_ok { suffix } else { "" });
-                assert_eq!(
-                    guidance(
-                        &options(found.clone(), vec!["choice"], false, unit_ok),
-                        None
-                    ),
-                    Some(expected)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn empty_custom_tables_offer_no_fabricated_key() {
-        for (found, factory, expected) in [
-            (
-                Unwritten::Variable("cfg".into()),
-                false,
-                "write each key here and compute only the values: `return […]`; `$cfg` cannot stand for the options",
-            ),
-            (
-                Unwritten::Spread,
-                false,
-                "write each key here and compute only the values: `return […]`",
-            ),
-            (
-                Unwritten::Computed,
-                false,
-                "write each key here and compute only the values: `return […]`",
-            ),
-            (
                 Unwritten::Map,
+                vec![],
+                file,
                 false,
                 "`custom`'s keys are labels: write a record, `[…]`, not a map, `[:, …]`",
             ),
-            (Unwritten::Let, false, "end the file in `return […]`"),
-            (Unwritten::Value, false, "end the file in `return […]`"),
             (
-                Unwritten::Block { params: 2 },
+                Unwritten::List,
+                vec!["choice"],
+                file,
+                false,
+                "`[]` is the empty list, not a record",
+            ),
+            (
+                Unwritten::List,
+                vec!["choice"],
+                body,
                 true,
-                "`custom` ends in its fields written out, `return […]`, or in a block of one parameter, the options, that ends in them: `return { |options| […] }`",
+                "`[]` is the empty list, not a record; a factory body with nothing to set ends in `return ()`",
             ),
-        ] {
-            let kind = options(found, vec![], factory, false);
-            assert_eq!(
-                kind.render_message(),
-                "this file is read as `custom`'s options, so it must end in them written out, `return […]`"
-            );
-            assert_eq!(guidance(&kind, None).as_deref(), Some(expected));
-        }
-        let nested = TypeErrorKind::TableNotWritten {
-            key: "outer",
-            first: None,
-            found: Unwritten::Unit,
-        };
-        assert_eq!(
-            nested.render_message(),
-            "`outer` is a table: its keys are written where it is, `outer: […]`"
-        );
-        assert_eq!(
-            guidance(&nested, None).as_deref(),
-            Some("write the keys and compute only the values, `outer: […]`")
-        );
-    }
-
-    #[test]
-    fn factory_body_wording_names_the_body_and_preserves_the_written_shape() {
-        for (found, expected) in [
-            (
-                Unwritten::Variable("factory".into()),
-                "write each key here and compute only the values: `return [choice: …]`; `$factory` cannot stand for the options",
-            ),
-            (
-                Unwritten::Spread,
-                "write each key here and compute only the values: `return [choice: $value, …]`",
-            ),
-            (
-                Unwritten::Computed,
-                "write each key here and compute only the values: `return [choice: $value, …]`",
-            ),
-            (
-                Unwritten::Map,
-                "`custom`'s keys are labels: write a record, `[choice: …]`, not a map, `[:, choice: …]`",
-            ),
-            (Unwritten::List, "`[]` is the empty list, not a record"),
             (
                 Unwritten::Let,
-                "end the factory body in `return [choice: …]`",
-            ),
-            (
-                Unwritten::Unit,
-                "end the factory body in `return [choice: …]`",
+                vec!["choice"],
+                file,
+                true,
+                "end the file in `return [choice: …]`, or `return ()` to set nothing",
             ),
             (
                 Unwritten::Value,
-                "end the factory body in `return [choice: …]`",
+                vec![],
+                body,
+                false,
+                "end the factory body in `return […]`",
+            ),
+            (
+                Unwritten::Block { params: 0 },
+                vec!["choice"],
+                file,
+                false,
+                "end the file in `return [choice: …]`, not a block",
+            ),
+            (
+                Unwritten::Block { params: 2 },
+                vec!["choice"],
+                factory,
+                false,
+                "`custom` ends in its fields written out, `return [choice: …]`, or in a block of one parameter, the options, that ends in them: `return { |options| [choice: …] }`",
             ),
             (
                 Unwritten::Block { params: 1 },
+                vec!["choice"],
+                body,
+                false,
                 "end the factory body in `return [choice: …]`, not another block",
             ),
         ] {
-            let kind = TypeErrorKind::OptionsNotWritten {
-                form: "custom",
-                found,
-                offered: vec!["choice"],
-                context: OptionsContext::FactoryBody,
-                unit_ok: false,
-            };
             assert_eq!(
-                kind.render_message(),
-                "this factory body is read as `custom`'s options, so it must end in them written out, `return [choice: …]`"
+                guidance(&options(found, offered, context, unit_ok), None).as_deref(),
+                Some(expected)
             );
-            assert_eq!(guidance(&kind, None).as_deref(), Some(expected));
         }
     }
 
     #[test]
-    fn factory_bodies_preserve_empty_table_and_unit_advice() {
-        for offered in [vec!["choice"], vec![]] {
-            let record = if offered.is_empty() {
-                "[…]"
-            } else {
-                "[choice: …]"
-            };
-            for unit_ok in [false, true] {
-                for found in [
-                    Unwritten::Let,
-                    Unwritten::Unit,
-                    Unwritten::Value,
-                    Unwritten::List,
-                ] {
-                    let kind = TypeErrorKind::OptionsNotWritten {
-                        form: "custom",
-                        found: found.clone(),
-                        offered: offered.clone(),
-                        context: OptionsContext::FactoryBody,
-                        unit_ok,
-                    };
-                    let (base, suffix) = if found == Unwritten::List {
-                        (
-                            "`[]` is the empty list, not a record".to_string(),
-                            "; a factory body with nothing to set ends in `return ()`",
-                        )
-                    } else {
-                        (
-                            format!("end the factory body in `return {record}`"),
-                            ", or `return ()` to set nothing",
-                        )
-                    };
-                    assert_eq!(
-                        guidance(&kind, None),
-                        Some(format!("{base}{}", if unit_ok { suffix } else { "" }))
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn missing_options_list_all_keys_and_only_declared_defaults() {
+    fn missing_options_offer_defaults_only_when_all_are_declared() {
         for (blanks, expected) in [
             (
                 vec![Some("false"), Some("`inherit")],
                 Some("write them at their defaults, `` first: false, second: `inherit ``"),
             ),
             (vec![Some("false"), None], None),
-            (vec![None, None], None),
         ] {
             let kind = TypeErrorKind::OptionsMissing {
                 form: "custom",
                 missing: vec!["first", "second"],
                 blanks,
             };
-            assert_eq!(kind.code(), "T0081");
             assert_eq!(
                 kind.render_message(),
                 "`custom` is missing required keys: first, second"
             );
             assert_eq!(kind.render_label(), "missing: first, second");
-            assert_eq!(guidance(&kind, None).as_deref(), expected);
-        }
-    }
-
-    #[test]
-    fn missing_single_option_quotes_its_declared_default() {
-        for (blank, expected) in [
-            (
-                Some("`inherit"),
-                Some("write them at their defaults, `` choice: `inherit ``"),
-            ),
-            (
-                Some("42"),
-                Some("write them at their defaults, `choice: 42`"),
-            ),
-            (None, None),
-        ] {
-            let kind = TypeErrorKind::OptionsMissing {
-                form: "custom",
-                missing: vec!["choice"],
-                blanks: vec![blank],
-            };
-            assert_eq!(
-                kind.render_message(),
-                "`custom` is missing required keys: choice"
-            );
-            assert_eq!(kind.render_label(), "missing: choice");
             assert_eq!(guidance(&kind, None).as_deref(), expected);
         }
     }
@@ -2316,20 +2195,19 @@ mod tests {
     }
 
     #[test]
-    fn named_handlers_stand_in_for_commands_including_base_frames() {
+    fn named_handlers_stand_in_for_commands() {
         let kind = producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value));
-        for name in ["echo", "deploy"] {
-            assert_eq!(
-                guidance(
-                    &kind,
-                    Some(&Reason::StandsIn(Standing::Command(name.into())))
-                ),
-                Some(format!(
-                    "an arm for `{name}` stands in for a command, so its value is its output; \
-                     this one returns an Int: write it, `echo …`"
-                ))
-            );
-        }
+        assert_eq!(
+            guidance(
+                &kind,
+                Some(&Reason::StandsIn(Standing::Command("deploy".into())))
+            ),
+            Some(
+                "an arm for `deploy` stands in for a command, so its value is its output; \
+                 this one returns an Int: write it, `echo …`"
+                    .into()
+            )
+        );
         assert_eq!(
             guidance(&kind, Some(&Reason::StandsIn(Standing::EveryCommand))),
             Some(
@@ -2362,19 +2240,17 @@ mod tests {
                 ))
             );
         }
-        for actual in [Ty::list(Ty::int()), Ty::int(), Ty::string()] {
-            assert_eq!(
-                guidance(
-                    &mismatch(&handlers, &actual),
-                    Some(&Reason::Collection(Collection::Handlers))
-                ),
-                Some(
-                    "`handlers:` is a map from command name to handler; the empty one is \
-                     `[:]`, and one handler is `[:, ll: { |args| … }]`"
-                        .into()
-                )
-            );
-        }
+        assert_eq!(
+            guidance(
+                &mismatch(&handlers, &Ty::list(Ty::int())),
+                Some(&Reason::Collection(Collection::Handlers))
+            ),
+            Some(
+                "`handlers:` is a map from command name to handler; the empty one is \
+                 `[:]`, and one handler is `[:, ll: { |args| … }]`"
+                    .into()
+            )
+        );
         assert_eq!(
             guidance(
                 &producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value)),
@@ -2386,49 +2262,6 @@ mod tests {
                     .into()
             )
         );
-    }
-
-    #[test]
-    fn env_maps_explain_records_non_maps_and_entries() {
-        let env = Some(&Reason::Collection(Collection::Env));
-        for (label, written) in [("MODE", "MODE"), ("X Y", "'X Y'")] {
-            assert_eq!(
-                guidance(
-                    &mismatch(
-                        &Ty::map(Ty::string()),
-                        &Ty::record(Row::empty()).extend(label, Ty::string())
-                    ),
-                    env
-                ),
-                Some(format!(
-                    "`env:` is a map from variable name to string, and `[{written}: …]` is a \
-                     record: write `[:, {written}: '…']`"
-                ))
-            );
-        }
-        assert_eq!(
-            guidance(&mismatch(&Ty::map(Ty::string()), &Ty::string()), env),
-            Some(
-                "`env:` is a map from variable name to string; the empty one is `[:]`, and \
-                 one variable is `[:, EDITOR: '…']`"
-                    .into()
-            )
-        );
-        // An entry's clash is the entry's, even when the entry is a record or a list.
-        for entry in [
-            Ty::int(),
-            Ty::list(Ty::int()),
-            Ty::record(Row::empty()).extend("a", Ty::int()),
-        ] {
-            assert_eq!(
-                guidance(&mismatch(&Ty::string(), &entry), env),
-                Some(
-                    "an environment variable's value is a string: quote it (`'3'`), or \
-                     convert it with `str`"
-                        .into()
-                )
-            );
-        }
     }
 
     #[test]

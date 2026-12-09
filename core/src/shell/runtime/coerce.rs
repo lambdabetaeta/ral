@@ -132,12 +132,13 @@ impl EnvVars {
             )));
         };
         entries.iter().try_fold(Self::new(), |mut env, (name, v)| {
-            let refuse = |cause| refuse(InvalidFailure::new(ctx.into(), cause).field(name.into()));
+            let at_entry =
+                |cause| refuse(InvalidFailure::new(ctx.into(), cause).field(name.into()));
             let View::String(text) = v.view() else {
-                return Err(refuse(shape(ValueShape::String, v.found())));
+                return Err(at_entry(shape(ValueShape::String, v.found())));
             };
             env.insert(name.into(), text.as_str().into())
-                .map_err(|reserved| refuse(InvalidCause::ReservedEnvironment(reserved.into())))?;
+                .map_err(|reserved| at_entry(InvalidCause::ReservedEnvironment(reserved.into())))?;
             Ok(env)
         })
     }

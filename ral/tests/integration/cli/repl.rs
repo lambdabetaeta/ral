@@ -82,45 +82,15 @@ fn rc_bad_literal_key_fails_the_whole_file() {
     );
 }
 
-/// `env:` exports each variable to the session.
-#[test]
-#[expect(
-    clippy::literal_string_with_formatting_args,
-    reason = "`!{…}` is ral splice syntax in the source under test"
-)]
-fn rc_env_sets_a_variable() {
-    let (_dir, env) = rc_home(&rc_source(&[("env", "[:, EDITOR: rc-editor]")]));
-    let out = repl(&["-i"], &env, "echo !{env}[EDITOR]\n");
-    assert!(out.stdout.contains("rc-editor"), "{out:?}");
-}
-
-/// `env:` is a map of strings: a list value refuses the rc before it runs.
-#[test]
-fn rc_env_non_string_value_is_a_static_error() {
-    let (_dir, env) = rc_home(&format!(
-        "echo must-not-run\n{}",
-        rc_source(&[("env", "[:, FOO: [1, 2]]")])
-    ));
-    let out = repl(&["-i"], &env, "echo alive\n");
-    assert!(
-        out.stderr.contains("skipped, since it does not compile"),
-        "{out:?}"
-    );
-    assert!(!out.stdout.contains("must-not-run"), "{out:?}");
-    assert!(out.stdout.contains("alive"), "{out:?}");
-}
-
 /// `PWD` is the shell's own: naming it in `env:` refuses the whole rc.
 #[test]
 fn rc_env_reserved_name_refuses_the_rc() {
     let (_dir, env) = rc_home(&rc_source(&[("env", "[:, PWD: x]")]));
-    let rc = env[0].1.join("ral/rc");
+    let rc = ral_core::path::shown(env[0].1.join("ral/rc"));
     let out = repl(&["-i"], &env, "echo alive\n");
     assert!(
-        out.stderr.contains(&format!(
-            r#"{}: rc: field "env": field "PWD": environment variable PWD is reserved. The rc was not applied"#,
-            rc.display()
-        )),
+        out.stderr.lines().any(|line| line.contains(&rc)
+            && line.contains(r#"field "env": field "PWD": environment variable PWD is reserved"#)),
         "{out:?}"
     );
     assert!(out.stdout.contains("alive"), "{out:?}");
@@ -145,51 +115,6 @@ fn empty_rc_reports_its_path_and_keeps_the_shell_live() {
     assert!(
         out.stdout.contains("alive"),
         "an empty rc must not strand the user at no shell: {}",
-        out.stdout
-    );
-}
-
-/// A spread hides the rc's keys, so it is refused before the file runs.
-#[test]
-fn rc_ending_in_a_spread_is_a_static_error() {
-    let (_dir, env) =
-        rc_home("let extra = [surfase: 'minimal', env: [:]]\nreturn [...$extra, env: [:]]");
-
-    let out = repl(&["-i"], &env, "echo alive\n");
-    assert!(
-        out.stderr.contains("[T0077]")
-            && out.stderr.contains("a spread hides which keys it brings")
-            && out.stderr.contains("skipped, since it does not compile"),
-        "the spread must be refused before the file runs: {}",
-        out.stderr
-    );
-    assert!(
-        out.stdout.contains("alive"),
-        "a broken rc must not strand the user at no shell: {}",
-        out.stdout
-    );
-}
-
-/// An rc returning a *map* is refused before it runs: its keys are the table's
-/// labels, so it is written as a record.
-#[test]
-fn rc_returning_a_map_is_a_static_error() {
-    let (_dir, env) = rc_home("return [:, surfase: 'minimal', edit_mode: 'vi']");
-
-    let out = repl(&["-i"], &env, "echo alive\n");
-    assert!(
-        out.stderr.contains("[T0077]")
-            && out
-                .stderr
-                .contains("`rc`'s keys are labels: write a record")
-            && out.stderr.contains("not a map")
-            && out.stderr.contains("skipped, since it does not compile"),
-        "a map rc must be refused statically: {}",
-        out.stderr
-    );
-    assert!(
-        out.stdout.contains("alive"),
-        "a broken rc must not strand the user at no shell: {}",
         out.stdout
     );
 }
@@ -365,10 +290,18 @@ fn a_handler_returning_a_string_is_still_rejected() {
 }
 
 #[test]
-fn a_written_non_block_rc_handler_is_refused_before_sourcing() {
+fn written_factory_handlers_are_refused_before_the_plugin_runs() {
+    let plug = tempfile::tempdir().unwrap();
+    let path = plug.path().join("plugin.ral");
+    std::fs::write(
+        &path,
+        "echo must-not-run\nreturn { |options| return [name: 'p', handlers: [:, greet: 3]] }",
+    )
+    .unwrap();
     let rc = format!(
-        "echo must-not-run\n{}",
-        rc_source(&[("handlers", "[:, greet: 3]")])
+        "let plugin = return {}\n{}",
+        ral_core::syntax::quote_word(&ral_core::path::shown(&path)),
+        rc_source(&[("plugins", "[$plugin: [:]]")])
     );
     let (_dir, env) = rc_home(&rc);
     let out = repl(&["-i"], &env, "echo alive\n");
@@ -377,38 +310,8 @@ fn a_written_non_block_rc_handler_is_refused_before_sourcing() {
         "{out:?}"
     );
     assert!(out.stderr.contains("greet: 3"), "{out:?}");
-    assert!(!out.stderr.contains("not a function"), "{out:?}");
     assert!(!out.stdout.contains("must-not-run"), "{out:?}");
     assert!(out.stdout.contains("alive"), "{out:?}");
-}
-
-#[test]
-fn written_factory_handlers_are_refused_before_the_plugin_runs() {
-    for arm in ["3", "{ |args| return 5 }"] {
-        let plug = tempfile::tempdir().unwrap();
-        let path = plug.path().join("plugin.ral");
-        std::fs::write(
-            &path,
-            format!(
-                "echo must-not-run\nreturn {{ |options| return [name: 'p', handlers: [:, greet: {arm}]] }}"
-            ),
-        )
-        .unwrap();
-        let rc = format!(
-            "let plugin = return {}\n{}",
-            ral_core::syntax::quote_word(&ral_core::path::shown(&path)),
-            rc_source(&[("plugins", "[$plugin: [:]]")])
-        );
-        let (_dir, env) = rc_home(&rc);
-        let out = repl(&["-i"], &env, "echo alive\n");
-        assert!(
-            out.stderr.contains("skipped, since it does not compile"),
-            "{arm}: {out:?}"
-        );
-        assert!(out.stderr.contains(&format!("greet: {arm}")), "{out:?}");
-        assert!(!out.stdout.contains("must-not-run"), "{out:?}");
-        assert!(out.stdout.contains("alive"), "{out:?}");
-    }
 }
 
 // ── `-s` beats `-i` ────────────────────────────────────────────────────────

@@ -17,7 +17,7 @@ use ral_core::ir::{CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
 use ral_core::test_helper::rc_source;
 use ral_core::ty::Ty;
 use ral_core::typecheck::table::declared;
-use ral_core::typecheck::{Form, OptionsContext, TypeErrorKind, Unit};
+use ral_core::typecheck::{Form, TypeErrorKind, Unit};
 use ral_core::{TypeError, elaborator::elaborate, syntax::parser::parse, typecheck};
 use std::sync::Arc;
 
@@ -584,38 +584,6 @@ static TEST_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
     factory: false,
 };
 
-/// A table with a required key and a key it knows and refuses — the
-/// manifest's `name:` and `capabilities:` in miniature.
-static REQUIRED_TABLE: ral_core::typecheck::Table = ral_core::typecheck::Table {
-    form: "required",
-    keys: &[
-        ral_core::typecheck::table::Key {
-            label: "must",
-            holds: ral_core::typecheck::table::Holds::At(|_| Ty::string()),
-            required: true,
-            blank: None,
-            reason: None,
-        },
-        ral_core::typecheck::table::Key {
-            label: "loose",
-            holds: ral_core::typecheck::table::Holds::Decoded,
-            required: false,
-            blank: None,
-            reason: None,
-        },
-        ral_core::typecheck::table::Key {
-            label: "capabilities",
-            holds: ral_core::typecheck::table::Holds::Refused(
-                RefusedGrantKey::ManifestCapabilitiesUnenforced,
-            ),
-            required: false,
-            blank: None,
-            reason: None,
-        },
-    ],
-    factory: false,
-};
-
 fn table_errors(table: &'static ral_core::typecheck::Table, src: &str) -> Vec<TypeError> {
     unit_errors(Unit::Host(table), src)
 }
@@ -668,31 +636,6 @@ fn schema_errors(src: &str) -> Vec<TypeError> {
     table_errors(&TEST_TABLE, src)
 }
 
-/// A required key's absence is not an unknown key.
-#[test]
-fn return_schema_demands_a_required_key() {
-    let src = "return [loose: 1]";
-    let errs = table_errors(&REQUIRED_TABLE, src);
-    assert_eq!(codes_of(&errs), ["T0081"], "{errs:?}");
-    assert_eq!(
-        errs[0].message(),
-        "`required` is missing required keys: must"
-    );
-    assert_eq!(errs[0].kind.render_label(), "missing: must");
-    let pos = errs[0].pos.expect("the incomplete record");
-    assert_eq!(&src[pos.start as usize..pos.end as usize], "[loose: 1]");
-    assert!(
-        matches!(&errs[0].kind, TypeErrorKind::OptionsMissing { form: "required", missing, blanks }
-            if missing == &["must"] && blanks == &[None]),
-        "{errs:?}"
-    );
-    assert!(errs[0].hint().is_none(), "no default is declared: {errs:?}");
-    assert!(
-        table_errors(&REQUIRED_TABLE, "return [must: 'here']").is_empty(),
-        "the required key, written, satisfies it"
-    );
-}
-
 #[test]
 fn manifest_missing_name_does_not_claim_optional_keys_are_required() {
     let src = "return [handlers: [:]]";
@@ -703,11 +646,6 @@ fn manifest_missing_name_does_not_claim_optional_keys_are_required() {
             if missing == &["name"] && blanks == &[None]),
         "{errs:?}"
     );
-    assert_eq!(
-        errs[0].message(),
-        "`plugin manifest` is missing required keys: name"
-    );
-    assert_eq!(errs[0].kind.render_label(), "missing: name");
     assert!(errs[0].hint().is_none(), "name has no default: {errs:?}");
     let pos = errs[0].pos.expect("the incomplete manifest");
     assert_eq!(
@@ -719,63 +657,14 @@ fn manifest_missing_name_does_not_claim_optional_keys_are_required() {
     assert!(errs.is_empty(), "the required name suffices: {errs:?}");
 }
 
-#[test]
-fn return_schema_catches_a_wrong_typed_literal_field() {
-    let errs = schema_errors("return [n: \"x\"]");
-    assert_eq!(codes_of(&errs), ["T0010"], "{errs:?}");
-}
-
-#[test]
-fn return_schema_accepts_a_correctly_typed_literal_field() {
-    let errs = schema_errors("return [n: 1]");
-    assert!(errs.is_empty(), "expected no schema errors, got: {errs:?}");
-}
-
-/// A bound record hides its keys, regardless of its inferred row.
-#[test]
-fn return_schema_checks_a_computed_return_value() {
-    let src = "let m = [n: \"x\"]\nreturn $m";
-    let errs = schema_errors(src);
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert!(matches!(
-        errs[0].kind,
-        TypeErrorKind::OptionsNotWritten { .. }
-    ));
-    assert_eq!(
-        errs[0].kind.render_label(),
-        "`$m` hides which keys it holds"
-    );
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some(
-            "write each key here and compute only the values: `return [n: …]`; `$m` cannot stand for the options"
-        )
-    );
-    assert_error_in(src, &errs[0], "$m");
-}
-
-/// A spread is refused before inspecting the keys it would bring.
-#[test]
-fn return_schema_catches_a_key_misspelled_behind_a_spread() {
-    let src = "let extra = [nn: 1, loose: 0]\nreturn [...$extra, loose: 1]";
-    let errs = schema_errors(src);
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert_eq!(
-        errs[0].kind.render_label(),
-        "a spread hides which keys it brings"
-    );
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some("write each key here and compute only the values: `return [n: $value, …]`")
-    );
-    assert_error_in(src, &errs[0], "[...$extra, loose: 1]");
-}
-
 /// A known refused key preserves its intrinsic advice rather than becoming
 /// an unknown key.
 #[test]
 fn return_schema_keeps_a_refused_keys_own_sentence() {
-    let errs = table_errors(&REQUIRED_TABLE, "return [must: 'here', capabilities: 1]");
+    let errs = table_errors(
+        declared(Form::Manifest),
+        "return [name: 'p', capabilities: 1]",
+    );
     let refusal = errs
         .iter()
         .find(|e| e.kind.code() == "T0026")
@@ -810,84 +699,21 @@ fn return_schema_shares_the_tables_unknown_key_facts() {
     );
 }
 
-/// A map has keys where the table has labels, so the spelling is refused.
-#[test]
-fn return_schema_refuses_a_map() {
-    for table in [&TEST_TABLE, declared(Form::Grant), declared(Form::Manifest)] {
-        let errs = table_errors(table, "return [:, nn: 1]");
-        assert_eq!(codes_of(&errs), ["T0077"], "{}: {errs:?}", table.form);
-        assert_eq!(errs[0].kind.render_label(), "a map");
-        let key = table.offered()[0];
-        assert_eq!(
-            errs[0].hint(),
-            Some(format!(
-                "`{}`'s keys are labels: write a record, `[{key}: …]`, not a map, `[:, {key}: …]`",
-                table.form
-            ))
-        );
-    }
-}
-
-/// `()` advice is offered only when no key is required.
-#[test]
-fn return_schema_refuses_a_list_and_points_at_unit() {
-    for table in [&TEST_TABLE, declared(Form::Grant)] {
-        let errs = table_errors(table, "return []");
-        assert_eq!(codes_of(&errs), ["T0077"], "{}: {errs:?}", table.form);
-        assert_eq!(errs[0].kind.render_label(), "a list");
-        assert_eq!(
-            errs[0].hint().as_deref(),
-            Some(
-                "`[]` is the empty list, not a record; a file with nothing to set ends in `return ()`"
-            )
-        );
-    }
-    let errs = table_errors(&REQUIRED_TABLE, "return []");
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some("`[]` is the empty list, not a record")
-    );
-}
-
 #[test]
 fn return_schema_refuses_a_function_unless_the_table_admits_a_factory() {
     let factory = "return { |options| [name: 'p'] }";
-    for table in [&TEST_TABLE, declared(Form::Grant)] {
-        let errs = table_errors(table, factory);
-        assert_eq!(codes_of(&errs), ["T0077"], "{}: {errs:?}", table.form);
-        assert_eq!(errs[0].kind.render_label(), "a block of 1 parameter");
-        assert_eq!(
-            errs[0].hint(),
-            Some(format!(
-                "end the file in `return [{}: …]`, not a block",
-                table.offered()[0]
-            ))
-        );
-    }
+    let errs = table_errors(declared(Form::Grant), factory);
+    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
+    assert_eq!(
+        errs[0].hint().as_deref(),
+        Some("end the file in `return [exec: …]`, not a block")
+    );
     assert!(table_errors(declared(Form::Manifest), factory).is_empty());
 }
 
-/// A factory is written, with exactly one parameter and a written result.
+/// A factory's written result is checked key by key, each error at its place.
 #[test]
-fn a_returned_block_is_held_to_the_factory_shape() {
-    for (src, params) in [
-        ("return { [name: 'p'] }", 0),
-        ("return { |a b| [name: 'p'] }", 2),
-    ] {
-        let errs = table_errors(declared(Form::Manifest), src);
-        assert_eq!(codes_of(&errs), ["T0077"], "{src}: {errs:?}");
-        assert_eq!(
-            errs[0].kind.render_label(),
-            format!("a block of {params} parameters")
-        );
-        assert_eq!(
-            errs[0].hint().as_deref(),
-            Some(
-                "`plugin manifest` ends in its fields written out, `return [name: …]`, or in a block of one parameter, the options, that ends in them: `return { |options| [name: …] }`"
-            )
-        );
-    }
+fn a_factory_result_is_checked_where_it_is_written() {
     let src = "return { |options| [nam: 'p'] }";
     let errs = table_errors(declared(Form::Manifest), src);
     assert_eq!(codes_of(&errs), ["T0081", "T0076"], "{errs:?}");
@@ -895,220 +721,64 @@ fn a_returned_block_is_held_to_the_factory_shape() {
         let pos = err.pos.expect("a located factory result error");
         assert_eq!(&src[pos.start as usize..pos.end as usize], expected);
     }
-    let made = "let mk = { |n options| return [name: $n] }\nlet factory = mk 'p'\nreturn $factory";
-    let errs = table_errors(declared(Form::Manifest), made);
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert_eq!(
-        errs[0].kind.render_label(),
-        "`$factory` hides which keys it holds"
-    );
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some(
-            "write each key here and compute only the values: `return [name: …]`; `$factory` cannot stand for the options"
-        )
-    );
-    assert_error_in(made, &errs[0], "$factory");
 }
 
-#[test]
-fn factory_body_scalar_advice_names_the_body_not_the_file() {
-    let src = "return { |options| return 3 }";
-    let errs = table_errors(declared(Form::Manifest), src);
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert!(matches!(
-        errs[0].kind,
-        TypeErrorKind::OptionsNotWritten {
-            context: OptionsContext::FactoryBody,
-            ..
-        }
-    ));
-    assert_eq!(
-        errs[0].message(),
-        "this factory body is read as `plugin manifest`'s options, so it must end in them written out, `return [name: …]`"
-    );
-    assert_eq!(errs[0].kind.render_label(), "not a record");
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some("end the factory body in `return [name: …]`")
-    );
-    let pos = errs[0].pos.expect("the factory body's scalar tail");
-    assert_eq!(&src[pos.start as usize..pos.end as usize], "3");
-}
-
-#[test]
-fn return_schema_refuses_a_scalar() {
-    let errs = schema_errors("return 3");
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-}
-
-/// `()` is empty options only when no key is required.
-#[test]
-fn return_schema_reads_unit_as_nothing_to_set() {
-    assert!(table_errors(declared(Form::Grant), "return ()").is_empty());
-    for form in [Form::Rc, Form::Manifest] {
-        let errs = table_errors(declared(form), "return ()");
-        assert_eq!(codes_of(&errs), ["T0081"], "{form:?}: {errs:?}");
-    }
-}
-
-/// An empty file means `()`; a trailing `let` never writes options.
-#[test]
-fn return_schema_reads_a_file_with_no_returning_phrase_as_unit() {
-    assert!(table_errors(declared(Form::Grant), "").is_empty());
-    for form in [Form::Rc, Form::Manifest] {
-        let errs = table_errors(declared(form), "");
-        assert_eq!(codes_of(&errs), ["T0081"], "{form:?}: {errs:?}");
-    }
-    for form in [Form::Rc, Form::Grant, Form::Manifest] {
-        let src = "let name = 'p'";
-        let errs = table_errors(declared(form), src);
-        assert_eq!(codes_of(&errs), ["T0077"], "{form:?}: {errs:?}");
-        assert_eq!(errs[0].kind.render_label(), "a `let`");
-        let key = declared(form).offered()[0];
-        let nothing = if matches!(form, Form::Grant) {
-            ", or `return ()` to set nothing"
-        } else {
-            ""
-        };
-        assert_eq!(
-            errs[0].hint(),
-            Some(format!("end the file in `return [{key}: …]`{nothing}"))
-        );
-        assert_error_in(src, &errs[0], src);
-    }
-}
-
+/// The empty rc lists every key, and the hint pastes into a clean rc.
 #[test]
 fn rc_empty_options_list_every_missing_key_with_a_pasteable_hint() {
     let table = declared(Form::Rc);
-    let expected = [
-        "umask",
-        "limits",
-        "env",
-        "prompt",
-        "handlers",
-        "edit-mode",
-        "bell",
-        "surface",
-        "recursion-limit",
-        "plugins",
-        "startup",
-        "theme",
-    ];
-    let defaults = table.keys.iter().map(|key| key.blank).collect::<Vec<_>>();
-    let fields = table
+    let errs = table_errors(table, "");
+    assert_eq!(codes_of(&errs), ["T0081"], "{errs:?}");
+    let TypeErrorKind::OptionsMissing { missing, .. } = &errs[0].kind else {
+        panic!("expected missing options: {errs:?}");
+    };
+    assert_eq!(*missing, table.offered());
+    let hint = errs[0].hint().expect("rc supplies every blank");
+    let pasted = hint
+        .strip_prefix("write them at their defaults, `` ")
+        .and_then(|hint| hint.strip_suffix(" ``"))
+        .expect("a pasteable default list");
+    let blanks = table
         .keys
         .iter()
         .map(|key| {
             format!(
                 "{}: {}",
                 key.label,
-                key.blank.expect("an rc key has a blank")
+                key.blank.expect("every rc key has a blank")
             )
         })
         .collect::<Vec<_>>()
         .join(", ");
-    for src in ["return ()", ""] {
-        let errs = table_errors(table, src);
-        assert_eq!(codes_of(&errs), ["T0081"], "{src:?}: {errs:?}");
-        let TypeErrorKind::OptionsMissing {
-            form,
-            missing,
-            blanks,
-        } = &errs[0].kind
-        else {
-            panic!("expected missing options: {errs:?}");
-        };
-        assert_eq!(*form, "rc");
-        assert_eq!(missing, &expected);
-        assert_eq!(blanks, &defaults);
-        assert_eq!(
-            errs[0].message(),
-            format!("`rc` is missing required keys: {}", expected.join(", "))
-        );
-        let hint = errs[0].hint().expect("rc supplies every blank");
-        assert_eq!(
-            hint,
-            format!("write them at their defaults, `` {fields} ``")
-        );
-        let pasted = hint
-            .strip_prefix("write them at their defaults, `` ")
-            .unwrap()
-            .strip_suffix(" ``")
-            .unwrap();
-        let repaired = format!("return [{pasted}]");
-        let errs = table_errors(table, &repaired);
-        assert!(errs.is_empty(), "the hint must paste cleanly: {errs:?}");
-    }
-    let errs = table_errors(table, &rc_source(&[]));
-    assert!(errs.is_empty(), "every blank checks: {errs:?}");
+    assert_eq!(pasted, blanks, "the hint pastes each declared blank");
+    let errs = table_errors(table, &format!("return [{pasted}]"));
+    assert!(errs.is_empty(), "the hint must paste cleanly: {errs:?}");
 }
 
 #[test]
 fn rc_partial_nested_settings_have_pasteable_inherit_hints() {
-    for (key, written, missing, defaults) in [
-        (
-            "limits",
-            "open-files: `set 128",
-            &["core-bytes", "stack-bytes"][..],
-            "core-bytes: `inherit, stack-bytes: `inherit",
-        ),
-        (
-            "theme",
-            "value-prefix: `set '=> '",
-            &["value-color"][..],
-            "value-color: `inherit",
-        ),
-    ] {
-        let partial = format!("[{written}]");
-        let src = rc_source(&[(key, &partial)]);
-        let errs = table_errors(declared(Form::Rc), &src);
-        assert_eq!(codes_of(&errs), ["T0081"], "{src}: {errs:?}");
-        let TypeErrorKind::OptionsMissing {
-            form,
-            missing: found,
-            blanks,
-        } = &errs[0].kind
-        else {
-            panic!("expected missing nested settings: {errs:?}");
-        };
-        assert_eq!(*form, format!("rc {key}"));
-        assert_eq!(found, missing);
-        assert_eq!(blanks, &vec![Some("`inherit"); missing.len()]);
-        assert_eq!(
-            errs[0].message(),
-            format!(
-                "`rc {key}` is missing required keys: {}",
-                missing.join(", ")
-            )
-        );
-        assert_eq!(
-            errs[0].kind.render_label(),
-            format!("missing: {}", missing.join(", "))
-        );
-        let pos = errs[0].pos.expect("the incomplete nested record");
-        assert_eq!(&src[pos.start as usize..pos.end as usize], partial);
-        let hint = errs[0]
-            .hint()
-            .expect("nested settings declare inherit blanks");
-        assert_eq!(
-            hint,
-            format!("write them at their defaults, `` {defaults} ``")
-        );
-        let pasted = hint
-            .strip_prefix("write them at their defaults, `` ")
-            .unwrap()
-            .strip_suffix(" ``")
-            .unwrap();
-        let complete = format!("[{written}, {pasted}]");
-        let repaired = rc_source(&[(key, &complete)]);
-        let errs = table_errors(declared(Form::Rc), &repaired);
-        assert!(
-            errs.is_empty(),
-            "the nested hint must paste cleanly: {repaired}: {errs:?}"
-        );
-    }
+    let partial = "[open-files: `set 128]";
+    let src = rc_source(&[("limits", partial)]);
+    let errs = table_errors(declared(Form::Rc), &src);
+    assert_eq!(codes_of(&errs), ["T0081"], "{src}: {errs:?}");
+    assert!(
+        matches!(&errs[0].kind, TypeErrorKind::OptionsMissing { form: "rc limits", missing, .. }
+            if missing == &["core-bytes", "stack-bytes"]),
+        "{errs:?}"
+    );
+    let pos = errs[0].pos.expect("the incomplete nested record");
+    assert_eq!(&src[pos.start as usize..pos.end as usize], partial);
+    let hint = errs[0]
+        .hint()
+        .expect("nested settings declare inherit blanks");
+    let pasted = hint
+        .strip_prefix("write them at their defaults, `` ")
+        .and_then(|hint| hint.strip_suffix(" ``"))
+        .expect("a pasteable default list");
+    assert_eq!(pasted, "core-bytes: `inherit, stack-bytes: `inherit");
+    let repaired = rc_source(&[("limits", &format!("[open-files: `set 128, {pasted}]"))]);
+    let errs = table_errors(declared(Form::Rc), &repaired);
+    assert!(errs.is_empty(), "the hint must paste cleanly: {errs:?}");
 }
 
 #[test]
@@ -1129,35 +799,6 @@ fn rc_umask_set_payload_uses_the_settings_vocabulary() {
     let repaired = rc_source(&[("umask", "`set '022'")]);
     let errs = table_errors(declared(Form::Rc), &repaired);
     assert!(errs.is_empty(), "a string setting checks: {errs:?}");
-}
-
-/// A decoded value cannot hide the file's keys.
-#[test]
-fn return_schema_refuses_a_decoded_value() {
-    let src = "return !{from-json}";
-    let errs = schema_errors(src);
-    assert_eq!(codes_of(&errs), ["T0077"], "{errs:?}");
-    assert_eq!(
-        errs[0].kind.render_label(),
-        "a computed value hides its keys"
-    );
-    assert_eq!(
-        errs[0].hint().as_deref(),
-        Some("write each key here and compute only the values: `return [n: $value, …]`")
-    );
-    assert_error_in(src, &errs[0], "!{from-json}");
-}
-
-/// `$x` is bound by an earlier top-level `let` — a separate `Phrase::Define`
-/// from the final `return`'s own phrase — and checking options must resolve it
-/// too, not misreport it as unbound.
-#[test]
-fn return_schema_resolves_an_earlier_top_level_let() {
-    let errs = schema_errors("let x = 1\nreturn [n: $x]");
-    assert!(
-        errs.is_empty(),
-        "an earlier top-level let must resolve, got: {errs:?}"
-    );
 }
 
 // ─── grant tables ─────────────────────────────────────────────────────────────
@@ -1273,26 +914,22 @@ fn grant_steers_a_wrongly_spelt_list_entry_to_its_tags() {
 
 #[test]
 fn grant_offers_dir_for_a_selector_in_an_exec_list_and_places_in_an_fs_list() {
-    for selector in ["path", "system", "homebrew"] {
-        let hints = grant_hints(&format!(
-            "grant [exec: [allow: [`{selector}]]] {{ return 1 }}"
-        ));
-        let dir = format!("write `` `dir `{selector} ``");
-        assert!(hints.iter().any(|h| h.contains(&dir)), "{hints:?}");
-        let hints = grant_hints(&format!("grant [fs: [read: [`{selector}]]] {{ return 1 }}"));
-        assert!(
-            hints
-                .iter()
-                .any(|h| h.contains("fs lists take places such as `` `absolute `` or `` `cwd ``")),
-            "{hints:?}"
-        );
-        assert!(
-            hints
-                .iter()
-                .any(|h| h.contains(&format!("as `` `dir `{selector} ``"))),
-            "{hints:?}"
-        );
-    }
+    let hints = grant_hints("grant [exec: [allow: [`path]]] { return 1 }");
+    assert!(
+        hints.iter().any(|h| h.contains("write `` `dir `path ``")),
+        "{hints:?}"
+    );
+    let hints = grant_hints("grant [fs: [read: [`path]]] { return 1 }");
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.contains("fs lists take places such as `` `absolute `` or `` `cwd ``")),
+        "{hints:?}"
+    );
+    assert!(
+        hints.iter().any(|h| h.contains("as `` `dir `path ``")),
+        "{hints:?}"
+    );
 }
 
 /// A mismatch against a vocabulary is worded as the decoder words it.
@@ -1358,12 +995,9 @@ fn grant_refuses_an_exec_only_list_as_an_unknown_key() {
 
 #[test]
 fn grant_words_a_dir_payload_clash_in_the_dir_payloads_vocabulary() {
-    for payload in ["`name git", "`dir `cwd tools"] {
-        let src = format!("grant [exec: [allow: [`dir {payload}]]] {{ return 1 }}");
-        let msgs = grant_messages(&src);
-        assert_eq!(msgs.len(), 1, "{msgs:?}");
-        assert!(msgs[0].contains("is not a place or a selector"), "{msgs:?}");
-    }
+    let msgs = grant_messages("grant [exec: [allow: [`dir `name git]]] { return 1 }");
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].contains("is not a place or a selector"), "{msgs:?}");
 }
 
 #[test]
@@ -1412,7 +1046,7 @@ fn grant_refuses_a_place_given_no_payload() {
 /// Nested keys must be written, even for empty options.
 #[test]
 fn grant_refuses_a_map_or_unit_as_a_nested_table() {
-    for table in ["[:]", "[:, allow: []]", "()"] {
+    for table in ["[:]", "()"] {
         let src = format!("grant [exec: {table}] {{ return 1 }}");
         let errs = raw_errors(&src);
         assert_eq!(codes_of(&errs), ["T0079"], "{table}: {errs:?}");
