@@ -6446,7 +6446,7 @@ and the `case` is refused.
 For `guard`, this is the computation obtained by applying the body to the
 acquired resource, not the acquisition's or release's result. Additional
 `elsif` arms nest, each `else` holding the next `if` as a thunk. A conditional
-without `else` wraps its arm as `{ body; () }`, returning unit at a fresh
+without `else` wraps each arm as `{ body; () }`, returning unit at a fresh
 grade; the body's output goes to the current sink. `M ? N` is
 `try M { |_| N }` and follows the same join rule. In
 `let x = if $c { echo hi } else { () }`, the else arm unifies as a command

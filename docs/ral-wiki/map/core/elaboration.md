@@ -1,6 +1,6 @@
 ---
-generated_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-generated_at_date: 2026-11-11
+generated_at_commit: 7eb8a81a8240044e64d8762f3560461c8dfee12e
+generated_at_date: 2026-12-09
 covers_paths: [core/src/elaborator.rs, core/src/elaborator/, core/src/syntax/group.rs]
 ---
 
@@ -121,6 +121,8 @@ become generic string-valued keys.
 An arm of `if` and `case` elaborates to a thunk the form forces
 (`Elaborator::elab_arm`): a literal `{ … }` or `{ |p| … }`, or a name holding
 one. Any other atom would be hoisted and run before the form chose, and is a
-parse error; the lone arm of an `else`-less `if` is wrapped as `{ body; () }`
-(`elab_arm_unit`)
-([[design/capture|capture]]).
+parse error; every arm of an `else`-less `if`, `elsif` arms included, is
+wrapped as `{ body; () }` (`elab_arm_unit`) ([[design/capture|capture]]).
+Conditions and arms elaborate in source order, each condition at its own span,
+so the first refusal is the leftmost; only then do the `elsif` arms fold into
+nested `If`s.

@@ -1,0 +1,4 @@
+let a = true
+let b = false
+if $a { return 1 } elsif $b { return 2 }
+if $a { return 1 } elsif $b { echo two } elsif $a { return [x] }

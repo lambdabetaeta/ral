@@ -168,10 +168,11 @@ impl Generator {
         else_: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let (cond_ty, cond_node) = self.val(&cond.item, cond.span);
-        self.with_span(cond.span, |this| {
+        let cond_node = self.with_span(cond.span, |this| {
+            let (cond_ty, cond_node) = this.val(&cond.item, cond.span);
             let bool_ = this.u.bool();
             this.equate(cond_ty, bool_, Reason::IfCond);
+            cond_node
         });
         let arms = [then, else_].map(|arm| JoinArm::new(arm, vec![], Reason::IfBranches));
         let (cty, nodes) = self.join_arms(&arms, expected, &Reason::IfBranches);

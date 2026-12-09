@@ -4,51 +4,54 @@ use super::{
 };
 
 impl Elaborator<'_> {
-    /// Nest `if`/`elsif`/`else` into `CompKind::If`.  The first cond always
-    /// runs, so it hoists into the caller's `binds`; every later cond gets a
-    /// local vector wrapped inside the thunk that guards it.
+    /// Nest `if`/`elsif`/`else` into `CompKind::If`, elaborating in source
+    /// order.  The first cond always runs, so its hoists join the caller's
+    /// `binds`; every later cond's are wrapped inside the thunk that guards it.
     pub(super) fn elab_if(
         &mut self,
         branches: &[IfBranch],
         else_: Option<&Spanned<Box<Ast>>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
-        let (first, rest) = branches
-            .split_first()
-            .expect("if must have at least one branch");
-        let one_armed = rest.is_empty() && else_.is_none();
-
-        let mut else_arm = match else_ {
+        let arms: Vec<_> = branches
+            .iter()
+            .map(|branch| {
+                let mut cond_binds = Vec::new();
+                let cond = self.with_span(branch.cond.span, |this| {
+                    this.to_val(&branch.cond.item, &mut cond_binds)
+                });
+                let then = match else_ {
+                    Some(_) => self.elab_arm(&branch.body),
+                    None => self.elab_arm_unit(&branch.body),
+                };
+                (cond_binds, Spanned::with_span(branch.cond.span, cond), then)
+            })
+            .collect();
+        let else_arm = match else_ {
             Some(e) => self.elab_arm(e),
             None => Self::thunk_of(comp!(self, CompKind::Return(Val::Unit))),
         };
-        for branch in rest.iter().rev() {
-            let mut local_binds = Vec::new();
-            let cond_val = self.to_val(&branch.cond.item, &mut local_binds);
-            let then_arm = self.elab_arm(&branch.body);
+
+        let mut arms = arms.into_iter();
+        let (first_binds, cond, then) = arms.next().expect("if must have at least one branch");
+        let rest = arms.rev().fold(else_arm, |rest, (cond_binds, cond, then)| {
             let nested = comp!(
                 self,
                 CompKind::If {
-                    cond: Spanned::with_span(branch.cond.span, cond_val),
-                    then: then_arm,
-                    else_: else_arm,
+                    cond,
+                    then,
+                    else_: rest
                 }
             );
-            else_arm = Self::thunk_of(wrap_binds(self.current_span, local_binds, nested));
-        }
-
-        let cond_val = self.to_val(&first.cond.item, binds);
-        let then_arm = if one_armed {
-            self.elab_arm_unit(&first.body)
-        } else {
-            self.elab_arm(&first.body)
-        };
+            Self::thunk_of(wrap_binds(self.current_span, cond_binds, nested))
+        });
+        binds.extend(first_binds);
         comp!(
             self,
             CompKind::If {
-                cond: Spanned::with_span(first.cond.span, cond_val),
-                then: then_arm,
-                else_: else_arm,
+                cond,
+                then,
+                else_: rest
             }
         )
     }
@@ -78,7 +81,7 @@ impl Elaborator<'_> {
         Spanned::with_span(arm.span, val)
     }
 
-    /// [`Self::elab_arm`] for the lone arm of an `else`-less `if`, whose result
+    /// [`Self::elab_arm`] for an arm of an `else`-less `if`, whose result
     /// is discarded so that the form types as `F Unit`: `{ body; () }`, forcing
     /// a thunk in hand under the wrapper.  A value that is no block is left
     /// for the checker to refuse.

@@ -79,6 +79,13 @@ fn span_cases() -> Vec<SpanCase> {
             "99",
             "non-bool-cond",
         ),
+        // An unbound condition, bare or hoisted, is pinned to itself.
+        c("if $nope { echo a }", "$nope", "unbound-cond"),
+        c(
+            "if false { echo a } elsif $l[0] { echo b }",
+            "$l[0]",
+            "unbound-hoisted-elsif-cond",
+        ),
         // Each `Prim::Index` keeps its key's span.
         c("let r = [a: 1]\nreturn $r[a][b]", "[b]", "field-on-int"),
         // The string in head position, not its arguments, is the offending value.

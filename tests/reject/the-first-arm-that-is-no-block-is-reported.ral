@@ -1,0 +1,5 @@
+# codes: P0001
+# status: 2
+# at: 5:9
+let l = [{ echo a }]
+if true $l[0] elsif false $l[0] else $l[0]
