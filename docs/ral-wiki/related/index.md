@@ -38,3 +38,7 @@ revisit.
   2021/2024: signals out, interrupts in, a synchronous call derived from both —
   the engine protocol's calculus, with `enquire` kept primitive and a session
   scope at which a worker's signals wait.
+- [[related/structured-concurrency|structured-concurrency]] — Smith 2018,
+  Trio, `bracket` and `ResourceT`, regions: one lexical exit over a set that
+  grows at run time, of which `gather` is ral's instance; conjecturally,
+  brackets alone need Ω(n) nesting to guard a sliding window.

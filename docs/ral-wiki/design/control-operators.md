@@ -27,6 +27,29 @@ their own. A native attempting to implement a runtime-extent operator must
 instead enter `machine::apply`: a nested machine loses tail position and meets
 `NESTED_MACHINE_LIMIT`.
 
+**`gather` cannot be written over `guard`, because a release sees only what
+was bound when it was installed.** ral has no mutable cell, so a worker born
+later reaches a release only through another frame, i.e. by nesting.
+
+- `par`'s live set is a sliding window: it is threaded through the
+  scheduler's accumulator, and every birth and every settle changes it.
+- A `guard` per birth can name each handle, but it takes the recursive call
+  out of tail position. Nesting depth is then the item count, and a large
+  `par` exceeds the stack limit.
+- One `guard` over a fixed partition into lanes keeps the depth constant,
+  but loses load balancing, and a failure is seen in lane order rather than
+  in time.
+- A *brood* has a lexical lifetime and a membership that grows at run time,
+  i.e. it is a scoped mutable cell specialised to handles. Haskell's
+  `ResourceT` has the same shape
+  ([[related/structured-concurrency|structured-concurrency]]).
+
+The obstruction is conjecturally a lower bound: with lexical brackets as the
+only cleanup construct and no mutable state, guaranteed cleanup of a
+FIFO-shaped live set of n resources needs nesting of depth Ω(n). A nursery
+would then not be macro-expressible (Felleisen 1991) from brackets. The
+conjecture is unproved.
+
 Capture `!{…}` and redirection scope `Frame::Capture` and `Frame::Redirect`,
 but are not named forms: they belong to command and block notation. `if`,
 `case` and `?` are syntax for another reason: their alternatives are syntax,
