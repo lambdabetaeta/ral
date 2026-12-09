@@ -16,8 +16,8 @@ memory, that a computation started.** Brackets and `letregion` answer with
 LIFO lifetimes, i.e. a resource is released at the exit of the scope that
 acquired it, in reverse order. A sliding window, such as `par`'s set of
 running workers, does not have a LIFO lifetime. A nursery and a `ResourceT`
-table instead keep one lexical exit and let the set beneath it change, and
-`gather` is ral's instance of this
+table have one lexical exit over a set that changes beneath it, and `gather`
+is ral's instance of this
 ([[design/control-operators|control-operators]],
 [[decisions/261020_gather|gather]]).
 
@@ -37,12 +37,11 @@ table instead keep one lexical exit and let the set beneath it change, and
   child, a child is pruned once it is claimed and has ended, and the exit
   drains the rest.
 - **`bracket` is `guard`.** Both mask acquisition, and both run releases in LIFO order.
-  [[decisions/261111_a-guard-acquires|a-guard-acquires]] adopts the mask, and
-  passes the ending to the release as `generalBracket` does.
+  A `guard`'s release receives the ending, as `generalBracket`'s does
+  ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - **Regions have the same limitation.** `letregion ρ in e` frees ρ at the
   exit of `e`, so a value whose lifetime is queue-shaped must live in an
-  outer region, or the regions must nest; a `guard` per birth is the second
-  option. Aiken, Fähndrich and Levien (PLDI 1995) separate allocation and
+  outer region, or the regions must nest. Aiken, Fähndrich and Levien (PLDI 1995) separate allocation and
   freeing from lexical scope. The capability calculus (Walker, Crary and
   Morrisett, TOPLAS 2000) and linear regions (Fluet, Morrisett and Ahmed, ESOP
   2006) make regions first-class, so that their lifetimes need not nest.
@@ -50,8 +49,7 @@ table instead keep one lexical exit and let the set beneath it change, and
   proper tail recursion explains what `dynamic-wind`, an effect handler,
   `letregion` and `guard` have in common: each leaves a frame behind its body,
   so the body is not in tail position. A `gather` is one such frame around the
-  whole scheduler, and the scheduler's recursion beneath it remains a tail
-  call.
+  whole scheduler, and the scheduler's recursion beneath it is a tail call.
 
 ## Divergences
 
@@ -60,8 +58,8 @@ table instead keep one lexical exit and let the set beneath it change, and
   to the innermost gather in whose extent it occurs. A handle that leaves its
   gather is claimed at the gather's exit, and a later `await` on it fails as
   already claimed.
-- **Unowned work remains.** Smith argues that unscoped spawning should not
-  exist. ral keeps two further owners, the session and nobody (`detach`),
+- **Not all work is scoped.** Smith argues that unscoped spawning should not
+  exist. ral has two owners besides a gather, the session and nobody (`detach`),
   because a shell's background work must be able to outlive the command that
   started it ([[design/residency|residency]]).
 - **A gather fails with one error.** Trio raises an exception group holding

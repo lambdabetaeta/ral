@@ -29,18 +29,15 @@ instead enter `machine::apply`: a nested machine loses tail position and meets
 
 **`gather` cannot be written over `guard`, because a release sees only what
 was bound when it was installed.** ral has no mutable cell, so a worker born
-later reaches a release only through another frame, i.e. by nesting.
+later reaches a release only through a frame of its own.
 
 - `par`'s live set is a sliding window: it is threaded through the
   scheduler's accumulator, and every birth and every settle changes it.
-- A `guard` per birth can name each handle, but it takes the recursive call
-  out of tail position. Nesting depth is then the item count, and a large
-  `par` exceeds the stack limit.
-- One `guard` over a fixed partition into lanes keeps the depth constant,
-  but loses load balancing, and a failure is seen in lane order rather than
-  in time.
+- A frame per birth puts the scheduler's recursive call out of tail
+  position, so nesting depth grows with the item count.
 - A *brood* has a lexical lifetime and a membership that grows at run time,
-  i.e. it is a scoped mutable cell specialised to handles. Haskell's
+  i.e. it is a scoped mutable cell specialised to handles. One `gather` frame
+  holds it, and the scheduler recurses in tail position beneath it. Haskell's
   `ResourceT` has the same shape
   ([[related/structured-concurrency|structured-concurrency]]).
 
