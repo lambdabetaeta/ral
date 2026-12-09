@@ -109,10 +109,10 @@ fn ensure_grant_stamps_the_ace_and_records_the_witness() {
         ));
         grant(&canonical, CAP_SID, GrantKind::ReadWrite, &live()).unwrap();
         assert!(ace_present(&canonical, CAP_SID, GrantKind::ReadWrite, true));
-        assert!(stamp_recorded(&stamp_key(
+        assert!(stamp::recorded(
+            Stamp::Grant(GrantKind::ReadWrite),
             text(&canonical),
-            GrantKind::ReadWrite
-        )));
+        ));
     });
 }
 
@@ -202,8 +202,12 @@ fn a_cancel_in_force_stops_the_stamp_before_it_applies() {
             "the poll must report the cause it saw, not a grant failure"
         );
         assert!(
-            !stamp_recorded(&stamp_key(text(&canonical), GrantKind::ReadWrite)),
+            !stamp::recorded(Stamp::Grant(GrantKind::ReadWrite), text(&canonical)),
             "a cancel read before the apply leaves no witness behind"
+        );
+        assert!(
+            !stamp::recorded(Stamp::Label, text(&canonical)),
+            "a cancel read before the apply leaves no label witness behind"
         );
     });
 }
@@ -219,16 +223,16 @@ fn a_read_only_stamp_does_not_satisfy_a_read_write_probe() {
             !ace_present(&canonical, CAP_SID, GrantKind::ReadWrite, true),
             "RO_MASK must not cover a read-write probe"
         );
-        assert!(!stamp_recorded(&stamp_key(
+        assert!(!stamp::recorded(
+            Stamp::Grant(GrantKind::ReadWrite),
             text(&canonical),
-            GrantKind::ReadWrite
-        )));
+        ));
     });
 }
 
 /// The self-healing loop: a granted root deleted and recreated keeps its
-/// stamp-store witness but fails the DACL probe, so the next grant
-/// re-stamps rather than trusting the stale record.
+/// stamp-store witnesses but fails the DACL and SACL probes, so the next grant
+/// re-stamps both rather than trusting stale records.
 #[test]
 fn a_recreated_root_fails_the_probe_and_is_restamped() {
     with_scoped_state_dir(|| {
@@ -239,21 +243,87 @@ fn a_recreated_root_fails_the_probe_and_is_restamped() {
         grant(&canonical, CAP_SID, GrantKind::ReadWrite, &live()).unwrap();
 
         std::fs::remove_dir_all(&root).unwrap();
-        std::fs::create_dir(&root).unwrap();
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
         let canonical = real(&root);
-        assert!(stamp_recorded(&stamp_key(
+        assert!(stamp::recorded(
+            Stamp::Grant(GrantKind::ReadWrite),
             text(&canonical),
-            GrantKind::ReadWrite
-        )));
+        ));
+        assert!(stamp::recorded(Stamp::Label, text(&canonical)));
         assert!(!ace_present(
             &canonical,
             CAP_SID,
             GrantKind::ReadWrite,
             true
         ));
+        assert!(!labelled(&canonical));
 
         grant(&canonical, CAP_SID, GrantKind::ReadWrite, &live()).unwrap();
         assert!(ace_present(&canonical, CAP_SID, GrantKind::ReadWrite, true));
+        assert!(labelled(&canonical));
+        assert!(labelled(&sub));
+    });
+}
+
+/// A stale completion witness is cleared *before* `apply` mutates the root: if
+/// `apply` dies after stamping the root and before finishing the subtree, the
+/// next run re-applies instead of trusting the old witness and stamped root.
+#[test]
+fn ensure_stamped_invalidates_stale_witness_before_apply() {
+    with_scoped_state_dir(|| {
+        let td = tempfile::tempdir().unwrap();
+        let canonical = real(td.path());
+        let pinned = pin(&canonical, GrantKind::ReadWrite).unwrap().unwrap();
+        let target = pinned.target();
+        stamp::record(Stamp::Label, target.name).unwrap();
+
+        let root_stamped = std::cell::Cell::new(false);
+        let err = ensure_stamped(
+            target,
+            Stamp::Label,
+            &live(),
+            |_| root_stamped.get(),
+            |_| {
+                assert!(
+                    !stamp::recorded(Stamp::Label, target.name),
+                    "stale witness must be cleared before apply runs"
+                );
+                root_stamped.set(true);
+                Err(DaclError::NotLocal(canonical.clone()))
+            },
+        );
+        assert!(err.is_err());
+        assert!(!stamp::recorded(Stamp::Label, target.name));
+
+        let mut reapplied = false;
+        ensure_stamped(
+            target,
+            Stamp::Label,
+            &live(),
+            |_| root_stamped.get(),
+            |_| {
+                reapplied = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(reapplied);
+        assert!(stamp::recorded(Stamp::Label, target.name));
+
+        let mut called_again = false;
+        ensure_stamped(
+            target,
+            Stamp::Label,
+            &live(),
+            |_| root_stamped.get(),
+            |_| {
+                called_again = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!called_again);
     });
 }
 

@@ -10,7 +10,7 @@
 use super::super::tests::with_scoped_state_dir;
 use super::super::{
     GrantKind,
-    stamp::{record_stamp, stamp_key, stamp_recorded},
+    stamp::{self, Stamp},
 };
 use super::*;
 #[test]
@@ -67,8 +67,9 @@ fn recovery_detects_pid_reuse_off_by_one_tick() {
 fn recovery_leaves_the_stamp_store_unparsed_and_unquarantined() {
     with_scoped_state_dir(|| {
         let dir = ledger_dir().unwrap();
-        let key = stamp_key(r"C:\somewhere", GrantKind::ReadWrite);
-        record_stamp(&key).unwrap();
+        let witness = Stamp::Grant(GrantKind::ReadWrite);
+        let name = r"C:\somewhere";
+        stamp::record(witness, name).unwrap();
         let stamp_path = dir.path().join(STAMP_STORE_FILE_NAME);
         assert!(matches!(stamp_path.try_exists(), Ok(true)));
 
@@ -90,7 +91,7 @@ fn recovery_leaves_the_stamp_store_unparsed_and_unquarantined() {
             report.errors
         );
         assert!(
-            stamp_recorded(&key),
+            stamp::recorded(witness, name),
             "the recorded stamp must survive the sweep"
         );
     });

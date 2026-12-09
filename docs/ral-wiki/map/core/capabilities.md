@@ -1,6 +1,6 @@
 ---
-generated_at_commit: ce48e536
-generated_at_date: 2026-12-08
+generated_at_commit: c68edaf1
+generated_at_date: 2026-12-09
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
 
@@ -925,7 +925,7 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   AppContainer backend in `windows/`: `appcontainer.rs` owns profiles and
   LowBox `SECURITY_CAPABILITIES`; `dacl/mod.rs` exposes the path-derived
   capability-SID engine; `session.rs` composes them). Within `dacl/`,
-  `stamp.rs` owns completion witnesses, `mutex.rs` per-path locks (named by the path's Windows collision key, folded beyond ASCII and at least as far as NTFS folds, where the witness and capability name are not: a lock errs toward merging, a witness toward splitting, and the stamp store is locked by an environment-spelled path two sessions may spell apart), `ledger.rs`
+  `stamp.rs` owns completion witnesses and the sealed two-witness `ensure_stamped` protocol (`Stamp::Grant` / `Stamp::Label`), `mutex.rs` per-path locks (named by the path's Windows collision key, folded beyond ASCII and at least as far as NTFS folds, where the witness and capability name are not: a lock errs toward merging, a witness toward splitting, and the stamp store is locked by an environment-spelled path two sessions may spell apart), `ledger.rs`
   profile recovery, and `acl.rs` queried descriptors and borrowed ACEs. Both
   files keep their JSON in one held `OwnDir`, `$XDG_STATE_HOME/ral/sandbox-dacl/`
   (`ledger_dir`), each replaced whole by `OwnDir::store`.
@@ -944,16 +944,18 @@ inheritable ACE once and never reverts it. **A read-write grant is two
 permanent mutations, and neither witnesses the other**: the mandatory-integrity
 check runs before the `AppContainer` pass, and an unlabeled object defaults to
 `Medium`, refusing every `Low`-IL child whatever the DACL says — so
-`ensure_low_integrity_label` also stamps a `Low` `SYSTEM_MANDATORY_LABEL_ACE`,
+`ensure_frozen_grant` also stamps a `Low` `SYSTEM_MANDATORY_LABEL_ACE`,
 asked *before* anything about the ACE, even where the well-known `AppContainer`
 SIDs make the ACE itself redundant, and witnessed under its own stamp key and
-its own SACL probe. For each mutation two witnesses gate skipping it —
+its own SACL probe. Both mutations run through `stamp::ensure_stamped`, the
+sole non-test entry point to `stamps.json`, where two witnesses gate skipping
+either one —
 the completion store (`stamps.json` in that directory, replaced whole and atomically by `OwnDir::store`, per-path
 named-mutex merge) recording completed propagations, and a probe of the root's
-own DACL confirming its ACE remains. Before an ACE is reapplied, its old
-completion witness is removed under the path mutex; recording follows
-the apply, so a crash mid-propagation leaves no witness and the next grant
-re-stamps idempotently while a child in the interim fails closed. A spawn's
+own DACL or SACL confirming its entry remains. Before either mutation is
+reapplied, its old completion witness is removed under the path mutex; recording
+follows the apply, so a crash mid-propagation leaves no witness and the next
+grant re-stamps idempotently while a child in the interim fails closed. A spawn's
 kernel-checked reach is then exactly the capability SIDs `session::confine`
 mints into its token, those of its own launch's grants and no other's, so
 attenuation shrinks-only: a narrowed grant or subagent gets a token lacking the

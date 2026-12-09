@@ -7,17 +7,20 @@
 // crash recovery only reclaims profiles. Ported units keep upstream's names
 // so each diffs against the one it was taken from.
 
+use super::acl::Target;
 use super::ledger::ledger_dir;
-use super::{DaclError, GrantKind, PathMutexGuard};
+use super::mutex::PathMutexGuard;
+use super::{DaclError, GrantKind, cancelled};
 use crate::data::json::{self, JsonDecode, JsonEncode, JsonFormat, JsonRef};
 use crate::fact::{DecodeFailure, JsonEncodeFailure};
 use crate::own::OwnError;
 use crate::path::Visibility;
+use crate::process::cancel::Scope;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// The stamp store: the completion witness for [`super::ensure_frozen_grant`],
-/// one [`stamp_key`] entry per propagation that ran to the end. No upstream
+/// one [`Stamp`] entry per propagation that ran to the end. No upstream
 /// counterpart — mxc restores its stamps, so completion never needs
 /// witnessing across sessions.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -37,20 +40,27 @@ impl JsonEncode for StampStore {
     }
 }
 
-/// Keyed on the canonical spelling exactly as [`super::fs_capability_name`] is, and
-/// unfolded for the same case-sensitive-directory reason: a folded witness
-/// would let one object stand for another's stamp.  The path mutex guarding
-/// it folds, by design (`super::mutex`'s `mutex_name_for`): a lock errs the
+/// A witness namespace: keys are a per-variant tag and the unfolded canonical
+/// spelling, as in [`super::fs_capability_name`], so no two objects or
+/// mutations share a witness. The path mutex folds instead: a lock errs the
 /// other way.
-pub(super) fn stamp_key(name: &str, kind: GrantKind) -> String {
-    format!("{}|{name}", kind.tag())
+#[derive(Clone, Copy)]
+pub(super) enum Stamp {
+    Grant(GrantKind),
+    Label,
 }
 
-/// [`stamp_key`]'s counterpart for the mandatory-label stamp — a distinct tag
-/// so the label's witness can never collide with a DACL grant's, even though
-/// both key off the same canonical path.
-pub(super) fn label_stamp_key(name: &str) -> String {
-    format!("label|{name}")
+impl Stamp {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Grant(kind) => kind.tag(),
+            Self::Label => "label",
+        }
+    }
+
+    fn key(self, name: &str) -> String {
+        format!("{}|{name}", self.tag())
+    }
 }
 
 /// The stamp store's file name within [`ledger_dir`] — named once so the
@@ -58,10 +68,33 @@ pub(super) fn label_stamp_key(name: &str) -> String {
 /// spelling that could drift from this one.
 pub(super) const STAMP_STORE_FILE_NAME: &str = "stamps.json";
 
+/// Under `target`'s path mutex: skip iff the store and `is_present` both
+/// witness `stamp`; else clear, apply, record. Clearing first stops a crash
+/// mid-apply on a recreated root from leaving an old witness beside a stamped
+/// root. `cancel` is polled before blocking on the mutex and after.
+pub(super) fn ensure_stamped(
+    target: Target<'_>,
+    stamp: Stamp,
+    cancel: &Scope,
+    is_present: impl FnOnce(Target<'_>) -> bool,
+    apply: impl FnOnce(Target<'_>) -> Result<(), DaclError>,
+) -> Result<(), DaclError> {
+    let key = stamp.key(target.name);
+    cancelled(cancel)?;
+    let _guard = PathMutexGuard::acquire(target.path)?;
+    cancelled(cancel)?;
+    if stamp_recorded(&key) && is_present(target) {
+        return Ok(());
+    }
+    clear_stamp(&key)?;
+    apply(target)?;
+    record_stamp(&key)
+}
+
 /// Missing, unreadable or corrupt reads as "not recorded": the cost of a false
 /// no is one redundant — idempotent — propagation, whose record then rewrites
 /// the store whole.
-pub(super) fn stamp_recorded(key: &str) -> bool {
+fn stamp_recorded(key: &str) -> bool {
     ledger_dir()
         .ok()
         .and_then(|dir| {
@@ -72,15 +105,19 @@ pub(super) fn stamp_recorded(key: &str) -> bool {
         .is_some_and(|s| s.stamps.contains(key))
 }
 
+fn record_stamp(key: &str) -> Result<(), DaclError> {
+    set_stamp(key, true)
+}
+
+fn clear_stamp(key: &str) -> Result<(), DaclError> {
+    set_stamp(key, false)
+}
+
 /// Read-merge-write under the store's own path mutex, so two sessions
 /// recording different stamps never drop each other's. A corrupt store reads
 /// as empty and is rewritten — entries lost that way cost redundant restamps,
 /// never authority.
-pub(super) fn record_stamp(key: &str) -> Result<(), DaclError> {
-    update_stamp(key, true)
-}
-
-pub(super) fn update_stamp(key: &str, complete: bool) -> Result<(), DaclError> {
+fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = ledger_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
     let mut store: StampStore = match dir.load_json(STAMP_STORE_FILE_NAME) {
@@ -88,7 +125,7 @@ pub(super) fn update_stamp(key: &str, complete: bool) -> Result<(), DaclError> {
         Err(OwnError::Json { .. }) => StampStore::default(),
         Err(e) => return Err(e.into()),
     };
-    let changed = if complete {
+    let changed = if present {
         store.stamps.insert(key.to_string())
     } else {
         store.stamps.remove(key)
@@ -97,6 +134,16 @@ pub(super) fn update_stamp(key: &str, complete: bool) -> Result<(), DaclError> {
         return Ok(());
     }
     Ok(dir.store_json(STAMP_STORE_FILE_NAME, &store, Visibility::Public)?)
+}
+
+#[cfg(test)]
+pub(super) fn recorded(stamp: Stamp, name: &str) -> bool {
+    stamp_recorded(&stamp.key(name))
+}
+
+#[cfg(test)]
+pub(super) fn record(stamp: Stamp, name: &str) -> Result<(), DaclError> {
+    record_stamp(&stamp.key(name))
 }
 
 #[cfg(test)]

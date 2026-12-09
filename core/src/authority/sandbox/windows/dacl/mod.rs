@@ -26,9 +26,9 @@
 //! mandatory-integrity check before the `AppContainer` pass, and an unlabeled
 //! directory refuses every `Low`-IL `LowBox` child's create regardless of the
 //! DACL. A read-write grant on a directory therefore always stamps a
-//! `SYSTEM_MANDATORY_LABEL_ACE` at `Low` ([`ensure_low_integrity_label`]) — its
-//! own permanent mutation, witnessed the same way under its own stamp-key
-//! namespace — even where its capability ACE is not needed. The label is
+//! `SYSTEM_MANDATORY_LABEL_ACE` at `Low` — its own permanent mutation, run
+//! through [`ensure_stamped`] under its own stamp-key namespace — even where
+//! its capability ACE is not needed. The label is
 //! container-inherit only, never object-inherit: Windows caps a process at the
 //! label on its image file, so a `Low` label reaching files would run every
 //! host-built executable under the tree at `Low`. Files stay unlabeled, and the
@@ -36,10 +36,12 @@
 //!
 //! Two witnesses must agree before a stamp is skipped: the stamp store (a
 //! completion set beside the ledgers) says the propagation ran to completion,
-//! and a probe of the root's own DACL says the tree it completed on is still
-//! this one. A crash mid-propagation leaves no store entry, so the next grant
-//! re-stamps; a granted root deleted and recreated fails the probe, same
-//! outcome; and in either interim the child fails closed.
+//! and a probe of the root's own DACL (the ACE) or SACL (the label) says the
+//! tree it completed on is still this one. The store entry is removed before
+//! each apply and recorded after it, so a crash mid-propagation leaves none,
+//! even on a recreated root whose probe the apply has already satisfied; a
+//! granted root deleted and recreated fails the probe. Either way the next
+//! grant re-stamps, and in the interim the child fails closed.
 //!
 //! The honest limit of the primitive: an ACE lives on the NTFS *object*, so
 //! authority is prefix-shaped at stamp time and object-sticky after. A file
@@ -101,8 +103,7 @@ use acl::{
 pub(crate) use deny::{ContainerAccess, ensure_unreachable};
 pub(crate) use frozen::{FrozenPin, pin_all};
 pub(crate) use ledger::{DaclManager, recover_orphaned_state};
-use mutex::PathMutexGuard;
-use stamp::{label_stamp_key, record_stamp, stamp_key, stamp_recorded, update_stamp};
+use stamp::{Stamp, ensure_stamped};
 
 /// Rights stamped on a read-write prefix. `FILE_GENERIC_EXECUTE` is there for
 /// `FILE_TRAVERSE`, without which the child cannot `SetCurrentDirectoryW` in;
@@ -353,20 +354,20 @@ pub(crate) fn fs_capability_name(name: &str, kind: GrantKind) -> String {
 /// the SID [`fs_capability_name`] derives to — applied through the handle
 /// [`FrozenPin`] holds, so the object checked is the object stamped; and, for
 /// a read-write grant, the mandatory label alongside it when the target is a
-/// directory (see [`ensure_low_integrity_label`]).
+/// directory.
 ///
-/// A read-write grant is two mutations, so each answers for itself and neither
-/// may speak for the other: the label is asked *before* anything about the ACE,
-/// since a witness that only knows the DACL would otherwise wave through as
-/// complete a grant some earlier ral stamped when the label half did not yet
-/// exist — and, nothing here reverting, that path would stay unwritable for
-/// good with no witness able to say why. The ACE is skipped where the
-/// well-known `AppContainer` SIDs already admit `kind`, or where both of its
-/// witnesses hold: the stamp store records a completed propagation, and the
-/// root's own DACL still carries it. A stamp already recorded needs no
-/// `WRITE_DAC`: only the write that would be new fails, as `WriteDacDenied`.
-/// `cancel` is polled before the apply; Win32's own propagation is not
-/// interruptible.
+/// A read-write grant is two mutations, so each answers for itself through
+/// [`ensure_stamped`] and neither may speak for the other: the label is asked
+/// *before* anything about the ACE, since a witness that only knows the DACL
+/// would otherwise wave through as complete a grant some earlier ral stamped
+/// when the label half did not yet exist — and, nothing here reverting, that
+/// path would stay unwritable for good with no witness able to say why. The ACE
+/// is skipped where the well-known `AppContainer` SIDs already admit `kind`, or
+/// where both of its witnesses hold: the stamp store records a completed
+/// propagation, and the root's own DACL still carries it. A stamp already
+/// recorded needs no `WRITE_DAC`: only the write that would be new fails, as
+/// `WriteDacDenied`. `cancel` is polled before each apply; Win32's own
+/// propagation is not interruptible.
 pub(crate) fn ensure_frozen_grant(
     pin: &FrozenPin,
     sid_str: &str,
@@ -375,53 +376,37 @@ pub(crate) fn ensure_frozen_grant(
 ) -> Result<(), DaclError> {
     cancelled(cancel)?;
     let target = pin.target();
-    let canonical = target.path;
     let inheritable = kind.inherits()
         && target
             .is_dir()
-            .map_err(|e| acl::win32_io(canonical, DaclOperation::Metadata, &e))?;
-    // No ACE alone admits a create: the mandatory-integrity check runs first,
-    // and a `Low`-IL child clears it only if the directory's own label is
-    // `Low` or below. A read-only grant needs no label — `Low` already reads
-    // `Medium` under the default no-write-up-only policy — and neither does a
-    // file, whose write the capability ACE alone admits.
+            .map_err(|e| acl::win32_io(target.path, DaclOperation::Metadata, &e))?;
+    // Mandatory-integrity runs before the AppContainer check; a `Low`-IL child
+    // can create entries only in a directory labeled `Low` or below.
     if kind == GrantKind::ReadWrite && inheritable {
-        ensure_low_integrity_label(target)?;
+        ensure_stamped(
+            target,
+            Stamp::Label,
+            cancel,
+            low_integrity_label_present,
+            apply_mandatory_label_ace,
+        )?;
     }
-    // The ACE, never the label, is skipped where every sandbox already has its
-    // rights: else `System32` fails a non-admin session on `WRITE_DAC` (after
-    // mxc `dispatcher.rs::filter_paths_needing_grant`).
+    // Skip the ACE (never the label) where well-known AppContainer SIDs already
+    // grant `kind`, so unowned roots like `System32` do not fail on `WRITE_DAC`
+    // (after mxc `dispatcher.rs::filter_paths_needing_grant`).
     if appcontainer_already_grants(target, kind.mask()) {
         return Ok(());
     }
-    let key = stamp_key(pin.name(), kind);
-    // Serialize the witness with the mutation, including an interrupted retry.
-    let _guard = PathMutexGuard::acquire(canonical)?;
-    if stamp_recorded(&key) && capability_ace_present(target, sid_str, kind, inheritable) {
-        return Ok(());
-    }
-    // A recreated root must not resurrect its old completion witness mid-apply.
-    update_stamp(&key, false)?;
-    apply_explicit_ace(target, sid_str, kind.mask(), inheritable)?;
-    // Apply, then record: dying between the two leaves no witness, and the
-    // next grant re-runs a propagation that is idempotent by construction.
-    record_stamp(&key)
+    ensure_stamped(
+        target,
+        Stamp::Grant(kind),
+        cancel,
+        |t| capability_ace_present(t, sid_str, kind, inheritable),
+        |t| apply_explicit_ace(t, sid_str, kind.mask(), inheritable),
+    )
 }
 
-/// The mandatory-label half of a read-write grant, stamped and witnessed the
-/// same way [`ensure_frozen_grant`] treats the capability ACE — its own stamp-key
-/// namespace, so the two mutations' idempotency never entangles, and its own
-/// probe, so a label removed or never stamped is seen whatever the DACL says.
-fn ensure_low_integrity_label(target: Target<'_>) -> Result<(), DaclError> {
-    let key = label_stamp_key(target.name);
-    if stamp_recorded(&key) && low_integrity_label_present(target) {
-        return Ok(());
-    }
-    apply_mandatory_label_ace(target)?;
-    record_stamp(&key)
-}
-
-/// Whether `canonical`'s own DACL already carries the stamp: an explicit allow
+/// Whether `target`'s own DACL already carries the stamp: an explicit allow
 /// ACE for `sid_str` covering `kind`'s whole mask, inheriting exactly when
 /// `inheritable`. An unreadable DACL answers `false` —
 /// attempt the real grant and let it fail loudly, the same posture as
@@ -432,13 +417,12 @@ fn capability_ace_present(
     kind: GrantKind,
     inheritable: bool,
 ) -> bool {
-    match scan_explicit_aces_for_sid(target, sid_str) {
-        Ok(aces) => aces.iter().any(|a| {
+    scan_explicit_aces_for_sid(target, sid_str).is_ok_and(|aces| {
+        aces.iter().any(|a| {
             a.ace_type == AceType::Allow
                 && (a.access_mask & kind.mask()) == kind.mask()
                 && (a.inherit_flags & OICI_ACE_FLAGS)
                     == if inheritable { OICI_ACE_FLAGS } else { 0 }
-        }),
-        Err(_) => false,
-    }
+        })
+    })
 }

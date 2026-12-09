@@ -529,9 +529,8 @@ pub(super) fn low_integrity_label_present(target: Target<'_>) -> bool {
     })
 }
 
-/// Every explicit (non-inherited) ACE on `canonical` for `sid_str`. The
-/// stamp-probe reads it lock-free — a stale answer there costs one redundant
-/// stamp. The descriptor owns every ACE until the scan finishes.
+/// Every explicit (non-inherited) ACE on `target` for `sid_str`. The
+/// descriptor owns every ACE until the scan finishes.
 pub(super) fn scan_explicit_aces_for_sid(
     target: Target<'_>,
     sid_str: &str,
@@ -618,10 +617,8 @@ fn compute_appcontainer_effective_access(target: Target<'_>) -> Result<u32, Dacl
 ///
 /// after mxc `fallback_detector.rs::appcontainer_already_grants`
 pub(super) fn appcontainer_already_grants(target: Target<'_>, needed_mask: u32) -> bool {
-    match compute_appcontainer_effective_access(target) {
-        Ok(effective) => (effective & needed_mask) == needed_mask,
-        Err(_) => false,
-    }
+    compute_appcontainer_effective_access(target)
+        .is_ok_and(|effective| (effective & needed_mask) == needed_mask)
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ fn fnv1a64(s: &[u8]) -> u64 {
 /// The mutex serialising work on `path`, keyed by
 /// [`windows_collision_key`](crate::path::windows_collision_key):
 /// folded, beyond ASCII and at least as far as NTFS folds a name, where the
-/// [stamp witness](super::stamp::stamp_key) and the
+/// [stamp witness](super::stamp::Stamp) and the
 /// [capability name](super::fs_capability_name) of the same object are not.
 ///
 /// Each errs in its own safe direction.  A lock that merges two objects
