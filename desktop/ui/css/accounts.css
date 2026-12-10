@@ -111,6 +111,36 @@
     }
     .add-keyless input { accent-color: var(--accent); }
 
+    /* --- the sign-in buttons and the line that says what they are waiting for --- */
+    .sign-in-group {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+    }
+    .sign-in-group[hidden] { display: none; }
+    /* The sign-in's own line: what it is waiting for, and when the browser
+       could not be opened, the link the user has to follow themselves. */
+    #sign-in-say, #accounts-say {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-soft);
+      margin: 14px 0 0;
+      display: none;
+    }
+    #sign-in-say.show, #accounts-say.show { display: block; }
+    .sign-in-link {
+      display: inline-block;
+      margin-top: 4px;
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--accent);
+      cursor: pointer;
+      text-decoration: underline;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; }
     }

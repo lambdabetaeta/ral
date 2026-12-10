@@ -47,6 +47,27 @@ impl RuntimeMode {
     }
 }
 
+/// Where a product runs its conversations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runtimes {
+    /// Always this runtime; the window does not ask.
+    Fixed(RuntimeMode),
+    /// The window first asks where to run, with `default` marked.
+    Offered { default: RuntimeMode },
+}
+
+impl Runtimes {
+    pub const fn default_runtime(self) -> RuntimeMode {
+        match self {
+            Self::Fixed(mode) | Self::Offered { default: mode } => mode,
+        }
+    }
+
+    pub const fn offered(self) -> bool {
+        matches!(self, Self::Offered { .. })
+    }
+}
+
 /// Launch configuration sent by the UI when starting a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -68,8 +89,8 @@ pub type Shared = BTreeMap<FolderName, Share>;
 
 /// A product's static description, handed to the shared shell.
 ///
-/// Every function receives options normalized by [`Product::normalize_options`]: `profile` is
-/// `Some` exactly when `profiles` is non-empty.
+/// Every function receives options normalized by [`Product::normalize_options`]: `runtime` is one
+/// `runtimes` grants, and `profile` is `Some` exactly when `profiles` is non-empty.
 pub struct Product {
     pub name: &'static str,
     pub tagline: &'static str,
@@ -83,7 +104,7 @@ pub struct Product {
     /// Whether the change report diffs each changed text file; without it no file's bytes are read.
     pub diff_review: bool,
     pub mid_session_model_switch: bool,
-    pub default_runtime: RuntimeMode,
+    pub runtimes: Runtimes,
     /// The bases offered, the first by default; empty when the product sets its own grants.
     pub profiles: &'static [Base],
     pub logins: &'static [Login],
@@ -100,11 +121,15 @@ pub struct Product {
 }
 
 impl Product {
-    /// `options` with the profile this product runs it under: the one asked for, or the default.
+    /// `options` with the runtime and profile this product runs it under: the profile asked for,
+    /// or the default.
     ///
     /// # Errors
-    /// Refuses a profile this product does not offer.
+    /// Refuses a runtime this product does not grant, and a profile it does not offer.
     pub fn normalize_options(&self, options: StartOptions) -> Result<StartOptions, String> {
+        let runtime = self.runtime(options.runtime, || {
+            exarch::vm::available(self.app, self.rootfs)
+        })?;
         let profile = match (self.profiles.first(), options.profile) {
             (None, None) => None,
             (None, Some(asked)) => {
@@ -125,7 +150,34 @@ impl Product {
                 ));
             }
         };
-        Ok(StartOptions { profile, ..options })
+        Ok(StartOptions { runtime, profile })
+    }
+
+    /// Any offered runtime; a fixed one alone, save that a fixed machine falls back to the host
+    /// exactly when `vm` says it cannot run, as the window's bootstrap does.
+    fn runtime(
+        &self,
+        asked: RuntimeMode,
+        vm: impl FnOnce() -> Result<(), String>,
+    ) -> Result<RuntimeMode, String> {
+        match (self.runtimes, asked) {
+            (Runtimes::Offered { .. }, _)
+            | (Runtimes::Fixed(RuntimeMode::Vm), RuntimeMode::Vm)
+            | (Runtimes::Fixed(RuntimeMode::Host), RuntimeMode::Host) => Ok(asked),
+            (Runtimes::Fixed(RuntimeMode::Vm), RuntimeMode::Host) => match vm() {
+                Err(_) => Ok(RuntimeMode::Host),
+                Ok(()) => Err(format!(
+                    "{name} works only in its own machine, and that machine can run on this \
+                     computer now, so nothing was started. Quit and reopen {name} to work \
+                     in the machine.",
+                    name = self.name
+                )),
+            },
+            (Runtimes::Fixed(RuntimeMode::Host), RuntimeMode::Vm) => Err(format!(
+                "{} works only on this computer, never in a machine, so nothing was started.",
+                self.name
+            )),
+        }
     }
 }
 
@@ -159,7 +211,31 @@ mod tests {
             why.contains("'dangerous'") && why.contains("'reasonable', 'read-only'"),
             "{why}"
         );
-        assert_eq!(ask(&OFFICE, None).expect("no profile").profile, None);
-        assert!(ask(&OFFICE, Some(Base::Reasonable)).is_err());
+        let office = |profile| {
+            OFFICE.normalize_options(StartOptions {
+                runtime: RuntimeMode::Vm,
+                profile,
+            })
+        };
+        assert_eq!(office(None).expect("no profile").profile, None);
+        assert!(office(Some(Base::Reasonable)).is_err());
+    }
+
+    #[test]
+    fn a_fixed_machine_runs_on_the_host_only_when_it_cannot_run() {
+        let runs = || Ok(());
+        let cannot = || Err("no hypervisor".to_string());
+        assert_eq!(OFFICE.runtime(RuntimeMode::Vm, runs), Ok(RuntimeMode::Vm));
+        assert_eq!(
+            OFFICE.runtime(RuntimeMode::Host, cannot),
+            Ok(RuntimeMode::Host)
+        );
+        let why = OFFICE
+            .runtime(RuntimeMode::Host, runs)
+            .expect_err("the machine can run");
+        assert!(why.contains("only in its own machine"), "{why}");
+        for asked in [RuntimeMode::Vm, RuntimeMode::Host] {
+            assert_eq!(WORKSPACE.runtime(asked, runs), Ok(asked));
+        }
     }
 }

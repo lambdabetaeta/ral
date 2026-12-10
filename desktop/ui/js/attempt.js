@@ -1,16 +1,17 @@
 /** @typedef {import("./bindings/JobId.ts").JobId} JobId */
-/** @typedef {{ attempt: string, phase: "starting" } | { attempt: string, phase: "ended" } | { attempt: string, phase: "accepted" | "ready", job: JobId | null }} Attempt */
+/** @typedef {{ attempt: "", phase: "draft" } | { attempt: string, phase: "starting" } | { attempt: string, phase: "ended" } | { attempt: string, phase: "accepted" | "ready", job: JobId | null }} Attempt */
+/** @typedef {Exclude<Attempt, { phase: "draft" | "ended" }>} Live */
 /** @typedef {{ attempt: string, type: "accepted" | "opening" | "ended" } | { attempt: string, type: "job_began" | "job_done", job: JobId }} Action */
 
-/** @param {Attempt} current @param {string} attempt */
+/** @param {Attempt} current @param {string} attempt @returns {current is Live} */
 export function acceptsUpdate(current, attempt) {
-  return current.attempt === attempt && current.phase !== "ended";
+  return current.phase !== "draft" && current.phase !== "ended" && current.attempt === attempt;
 }
 
 // Terminal attempts are absorbing; only addressed completions settle a job.
 /** @param {Attempt} current @param {Action} action @returns {Attempt | null} */
 export function advance(current, action) {
-  if (!acceptsUpdate(current, action.attempt) || current.phase === "ended") return null;
+  if (!acceptsUpdate(current, action.attempt)) return null;
   const attempt = current.attempt;
   switch (action.type) {
     case "accepted":

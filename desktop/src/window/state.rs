@@ -135,12 +135,32 @@ impl Preface {
     }
 }
 
+const ENDED: &str = "This conversation has ended; nothing was sent or changed. \
+                     Start a new conversation to continue.";
+
+/// The root agent's life as the window sees it: ending a booting machine is final.
+#[derive(Default)]
+enum Root {
+    #[default]
+    Booting,
+    Running(Port, AgentId),
+    Ended,
+}
+
+impl Root {
+    fn running(&self) -> Option<(&Port, AgentId)> {
+        match self {
+            Self::Running(port, agent) => Some((port, *agent)),
+            Self::Booting | Self::Ended => None,
+        }
+    }
+}
+
 /// One ordered ingress (L7): messages go to the root's mailbox until a folder change is
 /// queued, then wait behind it until it is made.
 #[derive(Default)]
 pub(crate) struct Inlet {
-    /// `None` while the machine boots.
-    root: Option<(Port, AgentId)>,
+    root: Root,
     /// From the oldest pending change on; while booting, everything.
     held: VecDeque<Ingress>,
     preface: Preface,
@@ -149,10 +169,11 @@ pub(crate) struct Inlet {
 impl Inlet {
     pub(crate) fn steer(&mut self, text: String) -> Result<(), String> {
         match &self.root {
-            Some((port, agent)) if self.held.is_empty() => port
+            Root::Running(port, agent) if self.held.is_empty() => port
                 .submit(*agent, text, self.preface.attach())
                 .map_err(refused_message),
-            _ => {
+            Root::Ended => Err(ENDED.into()),
+            Root::Booting | Root::Running(..) => {
                 self.held.push_back(Ingress::Message(text));
                 Ok(())
             }
@@ -164,6 +185,9 @@ impl Inlet {
         request: RequestId,
         change: FolderChange,
     ) -> Result<(), String> {
+        if matches!(self.root, Root::Ended) {
+            return Err(ENDED.into());
+        }
         let pending =
             (self.held.iter()).any(|item| matches!(item, Ingress::Change(id, _) if *id == request));
         if pending {
@@ -178,8 +202,8 @@ impl Inlet {
 
     /// The messages not yet taken up, oldest first.
     pub(crate) fn queued(&self) -> Vec<String> {
-        let mailbox = (self.root.as_ref())
-            .and_then(|(port, agent)| port.queued(*agent).ok())
+        let mailbox = (self.root.running())
+            .and_then(|(port, agent)| port.queued(agent).ok())
             .unwrap_or_default();
         let held = self.held.iter().filter_map(|item| match item {
             Ingress::Message(text) => Some(text.clone()),
@@ -190,8 +214,8 @@ impl Inlet {
 
     /// Withdraws the mailbox's messages, then the held ones; folder changes stay queued.
     pub(crate) fn recall(&mut self) -> Result<Vec<String>, String> {
-        let mailbox = match &self.root {
-            Some((port, agent)) => port.recall(*agent).map_err(withdrawal_message)?,
+        let mailbox = match self.root.running() {
+            Some((port, agent)) => port.recall(agent).map_err(withdrawal_message)?,
             None => Vec::new(),
         };
         Ok(self.withdraw(mailbox))
@@ -199,10 +223,10 @@ impl Inlet {
 
     /// Stops `job` and, if it was the root's, withdraws as `recall` does.
     pub(crate) fn stop(&mut self, job: JobId) -> Result<Vec<String>, String> {
-        let Some((port, agent)) = &self.root else {
+        let Some((port, agent)) = self.root.running() else {
             return Ok(Vec::new());
         };
-        let stopped = port.stop(*agent, job.into()).map_err(withdrawal_message)?;
+        let stopped = port.stop(agent, job.into()).map_err(withdrawal_message)?;
         Ok(stopped.map_or_default(|mailbox| self.withdraw(mailbox)))
     }
 
@@ -221,23 +245,27 @@ impl Inlet {
 
     /// The change heading the queue, once the machine runs.
     pub(crate) fn pending(&self) -> Option<(RequestId, FolderChange)> {
-        self.root.as_ref()?;
+        self.root.running()?;
         match self.held.front()? {
             Ingress::Change(request, change) => Some((*request, change.clone())),
             Ingress::Message(_) => None,
         }
     }
 
-    /// Hands over from booting with what is shared to tell.
+    /// Hands over from booting with what is shared to tell; `false` if the conversation was
+    /// ended meanwhile, when nothing is forwarded.
     pub(crate) fn install(
         &mut self,
         port: Port,
         agent: AgentId,
         preface: Option<String>,
-    ) -> Result<(), String> {
-        self.root = Some((port, agent));
+    ) -> Result<bool, String> {
+        if matches!(self.root, Root::Ended) {
+            return Ok(false);
+        }
+        self.root = Root::Running(port, agent);
         self.preface.renew(preface);
-        self.forward()
+        self.forward().map(|()| true)
     }
 
     /// Retires the change `request` once made, with what is shared now to tell.
@@ -260,32 +288,38 @@ impl Inlet {
 
     /// Submits the held messages up to the next change.
     fn forward(&mut self) -> Result<(), String> {
-        let Some((port, agent)) = &self.root else {
+        let Some((port, agent)) = self.root.running() else {
             return Ok(());
         };
         while let Some(Ingress::Message(_)) = self.held.front() {
             if let Some(Ingress::Message(text)) = self.held.pop_front() {
-                port.submit(*agent, text, self.preface.attach())
+                port.submit(agent, text, self.preface.attach())
                     .map_err(refused_message)?;
             }
         }
         Ok(())
     }
 
-    pub(crate) fn end(self) {
-        if let Some((port, agent)) = self.root {
+    fn ended(&self) -> bool {
+        matches!(self.root, Root::Ended)
+    }
+
+    pub(crate) fn end(&mut self) {
+        if let Root::Running(port, agent) = std::mem::replace(&mut self.root, Root::Ended) {
             let _ended = port.end(agent);
         }
     }
 
     pub(crate) fn switch_model(&self, pick: exarch::provider::Pick) -> Result<(), String> {
-        let Some((port, agent)) = &self.root else {
-            return Err(
+        match &self.root {
+            Root::Running(port, agent) => port
+                .command(*agent, exarch::port::Command::Model(pick))
+                .map_err(refused_message),
+            Root::Booting => Err(
                 "The assistant is still starting up; try switching models once it is ready.".into(),
-            );
-        };
-        port.command(*agent, exarch::port::Command::Model(pick))
-            .map_err(refused_message)
+            ),
+            Root::Ended => Err(ENDED.into()),
+        }
     }
 }
 
@@ -312,14 +346,24 @@ pub(crate) struct Handle {
     pub(crate) attempt: String,
     pub(crate) inlet: Inlet,
     pub(crate) join: JoinHandle<()>,
-    /// Restart and close stop the baseline before joining its worker.
+    /// Ending, restart and close stop it; the worker's start then stands down.
     pub(crate) baseline_stop: crate::folder::manifest::Stop,
 }
 
 impl Handle {
-    pub(crate) fn stop(self) -> JoinHandle<()> {
+    /// False once ended: the worker then only winds down, still holding the slot.
+    pub(crate) fn live(&self) -> bool {
+        !self.inlet.ended()
+    }
+
+    /// Winds the worker down without joining it.
+    pub(crate) fn end(&mut self) {
         self.inlet.end();
         self.baseline_stop.stop();
+    }
+
+    pub(crate) fn stop(mut self) -> JoinHandle<()> {
+        self.end();
         self.join
     }
 }
@@ -418,6 +462,27 @@ mod tests {
             .expect("installed");
         assert_eq!(port.queued(root).unwrap(), ["held"]);
         assert_eq!(inlet.queued(), ["held"]);
+
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_conversation_ended_while_booting_stands_down_at_install_and_forwards_nothing() {
+        let run_dir =
+            ral_core::own::OwnDir::for_test("inlet-ended-booting").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (port, root) = (host.port(), host.children()[0]);
+
+        let mut inlet = Inlet::default();
+        inlet.steer("held".into()).expect("held");
+        inlet.end();
+        assert_eq!(inlet.install(port.clone(), root, None), Ok(false));
+        assert_eq!(port.queued(root).unwrap(), Vec::<String>::new());
+
+        let (request, withdrawal) = change("1");
+        assert_eq!(inlet.steer("late".into()), Err(ENDED.into()));
+        assert_eq!(inlet.change(request, withdrawal), Err(ENDED.into()));
+        assert!(inlet.pending().is_none());
 
         assert_eq!(host.end(), Vec::<String>::new());
     }

@@ -94,7 +94,9 @@ impl Emitter {
         let Some(handle) = held.owned_by_mut(self.generation) else {
             return Ok(false);
         };
-        handle.inlet.install(port, agent, preface)?;
+        if !handle.inlet.install(port, agent, preface)? {
+            return Ok(false);
+        }
         publish(
             &self.app,
             handle,
@@ -177,7 +179,7 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
         name: product.name.to_string(),
         tagline: product.tagline.to_string(),
         default_runtime: if vm_unavailable.is_none() {
-            product.default_runtime
+            product.runtimes.default_runtime()
         } else {
             RuntimeMode::Host
         },
@@ -205,6 +207,7 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
             live_pages: product.live_pages,
             diff_review: product.diff_review,
             mid_session_model_switch: product.mid_session_model_switch,
+            runtime_choice: product.runtimes.offered(),
         },
     }
 }
@@ -273,6 +276,16 @@ pub(crate) fn switch_model(
     registered(&mut state.0.lock_ignore_poison(), &attempt)?
         .inlet
         .switch_model(pick)
+}
+
+/// The worker winds down, still publishing to `attempt` until it releases the slot; a start
+/// meanwhile supersedes it, and a close joins it. One already replaced or gone has nothing to end.
+#[tauri::command]
+pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String) {
+    let mut held = state.0.lock_ignore_poison();
+    if let Some(handle) = (held.open().and_then(Option::as_mut)).filter(|h| h.attempt == attempt) {
+        handle.end();
+    }
 }
 
 /// Queued behind everything sent before it; its outcome carries `request`.
@@ -418,21 +431,21 @@ fn spawn_conversation(app: AppHandle, attempt: String, begin: Begin) -> Result<(
     Ok(())
 }
 
-/// Join before the new baseline, then stand down if superseded.
+/// Join before the new baseline, stand down if superseded or ended meanwhile, and release the
+/// slot however the run ends.
 fn run_conversation(emitter: &Emitter, superseded: Option<Handle>, stop: &Stop, begin: Begin) {
     if let Some(old) = superseded {
         emitter.preparing(Preparation::FinishingPrevious);
         let _ = old.stop().join();
     }
-    if !emitter.current() {
-        return;
-    }
-    emitter.preparing(Preparation::Starting);
-
-    // Ok means restart or close already vacated the slot; nothing remains to announce.
-    if let Err(explained) = drive(emitter, stop, begin) {
-        emitter.ended(explained);
-    }
+    // Ok: a restart, a close or the window's end stood it down, which needs no explaining.
+    let explained = if emitter.current() {
+        emitter.preparing(Preparation::Starting);
+        drive(emitter, stop, begin).err().unwrap_or(true)
+    } else {
+        true
+    };
+    emitter.ended(explained);
 }
 
 /// Runs `attend`, keeping what it begins in a slot outside the unwind; `None` if it panicked.
@@ -491,8 +504,10 @@ fn attend(
             });
         }
     });
+    // A stopped attempt was ended or replaced: whatever stood it down needs no narrating.
     let (conversation, opening) = match begin(stop, &progress) {
         Ok(started) => started,
+        Err(_) if stop.is_stopped() => return Ok(()),
         Err(e) => {
             emitter.failure(e);
             return Err(true);
@@ -506,6 +521,9 @@ fn attend(
         }
     });
     let conversation = begun.insert(conversation);
+    if stop.is_stopped() {
+        return Ok(());
+    }
 
     emitter.opening(opening);
     emitter.folders(conversation.folders());
@@ -531,7 +549,7 @@ impl Stage for Emitter {
         self.slot
             .lock_ignore_poison()
             .owned_by(self.generation)
-            .is_some()
+            .is_some_and(Handle::live)
     }
 
     fn failure(&self, message: String) {

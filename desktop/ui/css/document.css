@@ -200,12 +200,4 @@
       color: var(--ink-soft);
       font-size: 14px;
     }
-    .welcome {
-      color: var(--ink-faint);
-      font-size: 15px;
-      line-height: 1.6;
-      max-width: 52ch;
-      margin: auto;
-      text-align: center;
-    }
 

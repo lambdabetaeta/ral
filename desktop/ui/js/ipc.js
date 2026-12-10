@@ -30,6 +30,11 @@ export function switchModel(attempt, choice) {
   return invoke("switch_model", { attempt, choice });
 }
 
+/** @param {string} attempt @returns {Promise<void>} */
+export function endConversation(attempt) {
+  return invoke("end_conversation", { attempt });
+}
+
 /** Queued behind everything sent before it; answered by a `folder_changed` carrying `request`.
  * @param {string} attempt @param {import("./bindings/RequestId.ts").RequestId} request
  * @param {import("./bindings/FolderChange.ts").FolderChange} change @returns {Promise<void>} */

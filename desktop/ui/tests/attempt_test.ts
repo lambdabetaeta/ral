@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import { advance } from "../js/attempt.js";
+import { acceptsUpdate, advance } from "../js/attempt.js";
 import type { Attempt } from "../js/attempt.js";
 
 function equal(actual: unknown, expected: unknown) {
@@ -45,4 +45,12 @@ Deno.test("opening readies the attempt, keeping a job begun while accepted, and 
   equal(advance({ attempt: "a", phase: "accepted", job: 3 }, opening), { attempt: "a", phase: "ready", job: 3 });
   equal(advance({ attempt: "a", phase: "ready", job: 3 }, opening), null);
   equal(advance({ attempt: "a", phase: "ended" }, opening), null);
+});
+
+Deno.test("a draft has no session: it accepts no update and no action moves it", () => {
+  const draft: Attempt = { attempt: "", phase: "draft" };
+  equal(acceptsUpdate(draft, ""), false);
+  equal(acceptsUpdate(draft, "a"), false);
+  for (const type of ["accepted", "opening", "ended"] as const) equal(advance(draft, { attempt: "", type }), null);
+  for (const type of ["job_began", "job_done"] as const) equal(advance(draft, { attempt: "", type, job: 1 }), null);
 });

@@ -254,6 +254,7 @@ impl Conversation {
         };
 
         let (runtime, tenures) = if let Some(hypervisor) = hypervisor {
+            standing(stop)?;
             // VM boot and opening walks run concurrently; settle before assembling prompt & mounting.
             let booted = hypervisor.boot().map_err(|e| {
                 format!(
@@ -261,11 +262,12 @@ impl Conversation {
                     e.worded(|path| shown(path))
                 )
             })?;
+            let settle = || settle_initial(product, pending, stop);
             let (guest, tenures) =
-                start_vm(product, options, pending, policy, booted, config, provider)?;
+                start_vm(product, options, settle, policy, booted, config, provider)?;
             (Runtime::Vm(guest), tenures)
         } else {
-            let tenures = settle_initial(product, pending)?;
+            let tenures = settle_initial(product, pending, stop)?;
             let shared = shared_of(&tenures);
             let scratch = Arc::new(
                 exarch::app::Scratch::new(product.app)
@@ -475,14 +477,14 @@ impl Conversation {
 fn start_vm(
     product: &'static Product,
     options: StartOptions,
-    pending: Vec<PendingFolder>,
+    settle: impl FnOnce() -> Result<Vec<Tenure>, String>,
     policy: ral_core::egress::NetPolicy,
     booted: vm_manager::Booted,
     mut config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<(Guest, Vec<Tenure>), String> {
     let setup = || -> Result<(Vec<Tenure>, ral_core::data::FOValue, netgate::AuditLog), String> {
-        let tenures = settle_initial(product, pending)?;
+        let tenures = settle()?;
         config.system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;
         let audit = product
@@ -520,11 +522,13 @@ fn start_vm(
     Ok((guest, tenures))
 }
 
+/// The opening tenures, refused once the attempt has stood down so that nothing is shared.
 fn settle_initial(
     product: &'static Product,
     pending: Vec<PendingFolder>,
+    stop: &Stop,
 ) -> Result<Vec<Tenure>, String> {
-    pending
+    let tenures = pending
         .into_iter()
         .map(|item| {
             let ledger = match item.baseline.map(Baseline::settle) {
@@ -546,7 +550,18 @@ fn settle_initial(
                 withdrawn: None,
             })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    standing(stop)?;
+    Ok(tenures)
+}
+
+/// A stopped `stop` means the attempt was ended or replaced; the window narrates neither.
+fn standing(stop: &Stop) -> Result<(), String> {
+    if stop.is_stopped() {
+        Err("Starting stopped because the conversation was ended; nothing was shared.".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn shared_of(tenures: &[Tenure]) -> Shared {
@@ -660,5 +675,30 @@ impl Seat for Conversation {
                 }
             });
         let _ended = self.runtime.port().end(self.root());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::test_fixture::{OFFICE, workshop};
+
+    /// A read-only folder has no walk to notice the stop, so settling itself must refuse.
+    #[test]
+    fn an_ended_start_settles_no_read_only_folder_to_share() {
+        let dir = workshop("settle-ended");
+        let pending = || {
+            let folder = Folder::admit(dir.path()).expect("an admissible folder");
+            vec![PendingFolder {
+                name: folder.mint(&[]),
+                folder,
+                baseline: None,
+            }]
+        };
+        let stop = Stop::default();
+        assert!(settle_initial(&OFFICE, pending(), &stop).is_ok());
+        stop.stop();
+        assert!(settle_initial(&OFFICE, pending(), &stop).is_err());
     }
 }

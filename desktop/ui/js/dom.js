@@ -1,7 +1,7 @@
 /** @type {(id: string) => HTMLElement} */
 export const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 export const screens = {
-  start: $("screen-start"),
+  splash: $("screen-splash"),
   accounts: $("screen-accounts"),
   conversation: $("screen-conversation"),
   failed: $("screen-failed"),

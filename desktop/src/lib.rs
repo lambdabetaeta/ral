@@ -34,7 +34,7 @@ mod test_fixture;
 mod window;
 mod wire;
 
-pub use product::{Product, RuntimeMode, Shared, StartOptions, TerritoryPolicy};
+pub use product::{Product, RuntimeMode, Runtimes, Shared, StartOptions, TerritoryPolicy};
 
 #[cfg(any(
     target_os = "macos",

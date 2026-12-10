@@ -22,23 +22,27 @@ and `WORKSPACE` products tests run.
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| Product | `product.rs` | `Product`, `TerritoryPolicy`, `RuntimeMode`, `StartOptions`, `Shared` |
+| Product | `product.rs` | `Product`, `TerritoryPolicy`, `RuntimeMode`, `Runtimes`, `StartOptions`, `Shared` |
 | L0 folder | `folder/{grant,manifest,changes,diff}.rs` | Admission, walks, stat-only change reports, diff review |
 | L1 wire | `wire.rs` | Every `TS` type, pure DTO constructors, `WindowReport::of`, `open_as` |
 | L2 assistant | `assistant/{runtime,conversation,gate,baseline,prompt,accounts,menu,signin}.rs` | The runtime, the conversation and its gated loop |
 | L3 seam | `seam/{narration,ipc}.rs` | Event folding and the four `desktop:*` event names |
 | L4 window | `window/{app,state,conversation,files,accounts,highlight,live,seal}.rs` | Tauri state, commands, publication, the live-frame scheme |
 
-- **The crate exports exactly `Product`, `RuntimeMode`, `Shared`,
+- **The crate exports exactly `Product`, `RuntimeMode`, `Runtimes`, `Shared`,
   `StartOptions` and `TerritoryPolicy`, with `run` or `run_unavailable`.**
   `Product`'s switches are plain fields (`live_pages`, `diff_review`,
-  `mid_session_model_switch`, `default_runtime`, `rootfs`, `territory`); its
+  `mid_session_model_switch`, `rootfs`, `territory`); its `runtimes` is
+  `Fixed(mode)` or `Offered { default }`, the window asking only when offered; its
   `profiles` are exarch `Base`s, the first the default, empty for a product
   that sets its own grants; its `logins` are `Login`s; its policy is five
   function pointers (`vm_ceiling`, `net_policy`, `vm_prompt`, `host_workspace`,
   `host_prompt`).
-- `Product::normalize_options` gives every function options whose `profile`
-  is `Some` exactly when `profiles` is non-empty, refusing one not offered.
+- `Product::normalize_options` gives every function options whose `runtime`
+  the product grants and whose `profile` is `Some` exactly when `profiles` is
+  non-empty, refusing one not offered. A `Fixed(Vm)` product runs on the host
+  only when `exarch::vm::available` says the machine cannot run, the same
+  fallback `bootstrap` offers the window.
   `StartOptions::read_only` is `Base::confines_writes` of that profile.
 - `window/` and `run` compile on macOS, Windows and glibc Linux under
   `--features linux-gui`; elsewhere `run_unavailable` names the remedy for
@@ -118,7 +122,11 @@ against; shared machinery stays with exarch and vm-manager.**
   folder), spawns each writable folder's `Baseline`, and launches the root
   `Admission::Gated`, `returns: false`, without scheduling or reset-resume,
   with `SPAWN_FUEL` and `HELPER_IDLE`; provider requests share one `Pool`
-  per conversation.
+  per conversation. The baseline `Stop`, which ending or replacing the attempt
+  trips, is checked before booting and once the walks settle, so an ended
+  start shares nothing, even with only read-only folders and so no walk to
+  notice it; `attend` narrates no failure of a stopped start and publishes no
+  opening for it.
   - `Vm`: boot, settle the walks, then `vm_prompt`, `vm_ceiling` and the
     `netgate` audit ledger under the product's state directory;
     `exarch::vm::Guest::start` shares every opening folder, and a failure
@@ -224,8 +232,9 @@ what it publishes, so the loop is tested off-window.
 - `window/state.rs`: `Owner::{Open, Closing}` admits one close owner, whose
   five-second grace bounds the wait for teardown. `Handle` holds the
   generation, the window's attempt, the baseline `Stop` and an `Inlet { root,
-  held, preface }`, the one ordered ingress: `root` is `None` while the
-  runtime starts; `held` keeps every message and change from the oldest
+  held, preface }`, the one ordered ingress: `root` is `Root::{Booting,
+  Running, Ended}`, and `Ended` is absorbing, refusing messages and changes and
+  installing no root that boots after it; `held` keeps every message and change from the oldest
   pending change on (while starting, everything); a message with nothing held
   goes straight to `Port::submit`. `Preface` is `Quiet`, `Due` or `Sent`: a
   due note rides the next message, a recalled one is owed again, uptake
@@ -234,7 +243,10 @@ what it publishes, so the loop is tested off-window.
   report, kept after the worker ends so its cards stay openable.
 - `window/conversation.rs::Emitter` publishes only while its generation owns
   the slot. A new start takes the slot atomically, and the new worker stops
-  and joins its predecessor outside the owner lock. `registered` checks the
+  and joins its predecessor outside the owner lock. `end_conversation` ends
+  the handle in place: it is no longer `current`, so its worker stands down,
+  yet still publishes to its own attempt; every run, however it ends, releases
+  the slot it still holds with `ended`. `registered` checks the
   attempt for `send_message`, `recall_queued`, `switch_model` and
   `change_folder`; `stop_job` is synchronous under the slot lock. Queue
   snapshots are read and published under the same lock, so an older one
@@ -285,13 +297,20 @@ ES modules without a bundler or npm, served as each product's
   attempts never revive, and only addressed `job_began` and `job_done` move
   job activity.
 - `folders.js` is pure, tested by `tests/folders_test.ts`: `chips` lists the
-  shared tenures, then the pending additions in request order; `kept` is
+  shared tenures (the opening folders until the shell lists any), then the
+  pending additions in request order; `kept` is
   what Start again shares; `accounted` drops read-only tenures; `notice`
   words a change made, never strengthening its `Withdrawal`.
 - Each folder change goes out at once through `changeFolder` with a fresh
   request number and shows pending until the `folder_changed` carrying it;
   `busy` opens the survivor dialog, which resends with `stop` on
   confirmation.
+- A draft's choice is what its pickers show, so a later listing cannot change
+  it unseen; Send needs a folder and a model. A session's pickers show the
+  model in force until the agent reports a switch. `model-menu.js` follows
+  refreshes before listing, and a heard refresh supersedes the cached listing.
+- Start again carries unsent messages to the draft's composer and hears the
+  attempt it ended until its `ended`, telling any failure of its teardown.
 - Live frames mount only under the bootstrap's `live_pages`; the change
   report draws each `ChangeFile`'s `diff`.
 

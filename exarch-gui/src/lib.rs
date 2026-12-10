@@ -1,6 +1,6 @@
 //! Exarch's desktop product: coding workspaces on the host or in a VM, under a capability profile.
 
-use desktop::{Product, RuntimeMode, StartOptions, TerritoryPolicy};
+use desktop::{Product, RuntimeMode, Runtimes, StartOptions, TerritoryPolicy};
 use exarch::app::EXARCH;
 use exarch::policy::Base;
 use exarch::prompt::EditScheme;
@@ -20,7 +20,9 @@ pub const PRODUCT: Product = Product {
     live_pages: false,
     diff_review: true,
     mid_session_model_switch: true,
-    default_runtime: RuntimeMode::Host,
+    runtimes: Runtimes::Offered {
+        default: RuntimeMode::Host,
+    },
     profiles: &[
         Base::Reasonable,
         Base::EditOnly,

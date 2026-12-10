@@ -4,30 +4,24 @@
       height: 100%;
     }
 
-    /* Status grows leftward into the folder line's slack, keeping the control fixed. */
+    /* The folders take the slack and status grows into it, so no control moves when it changes;
+       only the window's width, never a session starting, drops the pickers to a row below. */
     .topbar {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 8px 14px;
       padding: 10px 22px;
       border-bottom: 1px solid var(--line);
       background: var(--raised);
       flex: none;
     }
-    .topbar .meta {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-    /* Chips wrap rather than truncate: every shared folder stays named. */
     .topbar .folders {
+      flex: 1 1 0;
+      min-width: 0;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
-      min-width: 0;
     }
     .topbar .chips { display: contents; }
     .chip {
@@ -36,6 +30,7 @@
       gap: 5px;
       min-width: 0;
       max-width: 100%;
+      min-height: 26px;
       padding: 2px 3px 2px 10px;
       font-family: var(--mono);
       font-size: 12.5px;
@@ -54,6 +49,7 @@
       padding-right: 10px;
     }
     .chip.pending .chip-stop { display: none; }
+    .chip:not(:has(.chip-stop)) { padding-right: 10px; }
     .chip .lock {
       flex: none;
       width: 11px;
@@ -80,7 +76,8 @@
     .add-folder summary {
       list-style: none;
       cursor: pointer;
-      padding: 3px 10px;
+      padding: 0 12px;
+      line-height: 24px;
       font-size: 12.5px;
       font-weight: 550;
       color: var(--ink-soft);
@@ -116,14 +113,9 @@
     }
     .add-folder .menu button:hover { background: var(--raised-2); color: var(--accent); }
 
-    .topbar .facts { display: flex; gap: 18px; min-width: 0; }
-    /* Hidden, not absent, until the opening names them: the labels alone
-       already hold the row's height, so the values arriving shifts nothing. */
-    .topbar .facts:not(.ready) { visibility: hidden; }
-    .topbar .fact { display: flex; align-items: baseline; gap: 6px; flex: none; }
-    /* Only the model name is long enough to need the give. */
-    .topbar .fact.model { flex: 0 1 auto; min-width: 0; }
-    .topbar .fact-label {
+    .topbar .pickers { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+    .picker { display: flex; align-items: center; gap: 6px; }
+    .picker-label {
       flex: none;
       font-size: 12.5px;
       font-weight: 500;
@@ -131,30 +123,11 @@
       letter-spacing: 0.04em;
       color: var(--ink-faint);
     }
-    .topbar .fact-value {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--ink-soft);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .topbar .fact-select {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--ink-soft);
-      background: var(--raised-2);
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 2px 6px;
-      max-width: 240px;
-      cursor: pointer;
-    }
-    .topbar .fact-select:disabled { opacity: 0.6; cursor: default; }
-    .topbar .fact-select option {
-      background-color: var(--raised);
-      color: var(--ink);
-    }
+    .picker.model .select-shell { width: clamp(14rem, 22vw, 22rem); }
+    .picker.effort .select-shell { width: 8rem; }
+    /* The shared pill select, at the bar's scale. */
+    .topbar select.pill { font-size: 13px; padding: 7px 34px 7px 14px; }
+    .topbar .select-shell::after { right: 14px; }
     .topbar .status {
       flex: none;
       font-size: 12.5px;
@@ -167,11 +140,14 @@
       gap: 6px;
       white-space: nowrap;
     }
-    .topbar-rule {
-      flex: none;
-      align-self: stretch;
-      width: 1px;
-      background: var(--line);
+    .topbar .status:empty { display: none; }
+    .topbar-end { flex: none; align-self: stretch; display: flex; align-items: center; gap: 14px; }
+    .topbar-end[hidden] { display: none; }
+    .topbar-rule { align-self: stretch; width: 1px; background: var(--line); }
+    /* Below 48rem the pickers at their minimum widths (14rem and 8rem pills, labels, gaps) leave the folders under 15rem. */
+    @media (width < 48rem) {
+      .topbar { flex-wrap: wrap; }
+      .topbar .pickers { order: 1; flex: 1 0 100%; }
     }
     .topbar .status .spinner {
       width: 9px; height: 9px; border-radius: 50%;
@@ -183,6 +159,18 @@
       50% { opacity: 1; transform: scale(1); }
     }
 
+    /* A button in a draft, plain text in a session; the same box either way. */
+    .runtime-tag {
+      flex: none;
+      padding: 4px 8px;
+      border: 1px solid transparent;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--ink-faint);
+      white-space: nowrap;
+    }
+
     .layout {
       flex: 1;
       min-height: 0;
@@ -192,6 +180,29 @@
     @media (max-width: 880px) {
       .layout { flex-direction: column; }
     }
+
+    /* --- the draft's welcome: the wordmark, and what to do next ------ */
+    #welcome {
+      margin-block: auto;
+      padding: 28px clamp(16px, 4vw, 40px);
+      overflow-y: auto;
+      text-align: center;
+    }
+    #welcome .product-banner { font-size: clamp(6px, 2.1vw, 10.5px); }
+    #welcome .lede { margin-bottom: 12px; }
+    .welcome-line {
+      max-width: 52ch;
+      margin: 0 auto;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: var(--ink-soft);
+    }
+    #welcome-vm { margin-bottom: 8px; color: var(--warn); }
+    #welcome .sign-in-group { margin-top: 16px; }
+    #welcome .btn-quiet { margin-top: 14px; }
+    #welcome .error-box { max-width: 52ch; margin-inline: auto; }
+    /* The welcome fills the column; the transcript beneath it keeps only what the shell says. */
+    #welcome:not([hidden]) ~ .transcript { flex: 0 1 auto; }
 
     .composer {
       flex: none;

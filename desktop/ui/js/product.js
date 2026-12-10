@@ -1,7 +1,12 @@
 import { bootstrap } from "./ipc.js";
 
 /** @typedef {import("./bindings/ProductBootstrap.ts").ProductBootstrap} ProductBootstrap */
+/** @typedef {import("./bindings/RuntimeMode.ts").RuntimeMode} RuntimeMode */
 /** @typedef {import("./bindings/StartOptions.ts").StartOptions} StartOptions */
+
+/** How a runtime is worded wherever it is offered or reported.
+ * @type {Record<RuntimeMode, string>} */
+export const runtimeNames = { vm: "In a VM", host: "On this computer" };
 
 /** The product this window serves; `loadProduct` assigns it before any screen shows.
  * @type {ProductBootstrap} */

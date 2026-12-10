@@ -1,4 +1,4 @@
-use crate::product::{Product, RuntimeMode, TerritoryPolicy};
+use crate::product::{Product, RuntimeMode, Runtimes, TerritoryPolicy};
 
 /// An office product, as Synod is: stat-only accounts and no capability profiles.
 pub(crate) const OFFICE: Product = Product {
@@ -12,7 +12,7 @@ pub(crate) const OFFICE: Product = Product {
     live_pages: false,
     diff_review: false,
     mid_session_model_switch: false,
-    default_runtime: RuntimeMode::Vm,
+    runtimes: Runtimes::Fixed(RuntimeMode::Vm),
     profiles: &[],
     logins: &[],
     vm_ceiling: |_| Err(UNUSED.into()),
@@ -29,7 +29,9 @@ pub(crate) const WORKSPACE: Product = Product {
     territory: TerritoryPolicy::Workspace,
     rootfs: vm_manager::RootfsFlavor::Dev,
     diff_review: true,
-    default_runtime: RuntimeMode::Host,
+    runtimes: Runtimes::Offered {
+        default: RuntimeMode::Host,
+    },
     ..OFFICE
 };
 

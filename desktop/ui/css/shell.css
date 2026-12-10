@@ -9,6 +9,35 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
+    /* The splash and the failure notice stand alone, centred. */
+    #screen-splash, #screen-failed {
+      min-height: 100%;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+    }
+    #screen-splash .wrap, #screen-failed .wrap {
+      animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    #screen-failed .wrap { max-width: 480px; }
+
+    h1.title {
+      font-family: var(--serif);
+      font-weight: 600;
+      font-size: clamp(28px, 5vw, 40px);
+      line-height: 1.15;
+      letter-spacing: -0.01em;
+      margin: 10px 0 6px;
+    }
+    .lede {
+      font-size: 16.5px;
+      line-height: 1.55;
+      color: var(--ink-soft);
+      margin: 0 0 28px;
+    }
+
     /* Clamp monospace columns inside the 480px wrap; overflow-x guards narrower views. */
     .product-banner {
       margin: 0 0 22px;

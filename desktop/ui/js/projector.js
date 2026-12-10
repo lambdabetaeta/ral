@@ -46,15 +46,6 @@ function projectBlock(block) {
   return el;
 }
 
-// Reuse one welcome element across empty renders.
-const welcomeEl = (() => {
-  const p = document.createElement("p");
-  p.className = "welcome";
-  p.textContent = "Say what you'd like done, in your own words. You can keep talking; the "
-    + "assistant remembers this conversation until you start again.";
-  return p;
-})();
-
 // Reconcile without detaching surviving nodes, which would restart animations; coalesce on rAF.
 let renderScheduled = false;
 export function render() {
@@ -69,7 +60,7 @@ let armillaryShown = false;
 
 function renderNow() {
   renderScheduled = false;
-  const desired = blocks.length ? blocks.map(projectBlock) : [welcomeEl];
+  const desired = blocks.map(projectBlock);
   const showArmillary = thinking && blocks.length > 0;
   if (showArmillary) desired.push(armillaryEl);
   const wanted = new Set(desired);

@@ -10,7 +10,7 @@ import { product } from "./product.js";
 // One running OAuth flow at a time; its key identifies the active button to cancel.
 /** @type {string | null} */
 let activeKey = null;
-let startEmphasizesSignIn = false;
+let welcomeEmphasizesSignIn = false;
 
 const SIGN_IN_LINES = ["sign-in-say", "accounts-say"];
 
@@ -19,7 +19,7 @@ const loginKey = (service, method) => `${service}:${method}`;
 
 function showSignInError(text) {
   if (screens.accounts.classList.contains("active")) showError("accounts-error", text);
-  else showError("start-error", text);
+  else showError("welcome-error", text);
 }
 
 /** @param {string} text @param {string | null} [link] */
@@ -68,11 +68,11 @@ function loginButton(service, method, cls, compact) {
 
 /** @param {boolean} [needsSignIn] */
 export function renderSignInControls(needsSignIn) {
-  if (typeof needsSignIn === "boolean") startEmphasizesSignIn = needsSignIn;
+  if (typeof needsSignIn === "boolean") welcomeEmphasizesSignIn = needsSignIn;
   // Without an account, the first way to sign in is the primary action.
   const ways = product.logins.flatMap((service) => service.methods.map((method) => ({ service, method })));
-  $("start-logins").replaceChildren(...ways.map(({ service, method }, i) =>
-    loginButton(service, method, startEmphasizesSignIn && i === 0 ? "btn-primary" : "btn-quiet", true)));
+  $("welcome-logins").replaceChildren(...ways.map(({ service, method }, i) =>
+    loginButton(service, method, welcomeEmphasizesSignIn && i === 0 ? "btn-primary" : "btn-quiet", true)));
 
   const accountsHolder = $("accounts-logins");
   accountsHolder.replaceChildren();
@@ -112,7 +112,7 @@ async function startSignIn(service, method) {
     return;
   }
   if (activeKey !== null) return;
-  clearError("start-error");
+  clearError("welcome-error");
   clearError("accounts-error");
   activeKey = key;
   renderSignInControls();

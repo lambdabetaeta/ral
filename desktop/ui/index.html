@@ -11,7 +11,8 @@
   <link rel="stylesheet" href="css/tokens.css" />
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/shell.css" />
-  <link rel="stylesheet" href="css/start.css" />
+  <link rel="stylesheet" href="css/controls.css" />
+  <link rel="stylesheet" href="css/splash.css" />
   <link rel="stylesheet" href="css/buttons.css" />
   <link rel="stylesheet" href="css/conversation.css" />
   <link rel="stylesheet" href="css/document.css" />
@@ -32,43 +33,17 @@
       </div>
     </section>
 
-    <!-- ============ START: folder picker and runtime/profile choices ============ -->
-    <section id="screen-start" class="screen">
+    <!-- ============ SPLASH: where it runs, and under which profile ============ -->
+    <section id="screen-splash" class="screen">
       <div class="wrap">
-        <pre class="product-banner" id="product-banner" role="img"></pre>
-        <h1 class="title">Let's work in a folder together.</h1>
-        <p class="lede" id="product-lede"></p>
-        <div class="field">
-          <span class="field-label" id="runtime-label">Where to run</span>
-          <div class="seg-toggle" role="radiogroup" aria-labelledby="runtime-label" aria-describedby="runtime-note">
-            <label class="seg-btn"><input type="radio" name="runtime" id="runtime-vm" />In VM</label>
-            <label class="seg-btn"><input type="radio" name="runtime" id="runtime-host" />On this computer</label>
-          </div>
-          <p class="field-note" id="runtime-note"></p>
+        <pre class="product-banner" id="splash-banner" role="img"></pre>
+        <h1 class="title" id="splash-title"></h1>
+        <div class="runtime-cards" id="splash-runtimes" role="group" aria-labelledby="splash-title"></div>
+        <div class="field" id="splash-profile-field">
+          <label for="splash-profile" class="field-label">Capability profile</label>
+          <span class="select-shell"><select id="splash-profile" class="pill"></select></span>
+          <p class="field-note" id="splash-profile-summary"></p>
         </div>
-        <div class="field" id="profile-field" style="display: none;">
-          <label for="profile-select" class="field-label">Capability profile</label>
-          <span class="select-shell"><select id="profile-select"></select></span>
-          <p class="field-note" id="profile-summary"></p>
-        </div>
-        <div class="field" id="assistant-field" style="display: none;">
-          <label for="assistant-select" class="field-label">Assistant</label>
-          <span class="select-shell"><select id="assistant-select"></select></span>
-        </div>
-        <div class="field" id="effort-field" style="display: none;">
-          <label for="effort-select" class="field-label">Thinking</label>
-          <span class="select-shell"><select id="effort-select"></select></span>
-        </div>
-        <p id="menu-note"></p>
-        <div class="actions" id="actions">
-          <button type="button" class="btn-primary" id="pick-folder">Choose folders…</button>
-          <div class="sign-in-group" id="start-logins"></div>
-        </div>
-        <p id="sign-in-say"></p>
-        <div class="actions">
-          <button type="button" class="btn-quiet" id="open-accounts">Accounts…</button>
-        </div>
-        <div id="start-error"></div>
       </div>
     </section>
 
@@ -101,7 +76,7 @@
           </div>
           <div class="field">
             <label class="field-label" for="add-protocol">Way of speaking</label>
-            <span class="select-shell"><select id="add-protocol"></select></span>
+            <span class="select-shell"><select id="add-protocol" class="pill"></select></span>
           </div>
           <div class="field">
             <label class="field-label" for="add-key">Key</label>
@@ -115,40 +90,40 @@
           </div>
         </form>
 
-        <div id="accounts-error"></div>
+        <div id="accounts-error" class="error-box"></div>
       </div>
     </section>
 
     <!-- ============ CONVERSATION ============ -->
     <section id="screen-conversation" class="screen">
       <div class="topbar">
-        <div class="meta">
-          <div class="folders">
-            <span class="chips" id="convo-chips"></span>
-            <details class="add-folder" id="add-folder" hidden>
-              <summary>Add folder</summary>
-              <div class="menu">
-                <button type="button" id="add-writable">A folder it may change…</button>
-                <button type="button" id="add-read-only">A folder it may only read…</button>
-              </div>
-            </details>
-          </div>
-          <div class="facts" id="convo-facts">
-            <span class="fact model">
-              <span class="fact-label">model</span>
-              <span class="fact-value" id="convo-model"></span>
-              <select class="fact-select" id="convo-model-switch" aria-label="Switch model" hidden></select>
-            </span>
-            <span class="fact">
-              <span class="fact-label">effort</span>
-              <span class="fact-value" id="convo-effort"></span>
-              <select class="fact-select" id="convo-effort-switch" aria-label="Switch effort" hidden></select>
-            </span>
-          </div>
+        <div class="folders">
+          <span class="chips" id="convo-chips"></span>
+          <details class="add-folder" id="add-folder" hidden>
+            <summary>Add folder</summary>
+            <div class="menu">
+              <button type="button" id="add-writable">A folder it may change…</button>
+              <button type="button" id="add-read-only">A folder it may only read…</button>
+            </div>
+          </details>
         </div>
         <span class="status" id="convo-status"></span>
-        <span class="topbar-rule" aria-hidden="true"></span>
-        <button type="button" class="btn-quiet" id="start-again">Start again</button>
+        <div class="pickers" id="pickers">
+          <label class="picker model">
+            <span class="picker-label">model</span>
+            <span class="select-shell"><select class="pill" id="model-select"></select></span>
+          </label>
+          <label class="picker effort">
+            <span class="picker-label">effort</span>
+            <span class="select-shell"><select class="pill" id="effort-select"></select></span>
+          </label>
+        </div>
+        <div class="topbar-end" id="topbar-end">
+          <span class="topbar-rule" aria-hidden="true"></span>
+          <span class="runtime-tag" id="runtime-tag" hidden></span>
+          <button type="button" class="btn-quiet runtime-tag" id="runtime-back" title="Choose where it runs again" hidden></button>
+          <button type="button" class="btn-quiet" id="start-again" hidden>Start again</button>
+        </div>
       </div>
 
       <div class="layout">
@@ -166,6 +141,17 @@
         </div>
 
         <div class="convo-col">
+          <div id="welcome" hidden>
+            <pre class="product-banner" id="welcome-banner" role="img"></pre>
+            <p class="lede" id="welcome-tagline"></p>
+            <p class="welcome-line" id="welcome-vm" hidden></p>
+            <p class="welcome-line" id="welcome-line"></p>
+            <div class="sign-in-group" id="welcome-logins" hidden></div>
+            <p id="sign-in-say"></p>
+            <button type="button" class="btn-quiet" id="open-accounts">Accounts…</button>
+            <div id="welcome-error" class="error-box"></div>
+          </div>
+
           <div class="transcript" id="transcript"></div>
 
           <div class="ending" id="convo-ending" role="alert" hidden></div>

@@ -1,0 +1,56 @@
+    /* --- splash: where the work runs, and under which profile ------- */
+    #screen-splash .wrap {
+      width: 100%;
+      max-width: 640px;
+    }
+    .runtime-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 28px;
+    }
+    @media (width < 560px) {
+      .runtime-cards { grid-template-columns: 1fr; }
+    }
+    .runtime-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 20px 22px;
+      text-align: left;
+      color: var(--ink);
+      background: var(--raised);
+      border: 1px solid var(--line-strong);
+      border-radius: 14px;
+      box-shadow: var(--shadow-soft);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.08s ease;
+    }
+    .runtime-card.default { border-color: var(--accent); }
+    .runtime-card:not([aria-disabled="true"]):hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+      box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .runtime-card:not([aria-disabled="true"]):active { transform: translateY(0); }
+    /* Focusable, so the reason it carries can be reached; the click does nothing. */
+    .runtime-card[aria-disabled="true"] { cursor: default; opacity: 0.5; transform: none; }
+    /* The focus ring follows the card rather than the shared 8px corner. */
+    .runtime-card:focus-visible { border-radius: 14px; }
+    .runtime-name {
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 600;
+      line-height: 1.2;
+      letter-spacing: -0.01em;
+    }
+    .runtime-note {
+      font-size: 13.5px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+      overflow-wrap: anywhere;
+    }
+    #splash-profile-field {
+      max-width: 22rem;
+      margin: 28px auto 0;
+    }

@@ -202,4 +202,4 @@ $("open-accounts").addEventListener("click", () => {
   loadAccounts();
 });
 
-$("accounts-done").addEventListener("click", () => show("start"));
+$("accounts-done").addEventListener("click", () => show("conversation"));

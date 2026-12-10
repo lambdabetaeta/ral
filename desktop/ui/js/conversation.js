@@ -5,6 +5,7 @@ import { confirmDialog } from "./core.js";
 import {
   startConversation,
   switchModel,
+  endConversation,
   sendMessage,
   stopJob,
   recallQueued,
@@ -13,7 +14,7 @@ import {
   openUrl,
   onConversationEvent,
 } from "./ipc.js";
-import { setFacts, setFactSwitchEnabled, setModelSwitchHandler, setStatus } from "./status.js";
+import { setStatus } from "./status.js";
 import {
   addSystemMessage,
   addNotice,
@@ -25,7 +26,10 @@ import {
 import { showFolders, resetReport } from "./change-report.js";
 import { onDesktopEvent } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
-import { readOnly } from "./product.js";
+import { product, readOnly, runtimeNames } from "./product.js";
+import { getModelMenu, onModelMenu } from "./model-menu.js";
+import { onPick, renderPickers, resolve } from "./pickers.js";
+import { showSplash } from "./splash.js";
 
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
@@ -36,17 +40,18 @@ import { readOnly } from "./product.js";
 /** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
 /** @typedef {import("./folders.js").Pending} Pending */
 /** @typedef {import("./folders.js").Chip} Chip */
+/** @typedef {import("./folders.js").Drafted} Drafted */
+/** @typedef {import("./pickers.js").Mode} Mode */
 
-/** The folders this conversation began with; Start again shares them until the shell lists tenures. */
-/** @type {ChosenFolder[]} */
-let chosen = [];
-// `enterConversation` sets both before the conversation screen shows.
-/** @type {Choice} */
-let choice;
+/** The folders the draft shares, as chosen; its session starts with them, and Start again shares them until the shell lists tenures. */
+/** @type {Drafted[]} */
+let draft = [];
+/** What the pickers stand on: the draft's own choice, then the model in force. */
+/** @type {Choice | null} */
+let choice = null;
+// `enterDraft` sets it before the conversation screen shows.
 /** @type {StartOptions} */
 let startOptions;
-/** @type {Opening | null} */
-let currentOpening = null;
 /** @type {TenureDto[]} */
 let tenures = [];
 /** Changes sent and not answered; kept once the attempt ends, for Start again. */
@@ -54,36 +59,17 @@ let tenures = [];
 let pending = [];
 // Never reused, so an outcome can only answer the request that carried its number.
 let requests = 0;
-
-/** @param {ChosenFolder[]} folders */
-function resetTranscript(folders) {
-  chosen = folders;
-  tenures = [];
-  pending = [];
-  currentOpening = null;
-  setFacts(null);
-  // A restart must not inherit the superseded conversation's outstanding state.
-  setStatus("");
-  showEnding(null);
-  resetDocument();
-  resetReport();
-  renderQueue([]);
-  show("conversation");
-}
-
-/** @param {ChosenFolder[]} folders @param {Choice} picked @param {StartOptions} options */
-export function enterConversation(folders, picked, options) {
-  choice = picked;
-  startOptions = options;
-  $("add-writable").hidden = readOnly(options);
-  resetTranscript(folders);
-  return startAssistant(folders, picked, options);
-}
+/** The attempt Start again ended: heard until it ends, so a failure in its teardown is still told. */
+/** @type {string | null} */
+let ending = null;
 
 /** @typedef {import("./attempt.js").Attempt} Attempt */
 /** @typedef {import("./attempt.js").Action} Action */
+/** No session exists until the first Send.
+ * @type {Attempt} */
+const DRAFT = { attempt: "", phase: "draft" };
 /** @type {Attempt} */
-let assistant = { attempt: "", phase: "ended" };
+let assistant = DRAFT;
 /** @type {string[]} */
 let queued = [];
 let withdraw = withdrawalQueue(assistant.attempt);
@@ -97,40 +83,93 @@ function withdrawalQueue(attempt) {
   );
 }
 
+/** @param {Attempt} next */
+function become(next) {
+  assistant = next;
+  refreshControls();
+  refreshBar();
+  renderFolders();
+}
+
 /** @param {Action} action */
 function transition(action) {
   const next = advance(assistant, action);
   if (!next) return false;
-  assistant = next;
-  refreshComposer();
-  renderFolders();
+  become(next);
   return true;
 }
 
+const isDraft = () => assistant.phase === "draft";
+
+/** A draft takes a message too: its first Send starts the session. */
 function canCompose() {
-  return assistant.phase === "accepted" || assistant.phase === "ready";
+  return isDraft() || assistant.phase === "accepted" || assistant.phase === "ready";
 }
 
 function busy() {
   return (assistant.phase === "accepted" || assistant.phase === "ready") && assistant.job !== null;
 }
 
-/** @param {ChosenFolder[]} folders @param {Choice} picked @param {StartOptions} options */
-async function startAssistant(folders, picked, options) {
+/** What a draft would start with. */
+const draftChoice = () => resolve(getModelMenu(), choice);
+
+// The shell refuses to start without a folder; the draft stays editable until one is added.
+const canSend = () => isDraft() ? draft.length > 0 && draftChoice() !== null : canCompose();
+
+/** @param {StartOptions} options */
+function describeRuntime({ runtime, profile }) {
+  const label = product.profiles.find((p) => p.id === profile)?.label;
+  return label ? `${runtimeNames[runtime]} · ${label}` : runtimeNames[runtime];
+}
+
+/** Whether the session holds `folder` read-only: by its own choice, or by the profile, which the shell enforces.
+ * @param {ChosenFolder} folder */
+const confined = ({ read_only }) => read_only || readOnly(startOptions);
+
+/** Opens a draft carrying `folders` and `picked`; the session starts at its first Send.
+ * @param {StartOptions} options @param {Drafted[]} folders @param {Choice | null} picked */
+export function enterDraft(options, folders, picked) {
+  startOptions = options;
+  draft = folders;
+  choice = picked;
+  $("add-writable").hidden = readOnly(options);
+  become(DRAFT);
+  show("conversation");
+}
+
+/** Leaves the conversation for a draft; what its ending reports afterwards stays shown. */
+function clearConversation() {
+  tenures = [];
+  pending = [];
+  setStatus("");
+  showEnding(null);
+  resetDocument();
+  resetReport();
+  renderQueue([]);
+  become(DRAFT);
+}
+
+/** Starts the session the draft describes; its attempt once accepted, null if nothing is chosen, the start
+ * failed (the reason said), or the attempt was superseded meanwhile.
+ * @returns {Promise<string | null>} */
+async function startDraft() {
+  const picked = draftChoice();
+  if (picked === null) return null;
   const attempt = crypto.randomUUID();
-  assistant = { attempt, phase: "starting" };
+  choice = picked;
   withdraw = withdrawalQueue(attempt);
-  refreshComposer();
-  renderFolders();
+  become({ attempt, phase: "starting" });
   try {
-    await startConversation(folders, picked, options, attempt);
-    // Accepted messages queue until boot; acceptance is not readiness.
+    await startConversation(draft.map(({ folder }) => ({ ...folder, read_only: confined(folder) })), picked, startOptions, attempt);
+    // Accepted messages queue until boot; acceptance is not readiness, and the opening may come first.
     transition({ attempt, type: "accepted" });
+    return acceptsUpdate(assistant, attempt) ? attempt : null;
   } catch (err) {
     if (transition({ attempt, type: "ended" })) {
       settleJob();
       addSystemMessage(String(err));
     }
+    return null;
   }
 }
 
@@ -142,30 +181,63 @@ function settleJob() {
 }
 
 // Composer enablement must not overwrite the shell's current status narration.
-function refreshComposer() {
+function refreshControls() {
+  // A draft starts with what its pickers show, so a later listing cannot change it unseen.
+  if (isDraft()) choice = draftChoice() ?? choice;
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   field.disabled = !canCompose();
   field.placeholder = busy() ? "Queue a follow-up…" : "What would you like done?";
-  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canCompose();
+  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canSend();
   $("stop").hidden = !busy();
-  setFactSwitchEnabled(canCompose());
+  renderPickers(getModelMenu(), choice, pickerMode());
 }
 
-setModelSwitchHandler(async (nextChoice) => {
-  if (!canCompose()) {
-    setFacts(currentOpening);
+/** @returns {Mode} */
+function pickerMode() {
+  if (isDraft()) return "draft";
+  // An opening is known exactly when the attempt is ready.
+  return assistant.phase === "ready" && product.capabilities.mid_session_model_switch ? "switch" : "locked";
+}
+
+/** A draft shows the welcome and, with a splash behind it, the way back; a session, how to start again.
+ * A fall back to the host is always named, with its reason; a runtime the user chose is not repeated. */
+function refreshBar() {
+  const drafting = isDraft();
+  const returns = drafting && product.capabilities.runtime_choice;
+  const fellBack = product.vm_unavailable !== null;
+  const label = describeRuntime(startOptions);
+  $("welcome").hidden = !drafting;
+  $("start-again").hidden = drafting;
+  const tag = $("runtime-tag");
+  tag.hidden = returns || !fellBack;
+  tag.textContent = label;
+  tag.title = product.vm_unavailable ?? "";
+  const back = $("runtime-back");
+  back.hidden = !returns;
+  back.textContent = label;
+  $("topbar-end").hidden = drafting && !returns && !fellBack;
+}
+
+/** @param {Choice} next */
+async function pick(next) {
+  if (isDraft()) {
+    choice = next;
+    refreshControls();
     return;
   }
   const attempt = assistant.attempt;
+  // The pickers show the model in force; a switch shows once the agent reports making it.
+  refreshControls();
   try {
-    await switchModel(attempt, nextChoice);
+    await switchModel(attempt, next);
   } catch (err) {
-    if (assistant.attempt === attempt) {
-      setFacts(currentOpening);
-      addSystemMessage(String(err));
-    }
+    if (assistant.attempt === attempt) addSystemMessage(String(err));
   }
-});
+}
+
+onPick(pick);
+onModelMenu(refreshControls);
+$("runtime-back").addEventListener("click", () => showSplash(draft, choice));
 
 // Send raw links to the shell for scheme checks; never navigate the conversation webview.
 $("transcript").addEventListener("click", (e) => {
@@ -178,13 +250,21 @@ $("transcript").addEventListener("click", (e) => {
 });
 
 /** @param {Opening} opening */
-function syncConfirmedChoice(opening) {
-  currentOpening = opening;
-  choice = { account: opening.account, model: opening.model, effort: opening.effort };
-  setFacts(opening);
+function syncConfirmedChoice({ account, model, effort }) {
+  choice = { account, model, effort };
+  refreshControls();
+}
+
+/** @param {import("./bindings/ConversationUpdate.ts").ConversationUpdate} update */
+function heardEnding(update) {
+  if (update.type === "ended") ending = null;
+  else if (update.type === "event" && update.event.type === "failure") {
+    addSystemMessage(`While the previous conversation ended: ${update.event.message}`);
+  }
 }
 
 onConversationEvent(({ attempt, update }) => {
+  if (attempt === ending) return heardEnding(update);
   if (!acceptsUpdate(assistant, attempt)) return;
   switch (update.type) {
     case "opening":
@@ -293,18 +373,6 @@ async function request(change, label) {
   }
 }
 
-/** The folders picked, read-only when the profile says so; none when cancelled or the picker fails.
- * @returns {Promise<ChosenFolder[]>} */
-async function pickFolders() {
-  const read_only = readOnly(startOptions);
-  try {
-    return (await chooseFolders()).map(({ path }) => ({ path, read_only }));
-  } catch (err) {
-    addSystemMessage(String(err));
-    return [];
-  }
-}
-
 /** @param {boolean} read_only */
 async function addFolders(read_only) {
   const attempt = assistant.attempt;
@@ -316,9 +384,24 @@ async function addFolders(read_only) {
     return;
   }
   if (assistant.attempt !== attempt || !canCompose()) return;
-  for (const { path, label } of picked) {
-    request({ change: "add", folder: { path, read_only } }, label);
+  if (!isDraft()) {
+    for (const { path, label } of picked) {
+      request({ change: "add", folder: { path, read_only } }, label);
+    }
+    return;
   }
+  const fresh = picked.filter(({ path }) => !draft.some((d) => d.folder.path === path));
+  redraft([...draft, ...fresh.map(({ path, label }) => ({ folder: { path, read_only }, label }))]);
+}
+
+/** @param {string} path */
+const removeDrafted = (path) => redraft(draft.filter((d) => d.folder.path !== path));
+
+/** @param {Drafted[]} folders */
+function redraft(folders) {
+  draft = folders;
+  refreshControls();
+  renderFolders();
 }
 
 /** @param {Extract<FolderOutcome, { outcome: "ended" }> | null} ending */
@@ -332,7 +415,7 @@ function showEnding(ending) {
 function renderFolders() {
   // Once the attempt ends, no change is in flight: those still pending will never be answered.
   const inFlight = assistant.phase === "ended" ? [] : pending;
-  $("convo-chips").replaceChildren(...chips(tenures, inFlight).map(renderChip));
+  $("convo-chips").replaceChildren(...chips(tenures, inFlight, draft).map(renderChip));
   $("add-folder").hidden = !canCompose();
 }
 
@@ -341,10 +424,12 @@ const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
 /** @param {Chip} chip */
 function renderChip(chip) {
   const el = document.createElement("span");
-  const readOnly = chip.kind === "shared" ? chip.tenure.read_only : chip.read_only;
+  const locked = chip.kind === "shared" ? chip.tenure.read_only
+    : chip.kind === "chosen" ? confined(chip.folder)
+    : chip.read_only;
   const name = document.createElement("span");
   name.className = "chip-name";
-  if (readOnly) el.append(lockGlyph());
+  if (locked) el.append(lockGlyph());
   el.append(name);
   if (chip.kind === "adding") {
     el.className = "chip pending";
@@ -352,16 +437,28 @@ function renderChip(chip) {
     el.title = chip.label + "\nBeing shared…";
     return el;
   }
+  if (chip.kind === "chosen") {
+    el.className = "chip";
+    name.textContent = leaf(chip.label);
+    el.title = chip.label + (locked ? "\nRead-only" : "");
+    if (isDraft()) el.append(stopButton("Remove", name.textContent, () => removeDrafted(chip.folder.path)));
+    return el;
+  }
   const { tenure, leaving } = chip;
   el.className = "chip" + (leaving ? " pending" : "");
   name.textContent = tenure.name;
-  el.title = tenure.label + (readOnly ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
-  const stop = actionButton("×", "chip-stop", () => withdrawFolder(tenure, "spare"));
-  stop.title = "Stop sharing";
-  stop.setAttribute("aria-label", `Stop sharing “${tenure.name}”`);
-  stop.disabled = leaving || !canCompose();
-  el.append(stop);
+  el.title = tenure.label + (locked ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
+  el.append(stopButton("Stop sharing", tenure.name, () => withdrawFolder(tenure, "spare"), leaving || !canCompose()));
   return el;
+}
+
+/** @param {string} what @param {string} name @param {() => void} handler @param {boolean} [disabled] */
+function stopButton(what, name, handler, disabled = false) {
+  const stop = actionButton("×", "chip-stop", handler);
+  stop.title = what;
+  stop.setAttribute("aria-label", `${what} “${name}”`);
+  stop.disabled = disabled;
+  return stop;
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -394,9 +491,13 @@ document.addEventListener("click", (e) => {
 async function submit() {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   const text = field.value.trim();
-  const attempt = assistant.attempt;
-  if (!text || !canCompose()) return;
+  if (!text || !canSend()) return;
   field.value = "";
+  const attempt = isDraft() ? await startDraft() : assistant.attempt;
+  if (attempt === null) {
+    restoreToComposer([text]);
+    return;
+  }
   try {
     await sendMessage(attempt, text);
   } catch (err) {
@@ -476,10 +577,17 @@ $("start-again").addEventListener("click", async () => {
     if (!await confirmDialog("This begins a fresh conversation. Everything already " +
       "changed in your folders stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
     // Before resetting: a withdrawal still pending must not be shared again.
-    const folders = tenures.length === 0 ? chosen : kept(tenures, pending);
-    // With no folder left, choose afresh; the new conversation supersedes this one, and a cancel keeps it.
-    const next = folders.length > 0 ? folders : await pickFolders();
-    if (next.length > 0) await enterConversation(next, choice, startOptions);
+    const folders = tenures.length === 0 ? draft : kept(tenures, pending);
+    const unsent = queued;
+    const ended = assistant.attempt;
+    ending = ended;
+    clearConversation();
+    if (product.capabilities.runtime_choice) showSplash(folders, choice);
+    else enterDraft(startOptions, folders, choice);
+    restoreToComposer(unsent);
+    await endConversation(ended);
+  } catch (err) {
+    addSystemMessage(String(err));
   } finally {
     button.disabled = false;
   }

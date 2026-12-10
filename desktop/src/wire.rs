@@ -198,10 +198,15 @@ impl From<exarch::provider::oauth::Method> for SignInMethod {
 
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent product capabilities"
+)]
 pub(crate) struct ProductCapabilities {
     pub(crate) live_pages: bool,
     pub(crate) diff_review: bool,
     pub(crate) mid_session_model_switch: bool,
+    pub(crate) runtime_choice: bool,
 }
 
 /// `exarch::policy::Base` as the window spells it: declared here, never constructed.
