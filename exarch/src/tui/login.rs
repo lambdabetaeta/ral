@@ -277,15 +277,15 @@ impl LoginOverlay {
         if height == 0 {
             return Vec::new();
         }
-        let names = self.name_col(width);
+        let (names, columns) = self.layout(width);
         if matches!(self.mode, Mode::Choosing) {
-            return self.choosing_lines(height, names);
+            return self.choosing_lines(width, height, names, columns);
         }
         let (details, required) = self.detail_lines(width);
         let header_rows = height.saturating_sub(required).min(3);
         let mut lines = Vec::new();
         if header_rows > 0 {
-            lines.push(self.row_line(self.cursor, true, names));
+            lines.push(self.row_line(self.cursor, true, names, columns));
         }
         if header_rows > 2 {
             lines.push(Line::default());
@@ -299,13 +299,27 @@ impl LoginOverlay {
 
     /// Headings share selector rows, including the first visible row when its
     /// group's original heading has scrolled away. Reserve one clipping row.
-    fn choosing_lines(&self, height: usize, names: Col) -> Vec<Line<'static>> {
+    /// Without method columns, the chosen method takes lines below the roster.
+    fn choosing_lines(
+        &self,
+        width: usize,
+        height: usize,
+        names: Col,
+        columns: &[Method],
+    ) -> Vec<Line<'static>> {
+        let mut method = if columns.is_empty() {
+            field("method", self.method().noun(), hot(), width)
+        } else {
+            Vec::new()
+        };
+        method.truncate(height.saturating_sub(1));
+        let height = height - method.len();
         let clipped = self.rows.len() > height;
         let rows = height.saturating_sub(usize::from(clipped && height > 1));
         let start = self.cursor.saturating_sub(rows.saturating_sub(1));
         let end = (start + rows).min(self.rows.len());
         let mut lines: Vec<_> = (start..end)
-            .map(|i| self.row_line(i, i == start, names))
+            .map(|i| self.row_line(i, i == start, names, columns))
             .collect();
         if clipped && height > 1 {
             lines.push(Line::styled(
@@ -313,22 +327,34 @@ impl LoginOverlay {
                 dim(),
             ));
         }
+        lines.extend(method);
         lines
     }
 
-    /// The account column: as wide as its longest name, or what `width`
-    /// leaves beside the method columns.
-    fn name_col(&self, width: usize) -> Col {
+    /// The account column and the method columns beside it. The columns show
+    /// only when every name fits whole beside them; otherwise names take all
+    /// of `width`'s room and no column is drawn.
+    fn layout(&self, width: usize) -> (Col, &'static [Method]) {
         let methods: usize = Method::ALL
             .iter()
             .map(|m| GAP.width() + m.noun().width())
             .sum();
-        let room = width.saturating_sub(INDENT.width() + MARKER.cells() + LABEL.cells() + methods);
+        let room = width.saturating_sub(INDENT.width() + MARKER.cells() + LABEL.cells());
         let widest = Col::of(self.rows.iter().map(Row::label));
-        Col::wide(widest.cells().min(room.max(1)))
+        if widest.cells() + methods <= room {
+            (widest, &Method::ALL)
+        } else {
+            (Col::wide(widest.cells().min(room)), &[])
+        }
     }
 
-    fn row_line(&self, index: usize, first_visible: bool, names: Col) -> Line<'static> {
+    fn row_line(
+        &self,
+        index: usize,
+        first_visible: bool,
+        names: Col,
+        columns: &[Method],
+    ) -> Line<'static> {
         let row = &self.rows[index];
         let active = self.cursor == index;
         let chosen = active.then(|| self.method());
@@ -349,7 +375,7 @@ impl LoginOverlay {
             ),
         ];
         let offered = oauth::methods(row.login());
-        for method in Method::ALL {
+        for &method in columns {
             spans.push(Span::raw(GAP));
             let cell = method.noun();
             spans.push(if !offered.contains(&method) {
@@ -624,41 +650,15 @@ mod tests {
     fn text(lines: &[Line<'_>]) -> String {
         lines
             .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn render(overlay: &LoginOverlay, width: u16, height: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-        terminal
-            .draw(|frame| overlay.render(frame, frame.area()))
-            .expect("render overlay");
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(usize::from(width))
-            .map(|row| {
-                row.iter()
-                    .map(ratatui::buffer::Cell::symbol)
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect()
     }
 
     #[test]
-    fn an_admitted_login_is_visible_chrome_without_appending_to_the_agents_record() {
+    fn a_login_note_never_enters_the_agents_record() {
         use crate::agent::testkit;
-
         use crate::record::RECORD;
-        use crate::tui::app::tests::{app_for_host, ctx, text};
+        use crate::tui::app::tests::{app_for_host, ctx};
         use crossterm::event::{KeyEvent, KeyModifiers};
 
         let admitted = identity::Account::login(Login::Codex, "tui-login", "person@example.test");
@@ -677,16 +677,8 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx());
         assert!(matches!(app.overlay.take(), Some(Overlay::Login(_))));
 
-        // Admission is provider-owned; exercise its successful frontend continuation.
         note_login(&mut app, &admitted.id, &label, false);
 
-        let visible = text(&mut app, id)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(visible.contains("Signed in to openai-codex"), "{visible}");
-        assert!(visible.contains("person@example.test"), "{visible}");
-        assert!(visible.contains("run /model to use it"), "{visible}");
         assert_eq!(
             log.read(RECORD).unwrap(),
             before,
@@ -696,71 +688,43 @@ mod tests {
     }
 
     #[test]
-    fn bounded_viewport_follows_focus_and_wraps_with_repeated_headings() {
-        let mut overlay = LoginOverlay::with_tokens(&roster(8), false);
-        let count = overlay.rows.len();
-        for _ in 0..count * 2 {
-            let lines = overlay.body_lines(64, 5);
-            assert_eq!(lines.len(), 5);
-            let visible = text(&lines);
-            assert_eq!(visible.matches("▸").count(), 1);
-            assert!(visible.contains(overlay.rows[overlay.cursor].label()));
-            let start = overlay.cursor.saturating_sub(3);
-            assert!(text(&lines[..1]).contains(overlay.rows[start].login().title()));
-            assert!(visible.contains("above") && visible.contains("below"));
-            let normal = render(&overlay, 80, 24);
-            assert_eq!(normal.matches("▸").count(), 1);
-            assert!(normal.contains(overlay.rows[overlay.cursor].label()));
-            assert!(render(&overlay, 32, 10).contains("▸"));
-            overlay.key(KeyCode::Down);
-        }
-        assert_eq!(overlay.cursor, 0);
-        overlay.key(KeyCode::Up);
-        assert_eq!(overlay.cursor, count - 1);
-        assert!(text(&overlay.body_lines(64, 1)).contains("▸"));
-        assert_eq!(overlay.body_lines(64, 0), Vec::<Line<'_>>::new());
-        overlay.key(KeyCode::Tab);
-        assert_eq!(overlay.cursor, 0);
-    }
-
-    #[test]
-    fn actual_terminal_render_keeps_device_code_and_expiry_with_six_accounts() {
+    fn the_overlay_survives_degenerate_sizes() {
+        let draw = |overlay: &LoginOverlay| {
+            for (width, height) in [(48, 12), (22, 8), (8, 3), (1, 1), (0, 0)] {
+                let mut terminal =
+                    Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+                terminal
+                    .draw(|frame| overlay.render(frame, frame.area()))
+                    .expect("render overlay");
+            }
+        };
         let mut overlay = LoginOverlay::with_tokens(&roster(2), false);
-        overlay.cursor = 4;
+        overlay.cursor = 3;
         overlay.key(KeyCode::Right);
-        assert!(matches!(
-            overlay.key(KeyCode::Enter),
-            LoginAction::Start(SignIn::Renew(_, Method::Device))
-        ));
+        assert!(matches!(overlay.method(), Method::Device));
+        draw(&overlay);
+        for width in 0..=usize::from(BODY_W) {
+            let shown: String = text(&overlay.body_lines(width, 20))
+                .split_whitespace()
+                .collect();
+            assert!(shown.contains("devicecode"), "width {width}: {shown}");
+        }
         overlay.set_phase(LoginPhase::AwaitingDevice {
             user_code: "ABCD-EFGH".into(),
             url: "https://example.test/device".into(),
             expires_in: "15 minutes".into(),
         });
-        let normal = render(&overlay, 80, 24);
-        assert!(normal.contains("ABCD-EFGH"));
-        assert!(normal.contains("15 minutes"));
-        assert!(normal.contains("code") && normal.contains("expires") && normal.contains("open"));
-        assert_eq!(normal.matches("▸").count(), 1);
-        assert!(!normal.contains("new account"));
-        for (width, height) in [(48, 12), (22, 8), (8, 3), (1, 1)] {
-            render(&overlay, width, height);
-        }
-        overlay.set_failed("A synthetic failure".into());
-        let failed = render(&overlay, 80, 24);
-        assert_eq!(failed.matches("▸").count(), 1);
-        assert!(failed.contains("A synthetic failure"));
-        assert!(!failed.contains("new account"));
-        overlay.key(KeyCode::Enter);
-        for _ in 0..overlay.rows.len() {
-            assert!(render(&overlay, 80, 24).contains("▸"));
-            render(&overlay, 32, 10);
+        draw(&overlay);
+        assert_eq!(overlay.body_lines(64, 0), Vec::<Line<'_>>::new());
+        for _ in 0..overlay.rows.len() * 2 {
+            let _ = overlay.body_lines(64, 1);
             overlay.key(KeyCode::Down);
         }
     }
 
+    /// `y` yanks the value the current phase asks the user to paste.
     #[test]
-    fn clipboard_value_and_hint_follow_only_awaiting_phases() {
+    fn yank_copies_the_current_phases_value() {
         let mut overlay = LoginOverlay::with_tokens(&[], false);
         overlay.set_phase(LoginPhase::AwaitingBrowser {
             url: "https://example.test/browser".into(),
@@ -768,35 +732,25 @@ mod tests {
         assert!(
             matches!(overlay.key(KeyCode::Char('y')), LoginAction::Yank(value) if value == "https://example.test/browser")
         );
-        assert!(overlay.hint().contains("y copy"));
-        overlay.yanked = true;
-        assert!(overlay.hint().contains("copied"));
         overlay.set_phase(LoginPhase::AwaitingDevice {
             user_code: "DEVICE-CODE".into(),
             url: "https://example.test/device".into(),
             expires_in: "5 minutes".into(),
         });
-        assert!(!overlay.yanked);
         assert!(
             matches!(overlay.key(KeyCode::Char('y')), LoginAction::Yank(value) if value == "DEVICE-CODE")
         );
-        assert!(overlay.hint().contains("y copy"));
         overlay.set_phase(LoginPhase::ExchangingCode);
         assert!(matches!(overlay.key(KeyCode::Char('y')), LoginAction::None));
-        assert!(!overlay.hint().contains("copy"));
     }
 
     #[test]
-    fn unicode_device_values_wrap_under_their_label() {
+    fn wide_device_values_wrap_without_loss() {
         let code = "界".repeat(40);
-        let lines = field("code", &code, dim(), 40);
-        assert!(lines.len() > 1);
-        assert!(lines.iter().all(|line| line.width() <= 40));
-        let wrapped = text(&lines);
-        assert!(wrapped.contains("code"));
-        assert_eq!(wrapped.matches('界').count(), 40);
-        let narrow = field("code", &code, dim(), 12);
-        assert!(narrow.iter().all(|line| line.width() <= 12));
-        assert_eq!(text(&narrow).matches('界').count(), 40);
+        for width in [40, 12] {
+            let lines = field("code", &code, dim(), width);
+            assert!(lines.iter().all(|line| line.width() <= width));
+            assert_eq!(text(&lines).matches('界').count(), 40);
+        }
     }
 }

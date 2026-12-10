@@ -293,7 +293,10 @@ for policy and deferred acceptance, including no migration of `chatgpt:*`.
 The `/login` overlay lists, per login, a new-account row then one row per
 account, named by `identity::label_in_service` (the login's title heads the
 group). Methods are fixed columns chosen with ←→, blank where a login lacks
-them; a row without the chosen column uses its first. `LoginPhase` distinguishes browser URL, device
+them; a row without the chosen column uses its first. The columns show only
+when every name fits whole beside them; narrower, names take the room and the
+chosen method gets a wrapping line below the roster, so the account and method
+stay identifiable before Enter. `LoginPhase` distinguishes browser URL, device
 code/URL/expiry and code exchange. Choosing bounds its account viewport;
 running/failed phases collapse the roster so instructions remain visible.
 Esc closes immediately and signals cancellation; sliced waits observe it
