@@ -5,7 +5,6 @@ import { render } from "./projector.js";
 import { enterDraft } from "./conversation.js";
 import { initSplash, showSplash } from "./splash.js";
 import { initWelcome } from "./welcome.js";
-import "./accounts.js";
 
 const failure = await loadProduct().then(() => null, (err) => String(err));
 if (failure === null) {

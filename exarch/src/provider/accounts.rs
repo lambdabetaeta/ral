@@ -6,7 +6,7 @@
 //! the product that asked.
 
 use super::credential::{CredentialStore, well_formed_key};
-use super::identity::{self, Account, Auth, Service, ServiceName};
+use super::identity::{self, Account, Auth, Login, Service, ServiceName};
 
 /// Where a row's credential in force comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +38,8 @@ pub struct Entry {
     pub shadowed: Option<String>,
     /// The environment variable a key-bearing account reads.
     pub env_var: Option<String>,
+    /// The sign-in route of a signed-in account.
+    pub login: Option<Login>,
     /// A declared endpoint's address and protocol; `None` for a built-in
     /// service, whose address is not the user's business.
     pub endpoint: Option<String>,
@@ -62,6 +64,10 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
         store.from_environment(&account.id),
         store.from_vault(&account.id),
     );
+    let login = match &account.service.auth {
+        Auth::OAuth(login) => Some(*login),
+        Auth::Keyless | Auth::Key(_) => None,
+    };
     let (source, env_var) = match &account.service.auth {
         Auth::OAuth(_) => (Source::SignedIn, None),
         Auth::Keyless => (Source::Keyless, None),
@@ -94,6 +100,7 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
         hint: env.or(saved).map(tail),
         shadowed: env.and(saved).map(tail),
         env_var,
+        login,
         endpoint,
         protocol,
         withdrawable,

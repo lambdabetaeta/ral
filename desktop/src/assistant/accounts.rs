@@ -62,9 +62,9 @@ pub(crate) fn select_account(
                 .to_string()
         } else {
             format!(
-                "no assistant account is set up on this computer: sign in with {} on the \
-                 opening screen, or ask whoever administers this computer to set a \
-                 provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, …)",
+                "no assistant account is set up on this computer: sign in with {} under \
+                 Accounts, or ask whoever administers this computer to set a provider API \
+                 key (ANTHROPIC_API_KEY, OPENAI_API_KEY, …)",
                 logins.join(" or ")
             )
         };

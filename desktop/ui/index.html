@@ -47,53 +47,6 @@
       </div>
     </section>
 
-    <!-- ============ ACCOUNTS: the services, and their keys ============ -->
-    <section id="screen-accounts" class="screen">
-      <div class="wrap">
-        <div class="accounts-head">
-          <h1 class="title">Accounts</h1>
-          <button type="button" class="btn-quiet" id="accounts-done">Done</button>
-        </div>
-        <p class="accounts-lede" id="accounts-vault"></p>
-
-        <div id="accounts-list"></div>
-        <div id="accounts-logins"></div>
-        <p id="accounts-say"></p>
-
-        <form class="add-service" id="add-service">
-          <h2>Add another service</h2>
-          <p class="add-note">For a service that isn't in the list above, or a
-            program running on this computer.</p>
-          <div class="field">
-            <label class="field-label" for="add-name">Name</label>
-            <input class="text-input" type="text" id="add-name" autocomplete="off"
-              placeholder="What you'd like to call it" />
-          </div>
-          <div class="field">
-            <label class="field-label" for="add-address">Address</label>
-            <input class="text-input" type="text" id="add-address" autocomplete="off"
-              spellcheck="false" placeholder="https://…" />
-          </div>
-          <div class="field">
-            <label class="field-label" for="add-protocol">Way of speaking</label>
-            <span class="select-shell"><select id="add-protocol" class="pill"></select></span>
-          </div>
-          <div class="field">
-            <label class="field-label" for="add-key">Key</label>
-            <input class="text-input" type="password" id="add-key" autocomplete="off"
-              spellcheck="false" placeholder="Paste the key here" />
-          </div>
-          <label class="add-keyless"><input type="checkbox" id="add-keyless" />
-            It asks for no key, like a program running on your own computer.</label>
-          <div class="row-actions">
-            <button type="submit" class="btn-primary" id="add-save">Add this service</button>
-          </div>
-        </form>
-
-        <div id="accounts-error" class="error-box"></div>
-      </div>
-    </section>
-
     <!-- ============ CONVERSATION ============ -->
     <section id="screen-conversation" class="screen">
       <div class="topbar">
@@ -122,6 +75,7 @@
           <span class="topbar-rule" aria-hidden="true"></span>
           <span class="runtime-tag" id="runtime-tag" hidden></span>
           <button type="button" class="btn-quiet runtime-tag" id="runtime-back" title="Choose where it runs again" hidden></button>
+          <button type="button" class="btn-quiet" id="open-accounts">Accounts</button>
           <button type="button" class="btn-quiet" id="start-again" hidden>Start again</button>
         </div>
       </div>
@@ -146,9 +100,7 @@
             <p class="lede" id="welcome-tagline"></p>
             <p class="welcome-line" id="welcome-vm" hidden></p>
             <p class="welcome-line" id="welcome-line"></p>
-            <div class="sign-in-group" id="welcome-logins" hidden></div>
-            <p id="sign-in-say"></p>
-            <button type="button" class="btn-quiet" id="open-accounts">Accounts…</button>
+            <button type="button" class="btn-primary" id="welcome-sign-in" hidden>Sign in…</button>
             <div id="welcome-error" class="error-box"></div>
           </div>
 
@@ -166,6 +118,62 @@
     </section>
 
   </main>
+
+  <!-- ============ ACCOUNTS: sign-ins, keys and endpoints ============ -->
+  <dialog id="accounts" class="accounts" aria-labelledby="accounts-title">
+    <div class="accounts-head">
+      <h2 id="accounts-title">Accounts</h2>
+      <button type="button" class="btn-quiet" id="accounts-done">Done</button>
+    </div>
+    <div class="accounts-body">
+      <section id="sign-in" aria-labelledby="sign-in-title">
+        <h3 id="sign-in-title">Sign in</h3>
+        <p class="accounts-note">Use a subscription instead of a key. Arrow keys choose an
+          account and a way to sign in; Enter starts it.</p>
+        <table class="login-grid" id="login-grid"></table>
+        <div class="login-progress" id="login-progress" role="status" aria-live="polite"></div>
+        <div id="login-error" class="error-box" role="alert"></div>
+      </section>
+
+      <section aria-labelledby="keys-title">
+        <h3 id="keys-title">Keys</h3>
+        <p class="accounts-note" id="accounts-vault"></p>
+        <div id="accounts-list"></div>
+        <details class="add-service">
+          <summary>Add another service…</summary>
+          <form id="add-service">
+            <p class="accounts-note">For a service that isn't listed above, or a program
+              running on this computer.</p>
+            <div class="field">
+              <label class="field-label" for="add-name">Name</label>
+              <input class="text-input" type="text" id="add-name" autocomplete="off"
+                placeholder="What you'd like to call it" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="add-address">Address</label>
+              <input class="text-input" type="text" id="add-address" autocomplete="off"
+                spellcheck="false" placeholder="https://…" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="add-protocol">Way of speaking</label>
+              <span class="select-shell"><select id="add-protocol" class="pill"></select></span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="add-key">Key</label>
+              <input class="text-input" type="password" id="add-key" autocomplete="off"
+                spellcheck="false" placeholder="Paste the key here" />
+            </div>
+            <label class="add-keyless"><input type="checkbox" id="add-keyless" />
+              It asks for no key, like a program running on your own computer.</label>
+            <div class="row-actions">
+              <button type="submit" class="btn-mini" id="add-save">Add this service</button>
+            </div>
+          </form>
+        </details>
+        <div id="accounts-error" class="error-box" role="alert"></div>
+      </section>
+    </div>
+  </dialog>
 
   <!-- Model prose is parsed, typeset, then scrubbed into nodes by js/math.js.
        CSP requires local script files; vendor/ holds their licences. -->

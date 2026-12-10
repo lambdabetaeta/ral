@@ -201,3 +201,27 @@
       font-size: 14px;
     }
 
+
+    /* Below the bubble, in the gap before the next block, so showing them moves nothing. */
+    .msg.user, .msg.assistant { position: relative; }
+    .msg-actions {
+      position: absolute;
+      top: 100%;
+      display: flex;
+      gap: 2px;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+    }
+    .msg.user .msg-actions { right: 0; }
+    .msg:hover > .msg-actions, .msg:focus-within > .msg-actions { opacity: 1; }
+    .msg-action {
+      background: transparent;
+      color: var(--ink-faint);
+      font-size: 11.5px;
+      font-weight: 550;
+      padding: 1px 6px;
+      border-radius: 6px;
+    }
+    .msg-action:hover { color: var(--accent); }
+    .msg-rewind { display: none; }
+    .transcript.rewindable .msg-rewind { display: inline-block; }

@@ -3,15 +3,16 @@
 use crate::product::Shared;
 use vm_manager::{FolderName, Share};
 
-/// Note ahead of a human message when shared folders changed or the shell restarted.
+/// Note ahead of a human message when shared folders changed or the shell restarted; `None`
+/// for `told` says what the agent read is unknown, so every folder is told without its change.
 pub(crate) fn preface(
-    told: &Shared,
+    told: Option<&Shared>,
     shared: &Shared,
     path_for: impl Fn(&FolderName, &Share) -> String,
     shell_restarted: bool,
 ) -> Option<String> {
     use std::fmt::Write;
-    if told == shared && !shell_restarted {
+    if told == Some(shared) && !shell_restarted {
         return None;
     }
     let at = |name: &FolderName, share: &Share| format!("`{}`", path_for(name, share));
@@ -22,22 +23,22 @@ pub(crate) fn preface(
         } else {
             "writable"
         };
-        let change = match told.get(name) {
-            None => " (newly shared)",
-            Some(was) if was.folder != share.folder => {
+        let change = match told.map(|told| told.get(name)) {
+            None => "",
+            Some(None) => " (newly shared)",
+            Some(Some(was)) if was.folder != share.folder => {
                 " (a different folder from the one shared under this name before)"
             }
-            Some(was) if was.read_only == share.read_only => "",
-            Some(_) if share.read_only => " (now read-only)",
-            Some(_) => " (now writable)",
+            Some(Some(was)) if was.read_only == share.read_only => "",
+            Some(Some(_)) if share.read_only => " (now read-only)",
+            Some(Some(_)) => " (now writable)",
         };
         let _ = writeln!(note, "- {}, {access}{change}", at(name, share));
     }
     if shared.is_empty() {
         let _ = writeln!(note, "- none: no folders are currently shared");
     }
-    let gone: Vec<_> = told
-        .iter()
+    let gone: Vec<_> = (told.into_iter().flatten())
         .filter(|(name, _)| !shared.contains_key(*name))
         .map(|(name, was)| at(name, was))
         .collect();
@@ -81,18 +82,23 @@ mod tests {
     #[test]
     fn nothing_is_said_when_the_agent_was_told_what_is_shared() {
         let now = shared(&[("Letters", "/u/Letters", false)]);
-        assert_eq!(preface(&now, &now, vm_path, false), None);
+        assert_eq!(preface(Some(&now), &now, vm_path, false), None);
     }
 
     #[test]
     fn shell_restart_note_is_emitted_only_when_restarted() {
         let now = shared(&[("Letters", "/u/Letters", false)]);
-        let note = preface(&now, &now, |_, s| ral_core::path::shown(&s.folder), true)
-            .expect("restart note");
+        let note = preface(
+            Some(&now),
+            &now,
+            |_, s| ral_core::path::shown(&s.folder),
+            true,
+        )
+        .expect("restart note");
         assert!(note.contains("workspace shell restarted"), "{note}");
 
         let clean = preface(
-            &Shared::new(),
+            Some(&Shared::new()),
             &now,
             |_, s| ral_core::path::shown(&s.folder),
             false,
@@ -119,7 +125,7 @@ mod tests {
             ("Kept", "/u/Kept", true),
             ("Fees", "/u/Fees", true),
         ]);
-        let note = preface(&told, &now, vm_path, false).expect("a change");
+        let note = preface(Some(&told), &now, vm_path, false).expect("a change");
         for line in [
             "- `/work/Budget`, writable (a different folder from the one shared under this name before)",
             "- `/work/Notes`, read-only (now read-only)",
@@ -138,7 +144,7 @@ mod tests {
     #[test]
     fn withdrawing_the_last_folder_says_no_folders_shared() {
         let told = shared(&[("Letters", "/u/Letters", false)]);
-        let note = preface(&told, &Shared::new(), vm_path, false).expect("a change");
+        let note = preface(Some(&told), &Shared::new(), vm_path, false).expect("a change");
         assert!(
             note.contains("none: no folders are currently shared"),
             "{note}"

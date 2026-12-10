@@ -198,8 +198,7 @@
       color: var(--ink-soft);
     }
     #welcome-vm { margin-bottom: 8px; color: var(--warn); }
-    #welcome .sign-in-group { margin-top: 16px; }
-    #welcome .btn-quiet { margin-top: 14px; }
+    #welcome .btn-primary { margin-top: 16px; }
     #welcome .error-box { max-width: 52ch; margin-inline: auto; }
     /* The welcome fills the column; the transcript beneath it keeps only what the shell says. */
     #welcome:not([hidden]) ~ .transcript { flex: 0 1 auto; }

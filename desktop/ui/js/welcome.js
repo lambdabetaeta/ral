@@ -1,7 +1,7 @@
 import { $ } from "./dom.js";
 import { flattenModelOptions, onModelMenu } from "./model-menu.js";
 import { product } from "./product.js";
-import { renderSignInControls } from "./sign-in.js";
+import { openAccounts } from "./accounts.js";
 
 /** @typedef {import("./bindings/ModelMenu.ts").ModelMenu} ModelMenu */
 /** @typedef {import("./bindings/ProviderChoice.ts").ProviderChoice} ProviderChoice */
@@ -9,7 +9,7 @@ import { renderSignInControls } from "./sign-in.js";
 /** @param {ProviderChoice[]} providers @param {boolean} loading */
 function emptyMenuNote(providers, loading) {
   if (providers.length === 0) {
-    return "No assistant account is set up on this computer yet. Sign in below to begin, or add an API key under Accounts.";
+    return "No assistant account is set up on this computer yet. Sign in, or add an API key, to begin.";
   }
   if (loading) {
     return "Loading the models your accounts offer…";
@@ -17,7 +17,7 @@ function emptyMenuNote(providers, loading) {
   const failures = providers.flatMap((p) => p.models.state === "failed" ? [p.label + ": " + p.models.reason] : []);
   return failures.length > 0
     ? "Could not list the models your accounts offer (" + failures.join("; ") + "). Check your connection, or sign in again."
-    : "Your accounts list no models to work with. Sign in with another account, or add an API key under Accounts.";
+    : "Your accounts list no models to work with. Sign in with another account, or add an API key.";
 }
 
 /** Fills what no menu changes. A product that cannot run its VM says so on every draft, whatever the runtime shown. */
@@ -39,8 +39,8 @@ function renderWelcome(menu) {
   $("welcome-line").textContent = nothing
     ? emptyMenuNote(providers, loading)
     : "Add a folder, choose a model, and say what you'd like done.";
-  $("welcome-logins").hidden = !nothing;
-  renderSignInControls(nothing && !loading);
+  $("welcome-sign-in").hidden = !nothing || loading;
 }
 
 onModelMenu(renderWelcome);
+$("welcome-sign-in").addEventListener("click", openAccounts);

@@ -52,6 +52,8 @@ pub(crate) struct Account {
     pub(crate) hint: Option<String>,
     pub(crate) shadowed: Option<String>,
     pub(crate) env_var: Option<String>,
+    /// The service a signed-in account signs in to.
+    pub(crate) login: Option<SignInService>,
     pub(crate) endpoint: Option<String>,
     pub(crate) protocol: Option<String>,
     pub(crate) withdrawable: bool,
@@ -66,6 +68,7 @@ impl From<Entry> for Account {
             hint: entry.hint,
             shadowed: entry.shadowed,
             env_var: entry.env_var,
+            login: entry.login.map(Into::into),
             endpoint: entry.endpoint,
             protocol: entry.protocol,
             withdrawable: entry.withdrawable,
@@ -134,11 +137,39 @@ pub(crate) struct Choice {
     pub(crate) effort: Option<String>,
 }
 
+/// `exarch::provider::oauth::LoginPhase`; the window words it.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct SignInStep {
-    pub(crate) say: String,
-    pub(crate) link: Option<String>,
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub(crate) enum SignInStep {
+    AwaitingBrowser {
+        url: String,
+    },
+    AwaitingDevice {
+        code: String,
+        url: String,
+        expires_in: String,
+    },
+    ExchangingCode,
+}
+
+impl From<exarch::provider::oauth::LoginPhase> for SignInStep {
+    fn from(phase: exarch::provider::oauth::LoginPhase) -> Self {
+        use exarch::provider::oauth::LoginPhase;
+        match phase {
+            LoginPhase::AwaitingBrowser { url } => Self::AwaitingBrowser { url },
+            LoginPhase::AwaitingDevice {
+                user_code,
+                url,
+                expires_in,
+            } => Self::AwaitingDevice {
+                code: user_code,
+                url,
+                expires_in,
+            },
+            LoginPhase::ExchangingCode => Self::ExchangingCode,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize, TS)]
@@ -445,9 +476,16 @@ pub(crate) enum Preparation {
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum DesktopEvent {
-    /// What the user said, drawn where the trunk took it up.
+    /// What the user said, drawn where the trunk took it up; `turn` is the one a prompt opened.
     Human {
         text: String,
+        #[ts(type = "number | null")]
+        turn: Option<u64>,
+    },
+    /// Turn `turn` and every turn after it left the agent's context.
+    Rewound {
+        #[ts(type = "number")]
+        turn: u64,
     },
     Token {
         text: String,

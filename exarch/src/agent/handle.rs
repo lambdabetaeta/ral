@@ -4,7 +4,7 @@
 mod tests;
 
 use crate::bus::{AgentAddress, AgentMessage, Command, Gate, Input, Refused, Status};
-use crate::record::{AgentId, ChildStatus, JobId, Unavailable};
+use crate::record::{AgentId, ChildStatus, JobId, PostId, Unavailable};
 use ral_core::own::OwnDir;
 use ral_core::process::CancelCause;
 use std::{
@@ -48,6 +48,9 @@ impl AgentHandle {
     pub(crate) fn queued(&self) -> Vec<String> {
         self.0.address.queued()
     }
+    pub(crate) fn recallable(&self) -> Vec<String> {
+        self.0.address.recallable()
+    }
     pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
         self.0.address.recall()
     }
@@ -71,7 +74,7 @@ impl AgentHandle {
     pub(crate) fn stop_current(&self) -> bool {
         self.0.address.stop_current()
     }
-    pub(crate) fn command(&self, command: Command) -> Result<(), Refused> {
+    pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
         self.0.address.command(command)
     }
     pub(crate) fn message(&self, from: &Self, text: String) -> Result<(), Refused> {

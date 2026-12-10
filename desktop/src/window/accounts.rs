@@ -92,6 +92,7 @@ pub(crate) fn sign_in(
     product: State<'_, &'static Product>,
     service: crate::wire::SignInService,
     method: Option<crate::wire::SignInMethod>,
+    account: Option<String>,
 ) -> Result<(), String> {
     let holdings = accounts.resolved()?.clone();
     let login: Login = service.into();
@@ -110,6 +111,13 @@ pub(crate) fn sign_in(
     }
     // `login_flow` refuses a method the service lacks, naming the one it has.
     let method = method.map_or_else(|| oauth::methods(login)[0], Into::into);
+    let sign_in = match account {
+        None => oauth::SignIn::New(login, method),
+        Some(id) => oauth::SignIn::Renew(
+            oauth::renewal_by_id(&oauth::load_all(), login, &id)?,
+            method,
+        ),
+    };
 
     let cancel = {
         let mut held = state.0.lock_ignore_poison();
@@ -125,7 +133,7 @@ pub(crate) fn sign_in(
         let stepping = app.clone();
         let outcome = (|| {
             let (token, replaced) = oauth::login_flow(
-                &oauth::SignIn::New(login, method),
+                &sign_in,
                 |phase| {
                     let _ = stepping.emit(crate::seam::ipc::SIGN_IN_STEP, SignInStep::from(phase));
                 },

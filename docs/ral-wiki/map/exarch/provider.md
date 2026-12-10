@@ -380,7 +380,8 @@ whose order this reverses.
 derivation (`entries`) both products draw from: the source in force
 (`Environment`, `Vault`, `Keyless`, `SignedIn`, or `None`), the last four of
 its key, the last four of a vault key the environment's outranks
-(`shadowed`), and the variable a key is read from. `wallet.rs`, above both
+(`shadowed`), the variable a key is read from, and a signed-in account's
+`login`, whose token `oauth::renewal_by_id` finds by exact id to renew it. `wallet.rs`, above both
 `config` and `provider`, holds **`Wallet { keychain, declarations, label }`**:
 the one route through which a product changes its keys and declarations
 (`set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), each checking

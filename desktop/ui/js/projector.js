@@ -3,10 +3,10 @@ import {
   blocks,
   onChange,
   streamingProse,
-  bump,
   renderDialBlock,
   clearOpenDial,
-  openStreamingProse,
+  addToken,
+  endStep,
   addSystemMessage,
   addUserMessage,
   closeStreamingProse,
@@ -26,6 +26,15 @@ import { renderMarkCard } from "./card-renderer.js";
 import { armillaryEl, startArmillary, stopArmillary } from "./armillary.js";
 import { transcriptEl, pinTranscript } from "./core.js";
 import { setStatus } from "./status.js";
+import { actionButton } from "./dom.js";
+
+/** @type {(turn: number) => void} */
+let requestRewind = () => {};
+
+/** @param {(turn: number) => void} fn */
+export function onRewind(fn) {
+  requestRewind = fn;
+}
 
 // Unchanged revisions retain their nodes and animations; replacements are marked settled.
 const memo = new WeakMap();
@@ -88,11 +97,13 @@ function renderBlock(block) {
     case "user": {
       const { msg, bubble } = messageShell("msg user");
       bubble.textContent = block.text;
+      msg.appendChild(messageActions(() => block.text, block.turn));
       return msg;
     }
     case "assistant": {
       const { msg, bubble } = messageShell("msg assistant");
       growProse(bubble, block);
+      msg.appendChild(messageActions(() => block.raw, null));
       return msg;
     }
     case "system": {
@@ -114,6 +125,26 @@ function renderBlock(block) {
     case "dial":
       return renderDialBlock(block);
   }
+}
+
+/** Shown on hover or focus; rewind only on a prompt that opened a turn, and only while
+ * the transcript is `rewindable`.
+ * @param {() => string} source the raw text, markdown and all @param {number | null} turn */
+function messageActions(source, turn) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  const copy = actionButton("copy", "msg-action", () => {
+    const said = (/** @type {string} */ text) => {
+      copy.textContent = text;
+      setTimeout(() => { copy.textContent = "copy"; }, 1500);
+    };
+    navigator.clipboard.writeText(source()).then(() => said("copied"), () => said("copy failed"));
+  });
+  bar.appendChild(copy);
+  if (turn !== null) {
+    bar.appendChild(actionButton("rewind", "msg-action msg-rewind", () => requestRewind(turn)));
+  }
+  return bar;
 }
 
 function messageShell(cls) {
@@ -176,32 +207,21 @@ function preparationText(stage) {
   }
 }
 
-/** @param {import("./bindings/DesktopEvent.ts").DesktopEvent} p */
+/** A rewind changes the composer too, so conversation.js takes it.
+ * @param {Exclude<import("./bindings/DesktopEvent.ts").DesktopEvent, { type: "rewound" }>} p */
 export function onDesktopEvent(p) {
   switch (p.type) {
     case "human":
       closeStreamingProse();
       clearOpenDial();
-      addUserMessage(p.text);
+      addUserMessage(p.text, p.turn);
       break;
     case "token":
-      // Whitespace before prose must not open an empty bubble or split the dial.
-      if (!streamingProse && !p.text.trim()) break;
-      setThinking(false);
-      if (streamingProse) {
-        streamingProse.raw += p.text;
-        streamingProse.open = true;
-        bump(streamingProse);
-      } else {
-        clearOpenDial();
-        openStreamingProse(p.text);
-      }
+      addToken(p.text);
+      if (streamingProse) setThinking(false);
       break;
     case "boundary":
-      if (streamingProse) {
-        streamingProse.open = false;
-        bump(streamingProse);
-      }
+      endStep();
       break;
     case "state":
       setThinking(p.state === "awaiting_model");

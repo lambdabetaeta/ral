@@ -1,6 +1,6 @@
 ---
-generated_at_commit: ac492f4f
-generated_at_date: 2026-12-01
+generated_at_commit: e082cae3
+generated_at_date: 2026-12-10
 covers_paths: [desktop/]
 ---
 
@@ -25,7 +25,7 @@ and `WORKSPACE` products tests run.
 | Product | `product.rs` | `Product`, `TerritoryPolicy`, `RuntimeMode`, `Runtimes`, `StartOptions`, `Shared` |
 | L0 folder | `folder/{grant,manifest,changes,diff}.rs` | Admission, walks, stat-only change reports, diff review |
 | L1 wire | `wire.rs` | Every `TS` type, pure DTO constructors, `WindowReport::of`, `open_as` |
-| L2 assistant | `assistant/{runtime,conversation,gate,baseline,prompt,accounts,menu,signin}.rs` | The runtime, the conversation and its gated loop |
+| L2 assistant | `assistant/{runtime,conversation,gate,baseline,prompt,accounts,menu}.rs` | The runtime, the conversation and its gated loop |
 | L3 seam | `seam/{narration,ipc}.rs` | Event folding and the four `desktop:*` event names |
 | L4 window | `window/{app,state,conversation,files,accounts,highlight,live,seal}.rs` | Tauri state, commands, publication, the live-frame scheme |
 
@@ -111,8 +111,9 @@ against; shared machinery stays with exarch and vm-manager.**
   config_label)` and prepares it once, before threads: environment
   credentials are resolved and scrubbed above saved keys. An account is
   chosen by id; with none, the refusal names each `Login::title`.
-  `menu.rs` serves cached listings and refreshes off every lock;
-  `signin.rs` words `LoginPhase` as `SignInStep`.
+  `menu.rs` serves cached listings and refreshes off every lock. Each
+  `Account` carries the `login` a signed-in one signs in to; `SignInStep` is
+  `LoginPhase` field for field, worded by the window.
 - `Conversation::begin` normalizes the options and admits the opening
   folders through `exarch::vm::opening_folders` with `grant::admit` (more than
   `MAX_FOLDERS` refused before any is admitted, each cleared and named,
@@ -192,19 +193,37 @@ what it publishes, so the loop is tested off-window.
 - `TeardownFailed`, a nonempty `Died { failures }` and a root
   `EngineSevered` are terminal. Every ending it explains goes through
   `gate::void`: invalidate, then republish `Folders`.
-- **A folder change heading the queue waits its turn.** The release is
-  `Release::{Shut, Open, Taken}`, and only `JobOpened` makes it `Taken`. The
-  change waits for a taken release's certified settlement, lets messages
-  already in the mailbox go first, and revokes an open release, retrying at
-  the next poll on any answer but `Gate::Revoked`. It is prepared once
-  (kept while `Host::try_hold` is refused), made under the hold, and
-  published with `Folders` and `FolderChanged`; the held messages up to the
-  next change follow with a fresh preface. An ending outcome ends the loop.
+- **An order heading the queue waits its turn.** An `Order` is a folder
+  change or a rewind. The release is `Release::{Shut, Open, Taken}`, and only
+  `JobOpened` makes it `Taken`. The order waits for a taken release's
+  certified settlement, lets messages already in the mailbox go first, and
+  revokes an open release, retrying at the next poll on any answer but
+  `Gate::Revoked`.
+  - A change is prepared once (kept while `Host::try_hold` is refused), made
+    under the hold, and published with `Folders` and `FolderChanged`; the held
+    messages up to the next order follow with a fresh preface. An ending
+    outcome ends the loop.
+  - A rewind is posted as `Rewrite::Rewind(turn)` and stays at the head of the
+    queue until the root answers it: `Rewinding::Posted(PostId)` (the post
+    `Port::command` returned), then `Taken` at that post's `Control::Taken`.
+    The root's next record is the outcome: a `Transcript::Rewound`, which
+    retires the rewind with a fresh preface (`Stage::rewound`), or an error
+    (an anchor inside an eviction, say: "could not rewind to turn N", shown
+    like any trunk error), which retires it with nothing renewed
+    (`Stage::unrewound`). Until then `run` neither tends nor releases, and the
+    window refuses messages (below), so none meets a context its sender did
+    not see.
 - **What the agent was told** (`told`) starts empty and advances to the
   shared map only once a prefaced human prompt was recorded, the root's
   `Transient::ExchangeEnded` followed, and that job's settlement was
-  certified. A shell restart is owed in every preface until then; a later
-  change or refusal never drops it.
+  certified. `Shell::{Original, Restarted, Told}`: a restart is owed in every
+  preface until one is read; a later change or refusal never drops it.
+- **A made rewind makes `told` unknown** (`None`) and a `Told` restart owed
+  again: the cut may take any preface the agent read, the opening one and a
+  restart notice included, and the system prompt names no folder.
+  `prompt::preface` with an unknown telling always yields a note: the whole
+  map, without change notes or a gone list. The agent may be told once more
+  than needed, never less. A refused rewind changes nothing it knows.
 
 ## Narration and window
 
@@ -214,7 +233,9 @@ what it publishes, so the loop is tested off-window.
   latches the first signalling agent as the trunk; helper prose is
   suppressed, helper cards become process cards, usage still counts, and
   plumbing faults stay visible. A trunk `UserPrompt` or `Steering` in the
-  human's voice projects as `DesktopEvent::Human`, never its preface.
+  human's voice projects as `DesktopEvent::Human`, never its preface, with
+  the turn a `UserPrompt` opened (`None` for steering, which opens none and so
+  is no rewind anchor); a trunk `Rewound` projects as `DesktopEvent::Rewound`.
   `Router::busy` is a `BTreeSet<AgentId>`: a helper's birth or a pending state
   inserts, ready or death removes, and `Helpers { busy }` is emitted only on
   a change. `Narrator<F>` is a `Sink` over a callback, independent of Tauri.
@@ -235,11 +256,18 @@ what it publishes, so the loop is tested off-window.
   held, preface }`, the one ordered ingress: `root` is `Root::{Booting,
   Running, Ended}`, and `Ended` is absorbing, refusing messages and changes and
   installing no root that boots after it; `held` keeps every message and change from the oldest
-  pending change on (while starting, everything); a message with nothing held
-  goes straight to `Port::submit`. `Preface` is `Quiet`, `Due` or `Sent`: a
+  pending order on (while starting, everything); a message with nothing held
+  goes straight to `Port::submit`, and `forward` drops a held one only once
+  the mailbox has it, so one an ended root refused is still shown and
+  restored. `Inlet::rewind` queues a rewind only for a
+  running root that rests (`AgentRow::waiting_for_input`) with no message
+  waiting, refusing otherwise with what to do: a job or message ahead of it
+  would run only to be cut. While a rewind is queued, `steer` refuses with
+  what to do, so no message is ever behind one. Snapshots list
+  `Port::recallable`, never a queued command. `Preface` is `Quiet`, `Due` or `Sent`: a
   due note rides the next message, a recalled one is owed again, uptake
   quiets it. Recall and Stop withdraw the mailbox's messages, then the held
-  ones; changes stay queued. `Review` maps each `TenureId` to its `Held`
+  ones; orders stay queued. `Review` maps each `TenureId` to its `Held`
   report, kept after the worker ends so its cards stay openable.
 - `window/conversation.rs::Emitter` publishes only while its generation owns
   the slot. A new start takes the slot atomically, and the new worker stops
@@ -247,8 +275,8 @@ what it publishes, so the loop is tested off-window.
   the handle in place: it is no longer `current`, so its worker stands down,
   yet still publishes to its own attempt; every run, however it ends, releases
   the slot it still holds with `ended`. `registered` checks the
-  attempt for `send_message`, `recall_queued`, `switch_model` and
-  `change_folder`; `stop_job` is synchronous under the slot lock. Queue
+  attempt for `send_message`, `recall_queued`, `switch_model`,
+  `change_folder` and `rewind`; `stop_job` is synchronous under the slot lock. Queue
   snapshots are read and published under the same lock, so an older one
   never follows a newer. `drive` runs the conversation under `catch_unwind`,
   keeping a begun `Conversation` outside the unwind: after a panic it voids
@@ -280,8 +308,10 @@ what it publishes, so the loop is tested off-window.
   best-effort. `open_url` admits web and mail schemes only.
 - `window/accounts.rs` owns key and endpoint writes, single-flight
   cancellable sign-in (refused for a login the product lacks, naming those it
-  has) and menu refresh; sign-in releases its slot before refreshing the menu
-  and announcing completion. `window/highlight.rs` gives core's spans in
+  has; a new account, or a signed-in one renewed through
+  `oauth::renewal_by_id`, exact id only, never the CLI's fallback to a
+  handle) and menu refresh; sign-in releases its slot before
+  refreshing the menu and announcing completion. `window/highlight.rs` gives core's spans in
   UTF-16 offsets.
 
 ## desktop/ui/ — the static frontend
@@ -313,6 +343,31 @@ ES modules without a bundler or npm, served as each product's
   attempt it ended until its `ended`, telling any failure of its teardown.
 - Live frames mount only under the bootstrap's `live_pages`; the change
   report draws each `ChangeFile`'s `diff`.
+- **Accounts are one modal `<dialog>`**, opened from the top bar's Accounts
+  button at any time and from the welcome's Sign in button when no account
+  offers models. `sign-in.js` lays sign-in out as exarch's `/login`: per
+  service a new-account row, then its signed-in accounts; browser and one-time
+  code are fixed columns, a cell only where the service offers the method.
+  Arrow keys move a roving focus (rows wrap; the last chosen column is kept
+  where a row offers it), Enter or a click starts that flow. Its steps (link
+  to open, code to copy, expiry) and failures show in the dialog. The window
+  holds the backend's one flow until its `done` arrives, even once
+  cancelled, so a retry never meets "already in progress"; closing the dialog
+  (Esc included) cancels it, and a cancelled flow's failure is not shown; a
+  refused cancellation re-enables Cancel. A finished flow returns focus to
+  the grid only from the grid or from nowhere. `accounts.js` lists every
+  account the grid does not (keys, endpoints, and signed-in accounts the
+  product cannot sign in to). While a dialog is open,
+  Esc never stops the conversation's job.
+- **Each user and assistant message carries copy and rewind**, shown on
+  hover or focus within. Copy writes the block's raw text, markdown source
+  included; `chat-document.js` holds a step's leading whitespace until prose
+  opens, so it reaches the source rather than being dropped. Rewind is offered on a prompt that opened a turn, only while the
+  transcript is `rewindable` (a live session, no job, nothing queued); after a
+  confirmation it sends `rewind`. The transcript changes only when
+  `rewound` arrives: `rewindTo` cuts from the first prompt opening that turn
+  or a later one, as `/rewind` cuts the context, and that prompt returns to
+  the composer, before any draft. Files and the change report are untouched.
 
 ## See also
 

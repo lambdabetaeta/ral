@@ -39,19 +39,29 @@ fn provider_error_severity(record: &ProviderError) -> Severity {
     }
 }
 
-/// Only the trunk's human messages reach the transcript.
+/// Only the trunk's human messages and rewinds reach the transcript.
 fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEvent> {
     match transcript {
         Transcript::UserPrompt {
             text,
+            turn,
             voice: Voice::Human,
             ..
-        }
-        | Transcript::Steering {
+        } if role == Role::Trunk => Some(DesktopEvent::Human {
+            text: text.clone(),
+            turn: Some(*turn),
+        }),
+        Transcript::Steering {
             text,
             voice: Voice::Human,
             ..
-        } if role == Role::Trunk => Some(DesktopEvent::Human { text: text.clone() }),
+        } if role == Role::Trunk => Some(DesktopEvent::Human {
+            text: text.clone(),
+            turn: None,
+        }),
+        Transcript::Rewound { anchor } if role == Role::Trunk => {
+            Some(DesktopEvent::Rewound { turn: *anchor })
+        }
         Transcript::UserPrompt { .. }
         | Transcript::Steering { .. }
         | Transcript::System { .. }
@@ -322,24 +332,31 @@ mod tests {
         Observation::instant(ral_core::test_helper::site(), None, what).encode()
     }
 
+    /// Only a prompt that opened a turn is a rewind anchor; steering joins one.
     #[test]
-    fn a_trunk_human_prompt_projects_as_human() {
-        for transcript in [
-            Transcript::UserPrompt {
-                turn: 1,
-                text: "hello".into(),
-                voice: Voice::Human,
-                preface: None,
-            },
-            Transcript::Steering {
-                text: "hello".into(),
-                voice: Voice::Human,
-                preface: None,
-            },
+    fn a_trunk_human_prompt_projects_as_human_with_the_turn_it_opened() {
+        for (transcript, opened) in [
+            (
+                Transcript::UserPrompt {
+                    turn: 1,
+                    text: "hello".into(),
+                    voice: Voice::Human,
+                    preface: None,
+                },
+                Some(1),
+            ),
+            (
+                Transcript::Steering {
+                    text: "hello".into(),
+                    voice: Voice::Human,
+                    preface: None,
+                },
+                None,
+            ),
         ] {
             assert!(matches!(
                 project(Role::Trunk, &Record::Transcript(transcript)),
-                Some(DesktopEvent::Human { text }) if text == "hello"
+                Some(DesktopEvent::Human { text, turn }) if text == "hello" && turn == opened
             ));
         }
     }
@@ -354,7 +371,7 @@ mod tests {
         };
         assert!(matches!(
             project(Role::Trunk, &Record::Transcript(prompt)),
-            Some(DesktopEvent::Human { text }) if text == "hello"
+            Some(DesktopEvent::Human { text, .. }) if text == "hello"
         ));
     }
 

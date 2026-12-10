@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3b3d46e2
-generated_at_date: 2026-12-01
+generated_at_commit: e082cae3
+generated_at_date: 2026-12-10
 verified_at_commit: 3b3d46e2
 verified_at_date: 2026-12-01
 covers_paths: [exarch/src/port.rs, exarch/src/lib.rs, exarch/src/bus.rs, exarch/src/bus/, exarch/src/record.rs, exarch/src/record/, exarch/src/tui.rs, exarch/src/tui/, exarch/src/headless.rs, exarch/src/host.rs, exarch/src/boot.rs, exarch/src/agent/engine.rs, exarch/src/agent/handle.rs, exarch/src/agent/build.rs, exarch/src/agent/nursery.rs, exarch/src/signals.rs, exarch/src/prompt/host.rs, vendor/edtui/, core/src/external_editor.rs, core/src/io/bounded.rs]
@@ -75,7 +75,11 @@ only the fleet's `Registry` and usage meter, not its launch. The owner is
 - Other text, including unknown slash-shaped lines, enters through
   `Port::submit(agent, text, None)`; the third argument is a harness preface
   only the model reads, which Synod supplies and the TUI never does.
-  Queue observation and recall use `Port::{queued, recall}`.
+  Queue observation and recall use `Port::{queued, recall}`; `queued` lists
+  pending commands beside human text, `Port::recallable` only what `recall`
+  would take back. `Port::command` returns the `PostId` the command became,
+  so a frontend can tell its `Control::Taken`; the owner's next record is
+  that command's outcome (a `Rewound`, say, or its error).
   `PromptState::edit_queued_prompt` checks draft/history state before invoking
   recall, so Up withdraws only text it can display. `AgentAddress::recall`
   withdraws every queued human post under the mailbox lock, across

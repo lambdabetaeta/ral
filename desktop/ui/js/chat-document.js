@@ -15,6 +15,8 @@ export function onChange(fn) {
 /** @type {{ kind: "assistant", raw: string, open: boolean, rev: number } | null} */
 export let streamingProse = null;
 let openDial = null;
+// A step's leading whitespace opens no bubble and splits no dial, yet is part of the prose's source.
+let held = "";
 
 // True while the trunk awaits the model and nothing of that step has arrived.
 export let thinking = false;
@@ -30,6 +32,7 @@ export function resetDocument() {
   blocks = [];
   streamingProse = null;
   openDial = null;
+  held = "";
   thinking = false;
   changed();
 }
@@ -40,6 +43,30 @@ export function clearOpenDial() {
 
 export function openStreamingProse(text) {
   streamingProse = pushBlock({ kind: "assistant", raw: text, open: true });
+}
+
+/** A model token: appended to the open prose, else held until visible text opens prose.
+ * @param {string} text */
+export function addToken(text) {
+  if (streamingProse) {
+    streamingProse.raw += text;
+    streamingProse.open = true;
+    bump(streamingProse);
+  } else if (!text.trim()) {
+    held += text;
+  } else {
+    openDial = null;
+    openStreamingProse(held + text);
+    held = "";
+  }
+}
+
+/** A model step ended: its prose may continue in the next, its unfollowed whitespace may not. */
+export function endStep() {
+  held = "";
+  if (!streamingProse) return;
+  streamingProse.open = false;
+  bump(streamingProse);
 }
 
 // Every mutation bumps rev and requests projection; unchanged revisions retain their elements.
@@ -56,14 +83,29 @@ export function bump(block) {
 }
 
 export function closeStreamingProse() {
+  held = "";
   if (!streamingProse) return;
   streamingProse.open = false;
   bump(streamingProse);
   streamingProse = null;
 }
 
-export function addUserMessage(text) {
-  pushBlock({ kind: "user", text });
+/** @param {string} text @param {number | null} turn the turn it opened; steering opens none */
+export function addUserMessage(text, turn) {
+  pushBlock({ kind: "user", text, turn });
+}
+
+/** Cuts the document where `/rewind turn` cuts the context: at the first prompt opening
+ * that turn or a later one. The prompt that opened `turn` is returned, or null.
+ * @param {number} turn @returns {string | null} */
+export function rewindTo(turn) {
+  const at = blocks.findIndex((b) => b.kind === "user" && b.turn !== null && b.turn >= turn);
+  if (at < 0) return null;
+  const [cut] = blocks.splice(at);
+  if (!blocks.includes(streamingProse)) streamingProse = null;
+  if (!blocks.includes(openDial)) openDial = null;
+  changed();
+  return cut.turn === turn ? cut.text : null;
 }
 
 export function addSystemMessage(text) {

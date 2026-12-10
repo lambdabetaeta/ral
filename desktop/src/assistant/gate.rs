@@ -1,13 +1,14 @@
 //! The gated job loop and the ordered ingress (L7): each settled job is walked and certified
-//! before the next is released, and a folder change heading the window's queue waits for
-//! that, for the messages ahead of it, and for a hold on the fleet.
+//! before the next is released, and an order heading the window's queue (a folder change or
+//! a rewind) waits for that and for the messages ahead of it; a change, also for a hold on
+//! the fleet. A posted rewind holds the queue until the root answers it.
 
 use crate::assistant::prompt;
 use crate::product::Shared;
 use crate::wire::{FolderChange, FolderOutcome, JobId, RequestId, TenureDto};
 use exarch::host::{Gate, Hold};
 use exarch::port::{BusReceiver, Signal, Sink};
-use exarch::record::{AgentId, Control, Forensic, Record, Transcript, Transient, Voice};
+use exarch::record::{AgentId, Control, Forensic, PostId, Record, Transcript, Transient, Voice};
 use ral_core::carrier::Severed;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -59,10 +60,10 @@ pub(crate) trait Stage {
     fn job_began(&self, job: JobId) -> bool;
     /// Publishes `folders`, which carry the job's accounts, then the job's end.
     fn job_done(&self, job: JobId, stopped: bool, folders: Vec<TenureDto>);
-    /// The folder change heading the window's queue, if one does.
-    fn change(&self) -> Option<(RequestId, FolderChange)>;
+    /// The order heading the window's queue, if one does.
+    fn order(&self) -> Option<Order>;
     /// Publishes `folders` and the outcome, retires the change, then submits the messages
-    /// behind it up to the next change, the first carrying `preface`.
+    /// behind it up to the next order, the first carrying `preface`.
     fn changed(
         &self,
         request: RequestId,
@@ -70,10 +71,25 @@ pub(crate) trait Stage {
         folders: Vec<TenureDto>,
         preface: Option<String>,
     ) -> Result<(), String>;
+    /// Posts the rewind heading the queue, which stays there until answered; `None` once the
+    /// window has moved on.
+    fn rewind(&self) -> Result<Option<PostId>, String>;
+    /// Retires the rewind heading the queue, made; the next message carries `preface`.
+    fn rewound(&self, preface: Option<String>);
+    /// Retires the rewind heading the queue, refused.
+    fn unrewound(&self);
     /// The agent has taken up a prefaced message.
     fn heard(&self);
     /// The agent changed its model.
     fn model_changed(&self, selected: exarch::provider::Selected);
+}
+
+/// What the window's queue asks of the conversation in its turn, behind the messages before it.
+#[derive(Clone, Debug)]
+pub(crate) enum Order {
+    Change(RequestId, FolderChange),
+    /// Withdraw this turn and every later one from the agent's context.
+    Rewind(u64),
 }
 
 /// The root's release, as the loop has seen it.
@@ -85,6 +101,24 @@ enum Release {
     Open,
     /// Taken by a job, whose certified settlement shuts it.
     Taken,
+}
+
+/// A rewind posted to the root and not yet answered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rewinding {
+    Posted(PostId),
+    /// The root's next `Rewound` makes it; its next error refuses it.
+    Taken,
+}
+
+/// The workspace shell, as the agent knows it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shell {
+    Original,
+    /// Restarted, and every preface tells so until one is read.
+    Restarted,
+    /// Restarted, and the agent read so; a rewind may cut that.
+    Told,
 }
 
 /// The newest preface, as the agent has read it: what it was `told`, and a restart it is owed
@@ -101,12 +135,27 @@ const UNTOLD: Shared = Shared::new();
 
 /// The preface owed to the agent's first message, which `run` then tends.
 pub(crate) fn opening(seat: &impl Seat) -> Option<String> {
+    preface(seat, Some(&UNTOLD), Shell::Original)
+}
+
+/// What to tell the agent of the shared folders, given what it was `told`.
+fn preface(seat: &impl Seat, told: Option<&Shared>, shell: Shell) -> Option<String> {
     prompt::preface(
-        &UNTOLD,
+        told,
         &seat.shared(),
         |name, share| seat.folder_path(name, share),
-        false,
+        shell == Shell::Restarted,
     )
+}
+
+/// The cut may take any preface the agent read, the opening one included, so the whole map is
+/// told afresh, and any restart again.
+fn rewound(seat: &impl Seat, stage: &impl Stage, told: &mut Option<Shared>, shell: &mut Shell) {
+    *told = None;
+    if *shell == Shell::Told {
+        *shell = Shell::Restarted;
+    }
+    stage.rewound(preface(seat, None, *shell));
 }
 
 /// Why an account was voided when the conversation ended as it was meant to end.
@@ -118,8 +167,8 @@ pub(crate) fn void(seat: &mut impl Seat, stage: &impl Stage, why: &str) {
     stage.folders(seat.folders());
 }
 
-/// Release the first job, then walk and release after each settlement, making each folder
-/// change in its turn, until the conversation ends. `Err(explained)` says whether a failure
+/// Release the first job, then walk and release after each settlement, making each order in
+/// its turn, until the conversation ends. `Err(explained)` says whether a failure
 /// was already shown.
 pub(crate) fn run<S: Seat>(
     seat: &mut S,
@@ -130,13 +179,23 @@ pub(crate) fn run<S: Seat>(
     let mut synced = 0;
     let mut pending = None;
     let mut release = Release::Shut;
-    let mut told = UNTOLD;
-    let mut restarted = false;
+    let mut told = Some(UNTOLD);
+    let mut shell = Shell::Original;
     let mut note = Note::Unheard;
     let mut ready = None;
+    let mut rewinding = None;
     loop {
         if pending.is_none()
-            && let Err(failure) = tend(seat, stage, &mut release, &told, &mut restarted, &mut ready)
+            && rewinding.is_none()
+            && let Err(failure) = tend(
+                seat,
+                stage,
+                &mut release,
+                told.as_ref(),
+                &mut shell,
+                &mut ready,
+                &mut rewinding,
+            )
         {
             if let Some(message) = failure {
                 stage.failure(message);
@@ -197,6 +256,25 @@ pub(crate) fn run<S: Seat>(
                     Record::Control(Control::ModelChanged { selected }) => {
                         stage.model_changed(selected.clone());
                     }
+                    Record::Control(Control::Taken { posts })
+                        if matches!(rewinding, Some(Rewinding::Posted(post))
+                            if posts.into_iter().any(|taken| *taken == post)) =>
+                    {
+                        rewinding = Some(Rewinding::Taken);
+                    }
+                    // The attend thread records a command's outcome straight after its `Taken`.
+                    Record::Transcript(Transcript::Rewound { .. })
+                        if rewinding == Some(Rewinding::Taken) =>
+                    {
+                        rewinding = None;
+                        rewound(seat, stage, &mut told, &mut shell);
+                    }
+                    Record::Forensic(Forensic::Error { .. })
+                        if rewinding == Some(Rewinding::Taken) =>
+                    {
+                        rewinding = None;
+                        stage.unrewound();
+                    }
                     Record::Transcript(
                         Transcript::UserPrompt {
                             voice: Voice::Human,
@@ -234,8 +312,10 @@ pub(crate) fn run<S: Seat>(
                 return Err(true);
             }
             if note == Note::Read {
-                told = seat.shared();
-                restarted = false;
+                told = Some(seat.shared());
+                if shell == Shell::Restarted {
+                    shell = Shell::Told;
+                }
                 note = Note::Unheard;
             }
             seat.settled();
@@ -250,23 +330,24 @@ pub(crate) fn run<S: Seat>(
     }
 }
 
-/// Release the next job, or make the change heading the queue once no job can run and no
-/// message is ahead of it. `ready` keeps a change prepared while the hold is refused; each
-/// preface tells of a restart until one telling it is read.
+/// Release the next job, or make the order heading the queue once no job can run and no
+/// message is ahead of it. `ready` keeps a change prepared while the hold is refused; a
+/// rewind is only posted, and `run` holds everything until the root answers it.
 /// `Err(None)`: a change ended the conversation and said so.
 fn tend<S: Seat>(
     seat: &mut S,
     stage: &impl Stage,
     release: &mut Release,
-    told: &Shared,
-    restarted: &mut bool,
+    told: Option<&Shared>,
+    shell: &mut Shell,
     ready: &mut Option<(RequestId, S::Ready)>,
+    rewinding: &mut Option<Rewinding>,
 ) -> Result<(), Option<String>> {
     loop {
-        let Some((request, change)) = stage.change() else {
+        let Some(order) = stage.order() else {
             return open(seat, release);
         };
-        // Behind a pending change, human messages wait in the window: `waiting` can only fall.
+        // Behind a pending order, human messages wait in the window: `waiting` can only fall.
         match *release {
             Release::Taken => return Ok(()),
             _ if seat.waiting() => return open(seat, release),
@@ -277,6 +358,13 @@ fn tend<S: Seat>(
             },
             Release::Shut => {}
         }
+        let (request, change) = match order {
+            Order::Change(request, change) => (request, change),
+            Order::Rewind(_) => {
+                *rewinding = stage.rewind().map_err(Some)?.map(Rewinding::Posted);
+                return Ok(());
+            }
+        };
         let prepared = match ready.take() {
             Some((id, prepared)) if id == request => prepared,
             _ => seat.ready(&change),
@@ -288,13 +376,10 @@ fn tend<S: Seat>(
         let outcome = seat.change(prepared, &mut hold);
         drop(hold);
         let ends = outcome.ends();
-        *restarted |= seat.take_shell_restarted();
-        let preface = prompt::preface(
-            told,
-            &seat.shared(),
-            |name, share| seat.folder_path(name, share),
-            *restarted,
-        );
+        if seat.take_shell_restarted() {
+            *shell = Shell::Restarted;
+        }
+        let preface = preface(seat, told, *shell);
         stage
             .changed(request, outcome, seat.folders(), preface)
             .map_err(Some)?;
@@ -498,8 +583,10 @@ mod tests {
         after_done: Box<dyn Fn(usize)>,
         /// Whether the window still wants jobs.
         began: bool,
-        changes: RefCell<VecDeque<(RequestId, FolderChange)>>,
+        orders: Rc<RefCell<VecDeque<Order>>>,
         prefaces: RefCell<Vec<Option<String>>>,
+        /// Where a rewind is posted.
+        root: Option<(exarch::port::Port, AgentId)>,
     }
 
     impl FakeStage {
@@ -509,8 +596,9 @@ mod tests {
                 current: Rc::new(Cell::new(true)),
                 after_done: Box::new(|_| {}),
                 began: true,
-                changes: RefCell::default(),
+                orders: Rc::default(),
                 prefaces: RefCell::default(),
+                root: None,
             }
         }
     }
@@ -537,8 +625,8 @@ mod tests {
             };
             (self.after_done)(done);
         }
-        fn change(&self) -> Option<(RequestId, FolderChange)> {
-            self.changes.borrow().front().cloned()
+        fn order(&self) -> Option<Order> {
+            self.orders.borrow().front().cloned()
         }
         fn changed(
             &self,
@@ -548,9 +636,29 @@ mod tests {
             preface: Option<String>,
         ) -> Result<(), String> {
             self.prefaces.borrow_mut().push(preface);
-            self.changes.borrow_mut().pop_front();
+            self.orders.borrow_mut().pop_front();
             self.log.borrow_mut().push("changed".into());
             Ok(())
+        }
+        fn rewind(&self) -> Result<Option<PostId>, String> {
+            let Some(Order::Rewind(turn)) = self.order() else {
+                return Ok(None);
+            };
+            self.log.borrow_mut().push(format!("rewind {turn}"));
+            let (port, root) = self.root.as_ref().expect("a rewind is posted to a root");
+            let rewind = exarch::port::Command::Rewrite(exarch::port::Rewrite::Rewind(turn));
+            port.command(*root, rewind)
+                .map(Some)
+                .map_err(|why| why.to_string())
+        }
+        fn rewound(&self, preface: Option<String>) {
+            self.prefaces.borrow_mut().push(preface);
+            self.orders.borrow_mut().pop_front();
+            self.log.borrow_mut().push("rewound".into());
+        }
+        fn unrewound(&self) {
+            self.orders.borrow_mut().pop_front();
+            self.log.borrow_mut().push("unrewound".into());
         }
         fn heard(&self) {
             self.log.borrow_mut().push("heard".into());
@@ -560,12 +668,12 @@ mod tests {
         }
     }
 
-    fn withdrawal() -> (RequestId, FolderChange) {
+    fn withdrawal() -> Order {
         let request = serde_json::from_str("7").expect("a safe request number");
         let change =
             serde_json::from_str(r#"{"change": "withdraw", "tenure": 0, "survivors": "spare"}"#)
                 .expect("a withdrawal");
-        (request, change)
+        Order::Change(request, change)
     }
 
     #[test]
@@ -575,7 +683,7 @@ mod tests {
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
-        stage.changes.borrow_mut().push_back(withdrawal());
+        stage.orders.borrow_mut().push_back(withdrawal());
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| host.try_hold());
 
@@ -586,9 +694,10 @@ mod tests {
                 seat,
                 &stage,
                 release,
-                &Shared::new(),
-                &mut false,
+                Some(&Shared::new()),
+                &mut Shell::Original,
                 &mut ready,
+                &mut None,
             )
         };
         assert_eq!(step(&mut release, &mut seat), Ok(()));
@@ -635,7 +744,7 @@ mod tests {
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
-        stage.changes.borrow_mut().push_back(withdrawal());
+        stage.orders.borrow_mut().push_back(withdrawal());
         let refused = Cell::new(true);
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| (!refused.replace(false)).then(|| host.try_hold()).flatten());
@@ -646,9 +755,10 @@ mod tests {
                     &mut seat,
                     &stage,
                     &mut release,
-                    &Shared::new(),
-                    &mut false,
-                    &mut ready
+                    Some(&Shared::new()),
+                    &mut Shell::Original,
+                    &mut ready,
+                    &mut None,
                 ),
                 Ok(())
             );
@@ -674,21 +784,22 @@ mod tests {
         let log = Log::default();
         let stage = FakeStage::new(&log);
         stage
-            .changes
+            .orders
             .borrow_mut()
             .extend([withdrawal(), withdrawal()]);
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| host.try_hold());
         seat.restarts = true;
-        let (mut release, mut restarted) = (Release::Shut, false);
+        let (mut release, mut shell) = (Release::Shut, Shell::Original);
         assert_eq!(
             tend(
                 &mut seat,
                 &stage,
                 &mut release,
-                &Shared::new(),
-                &mut restarted,
-                &mut None
+                Some(&Shared::new()),
+                &mut shell,
+                &mut None,
+                &mut None,
             ),
             Ok(())
         );
@@ -698,7 +809,7 @@ mod tests {
             let preface = preface.as_deref().expect("a restart is told");
             assert!(preface.contains("shell restarted"), "{preface}");
         }
-        assert!(restarted, "owed until a telling is read");
+        assert!(shell == Shell::Restarted, "owed until a telling is read");
         drop(prefaces);
         drop(seat);
         assert_eq!(host.end(), Vec::<String>::new());
@@ -709,7 +820,7 @@ mod tests {
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
-        stage.changes.borrow_mut().push_back(withdrawal());
+        stage.orders.borrow_mut().push_back(withdrawal());
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.waiting.set(true);
         let mut release = Release::Shut;
@@ -718,14 +829,99 @@ mod tests {
                 &mut seat,
                 &stage,
                 &mut release,
-                &Shared::new(),
-                &mut false,
-                &mut None
+                Some(&Shared::new()),
+                &mut Shell::Original,
+                &mut None,
+                &mut None,
             ),
             Ok(())
         );
         assert_eq!(*log.borrow(), ["release"]);
         assert!(release == Release::Open);
+    }
+
+    /// A refusal must not pass for a cut, nor anything run before the root answers.
+    #[test]
+    fn a_rewind_holds_the_queue_until_the_root_makes_or_refuses_it() {
+        let run_dir = ral_core::own::OwnDir::for_test("gate-rewind").expect("run directory");
+        let host = scripted_host(
+            &run_dir,
+            None,
+            Script::new()
+                .then(Reply::text("one"))
+                .then(Reply::text("two")),
+        );
+        let (port, root) = (host.port(), host.children()[0]);
+        port.submit(root, "first".into(), None).expect("live root");
+        let log = Log::default();
+        let mut seat = FakeSeat::new(host.feed(), &log, || host.release(root));
+        seat.root = root;
+        let mut stage = FakeStage::new(&log);
+        stage.root = Some((port.clone(), root));
+        let (orders, current) = (stage.orders.clone(), stage.current.clone());
+        // Turn 9 was never opened; turn 1 was. The second prompt waits for both answers.
+        stage.after_done = Box::new(move |done| match done {
+            1 => {
+                orders
+                    .borrow_mut()
+                    .extend([Order::Rewind(9), Order::Rewind(1)]);
+                port.submit(root, "second".into(), None)
+                    .expect("a settled root takes a prompt");
+            }
+            _ => current.set(false),
+        });
+
+        assert_eq!(run(&mut seat, &stage, &mut Ignore), Ok(()));
+
+        assert_eq!(
+            *log.borrow(),
+            [
+                "release",
+                "began",
+                "walk",
+                "done stopped=false",
+                "rewind 9",
+                "unrewound",
+                "rewind 1",
+                "rewound",
+                "release",
+                "began",
+                "walk",
+                "done stopped=false",
+                "release",
+            ]
+        );
+        assert!(
+            matches!(stage.prefaces.borrow().as_slice(), [Some(_)]),
+            "only the cut owes a telling"
+        );
+        drop(seat);
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    /// The cut may take the opening preface and a restart's notice alike.
+    #[test]
+    fn a_made_rewind_tells_the_whole_map_and_a_told_restart_afresh() {
+        let (_tx, rx) = exarch::port::channel();
+        let log = Log::default();
+        let stage = FakeStage::new(&log);
+        let seat = FakeSeat::new(&rx, &log, || true);
+        let (mut told, mut shell) = (Some(seat.shared()), Shell::Told);
+        rewound(&seat, &stage, &mut told, &mut shell);
+        assert!(
+            told.is_none(),
+            "what the agent read is unknown until it reads again"
+        );
+        assert!(shell == Shell::Restarted);
+        let prefaces = stage.prefaces.borrow();
+        let [Some(preface)] = prefaces.as_slice() else {
+            panic!("a telling is owed: {prefaces:?}");
+        };
+        assert!(
+            preface.contains("no folders are currently shared"),
+            "{preface}"
+        );
+        assert!(preface.contains("shell restarted"), "{preface}");
     }
 
     #[test]

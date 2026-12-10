@@ -45,6 +45,7 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_handle_and_port
         recorder.before_sync(|| Err(std::io::Error::other("port sync failure")));
         let result = if command {
             port.command(agent.id(), Command::Read(Read::Context))
+                .map(drop)
         } else {
             port.submit(agent.id(), "queued".into(), None)
         };

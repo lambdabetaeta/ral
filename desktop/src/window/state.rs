@@ -1,7 +1,8 @@
+use crate::assistant::gate::Order;
 use crate::wire::{FolderChange, JobId, RequestId, TenureId, WindowReport};
-use exarch::port::{Port, Refused, WithdrawalFailed};
+use exarch::port::{Command, Port, Refused, Rewrite, WithdrawalFailed};
 use exarch::provider::Holdings;
-use exarch::record::AgentId;
+use exarch::record::{AgentId, PostId};
 use ral_core::sync::LockExt;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -89,10 +90,10 @@ impl Running {
     }
 }
 
-/// A human's message or folder change, in the order given.
+/// A human's message or order, in the order given.
 pub(crate) enum Ingress {
     Message(String),
-    Change(RequestId, FolderChange),
+    Order(Order),
 }
 
 /// The harness's note of what is shared, owed to the agent's next human message.
@@ -138,6 +139,9 @@ impl Preface {
 const ENDED: &str = "This conversation has ended; nothing was sent or changed. \
                      Start a new conversation to continue.";
 
+const REWINDING: &str = "The conversation is being rewound, so this message was not sent. \
+                         Send it again once the rewind is made or refused.";
+
 /// The root agent's life as the window sees it: ending a booting machine is final.
 #[derive(Default)]
 enum Root {
@@ -156,23 +160,27 @@ impl Root {
     }
 }
 
-/// One ordered ingress (L7): messages go to the root's mailbox until a folder change is
-/// queued, then wait behind it until it is made.
+/// One ordered ingress (L7): messages go to the root's mailbox until an order is queued, then
+/// wait behind it until it is made. No message waits behind a rewind: what it would meet,
+/// the cut context or the uncut, is unknown until the agent answers.
 #[derive(Default)]
 pub(crate) struct Inlet {
     root: Root,
-    /// From the oldest pending change on; while booting, everything.
+    /// From the oldest pending order on; while booting, everything.
     held: VecDeque<Ingress>,
     preface: Preface,
 }
 
 impl Inlet {
     pub(crate) fn steer(&mut self, text: String) -> Result<(), String> {
+        let rewinding =
+            (self.held.iter()).any(|item| matches!(item, Ingress::Order(Order::Rewind(_))));
         match &self.root {
+            Root::Ended => Err(ENDED.into()),
+            _ if rewinding => Err(REWINDING.into()),
             Root::Running(port, agent) if self.held.is_empty() => port
                 .submit(*agent, text, self.preface.attach())
                 .map_err(refused_message),
-            Root::Ended => Err(ENDED.into()),
             Root::Booting | Root::Running(..) => {
                 self.held.push_back(Ingress::Message(text));
                 Ok(())
@@ -188,31 +196,56 @@ impl Inlet {
         if matches!(self.root, Root::Ended) {
             return Err(ENDED.into());
         }
-        let pending =
-            (self.held.iter()).any(|item| matches!(item, Ingress::Change(id, _) if *id == request));
+        let pending = (self.held.iter())
+            .any(|item| matches!(item, Ingress::Order(Order::Change(id, _)) if *id == request));
         if pending {
             return Err(format!(
                 "Folder request {request} is already waiting, so this one was not queued. \
                  Give each request a number of its own."
             ));
         }
-        self.held.push_back(Ingress::Change(request, change));
+        self.held
+            .push_back(Ingress::Order(Order::Change(request, change)));
+        Ok(())
+    }
+
+    /// Queues a rewind to before `turn`, refused unless the agent rests with no message waiting:
+    /// a job or message ahead of it would run only to be cut.
+    pub(crate) fn rewind(&mut self, turn: u64) -> Result<(), String> {
+        let (port, agent) = match &self.root {
+            Root::Running(port, agent) => (port, *agent),
+            Root::Booting => {
+                return Err("The assistant is still starting up; nothing was rewound.".into());
+            }
+            Root::Ended => return Err(ENDED.into()),
+        };
+        if !self.queued().is_empty() {
+            return Err("Messages are waiting to be sent, so nothing was rewound. \
+                        Take them back with Edit, or let them run, then rewind."
+                .into());
+        }
+        if !port.row(agent).is_some_and(|row| row.waiting_for_input) {
+            return Err("The assistant is still working, so nothing was rewound. \
+                        Stop it or let it finish, then rewind."
+                .into());
+        }
+        self.held.push_back(Ingress::Order(Order::Rewind(turn)));
         Ok(())
     }
 
     /// The messages not yet taken up, oldest first.
     pub(crate) fn queued(&self) -> Vec<String> {
         let mailbox = (self.root.running())
-            .and_then(|(port, agent)| port.queued(agent).ok())
+            .and_then(|(port, agent)| port.recallable(agent).ok())
             .unwrap_or_default();
         let held = self.held.iter().filter_map(|item| match item {
             Ingress::Message(text) => Some(text.clone()),
-            Ingress::Change(..) => None,
+            Ingress::Order(_) => None,
         });
         mailbox.into_iter().chain(held).collect()
     }
 
-    /// Withdraws the mailbox's messages, then the held ones; folder changes stay queued.
+    /// Withdraws the mailbox's messages, then the held ones; orders stay queued.
     pub(crate) fn recall(&mut self) -> Result<Vec<String>, String> {
         let mailbox = match self.root.running() {
             Some((port, agent)) => port.recall(agent).map_err(withdrawal_message)?,
@@ -237,17 +270,17 @@ impl Inlet {
         for item in std::mem::take(&mut self.held) {
             match item {
                 Ingress::Message(text) => mailbox.push(text),
-                change @ Ingress::Change(..) => self.held.push_back(change),
+                order @ Ingress::Order(_) => self.held.push_back(order),
             }
         }
         mailbox
     }
 
-    /// The change heading the queue, once the machine runs.
-    pub(crate) fn pending(&self) -> Option<(RequestId, FolderChange)> {
+    /// The order heading the queue, once the machine runs.
+    pub(crate) fn pending(&self) -> Option<Order> {
         self.root.running()?;
         match self.held.front()? {
-            Ingress::Change(request, change) => Some((*request, change.clone())),
+            Ingress::Order(order) => Some(order.clone()),
             Ingress::Message(_) => None,
         }
     }
@@ -274,11 +307,41 @@ impl Inlet {
         request: RequestId,
         preface: Option<String>,
     ) -> Result<(), String> {
-        if matches!(self.held.front(), Some(Ingress::Change(id, _)) if *id == request) {
+        if matches!(self.held.front(), Some(Ingress::Order(Order::Change(id, _))) if *id == request)
+        {
             self.held.pop_front();
         }
         self.preface.renew(preface);
         self.forward()
+    }
+
+    /// Posts the rewind heading the queue, which stays there until the agent answers it.
+    pub(crate) fn post_rewind(&self) -> Result<Option<PostId>, String> {
+        let (Some((port, agent)), Some(Ingress::Order(Order::Rewind(turn)))) =
+            (self.root.running(), self.held.front())
+        else {
+            return Ok(None);
+        };
+        port.command(agent, Command::Rewrite(Rewrite::Rewind(*turn)))
+            .map(Some)
+            .map_err(|why| format!("The rewind could not be made: {why}."))
+    }
+
+    /// Retires the rewind heading the queue once made, with what is shared now to tell.
+    pub(crate) fn rewound(&mut self, preface: Option<String>) {
+        self.retire_rewind();
+        self.preface.renew(preface);
+    }
+
+    /// Retires the rewind heading the queue, which the agent refused: what it knows stands.
+    pub(crate) fn unrewound(&mut self) {
+        self.retire_rewind();
+    }
+
+    fn retire_rewind(&mut self) {
+        if matches!(self.held.front(), Some(Ingress::Order(Order::Rewind(_)))) {
+            self.held.pop_front();
+        }
     }
 
     /// The agent has taken up the note.
@@ -286,16 +349,18 @@ impl Inlet {
         self.preface = Preface::Quiet;
     }
 
-    /// Submits the held messages up to the next change.
+    /// Submits the held messages up to the next order; one not queued stays held, and shown.
     fn forward(&mut self) -> Result<(), String> {
         let Some((port, agent)) = self.root.running() else {
             return Ok(());
         };
-        while let Some(Ingress::Message(_)) = self.held.front() {
-            if let Some(Ingress::Message(text)) = self.held.pop_front() {
-                port.submit(agent, text, self.preface.attach())
-                    .map_err(refused_message)?;
+        while let Some(Ingress::Message(text)) = self.held.front() {
+            let submitted = port.submit(agent, text.clone(), self.preface.attach());
+            // `Unsynced` was queued all the same.
+            if !matches!(submitted, Err(Refused::Ended | Refused::Resting)) {
+                self.held.pop_front();
             }
+            submitted.map_err(refused_message)?;
         }
         Ok(())
     }
@@ -314,6 +379,7 @@ impl Inlet {
         match &self.root {
             Root::Running(port, agent) => port
                 .command(*agent, exarch::port::Command::Model(pick))
+                .map(drop)
                 .map_err(refused_message),
             Root::Booting => Err(
                 "The assistant is still starting up; try switching models once it is ready.".into(),
@@ -512,7 +578,7 @@ mod tests {
         inlet.steer("after".into()).expect("held");
         assert_eq!(port.queued(root).unwrap(), ["before"]);
         assert_eq!(inlet.queued(), ["before", "after"]);
-        assert!(inlet.pending().is_some_and(|(id, _)| id == request));
+        assert!(matches!(inlet.pending(), Some(Order::Change(id, _)) if id == request));
 
         assert_eq!(inlet.recall().unwrap(), ["before", "after"]);
         assert!(
@@ -528,6 +594,68 @@ mod tests {
         assert_eq!(port.queued(root).unwrap(), ["again"]);
 
         assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_rewind_waits_for_nothing_ahead_and_no_message_is_sent_until_it_is_answered() {
+        let run_dir = ral_core::own::OwnDir::for_test("inlet-rewind").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (port, root) = (host.port(), host.children()[0]);
+        let mut inlet = Inlet::default();
+        assert!(inlet.rewind(1).is_err(), "nothing is rewound while booting");
+        inlet.install(port.clone(), root, None).expect("installed");
+
+        inlet.steer("ahead".into()).expect("sent");
+        assert!(
+            inlet.rewind(1).is_err(),
+            "a message ahead would run only to be cut"
+        );
+        assert_eq!(inlet.recall().unwrap(), ["ahead"]);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !port.row(root).is_some_and(|row| row.waiting_for_input) {
+            assert!(std::time::Instant::now() < deadline, "the root rests");
+            std::thread::yield_now();
+        }
+        inlet.rewind(1).expect("queued");
+        inlet
+            .post_rewind()
+            .expect("posted")
+            .expect("a rewind heads the queue");
+        assert_eq!(
+            inlet.queued(),
+            Vec::<String>::new(),
+            "the command is no message to edit, taken up or not"
+        );
+        assert_eq!(inlet.steer("after".into()), Err(REWINDING.into()));
+        assert_eq!(inlet.queued(), Vec::<String>::new());
+        assert!(
+            matches!(inlet.pending(), Some(Order::Rewind(1))),
+            "held until answered"
+        );
+
+        inlet.unrewound();
+        assert!(inlet.pending().is_none());
+        inlet.steer("after".into()).expect("sent");
+        assert_eq!(port.recallable(root).unwrap(), ["after"]);
+
+        assert_eq!(host.end(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_held_message_the_root_refuses_stays_held_for_the_window_to_restore() {
+        let run_dir =
+            ral_core::own::OwnDir::for_test("inlet-refused-forward").expect("run directory");
+        let host = scripted_host(&run_dir, None, Script::new());
+        let (port, root) = (host.port(), host.children()[0]);
+        let mut inlet = Inlet::default();
+        inlet.steer("held".into()).expect("held");
+        assert_eq!(host.end(), Vec::<String>::new());
+        assert_eq!(
+            inlet.install(port, root, None),
+            Err(refused_message(Refused::Ended))
+        );
+        assert_eq!(inlet.queued(), ["held"]);
     }
 
     #[test]

@@ -83,7 +83,7 @@ impl Agent {
             }
             Rewrite::Rewind(anchor) => {
                 if let Err(error) = self.rewind(*anchor, emit) {
-                    self.note_error(&error);
+                    self.note_error(&format!("could not rewind to turn {anchor}: {error}"));
                 }
             }
             Rewrite::Close => {

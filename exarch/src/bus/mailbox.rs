@@ -1192,10 +1192,13 @@ impl AgentAddress {
         self.0.journal.sync().map_err(Refused::Unsynced)
     }
 
-    pub(crate) fn command(&self, command: Command) -> Result<(), Refused> {
-        self.transact(|txn| txn.post(Queued::Command(command)))
+    /// The post `command` became.
+    pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
+        let post = self
+            .transact(|txn| txn.post(Queued::Command(command)))
             .map_err(|_| Refused::Ended)??;
-        self.0.journal.sync().map_err(Refused::Unsynced)
+        self.0.journal.sync().map_err(Refused::Unsynced)?;
+        Ok(post)
     }
 
     pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<(), Refused> {
@@ -1203,6 +1206,15 @@ impl AgentAddress {
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {
+        self.listed(true)
+    }
+
+    /// The human prompts `recall` would take back, joined as it joins them.
+    pub(crate) fn recallable(&self) -> Vec<String> {
+        self.listed(false)
+    }
+
+    fn listed(&self, commands: bool) -> Vec<String> {
         self.transact(|txn| {
             if !txn.is_live() {
                 return Vec::new();
@@ -1213,7 +1225,9 @@ impl AgentAddress {
                     Group::Run(_, run) => {
                         Some(joined(run.iter().map(|(_, post)| post.text.as_str())))
                     }
-                    Group::One(post) => post.voice.is_none().then(|| post.text.clone()),
+                    Group::One(post) => {
+                        (commands && post.voice.is_none()).then(|| post.text.clone())
+                    }
                 })
                 .collect()
         })

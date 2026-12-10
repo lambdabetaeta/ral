@@ -2,7 +2,6 @@
 export const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 export const screens = {
   splash: $("screen-splash"),
-  accounts: $("screen-accounts"),
   conversation: $("screen-conversation"),
   failed: $("screen-failed"),
 };

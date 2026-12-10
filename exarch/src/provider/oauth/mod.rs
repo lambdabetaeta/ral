@@ -337,6 +337,24 @@ pub fn login(service: Login, account: Option<String>, device: bool) -> Result<()
     Ok(())
 }
 
+/// The `login` account among `tokens` whose id is exactly `id`; unlike a typed name, an
+/// id never falls back to another account's issue or handle.
+///
+/// # Errors
+/// No such account remains, as when it was signed out elsewhere.
+pub fn renewal_by_id(tokens: &[OAuthToken], login: Login, id: &str) -> Result<OAuthToken, String> {
+    tokens
+        .iter()
+        .find(|token| token.login() == login && account_id(token).as_str() == id)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "the {} account {id} is no longer signed in; it may have been signed out elsewhere, so sign in as a new account instead",
+                login.title()
+            )
+        })
+}
+
 fn renewal_target(tokens: &[OAuthToken], login: Login, name: &str) -> Result<OAuthToken, String> {
     let matched = matching_indices(tokens, name, Some(login));
     match matched.as_slice() {
@@ -1185,6 +1203,17 @@ mod tests {
         assert_eq!(removed.login(), Login::Chatgpt);
         assert_eq!(load_all_at(&state).len(), 3);
         assert!(load_all_at(&state).contains(&collision));
+    }
+
+    #[test]
+    fn renewal_by_id_never_falls_back_to_a_handle() {
+        let other = token(Login::Chatgpt, "b", Some("openai-chatgpt:a"));
+        let tokens = vec![other.clone()];
+        assert!(renewal_by_id(&tokens, Login::Chatgpt, "openai-chatgpt:a").is_err());
+        assert_eq!(
+            renewal_by_id(&tokens, Login::Chatgpt, account_id(&other).as_str()),
+            Ok(other)
+        );
     }
 
     #[test]

@@ -49,6 +49,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             conversation::send_message,
             conversation::stop_job,
             conversation::recall_queued,
+            conversation::rewind,
             files::open_file,
             files::open_url,
             highlight::highlight_ral,

@@ -1,12 +1,20 @@
-import { $, show, showError, clearError, actionButton } from "./dom.js";
+import { $, showError, clearError, actionButton } from "./dom.js";
 import { listAccounts, saveKey, forgetKey, saveEndpoint, forgetEndpoint } from "./ipc.js";
 import { product } from "./product.js";
+import { focusLogins, renderLogins } from "./sign-in.js";
 
 // Keys travel one way: only their last four characters return from the backend.
 
-export async function loadAccounts() {
+const dialog = /** @type {HTMLDialogElement} */ ($("accounts"));
+
+/** The one place for accounts, over whatever screen is showing. */
+export async function openAccounts() {
+  if (dialog.open) return;
+  clearError("accounts-error");
+  dialog.showModal();
   try {
     renderAccounts(await listAccounts());
+    focusLogins();
   } catch (err) {
     showError("accounts-error", String(err));
   }
@@ -24,26 +32,19 @@ async function accountCommand(call) {
   }
 }
 
-function renderAccounts(list) {
-  const accounts = (list && list.accounts) || [];
-  const vault = (list && list.vault) || "";
+/** @param {import("./bindings/AccountList.ts").AccountList} list */
+function renderAccounts({ accounts, vault, protocols }) {
+  renderLogins(accounts);
   $("accounts-vault").textContent = vault
     ? "Keys are kept in " + vault + ". Once saved, a key is never shown here again."
     : "";
-
-  const holder = $("accounts-list");
-  holder.replaceChildren();
-  if (accounts.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "accounts-empty";
-    empty.textContent = "No services are set up on this computer yet.";
-    holder.appendChild(empty);
-  }
-  accounts.forEach((account, i) => holder.appendChild(accountRow(account, i)));
+  // Accounts the product can sign in to are the sign-in rows above; every other is listed here.
+  const listed = accounts.filter((account) =>
+    !product.logins.some((service) => service.id === account.login));
+  $("accounts-list").replaceChildren(...listed.map(accountRow));
 
   const select = /** @type {HTMLSelectElement} */ ($("add-protocol"));
   const chosen = select.value;
-  const protocols = (list && list.protocols) || [];
   select.replaceChildren();
   for (const protocol of protocols) {
     const option = document.createElement("option");
@@ -60,7 +61,7 @@ function accountRow(account, i) {
 
   const head = document.createElement("div");
   head.className = "account-head";
-  const name = document.createElement("h2");
+  const name = document.createElement("h4");
   name.className = "account-name";
   name.textContent = account.label;
   const state = document.createElement("span");
@@ -103,7 +104,8 @@ function accountNotes(account) {
   const appName = product.name;
   switch (account.source) {
     case "signed_in":
-      notes.push("You are signed in with your account, so this service needs no API key.");
+      notes.push("You are signed in with your account, so this service needs no API key. "
+        + appName + " does not sign in to it; to sign in again, use exarch login.");
       break;
     case "keyless":
       notes.push("This one asks for no key, so there is none to type.");
@@ -196,10 +198,5 @@ $("add-keyless").addEventListener("change", (event) => {
     /** @type {HTMLInputElement} */ (event.target).checked;
 });
 
-$("open-accounts").addEventListener("click", () => {
-  clearError("accounts-error");
-  show("accounts");
-  loadAccounts();
-});
-
-$("accounts-done").addEventListener("click", () => show("conversation"));
+$("open-accounts").addEventListener("click", openAccounts);
+$("accounts-done").addEventListener("click", () => dialog.close());

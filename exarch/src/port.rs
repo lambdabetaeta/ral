@@ -10,7 +10,7 @@ use crate::agent::AgentHandle;
 use crate::agent::fleet::Registry;
 use crate::bus::UsageMeter;
 use crate::provider::{Selected, Usage};
-use crate::record::{AgentId, JobId, Unavailable};
+use crate::record::{AgentId, JobId, PostId, Unavailable};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,10 +87,20 @@ impl Port {
             .steer(text, preface)
     }
 
+    /// The human prompts and the commands still queued, oldest first.
+    ///
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn queued(&self, agent: AgentId) -> Result<Vec<String>, Ended> {
         Ok(self.live(agent)?.queued())
+    }
+
+    /// The human prompts still queued, as `recall` would take them back.
+    ///
+    /// # Errors
+    /// Returns `Ended` once the agent has ended.
+    pub fn recallable(&self, agent: AgentId) -> Result<Vec<String>, Ended> {
+        Ok(self.live(agent)?.recallable())
     }
 
     /// # Errors
@@ -117,9 +127,11 @@ impl Port {
             .map_err(WithdrawalFailed::Unavailable)
     }
 
+    /// The post `command` became, whose `Control::Taken` says the agent took it up.
+    ///
     /// # Errors
     /// Returns `Ended` once the agent has ended.
-    pub fn command(&self, agent: AgentId, command: Command) -> Result<(), Refused> {
+    pub fn command(&self, agent: AgentId, command: Command) -> Result<PostId, Refused> {
         self.live(agent)
             .map_err(|_| Refused::Ended)?
             .command(command)

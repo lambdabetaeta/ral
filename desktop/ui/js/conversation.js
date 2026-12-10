@@ -1,7 +1,7 @@
 import { $, show, screens, actionButton } from "./dom.js";
 import { acceptsUpdate, advance } from "./attempt.js";
 import { withdrawals } from "./withdrawals.js";
-import { confirmDialog } from "./core.js";
+import { confirmDialog, transcriptEl } from "./core.js";
 import {
   startConversation,
   switchModel,
@@ -9,6 +9,7 @@ import {
   sendMessage,
   stopJob,
   recallQueued,
+  rewind,
   changeFolder,
   chooseFolders,
   openUrl,
@@ -22,9 +23,10 @@ import {
   clearOpenDial,
   closeStreamingProse,
   setThinking,
+  rewindTo,
 } from "./chat-document.js";
 import { showFolders, resetReport } from "./change-report.js";
-import { onDesktopEvent } from "./projector.js";
+import { onDesktopEvent, onRewind } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
 import { product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu } from "./model-menu.js";
@@ -189,7 +191,36 @@ function refreshControls() {
   field.placeholder = busy() ? "Queue a follow-up…" : "What would you like done?";
   /** @type {HTMLButtonElement} */ ($("send")).disabled = !canSend();
   $("stop").hidden = !busy();
+  refreshRewind();
   renderPickers(getModelMenu(), choice, pickerMode());
+}
+
+/** Offered only where the shell would take it: a live session, no job, nothing waiting. */
+function refreshRewind() {
+  transcriptEl.classList.toggle("rewindable", !isDraft() && canCompose() && !busy() && queued.length === 0);
+}
+
+/** @param {number} turn */
+async function requestRewind(turn) {
+  const attempt = assistant.attempt;
+  const confirmed = await confirmDialog("The conversation from this message on leaves the assistant's " +
+    "memory, and the message returns to the composer to edit. Files it changed stay as they are.",
+  { title: "Rewind to before this message?", kind: "warning", okLabel: "Rewind", cancelLabel: "Keep" });
+  if (!confirmed || assistant.attempt !== attempt) return;
+  try {
+    await rewind(attempt, turn);
+  } catch (err) {
+    if (assistant.attempt === attempt) addSystemMessage(String(err));
+  }
+}
+
+onRewind(requestRewind);
+
+/** The shell made the rewind: the transcript is cut, and the prompt returns for editing.
+ * @param {number} turn */
+function rewound(turn) {
+  const prompt = rewindTo(turn);
+  if (prompt !== null) restoreToComposer([prompt]);
 }
 
 /** @returns {Mode} */
@@ -215,7 +246,6 @@ function refreshBar() {
   const back = $("runtime-back");
   back.hidden = !returns;
   back.textContent = label;
-  $("topbar-end").hidden = drafting && !returns && !fellBack;
 }
 
 /** @param {Choice} next */
@@ -274,7 +304,8 @@ onConversationEvent(({ attempt, update }) => {
       syncConfirmedChoice(update.opening);
       break;
     case "event":
-      onDesktopEvent(update.event);
+      if (update.event.type === "rewound") rewound(update.event.turn);
+      else onDesktopEvent(update.event);
       break;
     case "job_began":
       if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");
@@ -529,6 +560,7 @@ function recall() {
 /** @param {string[]} messages */
 function renderQueue(messages) {
   queued = messages;
+  refreshRewind();
   const strip = $("queued");
   strip.replaceChildren();
   strip.hidden = messages.length === 0;
@@ -550,7 +582,10 @@ function renderQueue(messages) {
 $("stop").addEventListener("click", stop);
 $("send").addEventListener("click", submit);
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !screens.conversation.classList.contains("active")) return;
+  // Under a dialog, Esc is the dialog's.
+  if (e.key !== "Escape" || !screens.conversation.classList.contains("active") || document.querySelector("dialog[open]")) {
+    return;
+  }
   if (addMenu.open) {
     e.preventDefault();
     addMenu.open = false;

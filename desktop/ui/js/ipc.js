@@ -57,6 +57,13 @@ export function recallQueued(attempt) {
   return invoke("recall_queued", { attempt });
 }
 
+/** Queued behind everything sent before it; answered by a `rewound` event once made, or an
+ * error event if the assistant refuses it. Until then a message is refused, not queued.
+ * @param {string} attempt @param {number} turn @returns {Promise<void>} */
+export function rewind(attempt, turn) {
+  return invoke("rewind", { attempt, turn });
+}
+
 /** @param {import("./bindings/TenureId.ts").TenureId} tenure @param {number} index @param {string} path @returns {Promise<void>} */
 export function openFile(tenure, index, path) {
   return invoke("open_file", { tenure, index, path });
@@ -97,9 +104,11 @@ export function forgetEndpoint(account) {
   return invoke("forget_endpoint", { account });
 }
 
-/** @param {import("./bindings/SignInService.ts").SignInService} service @param {import("./bindings/SignInMethod.ts").SignInMethod | null} method @returns {Promise<void>} */
-export function signIn(service, method) {
-  return invoke("sign_in", { service, method });
+/** A new account when `account` is null, else that signed-in account again.
+ * @param {import("./bindings/SignInService.ts").SignInService} service @param {import("./bindings/SignInMethod.ts").SignInMethod | null} method
+ * @param {string | null} account @returns {Promise<void>} */
+export function signIn(service, method, account) {
+  return invoke("sign_in", { service, method, account });
 }
 
 /** @returns {Promise<void>} */

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::state::{Accounts, Handle, Held, Inlet, Owner, Review, Running};
 use crate::assistant::conversation::{Conversation, Progress};
-use crate::assistant::gate::{self, Seat, Stage};
+use crate::assistant::gate::{self, Order, Seat, Stage};
 use crate::folder::manifest::Stop;
 use crate::product::{Product, RuntimeMode, StartOptions};
 use crate::wire::{
@@ -18,7 +18,7 @@ use crate::wire::{
 };
 use exarch::port::Port;
 use exarch::provider::{self, Holdings, Selected, oauth};
-use exarch::record::AgentId;
+use exarch::record::{AgentId, PostId};
 use ral_core::sync::LockExt;
 use tauri::{AppHandle, Emitter as _, Manager, State};
 use vm_manager::FolderName;
@@ -375,6 +375,15 @@ pub(crate) fn recall_queued(
     Ok(recalled)
 }
 
+/// Queued behind everything sent before it; a `rewound` event says when it is made, an error
+/// in the transcript when the assistant refuses it.
+#[tauri::command]
+pub(crate) fn rewind(state: State<'_, Running>, attempt: String, turn: u64) -> Result<(), String> {
+    registered(&mut state.0.lock_ignore_poison(), &attempt)?
+        .inlet
+        .rewind(turn)
+}
+
 fn registered<'a>(held: &'a mut Owner, attempt: &str) -> Result<&'a mut Handle, String> {
     let handle = held
         .open()
@@ -616,9 +625,29 @@ impl Stage for Emitter {
         }
     }
 
-    fn change(&self) -> Option<(RequestId, FolderChange)> {
+    fn order(&self) -> Option<Order> {
         let held = self.slot.lock_ignore_poison();
         held.owned_by(self.generation)?.inlet.pending()
+    }
+
+    fn rewind(&self) -> Result<Option<PostId>, String> {
+        let held = self.slot.lock_ignore_poison();
+        held.owned_by(self.generation)
+            .map_or(Ok(None), |handle| handle.inlet.post_rewind())
+    }
+
+    fn rewound(&self, preface: Option<String>) {
+        let mut held = self.slot.lock_ignore_poison();
+        if let Some(handle) = held.owned_by_mut(self.generation) {
+            handle.inlet.rewound(preface);
+        }
+    }
+
+    fn unrewound(&self) {
+        let mut held = self.slot.lock_ignore_poison();
+        if let Some(handle) = held.owned_by_mut(self.generation) {
+            handle.inlet.unrewound();
+        }
     }
 
     #[allow(
