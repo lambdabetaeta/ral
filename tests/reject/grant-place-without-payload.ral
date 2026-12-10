@@ -1,5 +1,5 @@
 # codes: T0010
 # status: 1
-# at: 5:19
+# at: 5:20
 # contains: `cwd
 grant [fs: [read: [`cwd]]] { return 1 }

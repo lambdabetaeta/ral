@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9e1ab4f5
-generated_at_date: 2026-12-08
+generated_at_commit: 4b1619ac
+generated_at_date: 2026-12-09
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---
 
@@ -48,8 +48,12 @@ unrepresentable ([[invariants/schemes-leave-closed|schemes leave closed]]).
 - `ty/scheme.rs`: `Scheme = Graph` (`spine`, `arity`, `weak`, `has_weak`,
   `delays_weak`, `quantified`, `boundary_result_is_data`), shared as
   `Arc<Scheme>`. `Binders::close` lowers a builtin's finite `Ty` under its own
-  binder supply into a `Scheme` without a live unifier. The child reader
-  checks environment and recursively linked-module schemes with `Scheme::new`
+  binder supply into a `Scheme` without a live unifier, one node per
+  occurrence: only a binder is shared, as in embedding, so each occurrence
+  instantiates to its own slot, which carries its use's rank and witness.
+  Lowering costs time and space proportional to the `Ty` unfolded as a tree,
+  so `close` is for hand-written declarations. The child reader checks
+  environment and recursively linked-module schemes with `Scheme::new`
   ([[map/core/transport|transport]]). Equality is structural.
 - `ty/exec_arg.rs`: `RefusedArg`, the shapes `execve(2)` has no argument for, one
   match on a `Head`.

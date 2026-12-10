@@ -1,16 +1,14 @@
 //! Scope forms and options.
 
 use super::control::JoinArm;
-use super::{Expected, Generator, written};
-use crate::ir::{
-    Comp, CompKind, Fields, FieldsNode, Name, Pattern, Prim, Val, ValListElem, is_synthetic,
-};
+use super::{Expected, Generator, Owed, written};
+use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::ty::{Binders, Label, Ty};
-use crate::typecheck::builtins::{Arm, audit_record, handlers_ty};
+use crate::ty::{Binders, Ty};
+use crate::typecheck::builtins::{Arm, audit_record};
 use crate::typecheck::error::{Reason, TypeErrorKind, Unwritten};
-use crate::typecheck::table::{self, Form, Holds, Key, Table, declared};
-use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
+use crate::typecheck::table::{Form, Holds, Key, Table, declared};
+use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
 impl Unwritten {
@@ -54,32 +52,6 @@ fn hoisted_tail(comp: &Comp) -> Option<&Comp> {
         return None;
     };
     (is_synthetic(name) && tail == name).then_some(rhs.as_ref())
-}
-
-/// The key of `table` at which the record literal `rest` returns reads
-/// `name`, past the other names the elaborator hoisted out of it.
-fn hoisted_into(table: &'static Table, name: &Name, mut rest: &Comp) -> Option<&'static Key> {
-    if !is_synthetic(name) {
-        return None;
-    }
-    loop {
-        match &rest.item {
-            CompKind::Bind {
-                pattern,
-                rest: next,
-                ..
-            } if matches!(pattern.as_ref(), Pattern::Name(other) if is_synthetic(other)) => {
-                rest = next;
-            }
-            CompKind::Return(Val::Record(fields)) => {
-                let (label, _) = fields.shape().iter().find(
-                    |(_, value)| matches!(&value.item, Val::Variable(read) if read == name),
-                )?;
-                return table.keys.iter().find(|key| key.label == label.as_ref());
-            }
-            _ => return None,
-        }
-    }
 }
 
 fn unwritten(comp: &Comp) -> Unwritten {
@@ -159,10 +131,10 @@ impl Generator {
         }
     }
 
-    /// `opts`, key by key. Given `instance`, the type a context fixed for a
-    /// total table (its record, beneath any lists), each key is held to its
-    /// field, so the keys make exactly the equations a whole meet with it
-    /// would; otherwise each key draws its own type.
+    /// `opts`, key by key. Given `instance`, the record type a context fixed
+    /// for a total table, each key is held to its field, so the keys make
+    /// exactly the equations a whole meet with it would; otherwise each key
+    /// draws its own type.
     pub(super) fn check_options(
         &mut self,
         opts: &FieldsNode,
@@ -213,61 +185,29 @@ impl Generator {
         };
         match key.holds {
             Holds::CatchAll => self.arm(value, Arm::CatchAll, at),
-            Holds::At(_) => {
-                let (found, node) = self.val(value, at);
-                let declared = self.key_ty(instance, key);
-                self.equate_held(declared, found, table, key);
-                node
+            Holds::Handlers if let Val::Map(entries) = value => {
+                let nodes = super::in_span_order(entries.shape())
+                    .into_iter()
+                    .map(|(label, value)| {
+                        let node = self.arm(&value.item, Arm::Named(label), value.span);
+                        (label.clone(), Spanned::with_span(value.span, node))
+                    })
+                    .collect();
+                Val::Map(FieldsNode::new(nodes))
             }
-            Holds::Handlers => {
-                if let Val::Map(entries) = value {
-                    let nodes = super::in_span_order(entries.shape())
-                        .into_iter()
-                        .map(|(label, value)| {
-                            let node = self.arm(&value.item, Arm::Named(label), value.span);
-                            (label.clone(), Spanned::with_span(value.span, node))
-                        })
-                        .collect();
-                    Val::Map(FieldsNode::new(nodes))
-                } else {
-                    let (found, node) = self.val(value, at);
-                    let declared = self.key_ty(instance, key);
-                    self.equate_held(declared, found, table, key);
-                    node
-                }
+            Holds::Table(sub)
+                if !sub.total
+                    && let Val::Record(fields) = value =>
+            {
+                Val::Record(self.check_options(fields, sub, None))
             }
-            Holds::Table(sub) => match value {
-                Val::Record(fields) => {
-                    let instance = instance.map(|record| self.field_of(record, key.label));
-                    Val::Record(self.check_options(fields, sub, instance))
-                }
-                _ if sub.total => {
-                    let (found, node) = self.val(value, at);
-                    let declared = self.key_ty(instance, key);
-                    self.equate_held(declared, found, table, key);
-                    node
-                }
-                _ => {
-                    self.diagnose(TypeErrorKind::TableNotWritten {
-                        key: key.label,
-                        first: sub.offered().first().copied(),
-                        found: Unwritten::of(value),
-                    });
-                    self.val(value, at).1
-                }
-            },
-            Holds::Each(sub) => {
-                let list = self.key_ty(instance, key);
-                if let Val::List(elems) = value {
-                    let nodes: Vec<_> = (elems.shape().iter())
-                        .map(|value| self.each_elem(value, false, sub, list))
-                        .collect();
-                    Val::list(nodes)
-                } else {
-                    let (found, node) = self.val(value, at);
-                    self.equate_held(list, found, table, key);
-                    node
-                }
+            Holds::Table(sub) if !sub.total => {
+                self.diagnose(TypeErrorKind::TableNotWritten {
+                    key: key.label,
+                    first: sub.offered().first().copied(),
+                    found: Unwritten::of(value),
+                });
+                self.val(value, at).1
             }
             Holds::Refused(cause) => {
                 let (_, node) = self.val(value, at);
@@ -278,144 +218,67 @@ impl Generator {
                 });
                 node
             }
+            Holds::At(_) | Holds::Handlers | Holds::Table(_) | Holds::Each(_) => {
+                let declared = self.key_ty(instance, key);
+                let mut owed = Vec::new();
+                let node = self.check_val(value, at, declared, &key.why(table), &mut owed);
+                self.equate_as(&owed);
+                node
+            }
         }
     }
 
-    /// What `key` holds its value to: its field of `instance`, or else a
-    /// type drawn for this key alone.
+    /// What `key` holds its value to: its field of `instance`, or else its
+    /// own declared type.
     fn key_ty(&mut self, instance: Option<TyId>, key: &Key) -> TyId {
         match instance {
             Some(instance) => self.field_of(instance, key.label),
-            None => self.key_instance(key),
+            None => self.declared(|b| key.ty(b)),
         }
     }
 
-    /// An instance of a total table's record type. Each key is drawn apart,
-    /// as [`Table::ty`] types it, so no two keys share a node: a witness one
-    /// key's use stamps never speaks for another's.
-    pub(super) fn instance(&mut self, table: &'static Table) -> TyId {
-        assert!(
-            table.total,
-            "{} is a partial table, which has no type",
-            table.form
-        );
-        let empty = self.u.empty_row();
-        let row = table.keys.iter().rev().fold(empty, |rest, key| {
-            if matches!(key.holds, Holds::Refused(_)) {
-                return rest;
-            }
-            let ty = self.key_instance(key);
-            self.u.extend_row(Label::Field(key.label.into()), ty, rest)
-        });
-        self.u.record(row)
-    }
-
-    fn key_instance(&mut self, key: &Key) -> TyId {
-        match key.holds {
-            Holds::At(rule) => self.declared(rule),
-            Holds::Handlers => self.declared(|_| handlers_ty()),
-            Holds::Table(sub) => self.instance(sub),
-            Holds::Each(sub) => {
-                let elem = self.instance(sub);
-                self.u.list(elem)
-            }
-            Holds::CatchAll | Holds::Refused(_) => {
-                unreachable!("`{}` types no field", key.label)
-            }
-        }
-    }
-
-    /// The field `label` of `instance`, beneath any lists: read, not met, so
-    /// projecting stamps no span on the instance.
+    /// The field `label` of `instance`: read, not met, so projecting stamps
+    /// no span on the instance.
     fn field_of(&self, instance: TyId, label: &str) -> TyId {
         let (field, _) = (self.u.record_field_at(instance, instance, label))
             .expect("a total table's instance has a field for each key it types");
         field
     }
 
-    /// An element of a written list of `table`s, against `list`, the list's
-    /// instance: a literal checked key by key against its fields, any other
-    /// element met as the one-element list it contributes, and a spread's
-    /// operand as the list it is.
-    fn each_elem(
+    /// `value` against `declared`, which a table fixed, under `why`: a table
+    /// written there key by key, a list entry by entry, and any other value
+    /// synthesised, owing `declared` the equation pushed to `owed`.
+    fn check_val(
         &mut self,
-        value: &Spanned<Val>,
-        spread: bool,
-        table: &'static Table,
-        list: TyId,
-    ) -> Spanned<Val> {
-        self.with_span(value.span, |this| {
-            let node = match &value.item {
-                written @ (Val::Record(_) | Val::Unit) if !spread => {
-                    this.written_options(written, table, Some(list))
-                }
-                computed => {
-                    let (found, node) = this.val(computed, value.span);
-                    let contributed = if spread {
-                        let inner = this.u.fresh_ty();
-                        let any_list = this.u.list(inner);
-                        this.equate(found, any_list, Reason::ListSpread)
-                            .then_some(found)
-                    } else {
-                        Some(this.u.list(found))
-                    };
-                    if let Some(contributed) = contributed {
-                        let outcome = table::unify_declared(&mut this.u, table, list, contributed);
-                        this.held(outcome);
-                    }
-                    node
-                }
-            };
-            Spanned::with_span(value.span, node)
-        })
-    }
-
-    /// A list with a spread, which the elaborator hoists out of the literal
-    /// it is written in, checked as that literal's key would check it: when
-    /// `rest` returns a record literal of the declared table reading the
-    /// list at a key holding a list of tables, the list is bound to that
-    /// key's field and checked element by element against it.
-    pub(super) fn hoisted_each(
-        &mut self,
-        pattern: &Pattern,
-        rhs: &Comp,
-        rest: &Comp,
-        expected: Expected<'_>,
-    ) -> Option<Arc<Comp>> {
-        let (
-            Some((cty, &Reason::Declared(table))),
-            Pattern::Name(name),
-            CompKind::Prim(Prim::List(elems)),
-        ) = (expected, pattern, &rhs.item)
-        else {
-            return None;
-        };
-        let CompHead::Return(_, record) = self.u.inspect_comp(cty) else {
-            return None;
-        };
-        let key = hoisted_into(table, name, rest)?;
-        let Holds::Each(sub) = key.holds else {
-            return None;
-        };
-        let list = self.field_of(record, key.label);
-        let node = self.with_span(rhs.span, |this| {
-            this.bind_pattern(pattern, |this| {
-                let nodes = elems
-                    .iter()
-                    .map(|entry| match entry {
-                        ValListElem::Single(value) => {
-                            ValListElem::Single(this.each_elem(value, false, sub, list))
-                        }
-                        ValListElem::Spread(value) => {
-                            ValListElem::Spread(this.each_elem(value, true, sub, list))
-                        }
-                    })
-                    .collect();
-                let list_node = Spanned::with_span(rhs.span, CompKind::Prim(Prim::List(nodes)));
-                (list_node, list)
-            })
-        });
-        Some(Arc::new(node))
+        value: &Val,
+        at: Option<Span>,
+        declared: TyId,
+        why: &Reason,
+        owed: &mut Vec<Owed>,
+    ) -> Val {
+        match value {
+            Val::Record(_) | Val::Unit if let &Reason::Declared(table) = why => {
+                self.written_options(value, table, Some(declared))
+            }
+            Val::List(entries) if let Some(elem) = self.u.inspect_list(declared) => {
+                // A list of tables words each element's clash by its table.
+                let each = match *why {
+                    Reason::Each { table, .. } => Reason::Declared(table),
+                    _ => why.clone(),
+                };
+                Val::list((entries.shape().iter()).map(|entry| {
+                    let node = self.with_span(entry.span, |this| {
+                        this.check_val(&entry.item, entry.span, elem, &each, owed)
+                    });
+                    Spanned::with_span(entry.span, node)
+                }))
+            }
+            _ => {
+                let (found, node) = self.val(value, at);
+                owed.push((self.u.at, declared, found, why.clone()));
+                node
+            }
+        }
     }
 
     pub(in crate::typecheck) fn within(
@@ -530,7 +393,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord, Redirects};
+    use crate::ir::{Argv, CommandName, CommandWord, Name, Redirects};
     use crate::source::FileId;
     use crate::ty::Ty;
     use crate::typecheck::generate::tests::{generator, refused, shown, solved};
@@ -1492,11 +1355,14 @@ mod tests {
         assert!(hint.contains("keybindings: []"), "{hint}");
     }
 
+    /// A list with a spread is computed, so its key meets it whole, at the
+    /// list.
     #[test]
-    fn a_written_plugin_list_with_a_spread_is_checked_element_by_element() {
+    fn a_written_plugin_list_with_a_spread_is_met_whole() {
+        let list = "[...$bads, $bad]";
         let source = format!(
-            "let good = [{MANIFEST_A}]\nlet bad = [name: 'b', handlers: [:], hooks: []]\n{}",
-            crate::test_helper::rc_source(&[("plugins", "[...$good, $bad]")])
+            "let bad = [name: 'b', handlers: [:], hooks: []]\nlet bads = [$bad]\n{}",
+            crate::test_helper::rc_source(&[("plugins", list)])
         );
         let errors = rc_errors(&source);
         let [error] = &errors[..] else {
@@ -1506,8 +1372,8 @@ mod tests {
             matches!(error.reason, Some(Reason::Declared(table)) if table.form == "plugin manifest"),
             "{error:?}"
         );
-        let pos = error.pos.expect("the computed element");
-        assert_eq!(&source[pos.range()], "$bad");
+        let pos = error.pos.expect("the list");
+        assert_eq!(&source[pos.range()], list);
         let hint = error.hint().expect("the missing key's blank");
         assert!(hint.contains("keybindings: []"), "{hint}");
         let source = format!(
@@ -1552,5 +1418,77 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// The one error of `errors`, worded by `vocabulary` at `written`.
+    fn worded_by_at(
+        source: &str,
+        errors: &[crate::TypeError],
+        vocabulary: crate::fact::Vocabulary,
+        written: &str,
+    ) {
+        let [error] = errors else {
+            panic!("{source}: {errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == vocabulary),
+            "{source}: {error:?}"
+        );
+        let pos = error.pos.expect("the element");
+        assert_eq!(&source[pos.range()], written, "{source}");
+    }
+
+    /// A command's handler and one whose `()` a `let` fixed to a value.
+    #[test]
+    fn a_keybinding_clashing_with_an_earlier_one_is_worded_by_keybindings() {
+        let second = "[key: b, guard: `always, handler: { |e| twice { return () } }]";
+        let bindings = format!("[[key: a, guard: `always, handler: {{ |e| echo hi }}], {second}]");
+        let manifest = format!("[name: 'p', handlers: [:], hooks: [], keybindings: {bindings}]");
+        let source = format!(
+            "let twice = {{ |f| let _ = !$f; !$f }}\n{}",
+            crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))])
+        );
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{source}: {errors:?}")
+        };
+        assert!(
+            matches!(error.reason, Some(Reason::Keybindings)),
+            "{error:?}"
+        );
+        let pos = error.pos.expect("the second binding");
+        assert_eq!(&source[pos.range()], second);
+    }
+
+    #[test]
+    fn a_misspelled_hook_event_is_worded_by_the_hooks_at_its_element() {
+        let second = "`post-exce { |ev| echo }";
+        let hooks = format!("[`post-exec {{ |ev| echo }}, {second}]");
+        let manifest = format!("[name: 'p', handlers: [:], hooks: {hooks}, keybindings: []]");
+        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
+        let errors = rc_errors(&source);
+        worded_by_at(&source, &errors, crate::fact::Vocabulary::HookEvent, second);
+    }
+
+    #[test]
+    fn a_grant_list_is_refused_at_its_element() {
+        let source = "grant [exec: [allow: [`name git, 'x']]] { echo ok }; return ()";
+        let errors = file_errors(source, &EMPTY);
+        worded_by_at(source, &errors, crate::fact::Vocabulary::ExecTarget, "'x'");
+    }
+
+    #[test]
+    fn unit_at_a_nested_total_key_misses_every_key() {
+        let source = crate::test_helper::rc_source(&[("limits", "()")]);
+        let errors = rc_errors(&source);
+        let [error] = &errors[..] else {
+            panic!("{source}: {errors:?}")
+        };
+        assert!(
+            matches!(&error.kind, TypeErrorKind::OptionsMissing { form: "rc limits", missing, .. }
+                if missing == &["open-files", "core-bytes", "stack-bytes"]),
+            "{error:?}"
+        );
+        assert_eq!(error.kind.code(), "T0081");
     }
 }

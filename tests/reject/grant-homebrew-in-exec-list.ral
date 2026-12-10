@@ -1,5 +1,5 @@
 # codes: T0020
 # status: 1
-# at: 5:22
+# at: 5:23
 # contains: write `` `dir `homebrew ``
 grant [exec: [allow: [`homebrew]]] { return 1 }

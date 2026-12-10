@@ -11,7 +11,7 @@ use super::env::TyEnv;
 use super::error::{
     Clash, Commitment, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
 };
-use super::table::{self, Key, Table};
+use super::table::{self, Table};
 use super::unify::{
     CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier, WeakSource,
 };
@@ -33,6 +33,10 @@ type RecGroup = (Arc<GroupNode>, Box<[SchemeId]>, Arc<GroupNode>);
 
 /// `None` synthesises; `Some((expected, why))` checks, refusing a mismatch under `why`.
 pub(super) type Expected<'r> = Option<(CompId, &'r Reason)>;
+
+/// An equation a key owes: at a span, `declared` against `found`, a clash
+/// worded by the reason.
+pub(super) type Owed = (Option<Span>, TyId, TyId, Reason);
 
 /// Owned because an argv obligation is checked when the unit finishes.
 #[derive(Clone)]
@@ -282,14 +286,25 @@ impl Generator {
         self.held(outcome)
     }
 
-    pub(super) fn equate_held(
-        &mut self,
-        declared: TyId,
-        found: TyId,
-        table: &'static Table,
-        key: &'static Key,
-    ) -> bool {
-        let outcome = table::unify_held(&mut self.u, table, key, declared, found);
+    /// `owed` as one transaction: the first equation to clash is reported
+    /// at its own span, and none of them holds.
+    pub(super) fn equate_as(&mut self, owed: &[Owed]) -> bool {
+        let at = self.u.at;
+        let outcome = self.u.transactional(|u| {
+            owed.iter().try_for_each(|(span, declared, found, why)| {
+                u.at = *span;
+                table::unify_as(u, why, *declared, *found).map_err(|clash| (*span, clash))
+            })
+        });
+        self.u.at = at;
+        match outcome {
+            Ok(()) => true,
+            Err((span, clash)) => self.with_span(span, |this| this.held(Err(clash))),
+        }
+    }
+
+    pub(super) fn equate_comp_as(&mut self, declared: CompId, found: CompId, why: &Reason) -> bool {
+        let outcome = table::unify_comp_as(&mut self.u, why, declared, found);
         self.held(outcome)
     }
 
@@ -410,8 +425,7 @@ impl Generator {
                     pattern,
                     rest,
                 } => {
-                    let rhs = (this.hoisted_each(pattern, rhs, rest, expected))
-                        .unwrap_or_else(|| this.let_(pattern, rhs));
+                    let rhs = this.let_(pattern, rhs);
                     this.bind(pattern, rhs, |this| this.comp_in(rest, expected))
                 }
                 CompKind::Seq { first, rest } => {
@@ -451,20 +465,10 @@ impl Generator {
         let Some((expected, why)) = expected else {
             return found;
         };
-        let outcome = self.u.unify_comp(expected, found);
-        let outcome = outcome.map_err(|err| {
-            match (
-                why,
-                self.u.inspect_comp(expected),
-                self.u.inspect_comp(found),
-            ) {
-                (
-                    &Reason::Declared(table),
-                    CompHead::Return(_, declared),
-                    CompHead::Return(_, found),
-                ) => table::table_clash(&mut self.u, table, declared, found, err),
-                _ => Box::new((*err, self.refused_at(comp, why))),
-            }
+        let outcome = table::unify_comp_as(&mut self.u, why, expected, found);
+        let outcome = outcome.map_err(|clash| {
+            let (err, why) = *clash;
+            Box::new((err, self.refused_at(comp, &why)))
         });
         self.held(outcome);
         expected
@@ -625,7 +629,7 @@ impl Generator {
             .map(|(phrase, options)| {
                 let node = self.with_span(phrase.span, |this| match (&phrase.item, options) {
                     (Phrase::Run(comp), Some(table)) if table.total => {
-                        let ty = this.instance(table);
+                        let ty = this.declared(|b| table.ty(b));
                         let expected = this.produces(ty);
                         Phrase::Run(Arc::new(this.check(
                             comp,
@@ -1015,6 +1019,47 @@ mod tests {
     fn binding(generator: &mut Generator, name: &str) -> TyId {
         let scheme = generator.env.lookup_scheme(name).expect("bound name");
         generator.u.instantiate(scheme)
+    }
+
+    /// A producer of a record lacking `bell`, at the rc's tail, written or
+    /// held in a join's later arm: one missing field of the rc.
+    #[test]
+    fn a_producer_of_an_rc_lacking_a_key_is_one_missing_field_of_the_rc() {
+        let rc = table::declared(table::Form::Rc);
+        let source = crate::test_helper::rc_source(&[]);
+        let full = (source.strip_prefix("return ")).expect("rc_source returns its record");
+        let short: Vec<_> = (full.lines())
+            .filter(|line| !line.trim_start().starts_with("bell:"))
+            .collect();
+        let prelude = format!(
+            "let full = {full}\nlet short = {}\nlet bad = {{ return $short }}\n",
+            short.join("\n")
+        );
+        for tail in ["!$bad", "if true { return $full } else $bad"] {
+            let source = format!("{prelude}{tail}");
+            let errors = match crate::compile::compile_and_typecheck(
+                &source,
+                crate::test_helper::core_schemes(),
+                FileId::DUMMY,
+                None,
+                typecheck::Unit::Host(rc),
+                &mut crate::compile::no_modules,
+            ) {
+                Err(crate::compile::CompileError::Types(errors)) => errors,
+                other => panic!("{tail}: {other:?}"),
+            };
+            let [error] = &errors[..] else {
+                panic!("{tail}: {errors:?}")
+            };
+            assert!(
+                matches!(error.kind, TypeErrorKind::RowMissingField { .. }),
+                "{tail}: {error:?}"
+            );
+            assert!(
+                matches!(error.reason, Some(Reason::Declared(table)) if std::ptr::eq(table, rc)),
+                "{tail}: {error:?}"
+            );
+        }
     }
 
     #[test]

@@ -263,7 +263,7 @@ impl Unifier {
         root
     }
 
-    pub(super) fn transactional<T, E>(
+    pub(crate) fn transactional<T, E>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {

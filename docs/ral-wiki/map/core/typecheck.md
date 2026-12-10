@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 30a5ec5f
+generated_at_commit: 4b1619ac
 generated_at_date: 2026-12-09
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
@@ -95,12 +95,13 @@ their `CompId`/`TyId` nodes in `Unifier`.
   string-keyed map; duplicate static keys are diagnosed (`DuplicateField`)
   ([[decisions/261102_a-written-key-is-a-name|a written key is a name]]).
 - `generate/control.rs`: joins, `if`, `case`, `try`, `guard`, pipelines,
-  redirects, capture, and linked `Use`. `join_target` takes the expected type
-  or a fresh one; `join_arms` checks each `JoinArm` against it via
-  `check_arm`/`check_block` as soon as the arm is reached. Under
-  `Reason::Declared` every arm keeps that reason, so each is blamed by the
-  table's keys, not against its peers. `Use` imports and
-  instantiates every public scheme in the module's checked `Toplevel`, returning
+  redirects, capture, and linked `Use`. `join_arms` takes the expected type
+  or a fresh computation as its target and checks each `JoinArm` against it
+  via `check_arm`/`check_block` as soon as the arm is reached. If the target
+  produces a value whose head `inspect_ty_head` knows before the first arm,
+  every arm answers to the context's reason (the rc's arms by its keys);
+  otherwise each later arm answers to its peers, under the join's. `Use`
+  imports and instantiates every public scheme in the module's checked `Toplevel`, returning
   `F` of their closed record. `Generator::guard` runs `acquire` through
   `scope_body` and `bind_rhs` (wrapping a command acquisition as
   `{ captured_string(Force(acquire)) }`), checks body against the join target,
@@ -114,36 +115,42 @@ their `CompId`/`TyId` nodes in `Unifier`.
   A host file's last phrase is checked by its table's totality (`phrases`
   in `generate.rs`):
   - **total** (the rc): `check` against a producer of
-    `Generator::instance(table)` under `Reason::Declared(table)`, so
-    `comp_in` threads binds, sequences and join arms to the tail. The
-    instance is assembled key by key (`instance`, `key_instance`), each key
-    drawn separately, so no two keys share a node. There a record literal or
-    `()` is `written_options`, each key checked against its field of the
-    instance (`field_of`: read, not met) and typed `expected` with no second
-    meet, so a literal makes exactly a whole meet's equations; any other value meets the type
-    whole, and `meet` refines a clash by `table_clash`. A trailing `let` is
-    T0077; an empty file is one T0081 naming every key.
+    `declared(|b| table.ty(b))` under `Reason::Declared(table)`, so `comp_in`
+    threads binds, sequences and join arms to the tail. There a record
+    literal or `()` is `written_options`, each key checked against its field
+    of that type (`field_of`: read, not met) and typed `expected` with no
+    second meet, so a literal makes exactly a whole meet's equations. Any
+    other value is synthesised, and `meet` makes one producer equation
+    through `table::unify_comp_as`, so `table_clash` receives the payloads'
+    own clash (`UnifyError::payload`). A trailing `let` is T0077; an empty
+    file is one T0081 naming every key.
   - **partial** (a capability profile): `file_options` follows elaborated
     binds and sequences to a written tail, else T0077.
 
   `check_options` checks keys in source-span order with `check_option` inline,
-  and reports missing keys exactly when the table is total
-  (`Holds::Table` recurses on a record literal, and equates any other value
-  with a total sub-table's type through `equate_held`, a partial one's being
-  T0079; `Holds::Each` checks a written list element by element against one
-  instance of the sub-table's type (`each_elem`): a literal element key by
-  key, any other element met as the one-element list it contributes through
-  `unify_declared`, and a spread's operand as a list; a spread list the
-  elaborator hoists out of its record literal is checked the same way
-  (`hoisted_each`); any other value meets the list type; `Holds::At`
-  instantiates its rule through `Generator::declared` and uses `equate_held`;
-  `Holds::Handlers` checks a written map in source-span order via `arm` and any
-  other value against `Map(U([String] → Command))`; `Holds::CatchAll` uses `arm`
-  with `Arm::CatchAll`).
-  `Generator::declared` closes a `TypeRule` with `Binders::close`, imports and
-  instantiates it, as a builtin's scheme is: the one place a declared type
-  enters the unifier. `body_block` checks scope bodies against an upfront
-  ready producer (`F^g α`), which `audit` and `spawn` reuse directly.
+  and reports missing keys exactly when the table is total. `Holds::CatchAll`
+  uses `arm` with `Arm::CatchAll`; `Holds::Handlers` checks a written map in
+  source-span order via `arm`; a partial `Holds::Table` recurses on a record
+  literal, any other value T0079. Every other key goes to `check_val`
+  against `key_ty` (its field of the instance, else `declared(|b|
+  key.ty(b))`) under `Key::why`:
+  - a record literal or `()` under `Reason::Declared(t)` is
+    `written_options`, so `limits: ()` is one T0081;
+  - a list literal held to a list (`Unifier::inspect_list`) recurses on
+    each element against the element type, under `Reason::Declared(table)`
+    beneath `Reason::Each { table, .. }` and the key's reason otherwise;
+  - anything else, a hoisted spread list included, is synthesised and pushes
+    one `Owed` equation, its span, declared and found types and reason.
+
+  `check_option` then makes the key's `Owed` equations as one transaction
+  (`equate_as`, over `Unifier::transactional` and `table::unify_as`): the
+  first clash is reported at its own span and none holds. `equate_comp_as`
+  is `table::unify_comp_as` reported through `held`; a held join arm uses
+  it. `Generator::declared` closes a `TypeRule` with `Binders::close`,
+  imports and instantiates it, as a builtin's scheme is: the one place a
+  declared type enters the unifier. `body_block` checks scope bodies against
+  an upfront ready producer (`F^g α`), which `audit` and `spawn` reuse
+  directly.
 - `env.rs`: `TyEnv` maps bound names to `(SchemeId, BindingOrigin)` (`Plain`,
   `Residual(Arc<Scheme>)`, `Recursive`, or `Called(String)`), plus handled-name
   sets for diagnostics only.
@@ -159,7 +166,8 @@ their `CompId`/`TyId` nodes in `Unifier`.
   its provenance in one sum type.
 - `unify.rs`: CBPV, row, kind, and grade unification over `Unifier`. Failed
   equations return `Box<UnifyError>` (`UnifyResult`) carrying `TypeErrorKind`,
-  `weak`, and `committed_at` from the clashing roots. Compound constructors
+  `weak`, and `committed_at` from the clashing roots, and `payload`, the
+  payloads' own clash beneath two producers' (`unify_producers`). Compound constructors
   unify by Hopcroft–Karp / Huet union-before-recurse; `refuse_data_free_cycle`
   (at binds) and `refuse_data_free_merge` (before two non-data constructors
   merge) enforce data-guarded recursion; one-pass Leijen `unify_row`
@@ -205,20 +213,26 @@ their `CompId`/`TyId` nodes in `Unifier`.
   grade and result free; `SETTING_PROMPT` (rc `prompt`) is one whose block
   returns `String`. `returning` is a computation of a given result, its grade
   free. `env` is `Map String` in `WITHIN` and `RC`.
-  **A clash is worded by the innermost key that clashed.** `unify_held`
-  equates a field with its declared type once; on failure `key_clash`
-  dispatches a `Holds::Table` key to `table_clash`, a `Holds::Each` key to
-  `table_clash` only beneath two lists (otherwise `Reason::Each { key, table }`
-  words the value as a list, offering `[]` or `[manifest]`), and a vocabulary
-  key to `vocab_clash`, else words it by the key. `table_clash` probes each
-  key's field (`Unifier::record_field_at`, walking lists) in one probe and
-  words the first that fails by its key, recursively and inside that probe,
-  so the nested wording sees the earlier fields' equations. When none fails,
-  the label set clashed: the row error is recovered by probing the two types
-  (a producers' clash hides it), and `Reason::Declared(table)` words it.
-  `vocab_clash` (`Unifier::variant_payload_at`) refines to the innermost
-  nested vocabulary whose payload clashed. `unify_declared` is `unify_ty` refined by
-  `table_clash`.
+  `Key::ty` is a key's type and `Table::ty` the closed record of each
+  non-refused key's, the one spelling of a table's type.
+  **A clash is worded by one dispatch on its reason.** `unify_as(u, why,
+  declared, found)` is `unify_ty` refined by `refine`: `Reason::Declared(t)`
+  goes to `table_clash(t)`, `Reason::Each { table, .. }` to
+  `table_clash(table)` only beneath two lists (otherwise the `Each` reason
+  words the value as a list, offering `[]` or `[manifest]`),
+  `Reason::Vocabulary(v)` to `vocab_clash(v)`, and any other reason words
+  the clash itself. `unify_comp_as` is its computation form: under
+  `Reason::Declared(t)`, two producers whose payloads clashed go to
+  `table_clash(t)` with the payloads' clash (`UnifyError::payload`); any
+  other clash is worded by the reason. `Key::why` gives the reason a key is worded by: its
+  sub-table's, its element table's `Each`, or its own (`OptionField` by
+  default). `table_clash` probes each key's field
+  (`Unifier::record_field_at`, walking lists) in one probe and refines the
+  first that fails by that key's reason, inside the probe, so the nested
+  wording sees the earlier fields' equations; when none fails, the label set clashed, and
+  `Reason::Declared(table)` words the value's own clash. `vocab_clash`
+  (`Unifier::variant_payload_at`) refines to the innermost nested
+  vocabulary whose payload clashed.
 - `table/manifest.rs`: the plugin manifest, `MANIFEST`, a total table used
   only as the element type of the rc's `plugins:`: `name` (`String`, no
   blank), `handlers` (`[:]`), `hooks` (`[]`), `keybindings` (`[]`), and a

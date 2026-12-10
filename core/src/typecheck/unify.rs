@@ -382,6 +382,13 @@ impl Unifier {
         }
     }
 
+    pub(crate) fn inspect_list(&self, id: TyId) -> Option<TyId> {
+        match *self.desc(id) {
+            ValDesc::List(elem) => Some(elem),
+            _ => None,
+        }
+    }
+
     fn clash<I: Into<AnyId>, const N: usize>(
         &self,
         kind: TypeErrorKind,
@@ -391,6 +398,7 @@ impl Unifier {
             kind,
             weak: self.weak_source_in(nodes),
             committed_at: None,
+            payload: None,
         })
     }
 
@@ -399,6 +407,7 @@ impl Unifier {
             kind,
             weak: self.weak_source_in([ra, rb]),
             committed_at: self.committed_span(ra).or_else(|| self.committed_span(rb)),
+            payload: None,
         })
     }
 
@@ -966,7 +975,8 @@ impl Unifier {
 
     /// Two `Handle`s or two `Return`s, roots `ra` and `rb`, as one producer.
     /// A payload too deep, cyclic or of the wrong kind says so; any other
-    /// clash is `mismatch`, which shows the pair as it stood before.
+    /// clash is `mismatch`, which shows the pair as it stood before and keeps
+    /// the payloads' own clash, if that was the cause.
     fn unify_producers<I: Sort>(
         &mut self,
         [ra, rb]: [I; 2],
@@ -1002,7 +1012,8 @@ impl Unifier {
             }
             Some(inner) => {
                 let mut outer = mismatch(self);
-                outer.weak = inner.weak;
+                outer.weak.clone_from(&inner.weak);
+                outer.payload = Some(inner);
                 outer
             }
             None => mismatch(self),
@@ -1561,6 +1572,7 @@ fn too_deep() -> Box<UnifyError> {
         kind: TypeErrorKind::TypeTooDeep,
         weak: None,
         committed_at: None,
+        payload: None,
     })
 }
 

@@ -17,7 +17,7 @@ pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 
 use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
-use super::unify::{TyId, Unifier};
+use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{
     GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
 };
@@ -140,6 +140,35 @@ pub struct Key {
     pub reason: Option<Reason>,
 }
 
+impl Key {
+    /// The type this key holds, drawn under `b`.
+    pub(super) fn ty(&self, b: &mut Binders) -> Ty {
+        match self.holds {
+            Holds::At(rule) => rule(b),
+            Holds::Table(sub) => sub.ty(b),
+            Holds::Each(sub) => Ty::list(sub.ty(b)),
+            Holds::Handlers => handlers_ty(),
+            Holds::Refused(_) => unreachable!("a refused key is no field"),
+            Holds::CatchAll => unreachable!("only within's partial table holds a catch-all"),
+        }
+    }
+
+    /// The reason a clash at this key is worded by.
+    pub(super) fn why(&self, table: &Table) -> Reason {
+        match self.holds {
+            Holds::Table(sub) => Reason::Declared(sub),
+            Holds::Each(sub) => Reason::Each {
+                key: self.label,
+                table: sub,
+            },
+            _ => self.reason.clone().unwrap_or_else(|| Reason::OptionField {
+                form: table.form,
+                key: self.label.to_string(),
+            }),
+        }
+    }
+}
+
 /// A declared table: the form that owns it, for blame, and its closed keyset.
 pub struct Table {
     pub form: &'static str,
@@ -175,22 +204,9 @@ impl Table {
             "{} is a partial table, which has no type",
             self.form
         );
-        let fields: Vec<_> = self
-            .keys
-            .iter()
-            .filter_map(|key| {
-                let ty = match key.holds {
-                    Holds::At(rule) => rule(b),
-                    Holds::Table(sub) => sub.ty(b),
-                    Holds::Each(sub) => Ty::list(sub.ty(b)),
-                    Holds::Handlers => handlers_ty(),
-                    Holds::Refused(_) => return None,
-                    Holds::CatchAll => {
-                        unreachable!("only within's partial table holds a catch-all")
-                    }
-                };
-                Some((key.label, ty))
-            })
+        let fields: Vec<_> = (self.keys.iter())
+            .filter(|key| !matches!(key.holds, Holds::Refused(_)))
+            .map(|key| (key.label, key.ty(b)))
             .collect();
         closed_record(&fields)
     }
@@ -425,70 +441,68 @@ pub fn declared(form: Form) -> &'static Table {
     }
 }
 
-/// The sentence a clash at `key` earns: the key's own, or the table's.
-pub(super) fn field_reason(table: &Table, key: &Key) -> Reason {
-    key.reason.clone().unwrap_or_else(|| Reason::OptionField {
-        form: table.form,
-        key: key.label.to_string(),
+/// `declared` against `found`, a clash worded by `why` ([`refine`]).
+pub(super) fn unify_as(
+    u: &mut Unifier,
+    why: &Reason,
+    declared: TyId,
+    found: TyId,
+) -> Result<(), Clash> {
+    u.unify_ty(declared, found)
+        .map_err(|err| refine(u, why, declared, found, err))
+}
+
+/// `declared` against `found`, two computations, a clash worded by `why`:
+/// under a table, two producers whose values clashed by the values' clash.
+pub(super) fn unify_comp_as(
+    u: &mut Unifier,
+    why: &Reason,
+    declared: CompId,
+    found: CompId,
+) -> Result<(), Clash> {
+    u.unify_comp(declared, found).map_err(|mut err| {
+        match (
+            why,
+            err.payload.take(),
+            u.inspect_comp(declared),
+            u.inspect_comp(found),
+        ) {
+            (
+                &Reason::Declared(table),
+                Some(payload),
+                CompHead::Return(_, declared),
+                CompHead::Return(_, found),
+            ) => table_clash(u, table, declared, found, payload),
+            _ => Box::new((*err, why.clone())),
+        }
     })
 }
 
-/// A value against what `key` of `table` holds it to, a clash worded by
-/// [`key_clash`].
-pub(super) fn unify_held(
+/// `err`, the clash of `declared` with `found`, worded by the innermost table
+/// or vocabulary of `why` that clashed, else by `why`.
+fn refine(
     u: &mut Unifier,
-    table: &'static Table,
-    key: &'static Key,
-    declared: TyId,
-    found: TyId,
-) -> Result<(), Clash> {
-    u.unify_ty(declared, found)
-        .map_err(|err| key_clash(u, table, key, declared, found, err))
-}
-
-/// A value against a total table's type, a clash worded by [`table_clash`].
-pub(super) fn unify_declared(
-    u: &mut Unifier,
-    table: &'static Table,
-    declared: TyId,
-    found: TyId,
-) -> Result<(), Clash> {
-    u.unify_ty(declared, found)
-        .map_err(|err| table_clash(u, table, declared, found, err))
-}
-
-/// A failed equation at `key`, worded by the innermost sub-table or
-/// vocabulary that clashed, else by the key.
-fn key_clash(
-    u: &mut Unifier,
-    table: &'static Table,
-    key: &'static Key,
+    why: &Reason,
     declared: TyId,
     found: TyId,
     err: Box<UnifyError>,
 ) -> Clash {
     let list = |u: &Unifier, ty| u.inspect_ty_head(ty) == Some(Head::List);
-    match (&key.holds, &key.reason) {
-        (Holds::Table(sub), _) => table_clash(u, sub, declared, found, err),
+    match *why {
+        Reason::Declared(table) => table_clash(u, table, declared, found, err),
         // The element's table words a clash only beneath two lists.
-        (Holds::Each(sub), _) if list(u, declared) && list(u, found) => {
-            table_clash(u, sub, declared, found, err)
+        Reason::Each { table, .. } if list(u, declared) && list(u, found) => {
+            table_clash(u, table, declared, found, err)
         }
-        (Holds::Each(sub), _) => Box::new((
-            *err,
-            Reason::Each {
-                key: key.label,
-                table: sub,
-            },
-        )),
-        (_, Some(Reason::Vocabulary(vocab))) => vocab_clash(u, vocab, declared, found, err),
-        _ => Box::new((*err, field_reason(table, key))),
+        Reason::Vocabulary(vocab) => vocab_clash(u, vocab, declared, found, err),
+        _ => Box::new((*err, why.clone())),
     }
 }
 
-/// A failed equation with a total table's type, worded by the first key whose
-/// field clashed; when none did, the label set clashed, and the table words it.
-pub(super) fn table_clash(
+/// `outer`, the clash of a value with a total table's type, worded by the first
+/// key whose field clashed; when none did, the label set clashed, and the table
+/// words it.
+fn table_clash(
     u: &mut Unifier,
     table: &'static Table,
     declared: TyId,
@@ -505,14 +519,10 @@ pub(super) fn table_clash(
     u.probe(|u| {
         fields.into_iter().find_map(|(key, (d, f))| {
             let err = u.unify_ty(d, f).err()?;
-            Some(key_clash(u, table, key, d, f, err))
+            Some(refine(u, &key.why(table), d, f, err))
         })
     })
-    .unwrap_or_else(|| {
-        // A producers' clash hides the row's; recover it.
-        let err = u.probe(|u| u.unify_ty(declared, found).err());
-        Box::new((*err.unwrap_or(outer), Reason::Declared(table)))
-    })
+    .unwrap_or_else(|| Box::new((*outer, Reason::Declared(table))))
 }
 
 fn vocab_clash(
@@ -639,7 +649,7 @@ mod tests {
         crate::ty::closed_record(&fields)
     }
 
-    /// The reason `table_clash` gives the rc's type against `found`.
+    /// The reason the rc's type words its clash with `found` by.
     fn rc_clash(found: impl FnOnce(&mut Binders) -> Ty) -> Reason {
         let mut u = super::Unifier::new();
         let mut draw = |scheme: &crate::ty::Scheme| {
@@ -648,8 +658,9 @@ mod tests {
         };
         let declared = draw(&Binders::close(|b| super::RC.ty(b)));
         let found = draw(&Binders::close(found));
-        let err = u.unify_ty(declared, found).expect_err("a clash");
-        super::table_clash(&mut u, &super::RC, declared, found, err).1
+        super::unify_as(&mut u, &Reason::Declared(&super::RC), declared, found)
+            .expect_err("a clash")
+            .1
     }
 
     #[test]
@@ -1109,7 +1120,10 @@ mod tests {
 
     #[test]
     fn failed_vocabulary_options_do_not_leak_nested_payload_bindings() {
-        for allow in ["[[`dir $z]]", "[`dir $z, `bogus]"] {
+        for (allow, refused) in [
+            ("[[`dir $z]]", "[`dir $z]"),
+            ("[`dir $z, `bogus]", "`bogus"),
+        ] {
             let src = format!(
                 "let f = {{ |z| grant [exec: [allow: {allow}]] {{ return 1 }}; return $[1 + $z] }}"
             );
@@ -1117,8 +1131,8 @@ mod tests {
             let [error] = &errors[..] else {
                 panic!("{src} leaked a binding into `$z`: {errors:?}");
             };
-            let pos = error.pos.expect("located at allow:");
-            assert_eq!(&src[pos.start as usize..pos.end as usize], allow);
+            let pos = error.pos.expect("located at the refused element");
+            assert_eq!(&src[pos.range()], refused);
         }
     }
 

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 30a5ec5f
+verified_at_commit: 4b1619ac
 verified_at_date: 2026-12-09
-anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, TypeRule, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
+anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, check_val, unify_as, unify_comp_as, TypeRule, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -36,9 +36,12 @@ from every inference rule.
   `expected`.
 - **Each arm meets the join as soon as it is checked (`join_arms`,
   `check_arm`).** A later arm, and a `let` inside it, sees what the context and
-  the earlier arms decided. Under `Reason::Declared` every arm keeps that
-  reason, so each is checked against the table and blamed by its keys, not
-  by its peers; handler arms (`Generator::arm`) use the same
+  the earlier arms decided. The target is the context's expectation, or a
+  fresh computation. If the context fixed the head of the target's value
+  before the first arm, every arm answers to the context's reason (the rc's
+  type, by its keys); otherwise the first arm shapes the target and each later
+  arm answers to its peers, under the join's reason. No `Reason` variant
+  decides it. Handler arms (`Generator::arm`) use the same
   `check_arm`/`check_block` rule against a fresh producer before equating it
   with `Command` at the arm's span (SPEC §17.7). Written record, map, option,
   and handler fields are checked in source-span order (`in_span_order`) while
@@ -117,7 +120,8 @@ arena.**
   `F^w A ⇒ A = Unit` before aliasing grades; `grade_watchers` on `FreeTy` nodes
   entail `Value` as soon as a payload's head or kind excludes `Unit` (lowering
   the payload to the grade's rank, never conversely). `unify_producers` unifies
-  payloads, re-checks the clash, then joins grades. `MAX_UNIFY_DEPTH` (512)
+  payloads, re-checks the clash, then joins grades; a mismatch the payloads
+  caused keeps their own clash (`UnifyError::payload`). `MAX_UNIFY_DEPTH` (512)
   bounds unification depth (`TypeTooDeep`); `dag_height` and deep-kind
   `DataWalk` use untrailed generation-stamped dense per-sort scratch vectors on
   `Unifier` (`O(1)` stamp advance, `O(|subgraph|)` work, counting back-edges as
@@ -181,15 +185,16 @@ partial table is checked key by written key, never unified as a record type
 blame, not acceptance.
 
 - A total table's file (the rc) has its last phrase checked by `comp_in`
-  against a producer of `Generator::instance(table)` under
+  against a producer of `declared(|b| table.ty(b))` under
   `Reason::Declared(table)`, so binds, sequences and every join arm thread
-  the expected type to the tail. The instance is the table's type with each
-  key drawn separately, so no two keys share a node. A record literal or `()`
-  there enters `check_options`, each key checked against its field of that
-  instance (`field_of`: read, not met), so a literal makes exactly a whole
-  meet's equations; any other value meets the type whole, `meet` refining a clash
-  by `table_clash` to the key that clashed. A trailing `let` is T0077; an
-  empty file is one T0081 naming every key.
+  the expected type to the tail. A record literal or `()` there enters
+  `check_options`, each key checked against its field of that type
+  (`field_of`: read, not met), so a literal makes exactly a whole meet's
+  equations. Any other value is synthesised, and `meet` makes one producer
+  equation (`table::unify_comp_as`): a producers' clash keeps its payloads'
+  own (`UnifyError::payload`), and under the table that clash is worded by
+  the key that clashed. A trailing `let` is T0077; an empty file is one T0081
+  naming every key.
 - A partial table's file (a capability profile) goes through `file_options`,
   which follows elaborated binds and sequences in their lexical environment to
   the written tail. A written record enters `check_options`; a variable,
@@ -197,22 +202,43 @@ blame, not acceptance.
   file reads as `()`.
 - `check_options` checks each key with `check_option`, diagnosing unknown,
   refused, and duplicate keys, and, for a total table, missing keys (one
-  T0081 per table). `Holds::At` constrains field values via `equate_held`,
-  reaching decoder admission sites before end-of-unit sealing;
-  `Holds::Table` recurses on nested record literals, equates any other value
-  with a total sub-table's type, and refuses it for a partial one (T0079);
-  `Holds::Each` checks a written list element by element against one
-  instance of its table's type (`each_elem`): a literal element key by key,
-  any other element met as the one-element list it contributes
-  (`unify_declared`), a spread's operand as a list. A list with a spread,
-  which the elaborator hoists out of its record literal, is checked the same
-  way (`hoisted_each`). Any other value meets the list type whole.
+  T0081 per table). A partial sub-table recurses on a record literal and
+  refuses any other value (T0079); a written handler map is checked arm by
+  arm (below). Every other key is held to its type
+  (`key_ty`: its field of the instance, or else its own declared type) by
+  `check_val`, under the reason `Key::why` gives it, so each written value
+  reaches decoder admission sites before end-of-unit sealing:
+  - a record literal or `()` at a total sub-table is checked key by key, so
+    `limits: ()` is one T0081 naming its keys; a table written anywhere
+    within the value answers key by key in the same way;
+  - a list literal held to `[T]` is checked element by element against `T`.
+    An element of a list of tables answers to its table, any other to the
+    key. So a grant's `allow:`, a manifest's `hooks:` and `keybindings:`, and
+    the rc's `plugins:`, written without a spread, report a clash at its
+    element;
+  - any other value is synthesised, owing one equation with its type. A list
+    with a spread is such a value: the elaborator hoists it, and it meets
+    the key's type whole, at the list.
+
+  The equations a key's value owes (`Owed`) are made as one transaction
+  (`equate_as`): the first to clash is reported at its element, and none of
+  them holds. A list with no expectation synthesises its elements against
+  one another (`ListElem`).
+- **One dispatch words a clash: `table::unify_as`.** It is `unify_ty`, a clash
+  refined by its reason (`refine`): a table's reason by the first key whose
+  field clashed (`table_clash`), recursively; a list of tables' the same,
+  beneath two lists; a vocabulary's by the innermost vocabulary whose payload
+  clashed; any other reason words the clash itself. Key checks and list
+  elements share it. `meet` and a held join arm (`equate_comp_as`) go through
+  `table::unify_comp_as`, its computation form, which under a table hands two
+  producers' payload clash to `table_clash`.
 - **A key's type is a `TypeRule`, `fn(&mut Binders) -> Ty`, as a builtin's
   is.** `Generator::declared` closes it with `Binders::close`, imports it and
   instantiates it at each occurrence, so a key's type may draw variables. A
-  table's instance is assembled key by key (`instance`, `key_instance`), not
-  closed as one scheme. A
-  vocabulary's row is drawn under the same binders.
+  table's type is spelled once, `Table::ty`, the closed record of each key's
+  `Key::ty`, and is closed as one scheme. Lowering gives each occurrence its
+  own node and shares only a binder, so no use's witness speaks for another
+  occurrence. A vocabulary's row is drawn under the same binders.
 - **A hook handler's grade alone is free.** One instance types every element
   of a list, so a type variable in the manifest's type would be shared by
   every plugin; each event fixes its handler's result instead, and the

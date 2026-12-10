@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 30a5ec5f
+verified_at_commit: 4b1619ac
 verified_at_date: 2026-12-09
 anchors: [Unifier, Generator, SiteMap, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Scheme, run_phrases]
 ---
@@ -104,8 +104,8 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
   with `` `inherit `` for missing nested settings.
 - A key whose keys are data is a map, not a nested table: `handlers:` and
   `env:` (`Map String`). A closed vocabulary is a table: `limits:`, `theme:`.
-  A written handler map is checked arm by arm, and a written `plugins:` list
-  element by element against the manifest's type. Each key's type is a rule
+  A written handler map is checked arm by arm, and a `plugins:` list written
+  without a spread element by element against the manifest's type. Each key's type is a rule
   instantiated at its occurrence, as a builtin's is; a hook handler's grade
   alone is free, so the manifest's type is ground up to grades.
 - Field equations are ordinary uses during inference and reach decoder

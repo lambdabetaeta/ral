@@ -168,6 +168,11 @@ pub struct Binders {
 
 impl Binders {
     /// Lower `rule`'s finite `Ty` under the binders it drew into a scheme.
+    /// Each occurrence lowers to its own node and only a binder is shared, as
+    /// in embedding, so each instantiates to its own slot, which carries its
+    /// use's rank and witness; a lowered node carries no live rank. Time and
+    /// space are proportional to the `Ty` unfolded as a tree, so `close` is
+    /// for hand-written declarations.
     ///
     /// # Panics
     /// If the type writes a variable `rule` did not draw here.
@@ -180,8 +185,6 @@ impl Binders {
             comps: Vec::new(),
             ty_vars: HashMap::new(),
             comp_vars: HashMap::new(),
-            ty_ptrs: HashMap::new(),
-            comp_ptrs: HashMap::new(),
         };
         let root = lower.ty(&ty);
         let raw = RawGraph {
@@ -224,10 +227,6 @@ struct Lower<'a> {
     comps: Vec<Node<CompShape>>,
     ty_vars: HashMap<TyVar, ValIx>,
     comp_vars: HashMap<CompTyVar, CompIx>,
-    // Pointer identity stays valid for the whole walk because the root `Ty`
-    // lives until `Binders::close` finishes, keeping DAG lowering linear.
-    ty_ptrs: HashMap<*const TyNode, ValIx>,
-    comp_ptrs: HashMap<*const CompTyNode, CompIx>,
 }
 
 impl Lower<'_> {
@@ -248,25 +247,21 @@ impl Lower<'_> {
     }
 
     fn ty(&mut self, ty: &Ty) -> ValIx {
-        if let TyNode::Var(v) = ty.node() {
-            if let Some(&id) = self.ty_vars.get(v) {
+        let shape = match ty.node() {
+            TyNode::Var(v) => {
+                if let Some(&id) = self.ty_vars.get(v) {
+                    return id;
+                }
+                let &kind = (self.binders.tys.get(v.0 as usize))
+                    .unwrap_or_else(|| panic!("builtin scheme: undrawn type variable {v:?}"));
+                let id = self.push_val(ValShape::Free {
+                    var: v.0,
+                    kind,
+                    weak: false,
+                });
+                self.ty_vars.insert(*v, id);
                 return id;
             }
-            let &kind = (self.binders.tys.get(v.0 as usize))
-                .unwrap_or_else(|| panic!("builtin scheme: undrawn type variable {v:?}"));
-            let id = self.push_val(ValShape::Free {
-                var: v.0,
-                kind,
-                weak: false,
-            });
-            self.ty_vars.insert(*v, id);
-            return id;
-        }
-        let ptr = std::ptr::from_ref(ty.node());
-        if let Some(&id) = self.ty_ptrs.get(&ptr) {
-            return id;
-        }
-        let shape = match ty.node() {
             TyNode::Unit => ValShape::Unit,
             TyNode::Bytes => ValShape::Bytes,
             TyNode::Bool => ValShape::Bool,
@@ -279,41 +274,31 @@ impl Lower<'_> {
             TyNode::Record(r) => ValShape::Record(self.fields(r)),
             TyNode::Variant(r) => ValShape::Variant(self.fields(r)),
             TyNode::Thunk(c) => ValShape::Thunk(self.comp(c)),
-            TyNode::Var(_) => unreachable!("variables are lowered above"),
         };
-        let id = self.push_val(shape);
-        self.ty_ptrs.insert(ptr, id);
-        id
+        self.push_val(shape)
     }
 
     fn comp(&mut self, cty: &CompTy) -> CompIx {
-        if let CompTyNode::Var(v) = cty.node() {
-            if let Some(&id) = self.comp_vars.get(v) {
+        let shape = match cty.node() {
+            CompTyNode::Var(v) => {
+                if let Some(&id) = self.comp_vars.get(v) {
+                    return id;
+                }
+                assert!(
+                    (v.0 as usize) < self.binders.comps,
+                    "builtin scheme: undrawn computation variable {v:?}"
+                );
+                let id = self.push_comp(CompShape::Free {
+                    var: v.0,
+                    weak: false,
+                });
+                self.comp_vars.insert(*v, id);
                 return id;
             }
-            assert!(
-                (v.0 as usize) < self.binders.comps,
-                "builtin scheme: undrawn computation variable {v:?}"
-            );
-            let id = self.push_comp(CompShape::Free {
-                var: v.0,
-                weak: false,
-            });
-            self.comp_vars.insert(*v, id);
-            return id;
-        }
-        let ptr = std::ptr::from_ref(cty.node());
-        if let Some(&id) = self.comp_ptrs.get(&ptr) {
-            return id;
-        }
-        let shape = match cty.node() {
             CompTyNode::Return(g, a) => CompShape::Return(self.grade(*g), self.ty(a)),
             CompTyNode::Fun(a, b) => CompShape::Fun(self.ty(a), self.comp(b)),
-            CompTyNode::Var(_) => unreachable!("variables are lowered above"),
         };
-        let id = self.push_comp(shape);
-        self.comp_ptrs.insert(ptr, id);
-        id
+        self.push_comp(shape)
     }
 
     fn fields(&mut self, mut row: &Row) -> Fields {
@@ -630,13 +615,6 @@ mod tests {
 
     #[test]
     fn shared_dag_walks_stay_linear_in_unique_handles() {
-        let closed_dag = Binders::close(|binders| {
-            let v = Ty::var(binders.ty(Kind::Data));
-            (0..40).fold(v, |t, _| closed_record(&[("a", t.clone()), ("b", t)]))
-        });
-        assert!(closed_dag.vals().len() <= 42);
-        assert_eq!(closed_dag.quantified(), vec![Var::Ty(TyVar(0))]);
-
         let mut vals = vec![weak_data(0)];
         for prev in 0..40 {
             vals.push(record(&[("a", prev), ("b", prev)]));
@@ -651,6 +629,24 @@ mod tests {
         let delayed = result_scheme(vals, d40);
         assert!(delayed.delays_weak());
         assert!(delayed.boundary_result_is_data());
+    }
+
+    #[test]
+    fn binders_close_shares_a_node_only_where_it_shares_a_binder() {
+        let leaves = Binders::close(|_| closed_record(&[("a", Ty::string()), ("b", Ty::string())]));
+        let strings = leaves.vals().iter().filter(|n| n.shape == ValShape::String);
+        assert_eq!(strings.count(), 2, "{leaves}");
+
+        let binder = Binders::close(|b| {
+            let alpha = Ty::var(b.ty(Kind::Data));
+            closed_record(&[("a", alpha.clone()), ("b", alpha)])
+        });
+        let ValShape::Record(fields) = &binder[binder.root()].shape else {
+            panic!("expected record: {binder}");
+        };
+        assert_eq!(fields.labels[0].1, fields.labels[1].1, "{binder}");
+        assert_eq!(binder.quantified(), vec![Var::Ty(TyVar(0))]);
+        assert_eq!(binder.vals().len(), 2, "{binder}");
     }
 
     #[test]

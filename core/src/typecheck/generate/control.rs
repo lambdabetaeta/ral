@@ -58,31 +58,22 @@ impl<'a> JoinArm<'a> {
 }
 
 impl Generator {
-    /// The type a join's arms meet: `expected` under its own reason, or a
-    /// fresh one under the join's.
-    pub(super) fn join_target<'r>(
-        &mut self,
-        expected: Expected<'r>,
-        join: &'r Reason,
-    ) -> (CompId, &'r Reason) {
-        expected.unwrap_or_else(|| (self.u.fresh_comp(), join))
-    }
-
-    /// The first arm meets the context's expectation; each later arm meets the
-    /// target the earlier ones shaped, as soon as it is checked. Under a
-    /// declared table every arm is checked against it, and blamed by its keys
-    /// rather than against its peers.
+    /// Each arm meets the target, the context's expectation or else a fresh
+    /// computation. If the context fixed the head of the target's value, every
+    /// arm answers to the context; otherwise the first arm shapes the target
+    /// and each later arm answers to its peers, under `join`.
     pub(super) fn join_arms(
         &mut self,
         arms: &[JoinArm<'_>],
         expected: Expected<'_>,
         join: &Reason,
     ) -> (CompId, Vec<Val>) {
-        let (target, first) = self.join_target(expected, join);
-        let later = match first {
-            Reason::Declared(_) => first,
-            _ => join,
-        };
+        let (target, first) = expected.unwrap_or_else(|| (self.u.fresh_comp(), join));
+        let fixed = matches!(
+            self.u.inspect_comp(target),
+            CompHead::Return(_, value) if self.u.inspect_ty_head(value).is_some()
+        );
+        let later = if fixed { first } else { join };
         let nodes = arms
             .iter()
             .enumerate()
@@ -128,7 +119,7 @@ impl Generator {
                     let shape = this.u.arrows(arm.params.iter().copied(), tail);
                     let shape_why = arm.params_why.as_ref().unwrap_or(why);
                     if this.equate_comp(shape, got, shape_why.clone()) {
-                        this.equate_comp(target, tail, why.clone());
+                        this.equate_comp_as(target, tail, why);
                     }
                 }
                 node
@@ -491,6 +482,57 @@ mod tests {
                 },
             )),
         }
+    }
+
+    /// The one error of a refused unit, as its span and reason.
+    fn blame(generator: Generator) -> (Option<Span>, Option<Reason>) {
+        let mut errors = refused(generator).1;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = errors.remove(0);
+        (error.pos, error.reason)
+    }
+
+    #[test]
+    fn a_statement_join_blames_its_later_arm_against_its_peers() {
+        let mut generator = generator();
+        generator.statement(&node(
+            1,
+            CompKind::If {
+                cond: Spanned::new(at(1), Val::Bool(true)),
+                then: block(returning(2, Val::Int(1))),
+                else_: block(returning(3, Val::String("s".into()))),
+            },
+        ));
+        let (pos, why) = blame(generator);
+        assert_eq!(pos, Some(at(3)));
+        assert!(matches!(why, Some(Reason::IfBranches)), "{why:?}");
+    }
+
+    #[test]
+    fn a_join_whose_context_fixed_the_head_answers_to_the_context() {
+        let mut generator = generator();
+        let scrutinee = Spanned::new(
+            at(4),
+            Val::Variant {
+                label: "a".into(),
+                payload: Box::new(Val::Unit),
+            },
+        );
+        let case = node(
+            3,
+            CompKind::Case {
+                scrutinee,
+                arms: vec![
+                    case_arm("a", returning(5, Val::Int(2))),
+                    case_arm("b", returning(6, Val::String("s".into()))),
+                ],
+            },
+        );
+        let cond = Spanned::new(at(1), Val::Bool(true));
+        generator.if_(&cond, &block(returning(2, Val::Int(1))), &block(case), None);
+        let (pos, why) = blame(generator);
+        assert_eq!(pos, Some(at(6)));
+        assert!(matches!(why, Some(Reason::IfBranches)), "{why:?}");
     }
 
     #[test]

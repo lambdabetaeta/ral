@@ -22,6 +22,8 @@ pub(crate) struct UnifyError {
     pub(crate) kind: TypeErrorKind,
     pub(crate) weak: Option<super::unify::WeakSource>,
     pub(crate) committed_at: Option<Span>,
+    /// Two producers' clash caused by their payloads': the payloads' own.
+    pub(crate) payload: Option<Box<Self>>,
 }
 
 /// Boxed so `Result<_, Box<UnifyError>>` stays pointer-sized on recursive stacks.

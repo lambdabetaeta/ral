@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 30a5ec5f
+generated_at_commit: 4b1619ac
 generated_at_date: 2026-12-09
 ---
 
@@ -197,9 +197,10 @@ is present is typed exactly by plain rows (SPEC §15.3,
 
 - The rc is total: its tail is any expression of its type, checked through
   binds, sequences and join arms, and its `limits:` and `theme:` may be
-  computed. A record literal there is checked key by key, which changes
-  blame, not acceptance; any other value meets the type whole, and a clash is
-  worded by the key that clashed.
+  computed. A record literal there is checked key by key, and a list written
+  at a key without a spread element by element, which changes blame, not
+  acceptance; any other value, a list with a spread included, meets the type
+  whole, and a clash is worded by the key that clashed.
 - `within`, `grant` and a capability profile are partial: an absent key means
   something to the form, which a row slot cannot say. They stay syntax,
   written and checked key by key, as are `exec:` and `fs:`.
@@ -225,8 +226,10 @@ it and returns `F^ν Report(α)` at a fresh ν.
 **Joins are checked in source order.** The join is the context's expected
 type, or a fresh one, and each arm meets it as soon as it is checked, so a
 later arm sees what the earlier arms decided. No arm is captured or
-reordered. A disagreement blames the later arm and says whether
-it or an earlier arm is the command. `if $c { hostname } else { echo b }`
+reordered. When the context fixed the constructor of the join's value before
+any arm, every arm is checked against the context and blamed by it: the rc's
+arms by its keys. Otherwise the first arm shapes the join, and a disagreement
+blames the later arm and says whether it or an earlier arm is the command. `if $c { hostname } else { echo b }`
 is one `Command`; `try { fetch } { |e| return 'none' }` is refused. Return an
 explicit capture from the command arm to join it with text.
 

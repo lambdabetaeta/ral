@@ -5011,14 +5011,19 @@ return [...$extra, net: `offline]   # T0077 — a spread hides its keys
 ```
 
 **Nested tables follow the same rule.** A nested total table, `limits:` or
-`theme:`, may be computed, as in `limits: $limits`; a written one is checked
-key by key as its parent is. A nested partial table, `exec:` or `fs:`, must be
+`theme:`, may be computed, as in `limits: $limits`; a written one, or `()`, is
+checked key by key as its parent is, so `limits: ()` is one T0081 naming its
+three keys. A nested partial table, `exec:` or `fs:`, must be
 a record literal, at `grant` and in a profile alike. A bound table, spread,
 computed table, map, or `()` there is T0079 (`TableNotWritten`). Write the
 keys and compute only the values: `grant [exec: [allow: $targets]]`, not
 `grant [exec: $table]`. A key whose own keys are data is a map, outside this
-rule: `handlers:` (command names) and `env:` (variable names). `plugins:` is a
-list of manifests (§15.5).
+rule: `handlers:` (command names) and `env:` (variable names). A list written
+at a key is checked element by element against the key's element type, so a
+clash is reported at its element and worded by the key: a grant's `allow:`, a
+manifest's `hooks:` and `keybindings:`. A list with a spread is computed: it
+meets the key's type whole, at the list. `plugins:` is a list of manifests
+(§15.5).
 
 All these checks precede execution. Field types are ordinary uses during
 inference: they may reach decoder admission sites before end-of-unit sealing
@@ -5207,12 +5212,10 @@ which differs between `~/.ralrc` and `<config>/ral/rc`; an `xdg:` path does
 not. A `_` name keeps the module out of `help`. A computed or conditional
 list is ordinary rc code.
 
-A written `plugins:` list, spreads included, is checked element by element
-against one instance of the manifest's type, so a wrong manifest is reported
-at its element. A literal manifest is checked key by key: its handler arms, a
-refused `capabilities:`, and its missing keys in one T0081. Any other element
-is met whole, and a spread's operand as a list of manifests. Any other value
-meets the list type whole. A clash is worded by the
+A written `plugins:` list without a spread is checked element by element
+(§15.3) against one instance of the manifest's type, so a wrong manifest is
+reported at its element. A literal manifest is checked key by key: its handler arms, a refused
+`capabilities:`, and its missing keys in one T0081. A clash is worded by the
 key whose value clashed (§15.3): a hook's payload or result by the hook
 events, a binding by `keybindings:`, a handler by the handler map, a missing
 key with its empty value, and an unknown key with the nearest key.
@@ -6478,12 +6481,16 @@ with the closed row of arm labels at fresh payload types. Those equations
 supply the payloads to the arms before their bodies are checked; they do not
 require a read of the scrutinee's current type.
 
-Arms are checked in source order; a failed join blames the later arm, except
-against a declared table (the rc's type), where every arm is checked against
-the table and blamed by its keys. `if $c { hostname } else { echo b }` is one `Command`, captured once by an
-enclosing `let`. A command and a returned value do not join, even if that
-value is text: `try { fetch } { |e| return 'none' }` is refused. Write
-`try { return !{fetch} } { |e| return 'none' }` to return text in both outcomes.
+Arms are checked in source order. When the context fixed the join's type, its
+value's constructor known before any arm, every arm is checked against the
+context and blamed by it: each arm of an `if` at the rc's tail is blamed by the
+rc's keys (§15.3). Otherwise a failed join blames the later arm against the
+earlier ones: the statement `if $c { return 1 } else { return 'a' }` is refused
+at its else arm. `if $c { hostname } else { echo b }` is one `Command`,
+captured once by an enclosing `let`. A command and a returned value do not
+join, even if that value is text: `try { fetch } { |e| return 'none' }` is
+refused. Write `try { return !{fetch} } { |e| return 'none' }` to return text in
+both outcomes.
 For Bool, use `succeeds { … }`; for other data, decode or return the required
 value, or write values out with `echo` so all arms are commands.
 

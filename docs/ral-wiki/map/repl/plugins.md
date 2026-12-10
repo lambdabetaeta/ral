@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 30a5ec5f
+generated_at_commit: 4b1619ac
 generated_at_date: 2026-12-09
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/repl/enquiry.rs]
 ---
@@ -249,11 +249,11 @@ earlier, or on a proper prefix wherever loaded.
   handler]`: every binding states its guard, its handler takes a
   `KeyPress {key, mode}` and returns `()`, and manifest order is router
   order. `capabilities:` is refused statically, with advice to wrap an
-  invocation in `grant { … }`: plugins run with host authority. A written
-  `plugins:` list, spreads included, is checked element by element against
-  one instance of the manifest's type: a literal manifest key by key, any
-  other element met whole, a spread's operand as a list of manifests; a clash is worded by the key whose field
-  clashed (a `handlers:` arm by the handler map, a hook by the hook-event
+  invocation in `grant { … }`: plugins run with host authority. A
+  `plugins:` list written without a spread is checked element by element
+  against one instance of the manifest's type: a literal manifest key by
+  key, any other element met whole. A list with a spread meets the list type
+  whole, at the list. A clash is worded by the key whose field clashed (a `handlers:` arm by the handler map, a hook by the hook-event
   vocabulary), a missing key with its blank.
   Command arms are vetted again at install against the same constant
   `U([String] → Command)` type, yielding a verdict, never a scheme.
