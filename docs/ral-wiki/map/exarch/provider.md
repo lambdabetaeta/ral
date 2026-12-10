@@ -290,8 +290,10 @@ subject and bearer compatibility with Xai inference **and** `/v1/models` remain
 live-unverified. See [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]]
 for policy and deferred acceptance, including no migration of `chatgpt:*`.
 
-The `/login` overlay chooses accounts or one new-account row per login, then
-only supported methods. `LoginPhase` distinguishes browser URL, device
+The `/login` overlay lists, per login, a new-account row then one row per
+account, named by `identity::label_in_service` (the login's title heads the
+group). Methods are fixed columns chosen with ←→, blank where a login lacks
+them; a row without the chosen column uses its first. `LoginPhase` distinguishes browser URL, device
 code/URL/expiry and code exchange. Choosing bounds its account viewport;
 running/failed phases collapse the roster so instructions remain visible.
 Esc closes immediately and signals cancellation; sliced waits observe it

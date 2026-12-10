@@ -147,6 +147,16 @@ pub enum Method {
 }
 
 impl Method {
+    pub const ALL: [Self; 2] = [Self::Browser, Self::Device];
+
+    /// The flow as a person names it.
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Device => "device code",
+        }
+    }
+
     /// The flow as a person reads it.
     const fn phrase(self) -> &'static str {
         match self {

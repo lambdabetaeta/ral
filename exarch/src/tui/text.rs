@@ -77,6 +77,33 @@ pub(super) fn truncate_spans(spans: &[Span<'static>], max_w: usize) -> Vec<Span<
     out
 }
 
+/// `text` cut to `max_w` columns by trading its middle for an `…`, so both
+/// ends survive: a name's tail is often what tells it from a sibling.
+pub(super) fn elide_middle(text: &str, max_w: usize) -> String {
+    if text.width() <= max_w {
+        return text.to_string();
+    }
+    let Some(room) = max_w.checked_sub(1) else {
+        return String::new();
+    };
+    let head = fitting(text.chars(), room / 2);
+    let tail: String = fitting(text.chars().rev(), room - room / 2)
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}…{tail}")
+}
+
+/// The longest run of `chars` at most `room` columns wide.
+fn fitting(chars: impl Iterator<Item = char>, room: usize) -> String {
+    chars
+        .scan(0, |used, ch| {
+            *used += ch.width().unwrap_or(0);
+            (*used <= room).then_some(ch)
+        })
+        .collect()
+}
+
 /// The run of `spans` grown evenly around `spans[at]` until it fills `width`,
 /// each cut side marked by a `…` in `mark`, so the span at `at` stays in view.
 /// `at` must index `spans`; it panics otherwise.

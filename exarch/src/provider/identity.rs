@@ -382,11 +382,16 @@ const HANDLE_SEPARATOR: &str = " · ";
 /// openai-codex · alex@work · openai-codex:acct-2
 /// ```
 pub fn label(account: &Account, among: &[Account]) -> String {
-    let named = unqualified(account);
-    let collides = among.iter().any(|other| {
-        other.id != account.id && (unqualified(other) == named || qualified(other) == named)
-    });
-    if collides { qualified(account) } else { named }
+    let service = account.service.name.as_str();
+    tail(account, among).map_or_else(
+        || service.to_string(),
+        |tail| format!("{service}{HANDLE_SEPARATOR}{tail}"),
+    )
+}
+
+/// [`label`] where the context already names the service.
+pub fn label_in_service(account: &Account, among: &[Account]) -> String {
+    tail(account, among).unwrap_or_else(|| account.service.name.as_str().to_string())
 }
 
 /// Every account's label, comma-joined — the roster an error that must name
@@ -399,6 +404,22 @@ pub fn roster(among: &[Account]) -> String {
         .join(", ")
 }
 
+/// What a label says after its service: the handle, then the id on a tie.
+fn tail(account: &Account, among: &[Account]) -> Option<String> {
+    let parts: Vec<&str> = handle(account)
+        .into_iter()
+        .chain(collides(account, among).then_some(account.id.as_str()))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(HANDLE_SEPARATOR))
+}
+
+fn collides(account: &Account, among: &[Account]) -> bool {
+    let named = unqualified(account);
+    among.iter().any(|other| {
+        other.id != account.id && (unqualified(other) == named || qualified(other) == named)
+    })
+}
+
 /// The tiebreak form, with the id appended.
 fn qualified(account: &Account) -> String {
     format!("{}{HANDLE_SEPARATOR}{}", unqualified(account), account.id)
@@ -407,12 +428,15 @@ fn qualified(account: &Account) -> String {
 /// The label before the id is called on to separate a tie.
 fn unqualified(account: &Account) -> String {
     let service = account.service.name.as_str();
-    let mut named = service.to_string();
-    if account.handle != service {
-        named.push_str(HANDLE_SEPARATOR);
-        named.push_str(&account.handle);
-    }
-    named
+    handle(account).map_or_else(
+        || service.to_string(),
+        |handle| format!("{service}{HANDLE_SEPARATOR}{handle}"),
+    )
+}
+
+/// The handle, unless it only repeats the service's name.
+fn handle(account: &Account) -> Option<&str> {
+    (account.handle != account.service.name.as_str()).then_some(account.handle.as_str())
 }
 
 /// The built-in table: ten key-bearing services followed by sign-in routes.

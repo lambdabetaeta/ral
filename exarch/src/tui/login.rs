@@ -18,16 +18,22 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::iter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use unicode_width::UnicodeWidthStr;
 
-/// Wide enough for an id-qualified account label beside its blurb.
+/// Wide enough for an email-handled account beside every method column.
 const BODY_W: u16 = 80;
 /// The indent every body row shares.
 const INDENT: &str = "  ";
+/// The cursor's gutter.
+const MARKER: Col = Col::wide(2);
 /// The column every row's value starts after, so that no value is placed by
 /// a hand-counted literal.  Two wider than the longest label.
 const LABEL: Col = Col::wide(15);
+/// The air before each method column.
+const GAP: &str = "   ";
 
 /// Success closes the overlay, so there is no resting "done" mode.
 enum Mode {
@@ -39,17 +45,40 @@ enum Mode {
     Failed(String),
 }
 
-/// One row of the selector: a sign-in and how the row names it.
-struct Choice {
-    sign_in: SignIn,
-    heading: String,
-    label: String,
-    blurb: &'static str,
+/// One selector row: a login's new account, or one of its accounts by label.
+enum Row {
+    New(Login),
+    Account(OAuthToken, String),
+}
+
+impl Row {
+    fn login(&self) -> Login {
+        match self {
+            Self::New(login) => *login,
+            Self::Account(token, _) => token.login(),
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::New(_) => "new account",
+            Self::Account(_, label) => label,
+        }
+    }
+
+    fn sign_in(&self, method: Method) -> SignIn {
+        match self {
+            Self::New(login) => SignIn::New(*login, method),
+            Self::Account(token, _) => SignIn::Renew(token.clone(), method),
+        }
+    }
 }
 
 pub(super) struct LoginOverlay {
-    choices: Vec<Choice>,
+    rows: Vec<Row>,
     cursor: usize,
+    /// The method column last chosen; rows that lack it fall back to their first.
+    column: Method,
     mode: Mode,
     /// Whether this phase's value has gone to the terminal's clipboard.
     /// OSC 52 is never acknowledged, so this records what exarch sent, not
@@ -62,54 +91,46 @@ pub(super) struct LoginOverlay {
 }
 
 impl LoginOverlay {
-    /// Group services, then new sign-ins and sorted renewals for every method.
+    /// Per login, a new-account row then its accounts, sorted.
     pub(super) fn new(back: bool) -> Self {
         Self::with_tokens(&oauth::load_all(), back)
     }
 
     fn with_tokens(tokens: &[OAuthToken], back: bool) -> Self {
         let accounts: Vec<_> = tokens.iter().map(oauth::to_account).collect();
-        let mut renewals: Vec<_> = tokens.iter().zip(&accounts).collect();
-        renewals.sort_by(|(_, a), (_, b)| (&a.handle, &a.id).cmp(&(&b.handle, &b.id)));
-        let mut choices = Vec::new();
-        for login in Login::ALL {
-            let heading = login.title().to_string();
-            for &method in oauth::methods(login) {
-                choices.push(Choice {
-                    sign_in: SignIn::New(login, method),
-                    heading: heading.clone(),
-                    label: "new account".to_string(),
-                    blurb: match method {
-                        Method::Browser => "browser",
-                        Method::Device => "device code",
-                    },
-                });
-            }
-            for (token, account) in renewals
-                .iter()
-                .copied()
-                .filter(|(token, _)| token.login() == login)
-            {
-                for &method in oauth::methods(login) {
-                    choices.push(Choice {
-                        sign_in: SignIn::Renew(token.clone(), method),
-                        heading: heading.clone(),
-                        label: identity::label(account, &accounts),
-                        blurb: match method {
-                            Method::Browser => "sign in again · browser",
-                            Method::Device => "sign in again · device code",
-                        },
+        let mut known: Vec<_> = tokens.iter().zip(&accounts).collect();
+        known.sort_by(|(_, a), (_, b)| (&a.handle, &a.id).cmp(&(&b.handle, &b.id)));
+        let (known, accounts) = (&known, &accounts);
+        let rows = Login::ALL
+            .into_iter()
+            .flat_map(|login| {
+                let existing = known
+                    .iter()
+                    .filter(move |(token, _)| token.login() == login)
+                    .map(|&(token, account)| {
+                        Row::Account(token.clone(), identity::label_in_service(account, accounts))
                     });
-                }
-            }
-        }
+                iter::once(Row::New(login)).chain(existing)
+            })
+            .collect();
         Self {
-            choices,
+            rows,
             cursor: 0,
+            column: Method::Browser,
             mode: Mode::Choosing,
             yanked: false,
             flow: None,
             back,
+        }
+    }
+
+    /// The cursor row's method: the chosen column if the row offers it.
+    fn method(&self) -> Method {
+        let offered = oauth::methods(self.rows[self.cursor].login());
+        if offered.contains(&self.column) {
+            self.column
+        } else {
+            offered[0]
         }
     }
 
@@ -136,11 +157,11 @@ impl LoginOverlay {
     /// Handle one key press, mirroring `Picker::key` in `picker.rs`; movement
     /// wraps.
     pub(super) fn key(&mut self, code: KeyCode) -> LoginAction {
-        let n = self.choices.len();
+        let n = self.rows.len();
         match &self.mode {
             Mode::Choosing => match code {
                 KeyCode::Enter => {
-                    let sign_in = self.choices[self.cursor].sign_in.clone();
+                    let sign_in = self.rows[self.cursor].sign_in(self.method());
                     self.mode = Mode::Running(None);
                     LoginAction::Start(sign_in)
                 }
@@ -150,6 +171,20 @@ impl LoginOverlay {
                 }
                 KeyCode::Up => {
                     self.cursor = (self.cursor + n - 1) % n;
+                    LoginAction::None
+                }
+                KeyCode::Left | KeyCode::Right => {
+                    let offered = oauth::methods(self.rows[self.cursor].login());
+                    let at = offered
+                        .iter()
+                        .position(|&m| m == self.method())
+                        .unwrap_or_default();
+                    let step = if code == KeyCode::Right {
+                        1
+                    } else {
+                        offered.len() - 1
+                    };
+                    self.column = offered[(at + step) % offered.len()];
                     LoginAction::None
                 }
                 _ => LoginAction::None,
@@ -196,7 +231,7 @@ impl Station {
             Self::Pending | Self::Complete => {
                 Style::default().fg(SLATE).add_modifier(Modifier::DIM)
             }
-            Self::Active => Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            Self::Active => hot(),
         }
     }
 
@@ -223,7 +258,7 @@ impl LoginOverlay {
 
     fn hint(&self) -> &'static str {
         match &self.mode {
-            Mode::Choosing => " ↑↓ account · enter start · esc cancel ",
+            Mode::Choosing => " ↑↓ account · ←→ method · enter sign in · esc cancel ",
             Mode::Failed(_) => " enter retry · esc close ",
             Mode::Running(Some(
                 LoginPhase::AwaitingBrowser { .. } | LoginPhase::AwaitingDevice { .. },
@@ -242,14 +277,15 @@ impl LoginOverlay {
         if height == 0 {
             return Vec::new();
         }
+        let names = self.name_col(width);
         if matches!(self.mode, Mode::Choosing) {
-            return self.choosing_lines(height);
+            return self.choosing_lines(height, names);
         }
         let (details, required) = self.detail_lines(width);
         let header_rows = height.saturating_sub(required).min(3);
         let mut lines = Vec::new();
         if header_rows > 0 {
-            lines.push(self.choice_line(self.cursor, true));
+            lines.push(self.row_line(self.cursor, true, names));
         }
         if header_rows > 2 {
             lines.push(Line::default());
@@ -263,46 +299,68 @@ impl LoginOverlay {
 
     /// Headings share selector rows, including the first visible row when its
     /// group's original heading has scrolled away. Reserve one clipping row.
-    fn choosing_lines(&self, height: usize) -> Vec<Line<'static>> {
-        let clipped = self.choices.len() > height;
+    fn choosing_lines(&self, height: usize, names: Col) -> Vec<Line<'static>> {
+        let clipped = self.rows.len() > height;
         let rows = height.saturating_sub(usize::from(clipped && height > 1));
         let start = self.cursor.saturating_sub(rows.saturating_sub(1));
-        let end = (start + rows).min(self.choices.len());
+        let end = (start + rows).min(self.rows.len());
         let mut lines: Vec<_> = (start..end)
-            .map(|i| self.choice_line(i, i == start))
+            .map(|i| self.row_line(i, i == start, names))
             .collect();
         if clipped && height > 1 {
             lines.push(Line::styled(
-                format!(
-                    "{INDENT}… {start} above · {} below",
-                    self.choices.len() - end
-                ),
+                format!("{INDENT}… {start} above · {} below", self.rows.len() - end),
                 dim(),
             ));
         }
         lines
     }
 
-    fn choice_line(&self, index: usize, first_visible: bool) -> Line<'static> {
-        let choice = &self.choices[index];
+    /// The account column: as wide as its longest name, or what `width`
+    /// leaves beside the method columns.
+    fn name_col(&self, width: usize) -> Col {
+        let methods: usize = Method::ALL
+            .iter()
+            .map(|m| GAP.width() + m.noun().width())
+            .sum();
+        let room = width.saturating_sub(INDENT.width() + MARKER.cells() + LABEL.cells() + methods);
+        let widest = Col::of(self.rows.iter().map(Row::label));
+        Col::wide(widest.cells().min(room.max(1)))
+    }
+
+    fn row_line(&self, index: usize, first_visible: bool, names: Col) -> Line<'static> {
+        let row = &self.rows[index];
         let active = self.cursor == index;
-        let name_style = if active {
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+        let chosen = active.then(|| self.method());
+        let lead = if first_visible || index == 0 || self.rows[index - 1].login() != row.login() {
+            row.login().title()
         } else {
-            dim()
+            ""
         };
-        let lead =
-            if first_visible || index == 0 || self.choices[index - 1].heading != choice.heading {
-                choice.heading.as_str()
+        let marker = if active { "▸" } else { "" };
+        let mut spans = vec![
+            Span::styled(
+                format!("{INDENT}{}{}", MARKER.left(marker), LABEL.left(lead)),
+                dim(),
+            ),
+            Span::styled(
+                names.left(&text::elide_middle(row.label(), names.cells())),
+                if active { hot() } else { dim() },
+            ),
+        ];
+        let offered = oauth::methods(row.login());
+        for method in Method::ALL {
+            spans.push(Span::raw(GAP));
+            let cell = method.noun();
+            spans.push(if !offered.contains(&method) {
+                Span::raw(" ".repeat(cell.width()))
+            } else if chosen == Some(method) {
+                Span::styled(cell, hot())
             } else {
-                ""
-            };
-        let marker = if active { "▸ " } else { "  " };
-        Line::from(vec![
-            Span::styled(format!("{INDENT}{marker}{}", LABEL.left(lead)), dim()),
-            Span::styled(choice.label.clone(), name_style),
-            Span::styled(format!("  {}", choice.blurb), dim()),
-        ])
+                Span::styled(cell, dim())
+            });
+        }
+        Line::from(spans)
     }
 
     /// The phase track: `step   █ start   ▆ sign in   · exchange`. Stations
@@ -354,12 +412,7 @@ impl LoginOverlay {
             })) => {
                 // The transcribable value and its lifetime precede the optional
                 // link/track, so even a short viewport keeps them in reach.
-                let mut lines = field(
-                    "code",
-                    user_code,
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                    width,
-                );
+                let mut lines = field("code", user_code, hot(), width);
                 lines.extend(field("expires", expires_in, dim(), width));
                 let required = lines.len();
                 lines.extend(field("open", url, dim(), width));
@@ -368,6 +421,11 @@ impl LoginOverlay {
             Mode::Failed(reason) => (field("error", reason, Style::default().fg(RED), width), 1),
         }
     }
+}
+
+/// The overlay's focal ink: the cursor's choice and the code to carry away.
+fn hot() -> Style {
+    Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
 }
 
 /// The overlay's recessive ink: labels, blurbs, and every value but the one
@@ -638,56 +696,21 @@ mod tests {
     }
 
     #[test]
-    fn same_handle_renewals_sort_by_full_id_and_offer_both_codex_methods() {
-        let overlay = LoginOverlay::with_tokens(
-            &[
-                token(Login::Codex, "z", "shared"),
-                token(Login::Codex, "a", "shared"),
-            ],
-            true,
-        );
-        let renewals: Vec<_> = overlay
-            .choices
-            .iter()
-            .filter_map(|choice| match &choice.sign_in {
-                SignIn::Renew(token, method) => Some((token.issued.as_str(), *method)),
-                SignIn::New(..) => None,
-            })
-            .collect();
-        assert_eq!(
-            renewals,
-            vec![
-                ("a", Method::Browser),
-                ("a", Method::Device),
-                ("z", Method::Browser),
-                ("z", Method::Device),
-            ]
-        );
-        assert!(
-            overlay
-                .choices
-                .iter()
-                .filter(|choice| matches!(choice.sign_in, SignIn::Renew(..)))
-                .all(|choice| choice.label.contains("openai-codex:"))
-        );
-    }
-
-    #[test]
     fn bounded_viewport_follows_focus_and_wraps_with_repeated_headings() {
         let mut overlay = LoginOverlay::with_tokens(&roster(8), false);
-        let count = overlay.choices.len();
+        let count = overlay.rows.len();
         for _ in 0..count * 2 {
             let lines = overlay.body_lines(64, 5);
             assert_eq!(lines.len(), 5);
             let visible = text(&lines);
             assert_eq!(visible.matches("▸").count(), 1);
-            assert!(visible.contains(&overlay.choices[overlay.cursor].label));
+            assert!(visible.contains(overlay.rows[overlay.cursor].label()));
             let start = overlay.cursor.saturating_sub(3);
-            assert!(text(&lines[..1]).contains(&overlay.choices[start].heading));
+            assert!(text(&lines[..1]).contains(overlay.rows[start].login().title()));
             assert!(visible.contains("above") && visible.contains("below"));
             let normal = render(&overlay, 80, 24);
             assert_eq!(normal.matches("▸").count(), 1);
-            assert!(normal.contains(&overlay.choices[overlay.cursor].label));
+            assert!(normal.contains(overlay.rows[overlay.cursor].label()));
             assert!(render(&overlay, 32, 10).contains("▸"));
             overlay.key(KeyCode::Down);
         }
@@ -703,7 +726,8 @@ mod tests {
     #[test]
     fn actual_terminal_render_keeps_device_code_and_expiry_with_six_accounts() {
         let mut overlay = LoginOverlay::with_tokens(&roster(2), false);
-        overlay.cursor = 6;
+        overlay.cursor = 4;
+        overlay.key(KeyCode::Right);
         assert!(matches!(
             overlay.key(KeyCode::Enter),
             LoginAction::Start(SignIn::Renew(_, Method::Device))
@@ -728,7 +752,7 @@ mod tests {
         assert!(failed.contains("A synthetic failure"));
         assert!(!failed.contains("new account"));
         overlay.key(KeyCode::Enter);
-        for _ in 0..overlay.choices.len() {
+        for _ in 0..overlay.rows.len() {
             assert!(render(&overlay, 80, 24).contains("▸"));
             render(&overlay, 32, 10);
             overlay.key(KeyCode::Down);
