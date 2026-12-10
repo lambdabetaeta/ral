@@ -13,12 +13,9 @@ use crate::provider::{Provider, Usage};
 use crate::record::AgentId;
 use crate::record::fault::Remedy;
 use crate::record::{
-    self, Blocks, ChildStatus, Control, Delta, Record, Recorded, Settlement, Transient,
+    self, Blocks, ChildStatus, Control, Delta, Member, Record, Recorded, Settlement, Transient,
 };
 use crate::shell_eval::user_json;
-use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
-use ral_core::shell::runtime::{Observation, Observed};
 use std::io::{self, Write};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -382,27 +379,25 @@ impl Sink for Headless<'_> {
 }
 
 impl Headless<'_> {
-    /// Step the root's fold and print what the step opened or joined.
-    ///
-    /// A block opened is a block to narrate, as is an observation joining its
-    /// call; a block *grown* is prose or
-    /// reasoning, the two lanes this projection draws nothing for at all, and
-    /// a patched call's line count reaches stderr through no line either.
+    /// Step the root's fold and print what the step added: a block opened, a
+    /// member joined to the tail, an effect joined to its call.  A block
+    /// *grown* is prose or reasoning, the two lanes this projection draws
+    /// nothing for at all, and a patched call's line count reaches stderr
+    /// through no line either.
     fn step(&mut self, rec: &Recorded<Record>) {
         let mut fold = std::mem::take(&mut self.fold);
-        let delta = fold.step(rec);
-        match delta {
-            Delta::Opened(_) | Delta::Cleared => {
-                if let Some(block) = fold.blocks().last() {
+        match fold.step(rec).0 {
+            Delta::Opened | Delta::Joined | Delta::Cleared => {
+                if let Some(block) = fold.blocks().back() {
                     self.print_block(block.kind());
                 }
             }
-            Delta::Joined(call) => {
-                if let Some(value) = fold.observed(call) {
-                    self.print_observation(value);
+            Delta::Observed(at) => {
+                if let Some(effect) = fold.observed(at) {
+                    self.print_card(&observation_card(&Landed::Effect(effect.clone())));
                 }
             }
-            Delta::Grew(_) | Delta::Patched(_) | Delta::Rewound(_) | Delta::Quiet => {}
+            Delta::Grew | Delta::Patched(_) | Delta::Rewound | Delta::Quiet => {}
         }
         self.fold = fold;
     }
@@ -410,22 +405,20 @@ impl Headless<'_> {
     /// One fold block, projected onto stderr as a rendering chosen fresh
     /// each time from the block kinds this frontend's own memo holds.
     #[allow(clippy::match_same_arms)]
+    ///
+    /// A burst or a run of changes reads as its last member, the one the step
+    /// added.
     fn print_block(&mut self, kind: &record::BlockKind) {
         use record::BlockKind as K;
         match kind {
-            K::ToolCall {
-                tool, cmd, summary, ..
-            } => {
-                let _ = writeln!(self.err, "[tool: {tool}]");
-                if let Some(s) = summary {
-                    for line in s.lines() {
-                        let _ = writeln!(self.err, "  {line}");
-                    }
+            K::Burst(burst) => match burst.members().last() {
+                Some(Member::Call(call)) => {
+                    self.print_call(call.tool(), Some(call.intent()), call.cmd());
                 }
-                for line in cmd.lines() {
-                    let _ = writeln!(self.err, "  {line}");
-                }
-            }
+                Some(Member::Turn(turn)) => self.print_turn(*turn),
+                Some(Member::Thinking(_)) | None => {}
+            },
+            K::Tool { tool, cmd } => self.print_call(tool, None, cmd),
             // A stderr line has no rail hue and no column budget, so an act
             // wears the same `[tool: …]` shape a call does.
             K::HarnessCall {
@@ -474,8 +467,12 @@ impl Headless<'_> {
             }
             K::ProviderError { error } => self.print_readout(&record::fault::Readout::fatal(error)),
             K::Stalled { error } => self.print_readout(&record::fault::Readout::stall(error)),
-            K::Observation { value } => self.print_observation(value),
-            K::Change { change } => self.print_card(&card::change_card(change)),
+            K::Observation { landed } => self.print_card(&observation_card(landed)),
+            K::Changes { changes } => {
+                if let Some(change) = changes.last() {
+                    self.print_card(&card::change_card(change));
+                }
+            }
             K::Card { card } => self.print_card(card),
             K::Done {
                 id,
@@ -493,10 +490,7 @@ impl Headless<'_> {
             K::Context { rows } => {
                 self.print_card(&record::context_rows_card(rows));
             }
-            K::Turn { id: turn } => {
-                self.turns += 1;
-                let _ = writeln!(self.err, "[turn {turn}]");
-            }
+            K::Turn { id } => self.print_turn(*id),
             K::Evicted { eviction } => {
                 let _ = writeln!(self.err, "{}", eviction.evicted_line());
             }
@@ -506,16 +500,20 @@ impl Headless<'_> {
             K::Cleared => {
                 let _ = writeln!(self.err, "[cleared]");
             }
-            // Interactive-only, pure presentation, or — the nudge — the agent
-            // steering itself, which stays forensic and never addresses the
-            // caller.
-            K::Thinking { .. }
-            | K::Prompt { .. }
-            | K::Answer { .. }
-            | K::Cancelled
-            | K::HarnessResult { .. }
-            | K::Nudge { .. } => {}
+            K::Prompt { .. } | K::Answer { .. } | K::Cancelled | K::Aside => {}
         }
+    }
+
+    fn print_call(&mut self, tool: &str, intent: Option<&str>, cmd: &str) {
+        let _ = writeln!(self.err, "[tool: {tool}]");
+        for line in intent.into_iter().flat_map(str::lines).chain(cmd.lines()) {
+            let _ = writeln!(self.err, "  {line}");
+        }
+    }
+
+    fn print_turn(&mut self, turn: u64) {
+        self.turns += 1;
+        let _ = writeln!(self.err, "[turn {turn}]");
     }
 
     fn print_card(&mut self, card: &Card) {
@@ -557,21 +555,6 @@ impl Headless<'_> {
             };
             let _ = writeln!(self.err, "  hint: {hint}");
         }
-    }
-
-    fn print_observation(&mut self, value: &FOValue) {
-        let Ok(obs) = Observation::decode(value) else {
-            return;
-        };
-        self.print_observed(&obs.what);
-    }
-
-    fn print_observed(&mut self, what: &Observed) {
-        let Some(landed) = Landed::of(what) else {
-            return;
-        };
-        let card = observation_card(&landed);
-        self.print_card(&card);
     }
 }
 

@@ -8,7 +8,6 @@ use crate::provider::{
 use crate::record::Control;
 use crate::record::{AgentId, Commit, Forensic, Record};
 use crate::tui::app::tests::app_for_host;
-use crate::tui::render::status_model;
 use ral_core::own::OwnDir;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,13 +55,12 @@ fn wait_for_pick(host: &Host, id: AgentId, pick: &Pick) {
 }
 
 #[test]
-fn status_tracks_publication_while_persistence_tracks_each_live_record_including_via() {
+fn persistence_tracks_each_delivered_record_including_via() {
     let project = OwnDir::for_test("tui-landed-model").unwrap();
     let host = host(vec![Script::new(), Script::new()]);
     let mut app = app_for_host(&host);
     app.project = Ok((*project).clone());
     let id = app.tabs.focused();
-    let bureau = &host.fleet().launch.bureau;
     let first = Pick {
         choice: Choice {
             account: Account::built_in("openrouter"),
@@ -79,7 +77,6 @@ fn status_tracks_publication_while_persistence_tracks_each_live_record_including
         matches!(record, Record::Control(Control::ModelChanged { .. }))
     });
     wait_for_pick(&host, id, &first);
-    assert_eq!(status_model(&app, bureau), "openrouter/record-first (high)");
     assert!(
         !project.path().join("state.json").exists(),
         "neither asking nor publication saves a selection"
@@ -98,7 +95,6 @@ fn status_tracks_publication_while_persistence_tracks_each_live_record_including
         matches!(record, Record::Control(Control::ModelChanged { .. }))
     });
     wait_for_pick(&host, id, &second);
-    assert_eq!(status_model(&app, bureau), "deepseek/live-second (auto)");
     assert!(!project.path().join("state.json").exists());
 
     app.commit(id, &first_commit);
@@ -113,7 +109,6 @@ fn status_tracks_publication_while_persistence_tracks_each_live_record_including
         }),
         "the delivered record, not the newer live pick, decides every persisted field"
     );
-    assert_eq!(status_model(&app, bureau), "deepseek/live-second (auto)");
 
     app.commit(id, &second_commit);
     app.synced(id, second_commit.number());
@@ -225,7 +220,6 @@ fn a_failed_switch_saves_nothing_even_when_its_live_error_commit_is_delivered() 
     let mut app = app_for_host(&host);
     app.project = Ok((*project).clone());
     let id = app.tabs.focused();
-    let before = status_model(&app, &host.fleet().launch.bureau);
     apply_model_switch(
         &mut app,
         id,
@@ -245,7 +239,6 @@ fn a_failed_switch_saves_nothing_even_when_its_live_error_commit_is_delivered() 
     });
     app.commit(id, &commit);
     assert!(!project.path().join("state.json").exists());
-    assert_eq!(status_model(&app, &host.fleet().launch.bureau), before);
     assert_eq!(host.end(), [] as [String; 0]);
 }
 

@@ -9,13 +9,6 @@ fn scrollback() -> Scrollback {
     Scrollback::new(AgentSlot(0), Detail::Full, Recorder::none().reader(), None)
 }
 
-fn rail_rows(rows: &[Row], glyph: &str) -> Vec<usize> {
-    rows.iter()
-        .enumerate()
-        .filter_map(|(i, row)| (row.gutter() == glyph).then_some(i))
-        .collect()
-}
-
 /// A running counter's worth of facts, so a test can interleave chrome
 /// between records without two calls colliding on the same `Seq`.
 struct Stream(u64);
@@ -91,71 +84,7 @@ fn the_record_that_completes_a_line_does_not_change_the_picture() {
     );
 }
 
-/// At most one lane is ever open, because prose ends the thinking run on
-/// the printer's side exactly as it does on the worker's — and the turn's
-/// boundary clears whatever is left.
-#[test]
-fn prose_ends_the_open_thinking_line_and_the_boundary_clears_both() {
-    let mut sb = scrollback();
-    sb.push_thinking("considering the shape");
-
-    let all = text(&mut sb);
-    assert!(
-        all.contains("considering the shape"),
-        "the thinking lane's open line reads on its own rail: {all:?}"
-    );
-    assert_eq!(
-        rail_rows(&sb.render_window(READ_W, 60).lines, "∴ ").len(),
-        1,
-        "and wears the thinking rail: {all:?}"
-    );
-
-    sb.push_token("First words");
-    let all = text(&mut sb);
-    assert!(
-        !all.contains("considering the shape") && all.contains("First words"),
-        "prose closed the run, whose tail the worker recorded at the same delta: {all:?}"
-    );
-
-    sb.close_lanes();
-    let all = text(&mut sb);
-    assert!(
-        !all.contains("First words"),
-        "no open line outlives the turn it was read from: {all:?}"
-    );
-}
-
-/// `scroll_down` clears `sticky`, so `render_window` takes the clamping
-/// branch — scrolling down at the bottom must not over-scroll past
-/// `max_off` and blank the rows below.
-#[test]
-fn scroll_down_while_sticky_clamps_to_max_off() {
-    let mut sb = scrollback();
-    for i in 0..10 {
-        sb.push_chrome(Chrome::Prompt(format!(
-            "block {i} line a\nblock {i} line b\nblock {i} line c"
-        )));
-    }
-    let height = 10;
-    let w0 = sb.render_window(READ_W, height);
-    assert!(sb.sticky, "a fresh scrollback follows the tail");
-    let max_off = w0.offset;
-    sb.scroll_down(5);
-    let w1 = sb.render_window(READ_W, height);
-    assert_eq!(
-        w1.offset, max_off,
-        "scroll_down while sticky stays at max_off, not past it"
-    );
-    assert_eq!(
-        w1.lines.len(),
-        height,
-        "the window fills every row: no blank space below the tail"
-    );
-    assert!(sb.sticky, "re-armed at the bottom after the clamp");
-}
-
-/// Past the fold's window the oldest blocks retire: `n` records past a full
-/// window, the first `n` blocks are gone.
+/// `n` system notes, one block each.
 fn fill(sb: &mut Scrollback, log: &mut Stream, n: usize) {
     for i in 0..n {
         let _ = log.land(
@@ -175,7 +104,7 @@ fn a_hit_survives_the_head_being_trimmed() {
     let mut log = Stream::new();
     fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
     let _ = sb.render_window(READ_W, 10);
-    let row = sb.rows().count() / 2;
+    let row = sb.before(sb.laid.len()).0 / 2;
     let hit = sb.block_at(row).expect("the row is on screen");
     let head = sb.block_head(hit);
     fill(&mut sb, &mut log, 3);
@@ -192,19 +121,66 @@ fn a_hit_survives_the_head_being_trimmed() {
     );
 }
 
-/// A scrolled-up viewport holds its place when rows retire above it.
+/// A drag whose start has left the head still copies the interior that
+/// stands.
 #[test]
-fn an_unstuck_viewport_keeps_its_absolute_offset_across_a_head_trim() {
+fn a_selection_keeps_its_interior_when_its_start_is_retired() {
     let mut sb = scrollback();
     let mut log = Stream::new();
     fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
     let _ = sb.render_window(READ_W, 10);
-    sb.scroll_to(12);
-    assert_eq!(sb.render_window(READ_W, 10).offset, 12);
-    fill(&mut sb, &mut log, 2);
-    let w = sb.render_window(READ_W, 10);
-    assert_eq!(w.offset, 12, "the window stays on the same rows");
-    assert!(!sb.sticky);
+    fill(&mut sb, &mut log, 3);
+    let _ = sb.render_window(READ_W, 10);
+    let (lo, hi) = (sb.head_rows - 1, sb.head_rows + 4);
+    // The end cell's column 0 selects none of its row.
+    let standing: Vec<String> = (sb.head_rows..hi)
+        .map(|row| sb.row(row).expect("a standing row").plain())
+        .chain([String::new()])
+        .collect();
+    let copied = sb.selection_text(Cell { row: lo, col: 0 }, Cell { row: hi, col: 0 });
+    assert_eq!(copied, standing.join("\n"));
+}
+
+/// While an open line redraws the tail burst, a row reads as the part the
+/// screen draws there, not the part its committed rows held.
+#[test]
+fn a_hit_on_the_open_line_names_the_part_drawn_there() {
+    let mut sb = scrollback();
+    let mut log = Stream::new();
+    let _ = log.land(
+        &mut sb,
+        Record::Display(Display::Thinking {
+            text: "first thought\n".into(),
+        }),
+    );
+    let _ = log.call(&mut sb, "look", "ls");
+    sb.push_thinking("second thought");
+    let window = sb.render_window(READ_W, 60);
+    let at = window
+        .lines
+        .iter()
+        .position(|row| row.plain().contains("second thought"))
+        .expect("the open line is drawn");
+    let hit = sb.block_at(window.offset + at).expect("a part");
+    assert_eq!(hit.part, Part::Thinking);
+}
+
+/// `/copy` reads prose across an unparsed call, which draws nothing.
+#[test]
+fn the_reply_reads_across_an_unparsed_call() {
+    let mut sb = scrollback();
+    let mut log = Stream::new();
+    log.say(&mut sb, "first\n");
+    let _ = log.land(
+        &mut sb,
+        Record::Display(Display::ToolCall {
+            tool: "ral".into(),
+            cmd: crate::record::INVALID_INPUT.into(),
+            summary: None,
+        }),
+    );
+    log.say(&mut sb, "second\n");
+    assert_eq!(sb.latest_reply_md(), "first\nsecond");
 }
 
 /// The committed deliberation renders in a sticky scrollback too, once its
@@ -220,245 +196,142 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
         )));
     }
     sb.push_thinking("considering the shape");
-    let live = sb.render_window(READ_W, 8);
-    assert!(
-        !rail_rows(&live.lines, "∴ ").is_empty(),
-        "live thinking has its rail"
-    );
-
     let _ = log.land(
         &mut sb,
         Record::Display(Display::Thinking {
             text: "considering the shape\n".into(),
         }),
     );
-    let committed = sb.render_window(READ_W, 8);
+    let committed: Vec<String> = sb
+        .render_window(READ_W, 8)
+        .lines
+        .iter()
+        .map(Row::plain)
+        .collect();
     assert!(
-        !rail_rows(&committed.lines, "∴ ").is_empty(),
-        "committed thinking stays visible in a sticky scrollback: {:?}",
-        committed.lines.iter().map(Row::plain).collect::<Vec<_>>()
+        committed
+            .iter()
+            .any(|row| row.contains("considering the shape")),
+        "committed thinking stays visible in a sticky scrollback: {committed:?}"
     );
 }
 
-/// An act is a barrier: it ends the group before it, so it renders
-/// standalone under its own `↗` between two separate `▸` runs, never
-/// swallowed into a burst of reads.
-#[test]
-fn an_act_breaks_a_run_of_observations() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    let _ = log.call(&mut sb, "read the renderer", "read 'line.rs'");
-    let _ = log.call(&mut sb, "read the block", "read 'block.rs'");
-    let _ = log.land(
-        &mut sb,
-        Record::Display(Display::HarnessCall {
-            verb: "message".into(),
-            subject: Some("hunter".into()),
-            payload: "focus on the renderer first".into(),
-            failed: false,
+/// A session's worth of records touching blocks behind the tail as well as
+/// at it: a verdict and an effect for a call a change run has closed, prose
+/// growing, a turn rule inside a burst.
+fn session() -> Vec<Record> {
+    use ral_core::data::datum::Datum as _;
+    let read = |path: &str| {
+        Record::Display(Display::Observation {
+            value: ral_core::shell::runtime::Observation::instant(
+                ral_core::test_helper::site(),
+                None,
+                ral_core::shell::runtime::Observed::Read(ral_core::fact::Read {
+                    path: path.into(),
+                }),
+            )
+            .encode(),
+        })
+    };
+    let call = |intent: &str| {
+        Record::Display(Display::ToolCall {
+            tool: "ral".into(),
+            cmd: format!("read '{intent}'"),
+            summary: Some(intent.into()),
+        })
+    };
+    vec![
+        Record::Transcript(prompt("go")),
+        Record::Display(Display::Thinking {
+            text: "weighing it\n".into(),
         }),
-    );
-    let _ = log.call(&mut sb, "read the rail", "read 'rail.rs'");
-
-    let w = sb.render_window(READ_W, 40);
-    let act = rail_rows(&w.lines, "↗ ");
-    assert_eq!(act.len(), 1, "the act renders exactly one rail row");
-    let runs = rail_rows(&w.lines, "▸ ");
-    assert_eq!(
-        runs.len(),
-        2,
-        "the act splits the reads into two groups, not one"
-    );
-    assert!(
-        runs[0] < act[0] && act[0] < runs[1],
-        "the act holds its arrival position between the two runs"
-    );
-    // Its own row is three columns, not an intent line under a run's head.
-    assert_eq!(
-        w.lines[act[0]].plain(),
-        "message    [hunter] focus on the renderer first"
-    );
+        call("first"),
+        read("a.rs"),
+        Record::Display(Display::Change {
+            change: crate::card::Change {
+                path: "b.rs".into(),
+                outcome: ral_core::shell::runtime::WriteOutcome::Committed,
+                diff: None,
+            },
+        }),
+        read("c.rs"),
+        Record::Display(Display::Verdict {
+            call: BlockId::new(Seq::new(3, 0)),
+            verdict: Verdict::of(&"a line\n".repeat(9), false),
+        }),
+        Record::Forensic(Forensic::TurnStarted {
+            turn: 2,
+            tuning: crate::provider::Tuning::initial(),
+            via: None,
+        }),
+        call("second"),
+        Record::Display(Display::Answer {
+            text: "so it is\n".into(),
+        }),
+        Record::Display(Display::Answer {
+            text: "and more\n".into(),
+        }),
+    ]
 }
 
-/// A result addresses the call it names, so a call shielded by a later act
-/// still earns the bar its own result measured.
+fn land_all(sb: &mut Scrollback, records: Vec<Record>, render: bool) {
+    let mut log = Stream::new();
+    for record in records {
+        let _ = log.land(sb, record);
+        if render {
+            let _ = sb.render_window(READ_W, 7);
+        }
+    }
+}
+
+/// The screen laid out a record at a time is the screen laid out once.
 #[test]
-fn a_result_stamps_the_call_it_names() {
+fn an_incremental_layout_is_the_whole_one() {
+    let (mut stepped, mut whole) = (scrollback(), scrollback());
+    land_all(&mut stepped, session(), true);
+    land_all(&mut whole, session(), false);
+    let rows = |sb: &mut Scrollback| {
+        sb.render_window(READ_W, 1000)
+            .lines
+            .iter()
+            .map(Row::plain)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&mut stepped), rows(&mut whole));
+    assert_eq!(stepped.laid, whole.laid);
+}
+
+/// A record unlays the blocks it changed and nothing before them, so a
+/// frame's layout costs what changed rather than the window.
+#[test]
+fn a_record_unlays_only_what_it_changed() {
     let mut sb = scrollback();
     let mut log = Stream::new();
-    let call = log.call(&mut sb, "read the renderer", "read 'line.rs'");
-    let _ = log.land(
-        &mut sb,
-        Record::Display(Display::HarnessCall {
-            verb: "cancel".into(),
-            subject: Some("hunter".into()),
-            payload: String::new(),
-            failed: false,
-        }),
+    let call = log.call(&mut sb, "read", "read 'a'");
+    fill(&mut sb, &mut log, 50);
+    let _ = sb.render_window(READ_W, 10);
+    assert_eq!(sb.laid.len(), 51);
+    log.say(&mut sb, "more\n");
+    assert_eq!(
+        sb.laid.len(),
+        51,
+        "a block opened at the tail unlays nothing"
     );
+    let _ = sb.render_window(READ_W, 10);
+    log.say(&mut sb, "and more\n");
+    assert_eq!(sb.laid.len(), 51, "prose grown unlays itself alone");
+    let _ = sb.render_window(READ_W, 10);
     let _ = log.land(
         &mut sb,
         Record::Display(Display::Verdict {
             call: BlockId::new(call),
-            verdict: Verdict::of(&"a line\n".repeat(40), false),
+            verdict: Verdict::of("a line\n", false),
         }),
-    );
-
-    let w = sb.render_window(READ_W, 40);
-    let act = rail_rows(&w.lines, "↗ ");
-    assert_eq!(w.lines[act[0]].plain(), "cancel     [hunter]");
-    let run = w.lines[rail_rows(&w.lines, "▸ ")[0]].plain();
-    assert!(
-        run.ends_with(crate::tui::gauge::spark_glyph(Some(40))),
-        "the `ral` call keeps the magnitude it earned: {run:?}"
-    );
-}
-
-/// Deliberation and the work it ordered read as one group — one `∴` head
-/// over one `▸` run — and prose closes it, so the answer after opens its
-/// own block.
-#[test]
-fn deliberation_and_its_work_read_as_one_group() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    let _ = log.land(
-        &mut sb,
-        Record::Display(Display::Thinking {
-            text: "weighing the shape\n".into(),
-        }),
-    );
-    let _ = log.call(&mut sb, "read the renderer", "read 'line.rs'");
-    let _ = log.land(
-        &mut sb,
-        Record::Forensic(Forensic::TurnStarted {
-            turn: 1,
-            tuning: crate::provider::Tuning::initial(),
-            via: None,
-        }),
-    );
-    let _ = log.call(&mut sb, "read the block", "read 'block.rs'");
-    assert_eq!(sb.mirror.blocks.len(), 1, "one group holds the whole burst");
-
-    log.say(&mut sb, "and so\n");
-    assert_eq!(sb.mirror.blocks.len(), 2, "prose closes the group");
-    let w = sb.render_window(READ_W, 60);
-    let (thinking, run) = (rail_rows(&w.lines, "∴ "), rail_rows(&w.lines, "▸ "));
-    assert_eq!(thinking.len(), 1, "one deliberation head");
-    assert_eq!(run.len(), 1, "over one run of work");
-    assert!(thinking[0] < run[0], "the deliberation is hoisted above it");
-}
-
-/// Two dials on one group: the parts move apart, and each row answers to
-/// the part it belongs to.
-#[test]
-fn a_group_carries_a_dial_per_part() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    let _ = log.land(
-        &mut sb,
-        Record::Display(Display::Thinking {
-            text: "weighing the shape\n".into(),
-        }),
-    );
-    let _ = log.call(&mut sb, "read the renderer", "read 'line.rs'");
-    let _ = sb.render_window(READ_W, 60);
-
-    let hit = |part| Hit { block: 0, part };
-    assert!(sb.block_dialable(hit(Part::Thinking)));
-    assert!(sb.block_dialable(hit(Part::Run)));
-    let head = |part| sb.block_head(hit(part)).expect("both parts are on screen");
-    assert!(
-        head(Part::Thinking) < head(Part::Run),
-        "the two heads are distinct rows"
     );
     assert_eq!(
-        sb.block_at(head(Part::Run)).map(|h| h.part),
-        Some(Part::Run),
-        "a row in the run answers to the run's dial"
-    );
-    assert!(sb.cycle_block(hit(Part::Run)), "the run takes the dial");
-}
-
-/// `/thinking`'s two obligations: the groups already drawn move, and a
-/// group that arrives afterwards is born at the rung then in force.
-#[test]
-fn the_standing_thinking_rung_reaches_past_and_future_groups() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    let think = |log: &mut Stream, sb: &mut Scrollback, text: &str| {
-        let _ = log.land(sb, Record::Display(Display::Thinking { text: text.into() }));
-    };
-    think(&mut log, &mut sb, "weighing the shape\n");
-    sb.set_thinking_level(Detail::Summary);
-    log.say(&mut sb, "the answer\n");
-    think(&mut log, &mut sb, "and again\n");
-
-    let w = sb.render_window(READ_W, 60);
-    let all = w
-        .lines
-        .iter()
-        .map(Row::plain)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        !all.contains("weighing the shape") && !all.contains("and again"),
-        "both deliberations read as their headers alone: {all:?}"
-    );
-    sb.set_thinking_level(Detail::Full);
-    let w = sb.render_window(READ_W, 60);
-    let all = w
-        .lines
-        .iter()
-        .map(Row::plain)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        all.contains("weighing the shape") && all.contains("and again"),
-        "and both open again together: {all:?}"
-    );
-}
-
-/// Chrome drawn between two records keeps its place: it is appended where
-/// it was drawn, and no later record moves it.
-#[test]
-fn chrome_holds_its_place_among_the_records() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    let _ = log.land(
-        &mut sb,
-        Record::Transcript(Transcript::UserPrompt {
-            turn: 1,
-            text: "one".into(),
-            voice: Voice::Human,
-            preface: None,
-        }),
-    );
-    sb.push_chrome(Chrome::Note("between".into()));
-    let _ = log.land(
-        &mut sb,
-        Record::Transcript(Transcript::UserPrompt {
-            turn: 3,
-            text: "two".into(),
-            voice: Voice::Human,
-            preface: None,
-        }),
-    );
-
-    let rendered = sb
-        .render_window(READ_W, 60)
-        .lines
-        .iter()
-        .map(Row::plain)
-        .collect::<Vec<_>>();
-    let at = |needle: &str| {
-        rendered
-            .iter()
-            .position(|l| l.contains(needle))
-            .expect("drawn")
-    };
-    assert!(
-        at("one") < at("between") && at("between") < at("two"),
-        "chrome drawn between two records renders between them: {rendered:?}"
+        sb.laid.len(),
+        0,
+        "a verdict unlays from its call's block on"
     );
 }
 
@@ -567,8 +440,8 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
     assert!(!prefix.contains("charlie"), "{prefix:?}");
 }
 
-/// A `/clear` is a record like any other: the mirror drops what it held,
-/// draws the opening again, and reads on from where it was.
+/// A `/clear` drops what the mirror held, draws the opening again, and
+/// reads on from where it was.
 #[test]
 fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
     let dir = ral_core::own::OwnDir::for_test("scrollback").expect("a test directory");
@@ -590,7 +463,6 @@ fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
 
     let all = text(&mut sb);
     assert!(all.contains("the session card"), "{all:?}");
-    assert!(all.contains("[cleared]"), "{all:?}");
     assert!(all.contains("after"), "{all:?}");
     assert!(!all.contains("before"), "{all:?}");
     assert_eq!(

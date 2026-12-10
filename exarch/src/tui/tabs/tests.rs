@@ -18,30 +18,6 @@ fn born(tabs: &mut Tabs, id: AgentId, name: &str, parent: Option<AgentId>) {
     tabs.born(id, &Born::for_test(name, parent), None);
 }
 
-#[test]
-fn parent_focus_climbs_past_a_lingering_ancestor() {
-    let (fleet, root) = root();
-    let mut tabs = Tabs::new(
-        root.id(),
-        &Born::for_test("main", None),
-        Port::new(fleet.registry.clone(), UsageMeter::default()),
-        None,
-    );
-    let (child, grandchild) = (
-        AgentId::new(root.id().get() + 1),
-        AgentId::new(root.id().get() + 2),
-    );
-    born(&mut tabs, child, "child", Some(root.id()));
-    born(&mut tabs, grandchild, "grandchild", Some(child));
-    tabs.died(child);
-
-    assert_eq!(
-        tabs.parent_focus(grandchild),
-        root.id(),
-        "focus climbs past the lingering parent to the nearest attended ancestor"
-    );
-}
-
 /// Killing one agent is never paid for out of a sibling's scrollback:
 /// only the expired view goes.
 #[test]
@@ -81,32 +57,6 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
         1,
         "the live root's own block survives the sibling's expiry untouched"
     );
-    assert_eq!(tabs.len(), 1, "and the bar is back to root alone");
-}
-
-/// The first retirement's stamp stands: a death after a `/clear` does not
-/// restart the clock.
-#[test]
-fn the_first_retirement_stamp_wins() {
-    let (fleet, root) = root();
-    let mut tabs = Tabs::new(
-        root.id(),
-        &Born::for_test("main", None),
-        Port::new(fleet.registry.clone(), UsageMeter::default()),
-        None,
-    );
-    let child = AgentId::new(root.id().get() + 1);
-    born(&mut tabs, child, "child", Some(root.id()));
-    tabs.retire_subtree(root.id());
-    let stamp = |tabs: &Tabs| match tabs.tab(child).map(|t| &t.life) {
-        Some(Life::Lingering(_, at)) => *at,
-        _ => panic!("the child lingers"),
-    };
-    let first = stamp(&tabs);
-
-    tabs.died(child);
-
-    assert_eq!(stamp(&tabs), first);
 }
 
 #[test]

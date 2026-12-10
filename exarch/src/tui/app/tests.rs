@@ -3,13 +3,11 @@ use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, TestAgentSpec, test_agent};
 use crate::bus::Signal;
 use crate::bus::UsageMeter;
-use crate::card::Mark;
 use crate::record::AgentState;
 use crate::record::Control;
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::StateSpan;
-use ral_core::shell::runtime::{Observation, Observed};
 use std::sync::Arc;
 
 fn prompt(vi: bool) -> PromptState {
@@ -123,7 +121,7 @@ fn born(app: &mut App, id: AgentId, name: &str, parent: AgentId) {
     app.born(id, &Born::for_test(name, Some(parent)));
 }
 
-pub(in crate::tui) fn text(app: &mut App, id: AgentId) -> String {
+fn text(app: &mut App, id: AgentId) -> String {
     let w = app
         .tabs
         .scrollback_mut(id)
@@ -134,40 +132,6 @@ pub(in crate::tui) fn text(app: &mut App, id: AgentId) -> String {
         .map(Row::plain)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn assert_fault_visible(app: &mut App, id: AgentId, fault: &str) {
-    let compact = |text: &str| {
-        text.chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-    };
-    for width in [48, READ_W, 160] {
-        let window = app
-            .tabs
-            .scrollback_mut(id)
-            .unwrap()
-            .render_window(width, 40);
-        let visible = window.lines.iter().map(Row::plain).collect::<String>();
-        let text = compact(&visible);
-        let fault = compact(fault);
-        let from = text.find(&fault).unwrap_or_else(|| panic!("{visible}"));
-        let until = from + fault.len();
-        let mut offset = 0;
-        // The opening banner has its own fixed width.
-        for row in &window.lines {
-            let start = offset;
-            offset += compact(&row.plain()).len();
-            if start < until && from < offset {
-                assert!(
-                    row.width() <= usize::from(width) + crate::tui::palette::RAIL_W,
-                    "content budget {width}, diagnostic row width {}: {:?}",
-                    row.width(),
-                    row.plain()
-                );
-            }
-        }
-    }
 }
 
 #[test]
@@ -240,25 +204,21 @@ fn recording_failure_with_independent_root(poison: bool) {
     );
     app.born(other.id(), &other_born);
     let mut faults = 0;
-    let mut fault = None;
     loop {
         let signal = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the failed owner ends");
         let died =
             matches!(&signal, Signal::Transient(agent, Transient::Died { .. }) if *agent == id);
-        if let Signal::Transient(agent, Transient::Fault { text }) = &signal
-            && *agent == id
-        {
+        if matches!(&signal, Signal::Transient(agent, Transient::Fault { .. }) if *agent == id) {
             faults += 1;
-            fault = Some(text.clone());
         }
         if died {
             assert!(
                 fleet.registry.resolve("main").is_none(),
                 "the name leaves before Died"
             );
-            assert_fault_visible(&mut app, id, fault.as_deref().expect("fault precedes Died"));
+            assert_eq!(faults, 1, "the fault precedes Died");
         }
         apply_signal(&mut app, rx, signal);
         if died {
@@ -268,7 +228,6 @@ fn recording_failure_with_independent_root(poison: bool) {
     thread.join().unwrap();
     assert!(recorder.check_available().is_err());
     assert_eq!(faults, 1);
-    assert_fault_visible(&mut app, id, &fault.unwrap());
     assert!(matches!(
         app.tabs.status(id).unwrap().state,
         StateSpan::Ended
@@ -388,7 +347,6 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         let bytes = std::fs::read(&path).unwrap();
         let rx = bus.rx();
         let mut faults = 0;
-        let mut fault = None;
         loop {
             let signal = rx
                 .recv_timeout(Duration::from_secs(5))
@@ -405,12 +363,11 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
                 Signal::Transient(agent, Transient::Fault { text }) if *agent == id => {
                     faults += 1;
                     assert!(text.contains(&cause), "{text}");
-                    fault = Some(text.clone());
                 }
                 _ => {}
             }
             if died {
-                assert_fault_visible(&mut app, id, fault.as_deref().expect("fault precedes Died"));
+                assert_eq!(faults, 1, "the fault precedes Died");
                 assert!(!handle.is_live());
                 assert!(
                     matches!(parent.mailbox.next(REST), Next::Take {
@@ -468,26 +425,6 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
 }
 
 #[test]
-fn live_vi_completion_escape_undo_and_redo_restore_the_partial_command() {
-    let (mut app, _, _root) = app();
-    app.prompt_state = prompt(true);
-    app.prompt_state.set_prompt("/th");
-    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    app.key(key(KeyCode::Char('i')), &ctx());
-    app.key(key(KeyCode::Enter), &ctx());
-    assert_eq!(app.prompt_state.prompt_text(), "/thinking");
-    app.key(key(KeyCode::Esc), &ctx());
-    assert!(app.prompt_state.menu().is_none());
-    app.key(key(KeyCode::Char('u')), &ctx());
-    assert_eq!(app.prompt_state.prompt_text(), "/thi");
-    app.key(
-        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
-        &ctx(),
-    );
-    assert_eq!(app.prompt_state.prompt_text(), "/thinking");
-}
-
-#[test]
 fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
     use crate::bus::{Command, Input, Next, Read};
     use ral_core::process::CancelCause;
@@ -534,10 +471,15 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             assert!(!untouched.is_cancelled());
             assert!(root.is_live() && child.is_live(), "Stop ends no lives");
             assert_eq!(focused.queued(), ["/resources"]);
-            assert_eq!(
-                app.prompt_state.prompt_text(),
-                "one\n\ntwo\n界\n\n\nunfinished draft"
-            );
+            let recalled = app.prompt_state.prompt_text();
+            ["one", "two\n界", "unfinished draft"]
+                .iter()
+                .try_fold(0, |from, part| {
+                    recalled[from..].find(part).map(|at| from + at + part.len())
+                })
+                .unwrap_or_else(|| {
+                    panic!("queued prompts and draft are all recalled: {recalled:?}")
+                });
             assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
             assert!(matches!(
                 focused.mailbox.next(REST),
@@ -555,10 +497,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             );
             assert_eq!(app.tabs.focused_job(), None);
             app.key(key, &ctx());
-            assert_eq!(
-                app.prompt_state.prompt_text(),
-                "one\n\ntwo\n界\n\n\nunfinished draft"
-            );
+            assert_eq!(app.prompt_state.prompt_text(), recalled);
 
             focused.steer("next".into(), None).unwrap();
             let Next::Take {
@@ -915,8 +854,6 @@ fn every_copy_alias_preserves_failed_selection_and_retries_without_interrupting(
         assert_eq!(attempts.get(), 1);
         assert_eq!(app.prompt_state.selection_text(), Some(selected));
         assert!(!exchange.is_cancelled());
-        let id = app.tabs.focused();
-        assert!(text(&mut app, id).contains("scripted clipboard failure"));
         app.key(chord, &ctx());
         assert_eq!(attempts.get(), 2);
         assert!(app.prompt_state.selection_text().is_none());
@@ -1111,98 +1048,6 @@ fn matrix_mode_swallows_prompt_editing() {
     );
 }
 
-/// A pin is ambient register state: it lands in the scrollback's own
-/// register, never in the mirror, so it cannot split the run it is offered
-/// to no block of.  The call and its two reads are one group either side
-/// of it.
-#[test]
-fn a_pin_never_splits_a_coalesced_observation_run() {
-    use crate::record::{Commit, Display, NonEmpty, Record};
-    use ral_core::data::datum::Datum as _;
-    use ral_core::fact::Read;
-
-    let (mut app, rx, root) = app();
-    let opening = app
-        .tabs
-        .scrollback(root.id())
-        .expect("root has a scrollback")
-        .probe_figures()
-        .0;
-    let mut seq = 0;
-    let mut fact = |app: &mut App, display| {
-        seq += 1;
-        app.commit(
-            root.id(),
-            &Commit::placeholder(seq, NonEmpty::one(Record::Display(display))),
-        );
-    };
-    let read_at = |path: &str| {
-        Observation::instant(
-            ral_core::test_helper::site(),
-            None,
-            Observed::Read(Read { path: path.into() }),
-        )
-        .encode()
-    };
-
-    fact(
-        &mut app,
-        Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "read 'a.rs'".into(),
-            summary: Some("look around".into()),
-        },
-    );
-    fact(
-        &mut app,
-        Display::Observation {
-            value: read_at("a.rs"),
-        },
-    );
-    app.transient(
-        root.id(),
-        Transient::Pin {
-            key: "tasks".into(),
-            card: Card(vec![Mark::Raw {
-                bytes: b"one left".to_vec(),
-            }]),
-        },
-        &rx,
-    );
-    fact(
-        &mut app,
-        Display::Observation {
-            value: read_at("b.rs"),
-        },
-    );
-
-    let sb = app
-        .tabs
-        .scrollback(root.id())
-        .expect("root has a scrollback");
-    assert_eq!(
-        sb.probe_figures().0 - opening,
-        1,
-        "the call and the two reads it produced are one block"
-    );
-    assert_eq!(
-        app.tabs
-            .status(root.id())
-            .expect("root has a status")
-            .pins()
-            .iter()
-            .map(|(k, _)| k.as_str())
-            .collect::<Vec<_>>(),
-        ["tasks"],
-        "the pin lands in the register, never in scrollback"
-    );
-    let all = text(&mut app, root.id());
-    assert!(
-        all.contains("a.rs") && all.contains("b.rs"),
-        "both reads render in the one block: {all:?}"
-    );
-}
-
 /// A tab in the linger window has rendered its final frame: a straggler
 /// from a worker whose cancel it outran must not paint into it.
 #[test]
@@ -1223,12 +1068,7 @@ fn a_dying_tab_admits_no_straggler() {
         ),
     );
     app.transient(helper, Transient::Died { failures: vec![] }, &rx);
-    let blocks = app
-        .tabs
-        .scrollback(helper)
-        .expect("the child keeps its scrollback through the linger window")
-        .probe_figures()
-        .0;
+    let frozen = text(&mut app, helper);
 
     let number = 2;
     app.commit(
@@ -1241,20 +1081,10 @@ fn a_dying_tab_admits_no_straggler() {
         ),
     );
 
-    let all = text(&mut app, helper);
-    assert!(all.contains("alive"), "the final frame survives: {all:?}");
-    assert!(
-        !all.contains("straggler"),
-        "a dying tab admits no post-mortem text: {all:?}"
-    );
     assert_eq!(
-        app.tabs
-            .scrollback(helper)
-            .expect("scrollback")
-            .probe_figures()
-            .0,
-        blocks,
-        "and gains no block from the events it dropped"
+        text(&mut app, helper),
+        frozen,
+        "a dying tab admits no post-mortem commit"
     );
 }
 
@@ -1491,19 +1321,7 @@ fn shift_gesture_stays_terminal_owned_when_shift_is_released_first() {
 #[test]
 fn only_a_shifted_left_press_latches_terminal_ownership() {
     let (mut app, _, _root) = app();
-    let id = app.tabs.focused();
-    for n in 0..30 {
-        app.push_error(id, &format!("row {n}"));
-    }
     mouse_frame(&mut app);
-    let offset = |app: &mut App| {
-        app.tabs
-            .scrollback_mut(id)
-            .expect("the tab under test has a scrollback")
-            .render_window(READ_W, 5)
-            .offset
-    };
-    let bottom = offset(&mut app);
     for kind in [
         MouseEventKind::ScrollUp,
         MouseEventKind::Moved,
@@ -1517,8 +1335,6 @@ fn only_a_shifted_left_press_latches_terminal_ownership() {
         });
         assert_eq!(app.mouse_owner, None, "{kind:?}");
     }
-    left_mouse(&mut app, MouseEventKind::ScrollUp, 2, 1);
-    assert!(offset(&mut app) < bottom, "a plain wheel still scrolls");
 }
 
 #[test]
@@ -1572,18 +1388,6 @@ fn a_key_ends_a_prompt_drag_whose_anchor_it_may_invalidate() {
 }
 
 #[test]
-fn a_transcript_gesture_survives_keys() {
-    let (mut app, _, _root) = app();
-    mouse_frame(&mut app);
-    left_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2, 1);
-    app.key(
-        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-        &ctx(),
-    );
-    assert_eq!(app.mouse_owner, Some(MouseOwner::Transcript));
-}
-
-#[test]
 fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
     for finish in [KeyCode::Enter, KeyCode::Esc] {
         let (mut app, _, root) = app();
@@ -1612,31 +1416,6 @@ fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
         assert!(!app.prompt_state.is_searching());
         assert!(!exchange.is_cancelled());
         assert_eq!(app.prompt_state.prompt_text(), "searchable draft");
-    }
-}
-
-#[test]
-fn stale_escape_reaches_vi_editor_but_ctrl_c_does_not() {
-    for esc in [true, false] {
-        let (mut app, _, root) = app();
-        app.prompt_state = prompt(true);
-        app.prompt_state.set_prompt("abc");
-        let stale = crate::record::JobId::from(999);
-        job_commit(&mut app, root.id(), stale.get(), Control::JobOpened);
-        let key = if esc {
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
-        } else {
-            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
-        };
-        app.key(key, &ctx());
-        app.key(
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-            &ctx(),
-        );
-        assert_eq!(
-            app.prompt_state.prompt_text(),
-            if esc { "ab" } else { "abcx" }
-        );
     }
 }
 

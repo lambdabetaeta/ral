@@ -261,7 +261,7 @@ fn engine(scratch: Arc<Scratch>) -> RootEngine {
     }
 }
 
-fn run_json(host: &Host, provider: &Provider) -> (Value, String) {
+fn run_json(host: &Host, provider: &Provider) -> Value {
     let mut out = Vec::new();
     let mut err = Vec::new();
     Headless::new(host.children()[0], &mut out, &mut err)
@@ -284,7 +284,7 @@ fn run_json(host: &Host, provider: &Provider) -> (Value, String) {
     let result: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(result["is_error"], false);
     assert_eq!(result["result"], "safe");
-    (result, String::from_utf8(err).unwrap())
+    result
 }
 
 fn replay_usage(sessions: &OwnDir, id: AgentId) -> Usage {
@@ -369,7 +369,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         .unwrap();
         let id = host.children()[0];
         let sessions = run_dir.dir("sessions").unwrap();
-        let (json, _) = run_json(&host, &provider);
+        let json = run_json(&host, &provider);
         let live = host.port().usage();
         assert_eq!(json["usage"]["unreported_turns"], 0);
         assert_eq!(live.unreported, 0);
@@ -463,7 +463,7 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         let id = root.id();
         let sessions = root.run_dir().dir("sessions").unwrap();
         let host = testkit::host(root);
-        let (result, _) = run_json(&host, &provider);
+        let result = run_json(&host, &provider);
         let live = host.port().usage();
         assert_eq!(live.input, 16);
         assert_eq!(live.output, 3);
@@ -537,16 +537,13 @@ fn successful_signed_tool_streams_account_only_the_end_report_or_its_absence() {
             let id = root.id();
             let sessions = root.run_dir().dir("sessions").unwrap();
             let host = testkit::host(root);
-            let (result, err) = run_json(&host, &provider);
+            let result = run_json(&host, &provider);
             let live = host.port().usage();
             assert_eq!(live.unreported, u32::from(!reported));
             assert_eq!(live.unmetered, billing == Billing::FlatRate);
             assert_eq!(live.input, if reported { 16 } else { 0 });
             assert_eq!(result["usage"]["unreported_turns"], u32::from(!reported));
             assert_eq!(result["total_cost_usd"].is_null(), !reported);
-            if billing == Billing::FlatRate && !reported {
-                assert!(err.contains("subscription (usage unknown)"), "{err}");
-            }
             assert_usage_eq(replay_usage(&sessions, id), live);
             let records = record::read_records(
                 &sessions

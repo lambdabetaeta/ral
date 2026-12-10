@@ -6,6 +6,8 @@ generated_at_commit: fc0c9fbb
 # The fold reports, the printer mirrors
 
 > *Amended 2026-10-30*: `Protocol` is named `Transcript`, and the context module is `record::context`; historical names below are retained.
+>
+> *Amended 2026-12-10*: grouping moved into the view fold, which now yields bursts, runs of changes and owned effects, with each block carrying its printer's slot; the mirror only glosses and renders. See [[map/exarch/frontend|frontend]].
 
 **The view fold says what each record did to it, and a frontend keeps a 1:1
 mirror of its own memo driven by those reports.** `Blocks::step` returns a

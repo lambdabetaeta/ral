@@ -1,8 +1,8 @@
 //! Per-session collapsible scrollback.
 //!
-//! A [`Scrollback`] holds a [`Mirror`] of the view fold — one [`Block`], the
-//! reader's atom, per incident as it arrived — and draws it: the visual rows
-//! of the screen, the viewport, and the live tail.  The whole alt-screen frame
+//! A [`Scrollback`] holds a [`Mirror`] of the view fold — the fold's own
+//! blocks, each drawn by the [`Face`](super::block::Face) in its slot — and draws it: the visual
+//! rows of the screen, the viewport, and the live tail.  The whole alt-screen frame
 //! is redrawn each tick, so scrollback is ours, not the host terminal's, and
 //! every tab keeps its own scroll position.
 //!
@@ -17,16 +17,18 @@
 //! it reads from the log itself ([`Scrollback::catch_up`]), and a commit heard
 //! twice folds once.
 
-use super::block::{Block, Chrome, Member, seam};
+use super::block::{Chrome, seam};
 use super::dial::{Detail, Part};
-use super::fidelity::Fidelity;
-use super::mirror::{Mirror, continues_prose};
+use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
 use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
 use crate::provider::Usage;
-use crate::record::{self, Commit, Cursor, Delta, Reader, Record, Recorded};
+use crate::record::{
+    self, Block, BlockKind, Commit, Cursor, Delta, Member, Reader, Record, Recorded,
+};
+use std::collections::VecDeque;
 
 /// Carry a lane's open line across one delta: the text after the last newline
 /// is exactly what no record holds yet, since the worker cuts its records at
@@ -72,11 +74,23 @@ pub(super) struct Scrollback {
     opening: Option<Card>,
     /// Top visible absolute row, per-scrollback so each tab keeps its place.
     offset: usize,
-    /// Blocks drained from the head since this mirror began; every block index
-    /// the API hands out counts from the mirror's origin, not from `blocks[0]`.
+    /// The screen as laid out at `laid_width`: for each of the fold's first
+    /// `laid.len()` blocks, the absolute row its rows end at and whether the
+    /// last of them is blank.  A block stays laid until it, or one before it,
+    /// changes ([`Self::relay`]), so a frame lays out only what changed.
+    laid: VecDeque<(usize, bool)>,
+    laid_width: u16,
+    /// Blocks retired from the head since this mirror began; every block
+    /// index the API hands out counts from the mirror's origin, not from the
+    /// fold's head.
     head: usize,
-    /// The screen rows that left with those blocks; row indices likewise.
+    /// The absolute row the head block's rows start at, and whether the row
+    /// above it was blank: what retired blocks leave behind.
     head_rows: usize,
+    head_blank: bool,
+    /// The open line's rows as the last render drew them, which every row
+    /// lookup reads ahead of the laid block they redraw.
+    tail: Tail,
     /// Follow the tail.  Cleared by a scroll either way, re-armed at the bottom.
     sticky: bool,
 }
@@ -96,12 +110,15 @@ pub(super) struct RenderWindow {
     pub(super) scroll_pct: Option<u16>,
 }
 
-/// The tail as it reads right now: the blocks whose own rows still stand, how
-/// many rows those put on screen, and the rows the open line draws beneath.
+/// The open line's rows, from absolute row `from`, beneath the blocks drawn
+/// whole.  `redraws` names the resident block they redraw with the line
+/// spliced in, counted from the mirror's origin, and how many of them its `∴`
+/// part holds; a line whose block is yet to open redraws none.
+#[derive(Default)]
 struct Tail {
-    blocks: usize,
-    rows: usize,
+    from: usize,
     live: Vec<Row>,
+    redraws: Option<(usize, usize)>,
 }
 
 impl Scrollback {
@@ -123,8 +140,12 @@ impl Scrollback {
             synced: 0,
             opening,
             offset: 0,
+            laid: VecDeque::new(),
+            laid_width: 0,
             head: 0,
             head_rows: 0,
+            head_blank: false,
+            tail: Tail::default(),
             sticky: true,
         }
     }
@@ -153,7 +174,7 @@ impl Scrollback {
                 if self.cursor.is_none() {
                     self.cursor = Some(from);
                     if let Some(card) = self.opening.clone() {
-                        self.mirror.push_chrome(Chrome::Opening(card));
+                        self.push_chrome(Chrome::Opening(card));
                     }
                 }
                 for commit in commits {
@@ -210,70 +231,96 @@ impl Scrollback {
         )
     }
 
-    /// Per-turn "had a tool call" flags, oldest first: one bool per turn
-    /// block the fold holds, which the matrix renders `●` or `○`.
-    pub(super) fn turns(&self) -> Vec<bool> {
-        let mut turns: Vec<bool> = Vec::new();
-        for block in self.mirror.fold.blocks() {
-            match block.kind() {
-                record::BlockKind::Turn { .. } => turns.push(false),
-                record::BlockKind::ToolCall { .. } => {
-                    if let Some(last) = turns.last_mut() {
-                        *last = true;
-                    }
+    /// The last `n` turns' "had a tool call" flags, oldest first, which the
+    /// matrix renders `●` or `○`.  Walked back from the tail, so it costs the
+    /// turns shown, not the window.
+    pub(super) fn turns(&self, n: usize) -> Vec<bool> {
+        // `true` a turn rule, `false` a call, newest first.
+        let marks = self.mirror.fold.blocks().iter().rev().flat_map(|b| {
+            let (lone, burst) = match b.kind() {
+                BlockKind::Turn { .. } => (Some(true), None),
+                BlockKind::Tool { .. } => (Some(false), None),
+                BlockKind::Burst(burst) => (None, Some(burst)),
+                _ => (None, None),
+            };
+            let members = burst.into_iter().flat_map(|b| {
+                b.members().iter().rev().filter_map(|m| match m {
+                    Member::Turn(_) => Some(true),
+                    Member::Call(_) => Some(false),
+                    Member::Thinking(_) => None,
+                })
+            });
+            lone.into_iter().chain(members)
+        });
+        let mut called = false;
+        let mut turns: Vec<bool> = marks
+            .filter_map(|turn| {
+                if turn {
+                    Some(std::mem::take(&mut called))
+                } else {
+                    called = true;
+                    None
                 }
-                _ => {}
-            }
-        }
+            })
+            .take(n)
+            .collect();
+        turns.reverse();
         turns
     }
 
-    /// Summed changed lines over this session's cards — the matrix's size
-    /// readout.  `0` for a read-only agent; prose never inflates it.
+    /// Changed lines summed over this session's changes and diff cards — the
+    /// matrix's size readout.  `0` for a read-only agent; prose never
+    /// inflates it.
     pub(super) fn lines_touched(&self) -> u32 {
-        self.mirror
-            .blocks
-            .iter()
-            .filter_map(Block::lines_changed)
-            .sum()
+        self.mirror.touched()
     }
 
     /// Whether the session's last recorded block is a failure — the matrix
     /// leads a dying row with `╳` rather than `√`.  A cancelled turn is not
     /// one: the work broke off either way, but the human stopped it.
     pub(super) fn last_is_error(&self) -> bool {
+        self.recorded().next_back().is_some_and(|kind| {
+            matches!(
+                kind,
+                BlockKind::Error { .. }
+                    | BlockKind::ProviderError { .. }
+                    | BlockKind::Stalled { .. }
+            )
+        })
+    }
+
+    /// The blocks a record made, without the chrome set aside among them.
+    fn recorded(&self) -> impl DoubleEndedIterator<Item = &BlockKind> {
         self.mirror
             .fold
             .blocks()
             .iter()
-            .rev()
-            .find(|block| !silent(block.kind()))
-            .is_some_and(|block| {
-                matches!(
-                    block.kind(),
-                    record::BlockKind::Error { .. }
-                        | record::BlockKind::ProviderError { .. }
-                        | record::BlockKind::Stalled { .. }
-                )
-            })
+            .map(Block::kind)
+            .filter(|kind| !matches!(kind, BlockKind::Aside))
     }
 
     /// `(blocks, rows, bytes)` for the `/resources` fold, read off the render
     /// memos as of the last paint — a read of display state, never a
     /// re-render.
     pub(super) fn probe_figures(&self) -> (u64, u64, u64) {
-        let (mut rows, mut bytes) = (0u64, 0u64);
-        for row in self.rows() {
-            rows += 1;
-            bytes += row.bytes() as u64;
-        }
-        (self.mirror.blocks.len() as u64, rows, bytes)
+        let rows = self.before(self.laid.len()).0 - self.head_rows;
+        let bytes: usize = self
+            .rows_from(self.head_rows, self.laid.len())
+            .map(Row::bytes)
+            .sum();
+        (
+            self.mirror.fold.blocks().len() as u64,
+            rows as u64,
+            bytes as u64,
+        )
     }
 
-    /// Append chrome at the tail.  A chrome block is a barrier like any
-    /// other, so it ends whatever group the tail held.
+    /// Append chrome at the tail.  A chrome block is a block like any
+    /// other, so it ends whatever burst the tail held.
     pub(super) fn push_chrome(&mut self, chrome: Chrome) {
-        self.mirror.push_chrome(chrome);
+        let gone = self.mirror.push_chrome(chrome);
+        self.retire(gone.len());
+        self.relay();
     }
 
     /// Stream a live thinking delta into [`Self::thinking_line`] — the open
@@ -288,44 +335,45 @@ impl Scrollback {
     /// The block and part owning absolute row `row` — valid only against the
     /// most recent [`Self::render_window`].
     pub(super) fn block_at(&self, row: usize) -> Option<Hit> {
-        let mut left = row.checked_sub(self.head_rows)?;
-        for (block, rows) in self.screen() {
-            if left < rows.len() {
-                let trimmed = self.mirror.blocks[block].rendered().len() - rows.len();
-                let part = self.mirror.blocks[block].part_at(left + trimmed);
-                return Some(Hit {
-                    block: self.head + block,
-                    part,
-                });
-            }
-            left -= rows.len();
+        if let Some(at) = self.live_at(row) {
+            let (block, thinking) = self.tail.redraws?;
+            return Some(Hit {
+                block,
+                part: Part::at(at, thinking),
+            });
         }
-        None
+        let (block, at) = self.drawn(row)?;
+        let face = self.mirror.fold.blocks()[block].slot();
+        let trimmed = face.rendered().len() - self.seg(block).len();
+        Some(Hit {
+            block: self.head + block,
+            part: face.part_at(at + trimmed),
+        })
     }
 
     /// The first absolute row of `hit`'s part — the one carrying its rail glyph.
     pub(super) fn block_head(&self, hit: Hit) -> Option<usize> {
-        let want = hit.block.checked_sub(self.head)?;
-        let mut at = self.head_rows;
-        for (block, rows) in self.screen() {
-            if block == want {
-                let trimmed = self.mirror.blocks[block].rendered().len() - rows.len();
-                let start = self.mirror.blocks[block]
-                    .part_start(hit.part)
-                    .saturating_sub(trimmed);
-                return (start < rows.len()).then_some(at + start);
-            }
-            at += rows.len();
+        if let Some((block, thinking)) = self.tail.redraws
+            && block == hit.block
+        {
+            let start = hit.part.start(thinking);
+            return (start < self.tail.live.len()).then_some(self.tail.from + start);
         }
-        None
+        let block = hit.block.checked_sub(self.head)?;
+        if block >= self.laid.len() {
+            return None;
+        }
+        let face = self.mirror.fold.blocks()[block].slot();
+        let rows = self.seg(block).len();
+        let trimmed = face.rendered().len() - rows;
+        let start = face.part_start(hit.part).saturating_sub(trimmed);
+        (start < rows).then(|| self.before(block).0 + start)
     }
 
     /// Rendered cell width of absolute row `row` — its content's extent, not the
     /// pane's, so a gesture binds tight to the text and ignores the dead margin.
     pub(super) fn row_width(&self, row: usize) -> Option<usize> {
-        self.rows()
-            .nth(row.checked_sub(self.head_rows)?)
-            .map(Row::width)
+        self.row(row).map(Row::width)
     }
 
     /// Whether `hit` names a dialable part — a property of its kind, not its
@@ -333,22 +381,32 @@ impl Scrollback {
     pub(super) fn block_dialable(&self, hit: Hit) -> bool {
         hit.block
             .checked_sub(self.head)
-            .and_then(|i| self.mirror.blocks.get(i))
-            .is_some_and(|b| b.dialable(hit.part))
+            .and_then(|i| self.mirror.fold.blocks().get(i))
+            .is_some_and(|b| b.slot().dialable(b.kind(), hit.part))
     }
 
     /// Cycle `hit`'s part a rung on — the click-on-rail affordance.
     pub(super) fn cycle_block(&mut self, hit: Hit) -> bool {
-        hit.block
-            .checked_sub(self.head)
-            .and_then(|i| self.mirror.blocks.get_mut(i))
-            .is_some_and(|b| b.cycle(hit.part))
+        let Some(block) = hit.block.checked_sub(self.head) else {
+            return false;
+        };
+        let cycled = self
+            .mirror
+            .fold
+            .slot_mut(block)
+            .is_some_and(|(kind, face)| face.cycle(kind, hit.part));
+        if cycled {
+            self.mirror.touch(block);
+            self.relay();
+        }
+        cycled
     }
 
-    /// Set the rung every group's deliberation reads at: the groups on screen
+    /// Set the rung every burst's deliberation reads at: the bursts on screen
     /// move now, and the ones still to come are born there.
     pub(super) fn set_thinking_level(&mut self, level: Detail) {
         self.mirror.set_thinking_level(level);
+        self.relay();
     }
 
     pub(super) fn scroll_up(&mut self, n: usize) {
@@ -398,39 +456,22 @@ impl Scrollback {
             .collect()
     }
 
-    /// The first absolute row `/rewind anchor` would cut — valid against the
-    /// most recent [`Self::render_window`].  Chrome drawn before the cut
-    /// block stays, as the mirror's trim would keep it.
+    /// The first absolute row of the block `/rewind anchor` would cut in —
+    /// valid against the most recent [`Self::render_window`].
     pub(super) fn cut_row(&self, anchor: u64) -> Option<usize> {
-        let cut = self.mirror.fold.rewind_point(anchor)?.seq();
-        let mut at = self.head_rows;
-        for (block, rows) in self.screen() {
-            if self.mirror.blocks[block]
-                .seq()
-                .is_some_and(|seq| seq >= cut)
-            {
-                return Some(at);
-            }
-            at += rows.len();
-        }
-        None
+        let cut = self.mirror.fold.rewind_point(anchor)?;
+        (cut < self.laid.len()).then(|| self.before(cut).0)
     }
 
     /// Plain text a drag selection copies, `lo <= hi` in buffer order; the rail
     /// glyph is stripped automatically.
     pub(super) fn selection_text(&self, lo: Cell, hi: Cell) -> String {
-        let slice = |row: usize, a, b| {
-            let rel = row.checked_sub(self.head_rows)?;
-            self.rows().nth(rel).map(|r| plain_slice(r, a, b))
-        };
-        let rel = |row: usize| row.saturating_sub(self.head_rows);
+        let slice = |row: usize, a, b| self.row(row).map(|r| plain_slice(r, a, b));
         if lo.row == hi.row {
             return slice(lo.row, lo.col, hi.col).unwrap_or_default();
         }
-        let interior = self
-            .rows()
-            .skip(rel(lo.row + 1))
-            .take(rel(hi.row).saturating_sub(rel(lo.row + 1)))
+        let interior = (lo.row + 1..hi.row)
+            .filter_map(|row| self.row(row))
             .map(Row::plain);
         slice(lo.row, lo.col, u16::MAX)
             .into_iter()
@@ -442,18 +483,16 @@ impl Scrollback {
 
     /// The assistant's latest reply as raw markdown — what `/copy` copies.
     /// The fold joins consecutive answer records, so a trailing run of answer
-    /// blocks exists only across the kinds that draw nothing; a call, card, or
-    /// prompt bounds it, and ending the turn on one leaves the reply empty.
+    /// blocks exists only across chrome set aside or an unparsed call, which
+    /// draws nothing; a call, card, or prompt bounds it, and ending the turn
+    /// on one leaves the reply empty.
     pub(super) fn latest_reply_md(&self) -> String {
         let mut tail: Vec<&str> = self
-            .mirror
-            .fold
-            .blocks()
-            .iter()
+            .recorded()
             .rev()
-            .filter(|block| !silent(block.kind()))
-            .map_while(|block| match block.kind() {
-                record::BlockKind::Answer { text } => Some(text.as_str()),
+            .filter(|kind| super::block::renders(kind))
+            .map_while(|kind| match kind {
+                BlockKind::Answer { text } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -463,30 +502,89 @@ impl Scrollback {
 
     // ── rendering ────────────────────────────────────────────────────────
 
-    /// The screen, block by block: [`screen`] over this mirror's blocks.  One
-    /// walk, and every row index the frontend hands around is measured
-    /// against it.
-    fn screen(&self) -> impl Iterator<Item = (usize, &[Row])> {
-        screen(&self.mirror.blocks)
-    }
-
-    fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.screen().flat_map(|(_, rows)| rows)
-    }
-
-    /// Rows the first `blocks` blocks put on screen, and whether the last of
-    /// them is blank — what the live line's seam reads.
-    fn upto(&self, blocks: usize) -> (usize, bool) {
-        let (mut rows, mut blank) = (0, false);
-        for (_, seg) in self.screen().take(blocks) {
-            rows += seg.len();
-            blank = seg.last().map_or(blank, Row::is_blank);
+    /// Lay out every block not yet laid at `width`: fill its memo and set its
+    /// rows after the last laid block's.
+    fn lay(&mut self, width: u16) {
+        if width != self.laid_width {
+            self.laid.clear();
+            self.laid_width = width;
         }
-        (rows, blank)
+        let agent = self.mirror.agent;
+        let (mut end, mut blank) = self.before(self.laid.len());
+        for (kind, rev, face) in self.mirror.fold.slots_mut(self.laid.len()) {
+            face.fill(kind, rev, width, agent);
+            let rows = seam(blank, face.rendered());
+            end += rows.len();
+            blank = rows.last().map_or(blank, Row::is_blank);
+            self.laid.push_back((end, blank));
+        }
+    }
+
+    /// Unlay every block from the first the mirror has changed since: its
+    /// rows, and so every later block's place, are to be laid again.
+    fn relay(&mut self) {
+        let stale = self.mirror.take_stale();
+        self.laid.truncate(stale);
+    }
+
+    /// Where laid block `block`'s rows start, and whether the row above them
+    /// is blank.
+    fn before(&self, block: usize) -> (usize, bool) {
+        block
+            .checked_sub(1)
+            .and_then(|i| self.laid.get(i).copied())
+            .unwrap_or((self.head_rows, self.head_blank))
+    }
+
+    /// Laid block `block`'s rows on screen: its memo, less the leading blanks
+    /// the seam collapses against a blank row above.
+    fn seg(&self, block: usize) -> &[Row] {
+        seam(
+            self.before(block).1,
+            self.mirror.fold.blocks()[block].slot().rendered(),
+        )
+    }
+
+    /// The laid block holding absolute row `row`, and the row's place among
+    /// its rows on screen.
+    fn find(&self, row: usize) -> Option<(usize, usize)> {
+        let block = self.laid.partition_point(|&(end, _)| end <= row);
+        let start = self.before(block).0;
+        (block < self.laid.len() && row >= start).then(|| (block, row - start))
+    }
+
+    /// [`Self::find`] among the rows the last render drew from memos: those
+    /// above the open line's.
+    fn drawn(&self, row: usize) -> Option<(usize, usize)> {
+        (row < self.tail.from).then(|| self.find(row)).flatten()
+    }
+
+    /// Absolute row `row`'s place among the open line's rows as last drawn.
+    fn live_at(&self, row: usize) -> Option<usize> {
+        row.checked_sub(self.tail.from)
+            .filter(|&at| at < self.tail.live.len())
+    }
+
+    /// Absolute row `row` as the last render drew it.
+    fn row(&self, row: usize) -> Option<&Row> {
+        if let Some(at) = self.live_at(row) {
+            return self.tail.live.get(at);
+        }
+        let (block, at) = self.drawn(row)?;
+        self.seg(block).get(at)
+    }
+
+    /// The rows on screen from absolute row `from` to the end of the block
+    /// before `upto`.
+    fn rows_from(&self, from: usize, upto: usize) -> impl Iterator<Item = &Row> {
+        let (block, skip) = self.find(from).unwrap_or((upto, 0));
+        (block..upto.min(self.laid.len()))
+            .flat_map(|b| self.seg(b))
+            .skip(skip)
     }
 
     /// The tail as it reads right now: the lane's open line rendered *inside*
-    /// the block that will absorb it, together with the rows standing above it.
+    /// the block that will absorb it, beneath the rows standing above it.
     ///
     /// One rendering path serves the live text and the committed text, because
     /// they are the same block — the open line is simply the part of it no
@@ -500,62 +598,40 @@ impl Scrollback {
         } else {
             &self.thinking_line
         };
-        let all = self.mirror.blocks.len();
+        let all = self.mirror.fold.blocks().len();
         if open.is_empty() {
-            let (rows, _) = self.upto(all);
             return Tail {
-                blocks: all,
-                rows,
-                live: Vec::new(),
+                from: self.before(all).0,
+                ..Tail::default()
             };
         }
         // The block the line continues: the one at the tail, when the line's
-        // record would grow it.  This splice and the fold's rule for growing a
-        // block must agree, or the record moves the picture.
-        let joins = self.mirror.blocks.last().is_some_and(if answering {
-            Block::takes_prose
+        // record would grow it.  The fold's own rule decides, so the record
+        // never moves the picture.
+        let joins = if answering {
+            self.mirror.fold.takes_answer()
         } else {
-            Block::takes_thinking
-        });
+            self.mirror.fold.takes_thinking()
+        };
         let blocks = all - usize::from(joins);
-        let (rows, prev_blank) = self.upto(blocks);
-        let fresh = (!joins).then(|| {
-            if answering {
-                let ink = self
-                    .mirror
-                    .blocks
-                    .last()
-                    .map_or_else(Fidelity::default, Block::fidelity);
-                Block::prose(
-                    String::new(),
-                    ink,
-                    continues_prose(&self.mirror.blocks),
-                    None,
-                )
-            } else {
-                // No prose has followed the run yet — that is what makes it live.
-                Block::group(Member::Thinking(String::new()), self.mirror.thinking, None)
-            }
-        });
-        let tail = fresh
-            .as_ref()
-            .unwrap_or_else(|| &self.mirror.blocks[blocks]);
+        let (from, prev_blank) = self.before(blocks);
+        let fresh = (!joins).then(|| self.mirror.fresh(answering));
+        let (kind, face) = fresh.as_ref().map_or_else(
+            || {
+                let tail = &self.mirror.fold.blocks()[blocks];
+                (tail.kind(), tail.slot())
+            },
+            |(kind, face)| (kind, face),
+        );
         // Rendered with the newline the line is about to gain, since markdown
         // reads an unterminated last line differently from a whole one.
-        let live = tail.live(width, self.mirror.agent, &format!("{open}\n"));
+        let (rows, thinking) = face.live(kind, width, self.mirror.agent, &format!("{open}\n"));
+        let live = seam(prev_blank, &rows).to_vec();
+        let trimmed = rows.len() - live.len();
         Tail {
-            blocks,
-            rows,
-            live: seam(prev_blank, &live).to_vec(),
-        }
-    }
-
-    /// Fill every block's render memo at `width`, so one walk of
-    /// [`Self::screen`] sees the whole buffer.
-    fn render_blocks(&mut self, width: u16) {
-        let agent = self.mirror.agent;
-        for block in &mut self.mirror.blocks {
-            block.fill(width, agent);
+            from,
+            live,
+            redraws: joins.then(|| (self.head + blocks, thinking.saturating_sub(trimmed))),
         }
     }
 
@@ -567,7 +643,7 @@ impl Scrollback {
         height: usize,
         anchor: u64,
     ) -> (RenderWindow, Option<usize>) {
-        self.render_blocks(width.min(READ_W));
+        self.lay(width.min(READ_W));
         let cut = self.cut_row(anchor);
         if let Some(row) = cut {
             self.scroll_to(row.saturating_sub(height / 3));
@@ -580,9 +656,10 @@ impl Scrollback {
     /// re-arms once it reaches the bottom.
     pub(super) fn render_window(&mut self, width: u16, height: usize) -> RenderWindow {
         let content = width.min(READ_W);
-        self.render_blocks(content);
-        let tail = self.live_tail(content);
-        let total = tail.rows + tail.live.len();
+        self.lay(content);
+        self.tail = self.live_tail(content);
+        let above = self.tail.from - self.head_rows;
+        let total = above + self.tail.live.len();
         let max_off = total.saturating_sub(height);
         let rel = if self.sticky {
             max_off
@@ -598,11 +675,9 @@ impl Scrollback {
         )]
         let scroll_pct = (max_off > 0).then(|| (rel * 100 / max_off).min(100) as u16);
         let lines: Vec<Row> = self
-            .screen()
-            .take(tail.blocks)
-            .flat_map(|(_, rows)| rows)
-            .chain(tail.live.iter())
-            .skip(rel)
+            .rows_from(self.offset, self.laid.len())
+            .take(self.tail.from.saturating_sub(self.offset))
+            .chain(self.tail.live.iter().skip(rel.saturating_sub(above)))
             .take(height)
             .cloned()
             .collect();
@@ -612,31 +687,6 @@ impl Scrollback {
             scroll_pct,
         }
     }
-}
-
-/// Each block's memoised rows with the leading blanks the seam collapses
-/// against an already-blank tail dropped.
-fn screen<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-) -> impl Iterator<Item = (usize, &'a [Row])> {
-    blocks
-        .into_iter()
-        .enumerate()
-        .scan(false, |prev_blank, (i, block)| {
-            let rows = seam(*prev_blank, block.rendered());
-            *prev_blank = rows.last().map_or(*prev_blank, Row::is_blank);
-            Some((i, rows))
-        })
-}
-
-/// A fold block that draws nothing: a harness result is already said by its
-/// act row, and a nudge is the agent steering itself.  Neither breaks a prose
-/// run nor stands between the matrix and the last block it can see.
-fn silent(kind: &record::BlockKind) -> bool {
-    matches!(
-        kind,
-        record::BlockKind::Nudge { .. } | record::BlockKind::HarnessResult { .. }
-    )
 }
 
 // ── the sole live producer ──────────────────────────────────────────────────
@@ -691,30 +741,36 @@ impl Scrollback {
         Ok(cleared)
     }
 
-    /// Step the mirror and account for what left it: the screen rows and
-    /// blocks it retired, and — on a clear — the open lines and scroll state,
-    /// under the opening again.  Reports whether the record was a clear.
+    /// Step the mirror and account for what left it — and, on a clear, the
+    /// open lines and scroll state, under the opening again.  Reports whether
+    /// the record was a clear.
     fn absorb(&mut self, rec: &Recorded<Record>) -> Result<bool, record::Refusal> {
         let (delta, gone) = self.mirror.try_step(rec)?;
-        let all: usize = screen(gone.iter().chain(&self.mirror.blocks))
-            .map(|(_, rows)| rows.len())
-            .sum();
-        // What left the screen, not the gone blocks' own rows: the new head's
-        // leading blank no longer collapses against them.
-        self.head_rows += all - self.rows().count();
-        self.head += gone.len();
+        self.retire(gone.len());
+        self.relay();
         let cleared = delta == Delta::Cleared;
         if cleared {
             self.answer.clear();
             self.thinking_line.clear();
             self.sticky = true;
             if let Some(card) = self.opening.clone() {
-                self.mirror
-                    .blocks
-                    .insert(0, Block::chrome(Chrome::Opening(card), None));
+                self.push_chrome(Chrome::Opening(card));
             }
         }
         Ok(cleared)
+    }
+
+    /// Count `gone` blocks, which just left the fold's head, into the indices
+    /// every row and block is measured from.  The screen keeps its seams as
+    /// laid: the new head's rows stand where they stood.
+    fn retire(&mut self, gone: usize) {
+        let laid = gone.min(self.laid.len());
+        if let Some(&(end, blank)) = laid.checked_sub(1).and_then(|i| self.laid.get(i)) {
+            self.head_rows = end;
+            self.head_blank = blank;
+        }
+        self.laid.drain(..laid);
+        self.head += gone;
     }
 }
 

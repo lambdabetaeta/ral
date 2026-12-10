@@ -53,7 +53,10 @@ pub use session::{
     GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart, TranscriptTurn,
     Uncommitted,
 };
-pub use view::{BLOCKS_WINDOW, Block, BlockKind, Delta, Verdict, View, context_rows_card};
+#[cfg(test)]
+pub(crate) use view::View;
+pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
+pub use view::{Verdict, context_rows_card};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
 // run by it.
@@ -1006,8 +1009,8 @@ impl<R> Recorded<R> {
     }
 }
 
-/// A named block in the view fold's memo, named by
-/// the [`Seq`] of the record that opened it.
+/// A call in the view fold's memo, named by the [`Seq`] of the record that
+/// made it.
 ///
 /// A result patch carries its call's `BlockId`, and the fold tolerates a
 /// patch whose target it has already evicted.
@@ -1023,8 +1026,6 @@ impl BlockId {
         self.0
     }
 }
-
-pub use view::Blocks;
 
 /// One fold over the log, replayed identically whether it is driven live
 /// (from the channel) or from disk (from [`replay()`]) — the same `step`

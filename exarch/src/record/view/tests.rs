@@ -2,18 +2,81 @@ use super::BlockId;
 use super::*;
 use crate::provider::Tuning;
 use crate::record::Locus;
+use ral_core::fact::{Observed, Read};
 
-fn at(control: &Control) -> Recorded<&Control> {
-    Recorded::new(Locus::placeholder(Seq::new(1, 0)), control)
+/// Fold `record` in as the log's `seq`th, as a live printer would.
+fn step(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> (Delta, Vec<Block>) {
+    memo.try_step(&Recorded::new(
+        Locus::placeholder(Seq::new(seq, 0)),
+        record.into(),
+    ))
+    .unwrap()
 }
 
-/// A block that never joins the one before it, so a test about the window
-/// counts blocks rather than the lanes that grow.
-fn push(memo: &mut Blocks, seq: u64, text: &str) -> Delta {
-    memo.step_forensic(
-        Seq::new(seq, 0),
-        &Forensic::SystemNote { text: text.into() },
-    )
+fn delta(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> Delta {
+    step(memo, seq, record).0
+}
+
+fn call(intent: &str) -> Display {
+    Display::ToolCall {
+        tool: "ral".into(),
+        cmd: "read 'x'".into(),
+        summary: Some(intent.into()),
+    }
+}
+
+fn observation(what: Observed) -> Display {
+    use ral_core::data::datum::Datum as _;
+    Display::Observation {
+        value: ral_core::shell::runtime::Observation::instant(
+            ral_core::test_helper::site(),
+            None,
+            what,
+        )
+        .encode(),
+    }
+}
+
+fn read(path: &str) -> Display {
+    observation(Observed::Read(Read { path: path.into() }))
+}
+
+fn verdict(call: BlockId) -> Display {
+    Display::Verdict {
+        call,
+        verdict: Verdict::of("a\nb\n", false),
+    }
+}
+
+fn started(turn: u64) -> Forensic {
+    Forensic::TurnStarted {
+        turn,
+        tuning: Tuning::default(),
+        via: None,
+    }
+}
+
+fn note(text: &str) -> Forensic {
+    Forensic::SystemNote { text: text.into() }
+}
+
+fn burst(block: &Block) -> &Burst {
+    let BlockKind::Burst(burst) = block.kind() else {
+        panic!("expected a burst, got {:?}", block.kind());
+    };
+    burst
+}
+
+fn reads(call: &Call) -> Vec<&str> {
+    call.effects()
+        .iter()
+        .map(|e| {
+            let Effect::Read(r) = e else {
+                panic!("expected a read, got {e:?}");
+            };
+            r.path.as_str()
+        })
+        .collect()
 }
 
 /// A rewind cuts the view back to the first block that is a turn at or
@@ -33,152 +96,94 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
             preface: None,
         },
     };
-    let started = |turn| Forensic::TurnStarted {
-        turn,
-        tuning: Tuning::default(),
-        via: None,
-    };
     let answer = |text: &str| Display::Answer { text: text.into() };
     let mut memo = Blocks::default();
-    let _ = memo.step_transcript(Seq::new(1, 0), &prompt("one", Some(1)));
-    let _ = memo.step_forensic(Seq::new(2, 0), &started(2));
-    let _ = memo.step_display(Seq::new(3, 0), answer("two"));
-    let _ = memo.step_transcript(Seq::new(4, 0), &prompt("three", Some(3)));
-    let _ = memo.step_forensic(Seq::new(5, 0), &started(4));
-    let _ = memo.step_transcript(Seq::new(6, 0), &prompt("steer", None));
-    let _ = memo.step_forensic(Seq::new(7, 0), &started(5));
-    let _ = memo.step_display(Seq::new(8, 0), answer("four"));
-    let _ = memo.step_transcript(Seq::new(9, 0), &prompt("five", Some(6)));
+    let _ = step(&mut memo, 1, prompt("one", Some(1)));
+    let _ = step(&mut memo, 2, started(2));
+    let _ = step(&mut memo, 3, answer("two"));
+    let _ = step(&mut memo, 4, prompt("three", Some(3)));
+    let _ = step(&mut memo, 5, started(4));
+    let _ = step(&mut memo, 6, prompt("steer", None));
+    let _ = step(&mut memo, 7, started(5));
+    let _ = step(&mut memo, 8, answer("four"));
+    let _ = step(&mut memo, 9, prompt("five", Some(6)));
     assert_eq!(
         memo.prompts().collect::<Vec<_>>(),
         [(1, "one"), (3, "three"), (6, "five")],
         "only turn-opening prompts are offered"
     );
+    assert_eq!(memo.rewind_point(3), Some(3), "the prompt of turn 3 goes");
+    assert_eq!(memo.rewind_point(4), Some(4), "turn 3's prompt stays");
     assert_eq!(
-        memo.rewind_at(3),
-        Some(3),
-        "the prompt of turn 3 goes with it"
-    );
-    assert_eq!(memo.rewind_at(4), Some(4), "turn 3's prompt stays");
-    assert_eq!(
-        memo.rewind_at(5),
+        memo.rewind_point(5),
         Some(6),
         "turn 5's breadcrumb, the steering line before it kept"
     );
-    assert_eq!(memo.rewind_at(6), Some(8), "a trailing prompt");
-    assert_eq!(memo.rewind_at(7), None, "no block is a turn past the last");
+    assert_eq!(memo.rewind_point(6), Some(8), "a trailing prompt");
     assert_eq!(
-        memo.rewind_at(2),
-        Some(1),
-        "turn 2's own breadcrumb, its prompt kept"
+        memo.rewind_point(7),
+        None,
+        "no block is a turn past the last"
     );
+    assert_eq!(memo.rewind_point(2), Some(1), "turn 2's own breadcrumb");
     assert_eq!(
-        memo.step_transcript(Seq::new(10, 0), &Transcript::Rewound { anchor: 3 }),
-        Delta::Rewound(Some(BlockId::new(Seq::new(4, 0))))
+        delta(&mut memo, 10, Transcript::Rewound { anchor: 3 }),
+        Delta::Rewound
     );
     assert!(matches!(
-        memo.blocks(),
-        [_, _, _, b] if matches!(b.kind, BlockKind::Rewound { anchor: 3 })
+        memo.blocks().iter().map(Block::kind).collect::<Vec<_>>()[..],
+        [_, _, _, BlockKind::Rewound { anchor: 3 }]
     ));
-    assert_eq!(
-        memo.step_transcript(Seq::new(11, 0), &Transcript::Rewound { anchor: 1 }),
-        Delta::Rewound(Some(BlockId::new(Seq::new(1, 0))))
-    );
+    let _ = step(&mut memo, 11, Transcript::Rewound { anchor: 1 });
     assert_eq!(memo.blocks().len(), 1);
 }
 
-/// Only a voice the screen does not already speak for draws a prompt; a
-/// steering line draws as a prompt that opens no turn.
+/// A turn rule interior to a burst is a member of it, so a rewind to that
+/// turn cuts the burst there rather than leaving the cut turn's calls drawn.
 #[test]
-fn a_prompt_is_drawn_unless_the_harness_spoke_it() {
-    for (voice, drawn) in [
-        (Voice::Human, true),
-        (Voice::Wakeup, true),
-        (Voice::Peer, true),
-        (Voice::Harness, false),
-    ] {
-        let mut memo = Blocks::default();
-        let prompt = Transcript::UserPrompt {
-            turn: 1,
-            text: "hi".into(),
-            voice,
-            preface: None,
-        };
-        let steering = Transcript::Steering {
-            text: "also".into(),
-            voice,
-            preface: None,
-        };
-        assert_eq!(
-            memo.step_transcript(Seq::new(1, 0), &prompt) != Delta::Quiet,
-            drawn,
-            "{voice:?} prompt"
-        );
-        assert_eq!(
-            memo.step_transcript(Seq::new(2, 0), &steering) != Delta::Quiet,
-            drawn,
-            "{voice:?} steering"
-        );
-        assert_eq!(memo.blocks().len(), if drawn { 2 } else { 0 });
-        if drawn {
-            assert!(matches!(
-                memo.blocks(),
-                [first, second]
-                    if matches!(first.kind, BlockKind::Prompt { turn: Some(1), .. })
-                        && matches!(second.kind, BlockKind::Prompt { turn: None, .. })
-            ));
-        }
-    }
-}
+fn a_rewind_cuts_inside_a_burst() {
+    let mut memo = Blocks::default();
+    let _ = step(
+        &mut memo,
+        1,
+        Display::Thinking {
+            text: "plan\n".into(),
+        },
+    );
+    let _ = step(&mut memo, 2, call("first"));
+    let _ = step(&mut memo, 3, started(5));
+    let _ = step(&mut memo, 4, call("second"));
+    assert_eq!(memo.blocks().len(), 1, "one burst holds the whole run");
+    assert_eq!(memo.rewind_point(5), Some(0));
 
-/// The model's own eviction is drawn by its act row, so only the harness's
-/// draws a marker.
-#[test]
-fn only_a_forced_eviction_draws() {
-    let evicted = |by| {
-        Transcript::Evicted(Eviction {
-            span: crate::record::Span::single(1),
-            note: None,
-            by,
-        })
+    let _ = step(&mut memo, 5, Transcript::Rewound { anchor: 5 });
+    let [kept, marker] = &memo.blocks().iter().collect::<Vec<_>>()[..] else {
+        panic!("the cut burst and the rewind's marker");
     };
-    let mut memo = Blocks::default();
-    assert_eq!(
-        memo.step_transcript(Seq::new(1, 0), &evicted(EditAuthority::Model)),
-        Delta::Quiet
-    );
-    assert_eq!(
-        memo.step_transcript(Seq::new(2, 0), &evicted(EditAuthority::Harness)),
-        Delta::Opened(BlockId::new(Seq::new(2, 0)))
-    );
-    assert!(matches!(
-        memo.blocks(),
-        [b] if matches!(
-            b.kind,
-            BlockKind::Evicted {
-                eviction: Eviction {
-                    by: EditAuthority::Harness,
-                    ..
-                }
-            }
-        )
-    ));
+    assert!(matches!(marker.kind(), BlockKind::Rewound { anchor: 5 }));
+    let intents: Vec<_> = burst(kept).calls().map(Call::intent).collect();
+    assert_eq!(intents, ["first"], "the calls from turn 5 on are gone");
+
+    let _ = step(&mut memo, 6, call("third"));
+    assert_eq!(memo.blocks().len(), 3, "the marker closed the cut burst");
 }
 
-/// A clear drops every block and leaves only its own marker, but the totals
-/// the context gauge reads off usage survive it.
+/// A clear hands back every earlier block and leaves only its own marker,
+/// but the totals the context gauge reads off usage survive it.
 #[test]
-fn a_clear_leaves_its_marker_and_the_usage() {
+fn a_clear_hands_back_what_it_dropped() {
     let mut memo = Blocks::default();
-    let _ = memo.step_display(
-        Seq::new(1, 0),
+    let _ = step(
+        &mut memo,
+        1,
         Display::Answer {
             text: "old\n".into(),
         },
     );
-    let _ = memo.step_forensic(
-        Seq::new(2, 0),
-        &Forensic::UsageDelta {
+    let _ = step(
+        &mut memo,
+        2,
+        Forensic::UsageDelta {
             usage: Usage {
                 input: 100,
                 ..Usage::default()
@@ -187,71 +192,15 @@ fn a_clear_leaves_its_marker_and_the_usage() {
             provider: None,
         },
     );
-    assert_eq!(
-        memo.step_transcript(Seq::new(3, 0), &Transcript::Cleared),
-        Delta::Cleared
-    );
+    let (delta, dropped) = step(&mut memo, 3, Transcript::Cleared);
+    assert_eq!(delta, Delta::Cleared);
+    assert_eq!(dropped.len(), 1, "the answer before the clear");
     assert!(matches!(
-        memo.blocks(),
-        [b] if matches!(b.kind, BlockKind::Cleared) && b.seq == Seq::new(3, 0)
+        memo.blocks().iter().map(Block::kind).collect::<Vec<_>>()[..],
+        [BlockKind::Cleared]
     ));
-    assert_eq!(memo.origin(), Some(Seq::new(3, 0)));
     assert_eq!(memo.usage().input, 100, "usage persists");
     assert_eq!(memo.last_input(), 0, "the gauge numerator restarts");
-}
-
-/// One lane, many records, one block: consecutive prose grows the block it
-/// opened, and a record of another kind ends the run.
-#[test]
-fn consecutive_records_of_one_lane_grow_a_single_block() {
-    let mut memo = Blocks::default();
-    let opened = memo.step_display(
-        Seq::new(1, 0),
-        Display::Answer {
-            text: "first line\n".into(),
-        },
-    );
-    assert_eq!(opened, Delta::Opened(BlockId::new(Seq::new(1, 0))));
-    let grew = memo.step_display(
-        Seq::new(2, 0),
-        Display::Answer {
-            text: "second line\n".into(),
-        },
-    );
-    assert_eq!(
-        grew,
-        Delta::Grew(BlockId::new(Seq::new(1, 0))),
-        "the second record grows the block the first opened"
-    );
-    match memo.blocks() {
-        [block] => {
-            let BlockKind::Answer { text } = block.kind() else {
-                panic!("expected one answer block")
-            };
-            assert_eq!(text, "first line\nsecond line\n", "the block holds the run");
-        }
-        other => panic!("expected one block, got {}", other.len()),
-    }
-
-    let _ = memo.step_display(
-        Seq::new(3, 0),
-        Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "ls".into(),
-            summary: None,
-        },
-    );
-    let _ = memo.step_display(
-        Seq::new(4, 0),
-        Display::Answer {
-            text: "after the call\n".into(),
-        },
-    );
-    assert_eq!(
-        memo.blocks().len(),
-        3,
-        "the tool call ends the run, so the prose after it opens its own block"
-    );
 }
 
 /// A verdict addresses its call wherever that call sits, and a patch whose
@@ -259,52 +208,29 @@ fn consecutive_records_of_one_lane_grow_a_single_block() {
 #[test]
 fn a_verdict_patches_the_call_it_names() {
     let mut memo = Blocks::default();
-    let call = BlockId::new(Seq::new(1, 0));
-    let _ = memo.step_display(
-        Seq::new(1, 0),
-        Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "read 'x'".into(),
-            summary: Some("look at x".into()),
-        },
-    );
-    let _ = memo.step_transcript(
-        Seq::new(2, 0),
-        &Transcript::UserPrompt {
+    let id = BlockId::new(Seq::new(1, 0));
+    let _ = step(&mut memo, 1, call("look at x"));
+    let _ = step(
+        &mut memo,
+        2,
+        Transcript::UserPrompt {
             turn: 1,
             text: "on".into(),
             voice: Voice::Human,
             preface: None,
         },
     );
+    assert_eq!(delta(&mut memo, 3, verdict(id)), Delta::Patched(0));
+    let patched = burst(&memo.blocks()[0]).calls().next().unwrap().verdict();
     assert_eq!(
-        memo.step_display(
-            Seq::new(3, 0),
-            Display::Verdict {
-                call,
-                verdict: Verdict::of("a\nb\n", false),
-            },
-        ),
-        Delta::Patched(call)
+        patched,
+        Some(Verdict {
+            lines: 2,
+            failed: false
+        })
     );
-    assert!(matches!(
-        memo.blocks()[0].kind(),
-        BlockKind::ToolCall {
-            verdict: Some(Verdict {
-                lines: 2,
-                failed: false
-            }),
-            ..
-        }
-    ));
     assert_eq!(
-        memo.step_display(
-            Seq::new(4, 0),
-            Display::Verdict {
-                call: BlockId::new(Seq::new(99, 0)),
-                verdict: Verdict::of("a\n", false),
-            },
-        ),
+        delta(&mut memo, 4, verdict(BlockId::new(Seq::new(99, 0)))),
         Delta::Quiet,
         "a patch naming no resident call moves nothing"
     );
@@ -313,112 +239,136 @@ fn a_verdict_patches_the_call_it_names() {
 #[test]
 fn the_window_bounds_the_fold_as_blocks_land() {
     let mut memo = Blocks::default();
-    let total = BLOCKS_WINDOW + 50;
-    for i in 1..=total {
-        let _ = push(&mut memo, i as u64, &format!("block {i}"));
+    let mut gone = 0;
+    for i in 1..=BLOCKS_WINDOW + 50 {
+        gone += step(&mut memo, i as u64, note(&format!("block {i}")))
+            .1
+            .len();
     }
-    assert_eq!(
-        memo.blocks().len(),
-        BLOCKS_WINDOW,
-        "the window binds while blocks land, with no flush to wait on"
-    );
-    assert_eq!(
-        memo.blocks().first().map(|b| b.seq),
-        Some(Seq::new(51, 0)),
+    assert_eq!(memo.blocks().len(), BLOCKS_WINDOW);
+    assert_eq!(gone, 50, "every block that left was handed back");
+    assert!(
+        matches!(memo.blocks()[0].kind(), BlockKind::SystemNote { text } if text == "block 51"),
         "the oldest blocks go first"
     );
+}
+
+/// The window counts blocks, never their members: neither a call's effects
+/// nor a burst's calls can crowd it out.
+#[test]
+fn a_burst_never_evicts_itself() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("read everything"));
+    let mut seq = 2;
+    for i in 0..=BLOCKS_WINDOW {
+        let _ = step(&mut memo, seq, read(&format!("f{i}")));
+        let _ = step(&mut memo, seq + 1, started(seq));
+        let _ = step(&mut memo, seq + 2, call("and more"));
+        seq += 3;
+    }
+    assert_eq!(memo.blocks().len(), 1);
+    let first = burst(&memo.blocks()[0]).calls().next().unwrap();
+    assert_eq!(first.id(), BlockId::new(Seq::new(1, 0)));
+    assert_eq!(reads(first).len(), 1, "each read joined the call made last");
+}
+
+/// An effect belongs to the call it was made under, past whatever landed
+/// since: `read a · write b · read c` is one call's, beside one run of
+/// changes.
+#[test]
+fn an_effect_joins_its_call_across_a_run_of_changes() {
+    let change = |path: &str| Display::Change {
+        change: crate::card::Change {
+            path: path.into(),
+            outcome: ral_core::shell::runtime::WriteOutcome::Committed,
+            diff: None,
+        },
+    };
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("edit"));
+    assert_eq!(delta(&mut memo, 2, read("a")), Delta::Observed(0));
+    assert_eq!(delta(&mut memo, 3, change("b")), Delta::Opened);
+    assert_eq!(delta(&mut memo, 4, read("c")), Delta::Observed(0));
+    assert_eq!(delta(&mut memo, 5, change("d")), Delta::Joined);
+    let [work, changes] = &memo.blocks().iter().collect::<Vec<_>>()[..] else {
+        panic!("one burst and one run of changes");
+    };
+    assert_eq!(reads(burst(work).calls().next().unwrap()), ["a", "c"]);
+    assert!(matches!(changes.kind(), BlockKind::Changes { changes } if changes.len() == 2));
+}
+
+/// A call that read one file twice did one thing, so the second read moves
+/// nothing.
+#[test]
+fn a_repeated_effect_moves_nothing() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("look"));
+    let _ = step(&mut memo, 2, read("a"));
+    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Quiet);
     assert_eq!(
-        memo.origin(),
-        Some(Seq::new(1, 0)),
-        "the session's opening block is remembered past its eviction"
+        reads(burst(&memo.blocks()[0]).calls().next().unwrap()),
+        ["a"]
     );
 }
 
-/// A call's own effects must never crowd it out of the window.
+/// A call's effects all land before its verdict, so an effect after it — a
+/// worker's, replayed as it settles — is not that call's and stands alone.
 #[test]
-fn a_calls_effects_never_evict_it() {
-    use ral_core::data::datum::Datum as _;
-    use ral_core::fact::{Observation, Observed, Read};
-
+fn an_effect_after_the_last_calls_verdict_stands_alone() {
     let mut memo = Blocks::default();
-    let call = BlockId::new(Seq::new(1, 0));
-    let _ = memo.step_display(
-        Seq::new(1, 0),
+    let _ = step(&mut memo, 1, call("spawn"));
+    let _ = step(&mut memo, 2, verdict(BlockId::new(Seq::new(1, 0))));
+    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened);
+    assert!(
+        burst(&memo.blocks()[0])
+            .calls()
+            .next()
+            .unwrap()
+            .effects()
+            .is_empty()
+    );
+}
+
+/// One argv that exits differently is two facts: dropping the failure as a
+/// repeat of the success would hide it.
+#[test]
+fn a_command_repeated_to_another_status_is_kept() {
+    use ral_core::fact::{AuditIo, Command, CommandOrigin};
+    let run = |status| {
+        observation(Observed::Command(Command::new(
+            "make",
+            [],
+            status,
+            CommandOrigin::External,
+            AuditIo::default(),
+            None,
+        )))
+    };
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("build"));
+    assert_eq!(delta(&mut memo, 2, run(0)), Delta::Observed(0));
+    assert_eq!(delta(&mut memo, 3, run(1)), Delta::Observed(0));
+    assert_eq!(delta(&mut memo, 4, run(1)), Delta::Quiet);
+}
+
+/// A bare call owns nothing, so an effect after it stands alone rather than
+/// joining a call before it.
+#[test]
+fn an_effect_after_a_bare_call_stands_alone() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("look"));
+    let _ = step(
+        &mut memo,
+        2,
         Display::ToolCall {
             tool: "ral".into(),
-            cmd: "glob '**'".into(),
-            summary: Some("read everything".into()),
+            cmd: crate::record::INVALID_INPUT.into(),
+            summary: None,
         },
     );
-    for i in 0..=BLOCKS_WINDOW as u64 {
-        let value = Observation::instant(
-            ral_core::test_helper::site(),
-            None,
-            Observed::Read(Read {
-                path: format!("f{i}"),
-            }),
-        )
-        .encode();
-        let _ = memo.step_display(Seq::new(2 + i, 0), Display::Observation { value });
-    }
-    assert_eq!(memo.blocks().first().map(Block::id), Some(call));
-}
-
-#[test]
-fn a_model_change_carries_its_window_and_a_bare_one_clears_it() {
-    let selected = |window| crate::record::Selected {
-        context_window: window,
-        ..crate::record::Selected::for_test("m")
-    };
-    let mut memo = Blocks::default();
-    let started = crate::record::Started {
-        session_id: crate::record::AgentId::new(0),
-        name: "main".into(),
-        parent: None,
-        returns: false,
-        selected: selected(Some(200_000)),
-        log_dir: crate::record::fixture_dir().path().to_path_buf(),
-        at_unix_ms: 0,
-    };
-    let _ = memo
-        .step_control(&at(&Control::SessionStarted(started)))
-        .unwrap();
-    assert_eq!(memo.context_window(), Some(200_000));
-    let _ = memo
-        .step_control(&at(&Control::ModelChanged {
-            selected: selected(None),
-        }))
-        .unwrap();
-    assert_eq!(memo.context_window(), None);
-}
-
-/// The screen draws what the human said, never the harness's preface to it.
-#[test]
-fn a_prompt_draws_without_its_preface() {
-    let mut memo = Blocks::default();
-    for (seq, protocol) in [
-        Transcript::UserPrompt {
-            turn: 1,
-            text: "hi".into(),
-            voice: Voice::Human,
-            preface: Some("the folders changed".into()),
-        },
-        Transcript::Steering {
-            text: "also".into(),
-            voice: Voice::Human,
-            preface: Some("the folders changed again".into()),
-        },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let seq = Seq::new(u64::try_from(seq).unwrap() + 1, 0);
-        assert_ne!(memo.step_transcript(seq, protocol), Delta::Quiet);
-    }
-    assert!(matches!(
-        memo.blocks(),
-        [first, second]
-            if matches!(&first.kind, BlockKind::Prompt { text, .. } if text == "hi")
-                && matches!(&second.kind, BlockKind::Prompt { text, .. } if text == "also")
-    ));
+    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened);
+    assert_eq!(
+        reads(burst(&memo.blocks()[0]).calls().next().unwrap()),
+        Vec::<&str>::new()
+    );
 }

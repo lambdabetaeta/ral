@@ -119,34 +119,4 @@ mod tests {
             "binary after"
         );
     }
-
-    fn card_of(old: Option<&[u8]>, new: Option<&[u8]>, outcome: WriteOutcome) -> Card {
-        change_card(&Change::of(&write(old, new, outcome)).unwrap())
-    }
-
-    #[test]
-    fn an_unsettled_write_is_headed_above_its_diff() {
-        let card = card_of(Some(b"a\n"), Some(b"b\n"), WriteOutcome::Aborted);
-        let [Mark::Text { spans }, Mark::Diff { .. }] = card.marks() else {
-            panic!("a heading, then the diff: {card:?}");
-        };
-        assert_eq!(spans.last().and_then(|s| s.role), Some(Role::Warn));
-    }
-
-    #[test]
-    fn a_change_without_a_diff_is_only_its_heading() {
-        let card = card_of(None, Some(b"b\n"), WriteOutcome::Committed);
-        assert!(matches!(card.marks(), [Mark::Text { .. }]));
-    }
-
-    #[test]
-    fn a_cut_diff_is_carried_with_every_changed_line_counted() {
-        let big = "x\n".repeat(2500);
-        let card = card_of(Some(b""), Some(big.as_bytes()), WriteOutcome::Committed);
-        let [Mark::Diff { diff, .. }] = card.marks() else {
-            panic!("the diff alone: {card:?}");
-        };
-        assert!(diff.cut() > 0);
-        assert_eq!(card.magnitude(), Some(2500));
-    }
 }

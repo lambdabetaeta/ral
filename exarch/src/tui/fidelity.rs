@@ -8,8 +8,8 @@
 
 use std::collections::HashSet;
 
-/// The two signals a [`super::block::Block`] carries.  `Default` is sound
-/// prose — both `0`, no modulation — which is what chrome and cards get.
+/// The two signals prose is stamped with.  `Default` is sound prose — both
+/// `0`, no modulation — which is what chrome and cards get.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Fidelity {
     /// Turn-level context-pressure floor, `0..=3`.

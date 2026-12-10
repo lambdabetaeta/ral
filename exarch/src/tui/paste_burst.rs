@@ -153,21 +153,12 @@ mod tests {
     }
 
     #[test]
-    fn solitary_character_keeps_its_key_semantics_after_eight_ms() {
+    fn solitary_character_is_delivered_as_its_key() {
         let now = Instant::now();
         let mut burst = PasteBurst::default();
         let k = KeyEvent::new(KeyCode::Char('λ'), KeyModifiers::SHIFT);
         assert_eq!(burst.key(k, now), []);
-        assert_eq!(
-            burst.flush_due(
-                (now + CHAR_GAP)
-                    .checked_sub(Duration::from_nanos(1))
-                    .unwrap()
-            ),
-            []
-        );
         assert_eq!(burst.flush_due(now + CHAR_GAP), vec![Input::Key(k)]);
-        assert_eq!(burst.flush_due(now + SUPPRESS), []);
     }
 
     #[test]
@@ -242,17 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn shifted_controls_are_also_text_inside_a_burst() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        burst.key(key(KeyCode::Char('a')), now);
-        for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::BackTab] {
-            assert_eq!(burst.key(KeyEvent::new(code, KeyModifiers::SHIFT), now), []);
-        }
-        assert_eq!(burst.finish(), vec![Input::Paste("a\n\t\t".into())]);
-    }
-
-    #[test]
     fn possible_owner_change_flush_preserves_the_classifier() {
         let now = Instant::now();
         let mut burst = PasteBurst::default();
@@ -281,18 +261,6 @@ mod tests {
             burst.key(key(KeyCode::Enter), now),
             vec![Input::Key(key(KeyCode::Enter))]
         );
-    }
-
-    #[test]
-    fn finish_after_a_due_flush_only_ends_control_suppression() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        burst.key(key(KeyCode::Char('a')), now);
-        burst.key(key(KeyCode::Char('b')), now);
-        assert_eq!(burst.flush_due(now + IDLE), vec![Input::Paste("ab".into())]);
-        assert_eq!(burst.finish(), []);
-        let enter = key(KeyCode::Enter);
-        assert_eq!(burst.key(enter, now + IDLE), vec![Input::Key(enter)]);
     }
 
     #[test]

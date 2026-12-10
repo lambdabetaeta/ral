@@ -215,35 +215,43 @@ carries a real hue, so the subject of every row stands as figure against the
 muted label and the body prose.
 
 The record carries raw facts — one `Display::Observation` per observation,
-one `Display::Change` per write or edit. Ownership is the view fold's; the
-**grouping is the frontend's**, derived online by [[map/exarch/frontend|the
-mirror]]. Core surfaces each effect as its own observation, so a burst would
-otherwise read as `read…`, `$…`, `read…`, `$…` — noisy clutter at the rail.
-The rules:
+one `Display::Change` per write or edit. Ownership **and grouping are the
+view fold's** (`record/view.rs`, [[map/exarch/frontend|frontend]]), so every
+printer reads one structure. Core surfaces each effect as its own
+observation, so a burst would otherwise read as `read…`, `$…`, `read…`,
+`$…` — noisy clutter at the rail. The rules:
 
-- **An observation belongs to the most recent call.** The fold
-  (`Blocks::observe`, `record/view.rs`) appends it to the nearest resident
-  `ToolCall` and reports `Delta::Joined`; it opens a block of its own only
-  when no call is resident. So the window counts calls, never effects: a call
-  that reads more files than `BLOCKS_WINDOW` cannot evict itself and strand
-  the rest of its reads as lone lines. The mirror (`Mirror::joined`) joins an
-  effect to the group holding that call by `Seq` (`Block::join`), past
-  whatever landed since: a redirect writes at the *seam*, mid-call, so
-  `read a · write b · read c` stays one run. An effect whose call drew no
-  group renders alone, unframed.
+- **An observation belongs to the call still running.** The fold
+  (`Blocks::observe`) decodes it through `Landed::of`; an effect joins the
+  last intent-bearing call made, wherever it sits, until that call's verdict,
+  and reports `Delta::Observed(at)`, the index of the burst holding it. A
+  redirect writes at the *seam*, mid-call, so `read a · write b · read c`
+  stays one call's, beside one run of changes. A call's own effects all land
+  before its verdict (the run drains its surface before `record_result`);
+  an effect after it is a `spawn` worker's, whose buffered surface
+  `agent/arrival.rs` replays only between batches, and no observation names
+  the call that spawned the worker (`site.script` is lexical: a function
+  defined in turn 3 reports turn 3 when called from turn 9). Such an effect,
+  one with no call made, or one after a bare `Tool` call (which owns
+  nothing) opens an `Observation` block of its own, as does any denial or
+  worker birth. Attributing a worker's effects to its spawning call would
+  need core to stamp the worker's surface with that call. An observation
+  that lands as nothing folds to `Quiet`. The window counts blocks, never
+  their members, so no call or burst can crowd itself out of it.
 - **A change joins the run of changes.** A mutation, not a foldable
-  observation: it joins the always-visible `▎` run standing at the tail or
-  opens one, which *closes* the group, so the next call opens a new one.
-- **Dedupe and list at render.** `group::Call` holds its effects as the
-  facts themselves and drops a repeat in constant time, keyed by its
-  `Fact` — a read by path, an exec by argv, a
-  grep by `(scope, pattern)` — then renders each non-empty effect bucket
-  (reads, greps) and each exec as a `card::Listing`, a head and items split
-  between items, never within, in a fixed Read → Exec → Grep order, the
-  order-independence being the point: a reader does not care how a burst
-  interleaved. Listings and `Tally` read one partition of those facts
-  (`Call::buckets`), so the tally is the three bucket lengths rather than a
-  second sort that has to be kept in agreement.
+  observation: it joins the always-visible `▎` `Changes` block at the tail or
+  opens one, which *closes* the burst, so the next call opens a new one.
+- **Dedupe on arrival, list at render.** `record::Call` holds its effects as
+  the facts themselves and drops a repeat in constant time, keyed by its
+  `Fact` — a read by path, an exec by `(argv, status)`, a grep by
+  `(scope, pattern)`, each what its observation line says — so a repeat is
+  `Quiet` to every printer, headless included. `tui/group.rs`
+  renders each non-empty effect bucket (reads, greps) and each exec as a
+  `card::Listing`, a head and items split between items, never within, in a
+  fixed Read → Exec → Grep order, the order-independence being the point: a
+  reader does not care how a burst interleaved. Listings and `Tally` read one
+  partition of those facts (`group::buckets`), so the tally is the three
+  bucket lengths rather than a second sort that has to be kept in agreement.
 
 A capability check or worker birth joins no group — rare and high-signal enough
 to earn its own line. A denial stands as its own card; a **worker birth** is

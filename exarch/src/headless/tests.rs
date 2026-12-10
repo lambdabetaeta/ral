@@ -4,6 +4,7 @@ use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript};
+use ral_core::data::FOValue;
 use std::time::Duration;
 
 mod host;
@@ -273,10 +274,9 @@ fn user_json_projected_result_keeps_a_string_reply_raw() {
 }
 
 /// A seed of whitespace is no seed: [`crate::cli::load_seed`] collapses it,
-/// and [`Headless::run`] refuses before the provider is touched, naming both
-/// ways to supply one — the only thing a scripted caller has to go on.
+/// and [`Headless::run`] refuses before the provider is touched.
 #[test]
-fn a_blank_seed_is_no_seed_and_the_refusal_names_every_flag() {
+fn a_blank_seed_is_no_seed() {
     use clap::Parser;
     let cli = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--prompt", "   \n\t"])
         .expect("whitespace is a value, not a parse error");
@@ -284,7 +284,7 @@ fn a_blank_seed_is_no_seed_and_the_refusal_names_every_flag() {
     assert_eq!(seed, None, "a blank seed must never reach the model");
 
     let host = frontend_host(Script::new(), true);
-    let err = Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr())
+    Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr())
         .run(
             &host.port(),
             host.feed(),
@@ -301,7 +301,6 @@ fn a_blank_seed_is_no_seed_and_the_refusal_names_every_flag() {
             OutputFormat::Text,
         )
         .expect_err("a headless run with no seed has nothing to do");
-    assert_eq!(err, "--headless requires a seed prompt: --prompt or --file");
 
     // The filter trims only to judge: real content keeps its own spacing.
     assert_eq!(

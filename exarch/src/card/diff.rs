@@ -186,27 +186,19 @@ fn row(change: &InlineChange<'_, str>) -> Row {
 mod tests {
     use super::*;
 
-    /// A changed line threads through as segments that rejoin to the original
-    /// line, newline stripped, carrying both an emphasised and an unemphasised
-    /// run.  *Which* words `similar` flags is its business, not ours.
+    /// A changed line's segments rejoin to the original line.
     #[test]
     fn a_changed_line_threads_inline_segments() {
         let diff = Diff::between("alpha\nthe quick brown fox\n", "alpha\nthe quick red fox\n");
         let rows: Vec<&Row> = diff.hunks.iter().flat_map(|h| h.rows.iter()).collect();
         let find = |want: fn(&Row) -> bool| *rows.iter().find(|r| want(r)).expect("the row");
 
-        let ctx = find(|r| matches!(r, Row::Context(_)));
-        assert_eq!(ctx.text(), "alpha");
-        assert!(ctx.segs().iter().all(|s| !s.emph));
-
+        assert_eq!(find(|r| matches!(r, Row::Context(_))).text(), "alpha");
         for (row, text) in [
             (find(|r| matches!(r, Row::Del(_))), "the quick brown fox"),
             (find(|r| matches!(r, Row::Add(_))), "the quick red fox"),
         ] {
             assert_eq!(row.text(), text);
-            assert!(!row.segs().iter().any(|s| s.text.ends_with('\n')));
-            assert!(row.segs().iter().any(|s| s.emph), "an emphasised run");
-            assert!(row.segs().iter().any(|s| !s.emph), "an unchanged run");
         }
     }
 

@@ -1,13 +1,13 @@
 //! A session's `record.jsonl`, rendered as the scrollback read — for `/export`
 //! and `exarch export`.  The log is replayed through the scrollback's own
-//! [`Mirror`], and each block it lets go is handed to a [`Render`]er.
+//! [`Mirror`], and each block the fold lets go is handed to a [`Render`]er.
 
-use super::block::Block;
+use super::block::Face;
 use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use super::text::is_blank;
-use crate::record::{Fold, Record, Recorded, Refusal, Snapshot};
+use crate::record::{Block, Fold, Record, Recorded, Refusal, Snapshot};
 use crate::site::{Silent, site};
 use ral_core::own::create_named;
 use std::io::{self, Write};
@@ -20,7 +20,7 @@ pub enum Format {
 }
 
 trait Render {
-    fn block(&mut self, block: &Block, agent: AgentSlot) -> io::Result<()>;
+    fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()>;
 }
 
 /// Plain text: each block forced whole — the script, diff and prose are on the
@@ -32,8 +32,8 @@ struct Plain<'a> {
 }
 
 impl Render for Plain<'_> {
-    fn block(&mut self, block: &Block, agent: AgentSlot) -> io::Result<()> {
-        for row in block.log_rows(agent) {
+    fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()> {
+        for row in block.slot().log_rows(block.kind(), agent) {
             let line = row.into_line();
             let blank = is_blank(&line);
             if blank && self.prev_blank {
@@ -101,9 +101,8 @@ pub(crate) fn export(snapshot: &Snapshot, out: &mut dyn Write, format: Format) -
         if let Some(error) = failed {
             return Err(error);
         }
-        let agent = mirror.agent;
-        for block in mirror.finish() {
-            render.block(&block, agent)?;
+        for block in mirror.fold.blocks() {
+            render.block(block, mirror.agent)?;
         }
         drop(render);
     }

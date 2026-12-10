@@ -16,6 +16,7 @@ use super::{Card, Mark, Role, Span};
 
 /// An observation the rail draws, by where it lands; evaluation, a write (drawn
 /// as its change), an allowed check and a desk-fed act have none.
+#[derive(Debug)]
 pub(crate) enum Landed {
     /// Folds onto the call above it, which buckets the fact itself.
     Effect(Effect),

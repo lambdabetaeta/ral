@@ -408,14 +408,12 @@ fn idle_age_mark(idle: Duration) -> String {
 /// made a tool call, `○` one that did not.  A `dying` row — one in its linger
 /// window — leads with `√`, or `╳` if it ended on an error.
 fn turn_cells(sb: &Scrollback, dying: bool) -> String {
-    let turns = sb.turns();
-    let tail = turns.len().saturating_sub(MATRIX_TURNS_W);
     let mut s = String::new();
     if dying {
         s.push(if sb.last_is_error() { '╳' } else { '√' });
     }
     let room = MATRIX_TURNS_W.saturating_sub(s.chars().count());
-    for &had_call in turns[tail..].iter().rev().take(room).rev() {
+    for had_call in sb.turns(room) {
         s.push(if had_call { '●' } else { '○' });
     }
     s

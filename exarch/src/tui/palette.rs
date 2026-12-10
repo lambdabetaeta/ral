@@ -240,6 +240,3 @@ pub(super) fn span_style(role: Option<Role>) -> Style {
 pub(super) fn card_span(cs: &CardSpan) -> Span<'static> {
     Span::styled(cs.text.clone(), span_style(cs.role))
 }
-
-#[cfg(test)]
-mod tests;

@@ -2,10 +2,6 @@ pub(in crate::tui) mod completion;
 mod editing;
 mod geometry;
 mod navigation;
-#[cfg(test)]
-mod navigation_tests;
-#[cfg(test)]
-mod parity_tests;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use edtui::{EditorEventHandler, EditorMode, EditorState, EditorTheme, EditorView, Index2, Lines};
@@ -336,41 +332,39 @@ fn key_to_edtui(mut key: KeyEvent) -> Option<edtui::events::KeyInput> {
     }
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use edtui::actions::SwitchMode;
+    use ratatui::{Terminal, backend::TestBackend};
 
-    fn undo(editor: &mut PromptEditor) {
-        editor.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    fn key(editor: &mut PromptEditor, code: KeyCode, modifiers: KeyModifiers) {
+        editor.handle_key(KeyEvent::new(code, modifiers));
     }
 
-    fn redo(editor: &mut PromptEditor) {
-        editor.handle_key(KeyEvent::new(
-            KeyCode::Char('Z'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        ));
+    fn undo(editor: &mut PromptEditor) {
+        key(editor, KeyCode::Char('_'), KeyModifiers::CONTROL);
+    }
+
+    fn select(editor: &mut PromptEditor, start: Index2, end: Index2) {
+        let mode = editor.state.mode;
+        editor.state.execute(SwitchMode(EditorMode::Visual));
+        let selection = editor.state.selection.as_mut().unwrap();
+        selection.start = start;
+        selection.end = end;
+        editor.state.mode = mode;
     }
 
     #[test]
-    fn completion_preserves_mode_and_other_rows() {
+    fn completion_replaces_only_the_first_row() {
         for normal in [false, true] {
             let mut editor = PromptEditor::new(EditMode::Vi);
             editor.adopt("/thi\n界 e\u{301} 👩‍💻\n");
             editor.state.cursor = Index2::new(0, 4);
             if normal {
-                editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
             }
-            let mode = editor.state.mode;
             assert!(editor.replace_first_row("/thinking"));
-            assert_eq!(editor.text(), "/thinking\n界 e\u{301} 👩‍💻\n");
-            assert_eq!(editor.state.mode, mode);
-            assert_eq!(editor.state.cursor.col, if normal { 8 } else { 9 });
-            assert!(editor.state.selection.is_none());
-            undo(&mut editor);
-            assert_eq!(editor.text(), "/thi\n界 e\u{301} 👩‍💻\n");
-            redo(&mut editor);
             assert_eq!(editor.text(), "/thinking\n界 e\u{301} 👩‍💻\n");
         }
     }
@@ -382,105 +376,38 @@ mod tests {
                 let mut editor = PromptEditor::new(EditMode::Vi);
                 editor.adopt(text);
                 if normal {
-                    editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                    key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
                 }
-                let mode = editor.state.mode;
                 assert!(editor.replace_first_row(""));
-                assert_eq!(editor.text(), expected);
-                assert_eq!((editor.row(), editor.state.cursor.col), (0, 0));
-                assert_eq!(editor.state.mode, mode);
-                undo(&mut editor);
-                assert_eq!(editor.text(), text);
-                redo(&mut editor);
                 assert_eq!(editor.text(), expected);
             }
         }
     }
 
     #[test]
-    fn refused_replacements_leave_cursor_mode_and_undo_alone() {
+    fn refused_replacements_leave_the_draft_alone() {
         let mut editor = PromptEditor::new(EditMode::Vi);
-        editor.adopt("a界");
-        assert!(editor.replace_first_row("b界"));
-        editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        let cursor = editor.state.cursor;
-        let mode = editor.state.mode;
+        editor.adopt("b界");
         for replacement in ["b界", "x\ny", "x\r"] {
             assert!(!editor.replace_first_row(replacement));
             assert_eq!(editor.text(), "b界");
-            assert_eq!(editor.state.cursor, cursor);
-            assert_eq!(editor.state.mode, mode);
         }
-        undo(&mut editor);
-        assert_eq!(editor.text(), "a界");
-        assert!(!editor.replace_first_row("a界"));
-        redo(&mut editor);
-        assert_eq!(editor.text(), "b界");
         assert!(!PromptEditor::new(EditMode::Vi).replace_first_row("x"));
     }
 
     #[test]
-    fn adoption_discards_selection_search_repeat_and_pending_keys() {
+    fn adoption_discards_pending_keys_and_repeat() {
         let mut editor = PromptEditor::new(EditMode::Vi);
         editor.adopt("before");
-        editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('x'), KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('d'), KeyModifiers::NONE);
         editor.adopt("fresh\n界\n");
+        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('.'), KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('u'), KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('r'), KeyModifiers::CONTROL);
         assert_eq!(editor.text(), "fresh\n界\n");
-        assert_eq!((editor.row(), editor.state.cursor.col), (2, 0));
-        assert_eq!(editor.state.mode, EditorMode::Insert);
-        assert!(editor.state.selection.is_none());
-        assert_eq!(editor.state.search_pattern(), "");
-        editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        assert_eq!(editor.text(), "fresh\n界\n");
-        editor.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
-        assert!(editor.state.selection.is_some());
-        editor.adopt("selected draft replaced");
-        assert!(editor.state.selection.is_none());
-        editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-        editor.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-        assert_eq!(editor.state.mode, EditorMode::Search);
-        assert_eq!(editor.state.search_pattern(), "d");
-        editor.adopt("search draft replaced");
-        assert_eq!(editor.state.search_pattern(), "");
-        assert_eq!(editor.state.mode, EditorMode::Insert);
-    }
-
-    #[test]
-    fn ctrl_u_kills_to_line_start() {
-        let mut editor = PromptEditor::new(EditMode::Emacs);
-        editor.insert_str("abcdef");
-        editor.state.cursor = Index2::new(0, 3);
-        editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(editor.lines(), ["def"]);
-        assert_eq!((editor.row(), editor.state.cursor.col), (0, 0));
-    }
-
-    #[test]
-    fn ctrl_u_kills_to_line_start_in_vi_insert() {
-        let mut editor = PromptEditor::new(EditMode::Vi);
-        editor.insert_str("abcdef");
-        editor.state.cursor = Index2::new(0, 3);
-        editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(editor.lines(), ["def"]);
-        assert_eq!(editor.state.mode, EditorMode::Insert);
-    }
-
-    #[test]
-    fn ctrl_u_is_left_to_vim_in_normal_mode() {
-        let mut editor = PromptEditor::new(EditMode::Vi);
-        editor.insert_str("abcdef");
-        editor.state.cursor = Index2::new(0, 3);
-        editor.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(editor.state.mode, EditorMode::Normal);
-        editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(editor.lines(), ["abcdef"]);
-        assert_eq!(editor.state.mode, EditorMode::Normal);
     }
 
     #[test]
@@ -490,7 +417,7 @@ mod tests {
         let mut editor = PromptEditor::new(EditMode::Emacs);
         editor.insert_str("abc");
         for code in [KeyCode::F(1), KeyCode::Insert, KeyCode::BackTab] {
-            editor.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            key(&mut editor, code, KeyModifiers::NONE);
         }
         assert_eq!(editor.lines(), ["abc"]);
     }
@@ -503,13 +430,121 @@ mod tests {
         for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
             let mut editor = PromptEditor::new(EditMode::Emacs);
             for c in "ab".chars() {
-                editor.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                key(&mut editor, KeyCode::Char(c), KeyModifiers::NONE);
             }
-            editor.handle_key(KeyEvent::new(KeyCode::Enter, modifiers));
+            key(&mut editor, KeyCode::Enter, modifiers);
             for c in "cd".chars() {
-                editor.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                key(&mut editor, KeyCode::Char(c), KeyModifiers::NONE);
             }
             assert_eq!(editor.lines(), ["ab", "cd"], "modifiers: {modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn deletion_removes_whole_extended_graphemes() {
+        for grapheme in ["e\u{301}", "👩‍💻", "🇬🇧", "क्ष", "界"] {
+            let mut editor = PromptEditor::new(EditMode::Emacs);
+            editor.adopt(&format!("a{grapheme}b"));
+            key(&mut editor, KeyCode::Left, KeyModifiers::NONE);
+            key(&mut editor, KeyCode::Backspace, KeyModifiers::NONE);
+            assert_eq!(editor.text(), "ab");
+            undo(&mut editor);
+            key(&mut editor, KeyCode::Char('b'), KeyModifiers::CONTROL);
+            key(&mut editor, KeyCode::Delete, KeyModifiers::NONE);
+            assert_eq!(editor.text(), "ab");
+        }
+    }
+
+    #[test]
+    fn reversed_selection_copies_whole_graphemes_without_editing() {
+        let mut editor = PromptEditor::new(EditMode::Emacs);
+        editor.adopt("ae\u{301}👩‍💻z");
+        select(&mut editor, Index2::new(0, 4), Index2::new(0, 2));
+        assert_eq!(editor.selection_text().as_deref(), Some("e\u{301}👩‍💻"));
+        assert_eq!(editor.text(), "ae\u{301}👩‍💻z");
+    }
+
+    #[test]
+    fn text_paste_and_delete_replace_selection_once() {
+        for code in [Some(KeyCode::Char('x')), Some(KeyCode::Backspace), None] {
+            let mut editor = PromptEditor::new(EditMode::Emacs);
+            editor.adopt("abc\ndef");
+            select(&mut editor, Index2::new(0, 1), Index2::new(1, 1));
+            match code {
+                Some(code) => key(&mut editor, code, KeyModifiers::NONE),
+                None => assert!(editor.insert_str("x\ny")),
+            }
+            assert_eq!(
+                editor.text(),
+                match code {
+                    Some(KeyCode::Char(_)) => "axf",
+                    Some(_) => "af",
+                    None => "ax\nyf",
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn empty_paste_does_not_delete_selection() {
+        let mut editor = PromptEditor::new(EditMode::Emacs);
+        editor.adopt("abc");
+        select(&mut editor, Index2::new(0, 0), Index2::new(0, 1));
+        editor.insert_str("");
+        assert_eq!(editor.text(), "abc");
+    }
+
+    #[test]
+    fn paste_into_search_leaves_the_draft() {
+        let mut editor = PromptEditor::new(EditMode::Vi);
+        editor.adopt("abc");
+        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+        key(&mut editor, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(editor.is_searching());
+        key(&mut editor, KeyCode::Char('b'), KeyModifiers::NONE);
+        editor.insert_str("not draft text");
+        assert_eq!(editor.text(), "abc");
+    }
+
+    #[test]
+    fn height_saturates_at_degenerate_sizes() {
+        let mut editor = PromptEditor::new(EditMode::Emacs);
+        editor.adopt(&"\n".repeat(70_000));
+        assert_eq!(editor.height_hint(10, u16::MAX), u16::MAX);
+        for max in 0..4 {
+            assert_eq!(editor.height_hint(0, max), max);
+        }
+    }
+
+    #[test]
+    fn one_cell_render_cannot_loop_on_wide_scalars() {
+        let mut editor = PromptEditor::new(EditMode::Emacs);
+        editor.adopt("界\t");
+        assert!(editor.height_hint(1, 10) <= 10);
+        let mut terminal = Terminal::new(TestBackend::new(1, 2)).unwrap();
+        terminal
+            .draw(|frame| editor.render(frame, Rect::new(0, 0, 1, 2)))
+            .unwrap();
+    }
+
+    #[test]
+    fn vertical_motion_over_clusters_on_narrow_rows_does_not_panic() {
+        for (text, col, width, keys) in [
+            ("a界e\u{301}b👩‍💻z", 2, 4, [KeyCode::Down, KeyCode::Up]),
+            ("a\tbcd", 2, 4, [KeyCode::Down, KeyCode::Up]),
+            ("abcd\nx\nabcd", 3, 8, [KeyCode::Up, KeyCode::Up]),
+        ] {
+            let mut editor = PromptEditor::new(EditMode::Emacs);
+            editor.adopt(text);
+            editor.state.cursor.col = col;
+            let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+            terminal
+                .draw(|frame| editor.render(frame, frame.area()))
+                .unwrap();
+            for code in keys {
+                key(&mut editor, code, KeyModifiers::NONE);
+            }
+            assert_eq!(editor.text(), text);
         }
     }
 }

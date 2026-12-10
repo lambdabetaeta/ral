@@ -188,16 +188,41 @@ elapsed time, actual ending and how to use `await` / `workers`.
   extent and read handle under the writer mutex, then streaming commits beyond
   a `Cursor` outside it. Commits arriving after that extent take the channel.
   `record/replay.rs` owns replay/refusal; `Emitter` and `AgentLog` are crate-private.
-- `record/view.rs::Blocks` folds each witnessed fact; `Delta` reports
-  `Opened`, `Grew`, `Patched`, `Rewound`, `Cleared`, or `Quiet`.
-  `tui/mirror.rs::Mirror` maintains one rendered block per retained incident;
-  `Scrollback::commit` catches up from the log at birth or a commit gap.
-  Duplicate commits fold once. Headless/Synod sinks narrate rather than catch up.
+- `record/view.rs::Blocks<S>` folds each witnessed fact into the blocks a
+  reader takes in, and is the one owner of grouping, ownership and lifetime:
+  a `Burst` (deliberation, intent-bearing `Call`s and the turn rules between
+  them as `Member`s), a run of `Changes`, an `Observation` no call owns, and
+  barriers. Thinking, a call or a turn rule joins the burst at the tail, a
+  change the run at the tail; a turn rule with no burst open is its own
+  `Turn` block; an effect joins the last call made, past whatever landed
+  since, until that call's verdict, deduped on arrival; a verdict settles its
+  call by `BlockId`; a bare (`summary: None`) call is a `Tool` barrier owning
+  nothing. `Delta` reports `Opened`, `Grew`, `Joined` (all at the tail),
+  `Observed(at)`, `Patched(at)` (the index of the burst the step changed,
+  which it cannot shift: it opens nothing, so evicts nothing), `Rewound`,
+  `Cleared`, or `Quiet`; `try_step` also hands back the blocks that left the
+  window. Each block carries a printer slot `S`
+  and a revision bumped by every in-place change, so a printer's cache of a
+  block lives and dies with it and can never go stale. A rewind cuts at the
+  first turn at or past its anchor, inside a burst when the turn rule is one
+  of its members. Nudges and harness results draw nothing and fold to
+  `Quiet`.
+- `tui/mirror.rs::Mirror` steps a `Blocks<Face>` and glosses only what a
+  step touched: prose's fidelity and continuation, a burst's grain and each
+  call's context floor as it was made. `Face` (`tui/block.rs`) holds that
+  gloss, the dials and the render memo, keyed by width, dials and revision.
+  Live chrome is a fold block too (`Blocks::aside`, `BlockKind::Aside`): it
+  closes the tail, so what lands after it opens below it, and it leaves with
+  the window like any block. `Scrollback::commit` catches up from the log at
+  birth or a commit gap. Duplicate commits fold once. Headless/Synod sinks
+  narrate rather than catch up; headless prints a burst or run by its last
+  member, the one the step added.
 - Resume catches up each child only to its recorded pre-run extent, draws
   the resumed note there, then catches up the new run. The bus's usage meter
   plus resumed usage supplies totals, independent of views.
 - A held session directory contains `record.jsonl` alone.
-  `tui/export.rs::export_to` renders a validated fixed `Snapshot` through `Mirror`,
+  `tui/export.rs::export_to` renders a validated fixed `Snapshot` through
+  `Mirror`, each block as the fold lets it go and the rest at the end,
   creating a new destination rather than overwriting. Live `/export` uses
   `Reader::snapshot`, requiring a watermark-covered extent. Standalone
   `inactive_snapshot` accepts only associated inactive managed sessions,
@@ -252,8 +277,32 @@ commit yields at most one event it narrates.
   derives rows/connectors from the forest before clipping; idle demotion is
   computed from the inbox exchange clock, never stored as lifecycle state.
 - `scrollback.rs` owns viewport and live tails; `block.rs`, `group.rs` and
-  `dial.rs` own graded disclosure. The `Blocks` window bounds retained
-  incidents; mirror trimming follows the fold rather than a second policy.
+  `dial.rs` own graded disclosure. `BLOCKS_WINDOW` (10 000 blocks) is the
+  only retention bound; the scrollback has no trim of its own. Its cost is
+  memory alone, because nothing per record or per frame walks the window:
+  - **Layout is incremental.** `Scrollback::laid` holds, for a prefix of the
+    fold's blocks, each block's absolute end row and seam state. A frame lays
+    out only blocks past that prefix (`lay`); a change unlays from the first
+    block it touched (`Mirror::take_stale`, `relay`), and a record touches
+    the tail, or the burst holding the call it settles or observes. Row
+    lookup is a binary search (`find`), drawing reads the visible rows only,
+    and a retired head is a `VecDeque` drain, with row and block indices
+    counted from the scrollback's origin so a held hit or scroll offset
+    survives it. A gesture's lookups (hit, hover head, row width, selection)
+    read the open line's rows as the last render drew them (`Tail`) ahead of
+    the laid block they redraw, since the line can move that block's parts.
+    A width change or `/thinking` re-lays every block once:
+    about 19 µs a block in a release build, some 0.2 s for a full window,
+    which is what keeps the window at 10^4 rather than 10^5.
+  - **Readouts are bounded.** The matrix's turn cells walk back over the
+    turns shown (`Scrollback::turns`); lines touched is a running count kept
+    as changes land, which neither a rewind nor the window takes back,
+    since neither reverts the code.
+  - **The bound.** Replaying recorded sessions measured 3 to 5 KB a block
+    (fold data under 1 KB, memoised rows the rest; median 5 rows a block),
+    so a full window is about 30 to 50 MB per view. A single block is
+    unbounded (a burst of thousands of calls, a long diff at `Full`), as it
+    was under the smaller window; one such outlier measured 0.5 MB.
 - `row.rs::Row { gutter, content }` keeps marginal ink out of copying.
   `render.rs` lays out at the known width, records gesture geometry, and
   brackets terminal writes in synchronized updates. `gesture.rs` returns
@@ -262,7 +311,9 @@ commit yields at most one event it narrates.
   agent, luminance to magnitude/figure-ground. Machine output is recessed;
   human prompts have their own neutral fence. Cards use one mark interpreter.
 - `record/stream.rs::Stream` cuts prose/thinking at newlines; the view draws
-  the uncommitted tail in the block that will absorb it. `Boundary` retires
+  the uncommitted tail in the block that will absorb it, chosen by the fold's
+  own rule (`Blocks::takes_answer`, `takes_thinking`, `Burst::grows_thinking`),
+  so the record that completes a line never moves the picture. `Boundary` retires
   abandoned tails. `md.rs` shares ral highlighting with tool panels, renders
   math through `tui-math`, and falls back to literal source on refusal.
 - `prompt.rs` and `prompt/editor/` own drafts, history, undo and the fuzzy

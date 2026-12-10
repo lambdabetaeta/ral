@@ -187,10 +187,11 @@ placement, framing in its agent's hue at the register's own margin.
 
 ## Block — derived disclosure and aggregation
 
-`BlockKind::Card { card, framed, dial }` (`tui/block.rs`) carries the render
-document, a `framed` flag (a surfaced denial is framed; a lone effect is not),
-and its `Dial`, the rung it is read at.
-Disclosure is **derived**, not named: `BlockKind::card` gives a card a `Dial`
+A card block draws through its `Face` (`tui/block.rs`): `Shape::Card { card,
+framed }` reads the fold's `Card`, `Context` or `Observation` block as a
+render document, framed for a surfaced card or a denial and unframed for a
+lone effect, and the face's `Dial` is the rung it is read at.
+Disclosure is **derived**, not named: `Face::new` gives a card a `Dial`
 exactly when it holds a `diff` (`Card::has_diff()`), and such a card reads as
 its header alone at `Tally`, its first `DIFF_PEEK_ROWS` rows at `Summary` —
 the rung it opens at — or the complete diff at `Full`; a card of only
@@ -205,19 +206,18 @@ A file change is not a card but a fact, `card/change.rs`'s `Change { path,
 outcome, diff }` ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]),
 its `Diff` cut at the source by `Diff::between` (`card/diff.rs`, public for
 desktop's diff review) to 2000
-rows with exact `added`/`removed` counts. The mirror holds a run of them as
+rows with exact `added`/`removed` counts. The view fold holds a run of them as
 `BlockKind::Changes`: a change joins the run standing at the tail
-(`Block::admit_change`, `Scrollback::absorb`) or opens one, and
+(`Blocks::change`) or opens one, and
 `tui/diff.rs`'s `changes_body` draws it — each file once in first-touch order,
 its changes stacked under one header, every header at every rung, `Summary`
 sharing `DIFF_PEEK_ROWS` across the run and `Full` ending a source-cut diff in
 `⋮ N more changed lines`. Headless and synod draw one change at a time through
 `change_card`, whose `diff` mark carries the whole `Diff`; each renderer
 (`diff_body`, `card_stderr`, desktop's `renderMarkCard`, which the change
-report shares) heads it with the true counts and marks the cut itself. Every other card is its own block: the scrollback reads a
-`Display::Card`'s card once, as the fold opens it, and pushes it as a barrier;
+report shares) heads it with the true counts and marks the cut itself. Every other card is its own block, a barrier in the fold;
 an observation effect instead joins the call the view fold attached it to
-(`Delta::Joined`, `Block::join`).
+(`Blocks::observe`, `Delta::Observed`).
 
 ## Machine log
 

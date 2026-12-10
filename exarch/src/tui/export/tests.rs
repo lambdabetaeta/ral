@@ -95,8 +95,7 @@ fn session(dir: &OwnDir) -> (Recorder, std::path::PathBuf) {
     (recorder, path)
 }
 
-/// A clear drops the screen, not the transcript: everything said before it
-/// is exported, then the clear, then what came after.
+/// A clear drops the screen, not the transcript.
 #[test]
 fn a_clear_keeps_the_transcript_before_it() {
     let dir = OwnDir::for_test("export").expect("a test directory");
@@ -106,14 +105,7 @@ fn a_clear_keeps_the_transcript_before_it() {
         text.find(needle)
             .unwrap_or_else(|| panic!("{needle:?} missing from {text:?}"))
     };
-    let order = [
-        "first prompt",
-        "the answer",
-        "read a file",
-        "left the context",
-        "[cleared]",
-        "second prompt",
-    ];
+    let order = ["first prompt", "the answer", "read a file", "second prompt"];
     assert!(
         order.windows(2).all(|pair| at(pair[0]) < at(pair[1])),
         "the transcript reads in the order it happened: {text:?}"

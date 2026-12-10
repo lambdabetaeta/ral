@@ -1,14 +1,17 @@
 //! The reader's atom.
 //!
-//! A [`Block`] is what a reader takes in at once, and a session's scrollback
-//! is a `Vec<Block>` mirroring the view fold one incident at a time.  Two
-//! kinds of block carry a [`Detail`] dial: a [`Group`] — one burst of
-//! deliberation and the work it ordered — carries one per part, and an act or
-//! a diff card carries the one.  Prose is product to read rather than process
-//! to reduce, and chrome is already a line or two, so both render whole.
+//! A session's scrollback is the view fold's own blocks, each carrying a
+//! [`Face`] in its slot: what this frontend derived for it as it landed, its
+//! [`Detail`] dials, and the visual rows it last rendered.  The fold decides
+//! what a block is and how long it lives; a face only draws it.  Two kinds of
+//! block carry a dial: a burst — deliberation and the work it ordered —
+//! carries one per part, and an act or a diff card carries the one.  Prose is
+//! product to read rather than process to reduce, and chrome is already a line
+//! or two, so both render whole.
 //!
-//! A block memoises the visual rows it last produced, keyed by the width and
-//! dials they were built at, so a dial re-renders one block and a resize the mirror.
+//! A face memoises the rows it last produced, keyed by the width, its dials
+//! and the fold's revision of its block, so a dial re-renders one block and a
+//! resize the screen.
 
 use super::banner;
 use super::dial::{Detail, Dial, Part};
@@ -20,17 +23,20 @@ use super::palette::{AgentSlot, QUEUED_PROMPT_BG, READ_W, SLATE, content_w};
 use super::rail::{self, RailKind};
 use super::row::Row;
 use super::text::{self, is_blank};
-use crate::card::{Card, Change, Effect, Span as CardSpan};
+use crate::card::{self, Card, Change, Landed, Span as CardSpan};
 use crate::provider::ProviderError;
 use crate::record::fault::Readout;
-use crate::record::{Seq, Settlement, Verdict};
+use crate::record::{BlockId, BlockKind, Burst, INVALID_INPUT, Settlement};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Chrome as data: every builder renders itself fresh at the width its block
 /// is shown at, rather than laying out once against a fixed budget the mirror
 /// then wraps a second time.
+#[derive(Clone)]
 pub(super) enum Chrome {
     Turn,
     /// The human's turn, tinted [`super::palette::PROMPT_INK`] and ruled
@@ -119,167 +125,325 @@ impl Chrome {
     }
 }
 
-/// A group's `∴` part: each stretch of thinking the fold committed, in
-/// arrival order; the mass of the prose they became — the deliberation
-/// grain's denominator, which the record cannot carry, being recorded before
-/// the prose it precedes.
+/// What this frontend wrote beside a fold block as it landed: what the record
+/// cannot carry, because it is read off the stream around the block.
 #[derive(Default)]
-pub(super) struct Thinking {
-    text: Vec<String>,
-    answer_chars: u32,
+pub(super) enum Gloss {
+    #[default]
+    Bare,
+    /// `continues` is true when the previous rendering block is prose too:
+    /// this paragraph then keeps the margin and drops the `·`, so one response
+    /// wears one rail mark.
+    Prose { fidelity: Fidelity, continues: bool },
+    /// The mass of the prose the deliberation became — the grain's
+    /// denominator, recorded after the burst it weighs — and each call's
+    /// context floor as it was made.
+    Burst {
+        answer_chars: u32,
+        floors: HashMap<BlockId, u8>,
+    },
+    /// An aside's whole content.
+    Chrome(Chrome),
 }
 
-impl Thinking {
-    fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-
-    /// The deliberation's mass with `open`, the line no record covers yet —
-    /// the grain's numerator.
-    fn chars(&self, open: &str) -> u32 {
-        let n: usize = self.with(open).map(|t| t.chars().count()).sum();
-        u32::try_from(n).unwrap_or(u32::MAX)
-    }
-
-    /// Its bulk with `open` — the header's size bar and the rail's value
-    /// step.  Both saturate: a count read as a magnitude may not wrap.
-    fn lines(&self, open: &str) -> u32 {
-        let n: usize = self.with(open).map(|t| t.lines().count()).sum();
-        u32::try_from(n).unwrap_or(u32::MAX)
-    }
-
-    fn with<'a>(&'a self, open: &'a str) -> impl Iterator<Item = &'a str> {
-        self.text.iter().map(String::as_str).chain([open])
-    }
-}
-
-/// One burst of deliberation and the work it ordered, read as a single
-/// object: the thinking hoisted above the calls it led to, so a turn reads
-/// *thought, work, answer* rather than in the interleaving the wire happened
-/// to deliver.  Deliberation alone holds no calls; a lone call no thinking.
-pub(super) struct Group {
-    thinking: Thinking,
-    calls: Vec<group::Call>,
-    /// Which part the last member arrived on — what an open line grows.
-    last: Part,
-}
-
-/// What may join a group: deliberation, work, and the turn rules between
-/// them.  A call's effects join the call itself, by [`Block::join`].
-pub(super) enum Member {
-    Thinking(String),
-    Call(group::Call),
-    /// A turn boundary interior to a burst: each call is its own provider
-    /// round-trip, so one lands between consecutive calls.  Bookkeeping,
-    /// drawn as nothing — left a barrier it would cut every burst to one call.
-    Turn,
-}
-
-impl Group {
-    /// Open a group on `member`.
-    fn opening(member: Member) -> Self {
-        let mut group = Self {
-            thinking: Thinking::default(),
-            calls: Vec::new(),
-            last: Part::Run,
-        };
-        let _ = group.grow(member);
-        group
-    }
-
-    /// Take `member` in, reporting whether the group's picture moved: a turn
-    /// rule interior to a burst is bookkeeping and changes nothing.
-    fn grow(&mut self, member: Member) -> bool {
-        match member {
-            Member::Thinking(text) => {
-                self.thinking.text.push(text);
-                self.last = Part::Thinking;
-            }
-            Member::Call(call) => {
-                self.calls.push(call);
-                self.last = Part::Run;
-            }
-            Member::Turn => return false,
-        }
-        true
-    }
-
-    /// The `∴` part: the grain and bulk of the whole, and — past the header
-    /// rung — each stretch in turn.  `open` is the line no record covers yet,
-    /// drawn where its record will land: onto the last stretch while thinking
-    /// is what the group last took, else as a stretch of its own.
-    fn deliberation(&self, at: Detail, width: u16, open: &str) -> Vec<Line<'static>> {
-        let t = &self.thinking;
-        let mut ls = line::thinking_header(t.chars(open), t.lines(open), t.answer_chars);
-        if at >= Detail::Full {
-            // One deliberation, one document: the stretches are joined as
-            // paragraphs, so the seam between two of them reads as a break
-            // and not as a wrap.
-            let mut text = t
-                .text
-                .iter()
-                .map(|s| s.trim_end())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if !open.is_empty() {
-                // Continuing, the newline the stretch was trimmed of is the
-                // one that separates them.
-                text.push_str(if self.last == Part::Thinking {
-                    "\n"
-                } else {
-                    "\n\n"
-                });
-                text.push_str(open);
-            }
-            ls.push(Line::default());
-            ls.extend(md::render_thinking(&text, width, MD_INDENT));
-        }
-        ls
-    }
-}
-
-/// What a block carries — each variant a pure function of its data, the
-/// target width, and its own rung.
-pub(super) enum BlockKind {
-    /// One fold Answer block.  `continues` is true when the previous
-    /// rendering block is prose too: this paragraph then keeps the margin and
-    /// drops the `·`, so one response wears one rail mark.
+/// What a block draws as: its kind read through its gloss.
+enum Shape<'a> {
     Prose {
-        src: String,
+        src: &'a str,
         fidelity: Fidelity,
         continues: bool,
     },
-    Group(Group),
+    Burst {
+        burst: &'a Burst,
+        answer_chars: u32,
+        floors: Option<&'a HashMap<BlockId, u8>>,
+    },
     /// A harness act — `spawn`, `cancel`, `message`, `reply`, `schedule`,
     /// `unschedule`.  It changes the world outside the turn, so it is no
     /// observation: never folded into a run, and carrying no magnitude.
     Act {
-        verb: String,
-        subject: Option<String>,
-        payload: String,
+        verb: &'a str,
+        subject: Option<&'a str>,
+        payload: &'a str,
         failed: bool,
     },
-    /// A run of file changes, read as one patch: whatever the work between
-    /// two calls wrote or edited.
-    Changes {
-        changes: Vec<Change>,
-    },
-    /// A render document a kit surfaced — a stack of [`Card`] marks
-    /// re-rendered from data at every width.  It is dialable exactly when it
-    /// holds a `diff` mark.
+    Changes(&'a [Change]),
+    /// A render document re-rendered from data at every width; dialable
+    /// exactly when it holds a `diff` mark.  A surfaced card is framed; a lone
+    /// effect is not.
     Card {
-        card: Card,
-        /// A surfaced denial is framed; a lone effect is not.
+        card: Cow<'a, Card>,
         framed: bool,
     },
-    /// A summary-less tool call, inert under the shut triangle.  `details` is
-    /// `None` for a parse failure (`INVALID_INPUT`): such a call renders
-    /// nothing, present only as the barrier a stray result stops at.
-    Tool {
-        details: Option<String>,
-    },
-    /// Meta content the mirror draws itself, not authored by a fold block.
-    Chrome(Chrome),
+    /// A summary-less tool call, inert under the shut triangle.
+    Tool(&'a str),
+    Chrome(Cow<'a, Chrome>),
+    /// A call whose input did not parse: present, and drawn as nothing.
+    Nothing,
+}
+
+impl<'a> Shape<'a> {
+    fn of(kind: &'a BlockKind, gloss: &'a Gloss) -> Self {
+        use BlockKind as K;
+        let chrome = |c: Chrome| Shape::Chrome(Cow::Owned(c));
+        let note = |text: String| chrome(Chrome::Note(text));
+        match kind {
+            K::Burst(burst) => {
+                let (answer_chars, floors) = match gloss {
+                    Gloss::Burst {
+                        answer_chars,
+                        floors,
+                    } => (*answer_chars, Some(floors)),
+                    _ => (0, None),
+                };
+                Self::Burst {
+                    burst,
+                    answer_chars,
+                    floors,
+                }
+            }
+            K::Answer { text } => {
+                let (fidelity, continues) = match gloss {
+                    Gloss::Prose {
+                        fidelity,
+                        continues,
+                    } => (*fidelity, *continues),
+                    _ => (Fidelity::default(), false),
+                };
+                Self::Prose {
+                    src: text,
+                    fidelity,
+                    continues,
+                }
+            }
+            K::Prompt { text, .. } => chrome(Chrome::Prompt(text.clone())),
+            K::Tool { cmd, .. } if cmd == INVALID_INPUT => Self::Nothing,
+            K::Tool { cmd, .. } => Self::Tool(cmd),
+            K::HarnessCall {
+                verb,
+                subject,
+                payload,
+                failed,
+            } => Self::Act {
+                verb,
+                subject: subject.as_deref(),
+                payload,
+                failed: *failed,
+            },
+            K::SubagentDone {
+                name,
+                outcome,
+                elapsed_ms,
+            } => chrome(Chrome::Subagent {
+                name: name.clone(),
+                outcome: outcome.clone(),
+                elapsed: Duration::from_millis(*elapsed_ms),
+            }),
+            // An effect no call owns reads as an unframed line, a denial
+            // framed whole, a worker's birth on the rail.
+            K::Observation { landed } => match landed {
+                Landed::Announced(_) => chrome(Chrome::Spawned(card::observation_spans(landed))),
+                Landed::Effect(_) | Landed::Surfaced(_) => Self::Card {
+                    card: Cow::Owned(card::observation_card(landed)),
+                    framed: matches!(landed, Landed::Surfaced(_)),
+                },
+            },
+            K::Changes { changes } => Self::Changes(changes),
+            K::Card { card } => Self::Card {
+                card: Cow::Borrowed(card),
+                framed: true,
+            },
+            // Not a card: a settled block is announced, not bounded — a line
+            // on the rail, exactly as a subagent's answer arrives.  The shape
+            // holds however it settled: `╳` is the turn's own failure, never
+            // the worker's ending.
+            K::Done {
+                id,
+                title,
+                elapsed_ms,
+                outcome,
+            } => chrome(Chrome::Settled(card::settled_spans(
+                *id,
+                title,
+                elapsed_ms.map(Duration::from_millis),
+                outcome,
+            ))),
+            K::Context { rows } => Self::Card {
+                card: Cow::Owned(crate::record::context_rows_card(rows)),
+                framed: true,
+            },
+            K::Cancelled => chrome(Chrome::Cancelled),
+            K::Error { text } => chrome(Chrome::Error(text.clone())),
+            K::ProviderError { error } => chrome(Chrome::ProviderError(error.clone())),
+            K::Stalled { error } => chrome(Chrome::Stalled(error.clone())),
+            K::SystemNote { text } => note(text.clone()),
+            K::Turn { .. } => chrome(Chrome::Turn),
+            K::Evicted { eviction } => note(eviction.evicted_line()),
+            K::Rewound { anchor } => note(format!("[rewound to turn {anchor}]")),
+            K::Cleared => note("[cleared]".to_owned()),
+            K::Aside => match gloss {
+                Gloss::Chrome(c) => Self::Chrome(Cow::Borrowed(c)),
+                _ => Self::Nothing,
+            },
+        }
+    }
+
+    /// Whether this block leads its own rail mark.  A continuing paragraph
+    /// keeps the margin and drops the glyph, so one response wears one `·`.
+    fn leads(&self) -> bool {
+        !matches!(
+            self,
+            Self::Prose {
+                continues: true,
+                ..
+            }
+        )
+    }
+
+    /// Changed lines for a card, source lines for prose.  The rail's value
+    /// step reads it, so prose volume lightens the rail as a diff's does.
+    fn magnitude(&self) -> Option<u32> {
+        match self {
+            Self::Prose { src, .. } => Some(u32::try_from(src.lines().count()).unwrap_or(u32::MAX)),
+            Self::Changes(changes) => Some(changes.iter().map(Change::lines).sum()),
+            Self::Card { card, .. } => card.magnitude(),
+            _ => None,
+        }
+    }
+
+    /// The rail-less body of a one-part block at `width`, graded by `at`.
+    fn body(&self, width: u16, at: Detail, open: &str) -> Vec<Line<'static>> {
+        match self {
+            Self::Prose { src, fidelity, .. } => {
+                md::render_md(&format!("{src}{open}"), width, MD_INDENT, *fidelity)
+            }
+            // The row *is* the act, so there are only two readings: the
+            // payload cut to its column, or laid out whole.
+            Self::Act {
+                verb,
+                subject,
+                payload,
+                failed,
+            } => line::act_row(
+                verb,
+                *subject,
+                payload,
+                // `reply` is the one act whose payload is a ral value rather
+                // than a sentence, so it is the one that reads in ral's hues.
+                &match (*failed, *verb) {
+                    (true, _) => line::Payload::Refusal,
+                    (false, "reply") => line::Payload::Value,
+                    _ => line::Payload::Prose,
+                },
+                width,
+                at >= Detail::Full,
+            ),
+            // Opens on the one blank an unframed card opens on.
+            Self::Changes(changes) => std::iter::once(Line::default())
+                .chain(super::diff::changes_body(changes, width.into(), at))
+                .collect(),
+            // Diffs already carry the patch rail and gutters, so they render
+            // unframed.
+            Self::Card { card, framed } => {
+                if !card.has_diff() && *framed {
+                    line::render_card_framed(card, line::CARD_INDENT, width, at)
+                } else {
+                    line::render_card_unframed(card, width.into(), at)
+                }
+            }
+            Self::Tool(cmd) => line::tool_call_static(cmd, width),
+            // A notice is not prose: it sits in its own gap, one blank row
+            // above and below, whatever blanks its builder happened to bring.
+            // The screen collapses the gap against a blank tail, so framing
+            // here reads as one row between neighbours, never two.
+            Self::Chrome(chrome) => {
+                let body = trim_blanks(chrome.render(width), |l| text::is_blank(l));
+                if body.is_empty() {
+                    // The turn rule *is* a gap; there is nothing to frame.
+                    vec![Line::default()]
+                } else {
+                    std::iter::once(Line::default())
+                        .chain(body)
+                        .chain(std::iter::once(Line::default()))
+                        .collect()
+                }
+            }
+            // A burst renders each of its parts in `railed`.
+            Self::Burst { .. } | Self::Nothing => Vec::new(),
+        }
+    }
+
+    /// The rail shape a one-part block wears, `None` for one that wears no
+    /// rail.  A burst's two glyphs are set per part instead.
+    fn rail_kind(&self) -> Option<RailKind> {
+        match self {
+            Self::Prose { .. } => Some(RailKind::Markdown),
+            // A summary-less query is a tool call still, shut.
+            Self::Tool(_) => Some(RailKind::ToolCall(false)),
+            // The shape says when the act lands — `◷` on a clock, `↗` now —
+            // and holds across every rung: an act is one thing disclosed.
+            Self::Act { verb, .. } => Some(match *verb {
+                "schedule" | "unschedule" => RailKind::TimeAct,
+                _ => RailKind::FleetAct,
+            }),
+            // A file mutation wears `▎`, whether a run of changes or a kit's
+            // diff. A framed card's frame is its own mark, and an unowned
+            // effect folds into nothing, so neither wears a glyph.
+            Self::Changes(_) => Some(RailKind::Patch),
+            Self::Card { card, .. } => card.has_diff().then_some(RailKind::Patch),
+            Self::Chrome(chrome) => chrome.rail(),
+            Self::Burst { .. } | Self::Nothing => None,
+        }
+    }
+}
+
+/// A burst's `∴` part: the grain and bulk of the whole, and — past the
+/// header rung — each stretch in turn.  `open` is the line no record covers
+/// yet, drawn where its record will land: onto the last stretch when the fold
+/// would grow it, else as a stretch of its own.
+fn deliberation(
+    burst: &Burst,
+    answer_chars: u32,
+    at: Detail,
+    width: u16,
+    open: &str,
+) -> Vec<Line<'static>> {
+    let stretches = || burst.thinking().chain([open]);
+    let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let chars = saturate(stretches().map(|t| t.chars().count()).sum());
+    let mut ls = line::thinking_header(chars, thinking_lines(burst, open), answer_chars);
+    if at >= Detail::Full {
+        // One deliberation, one document: the stretches are joined as
+        // paragraphs, so the seam between two of them reads as a break and
+        // not as a wrap.
+        let mut text = burst
+            .thinking()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !open.is_empty() {
+            // Continuing, the newline the stretch was trimmed of is the one
+            // that separates them.
+            if !text.is_empty() {
+                text.push_str(if burst.grows_thinking() { "\n" } else { "\n\n" });
+            }
+            text.push_str(open);
+        }
+        ls.push(Line::default());
+        ls.extend(md::render_thinking(&text, width, MD_INDENT));
+    }
+    ls
+}
+
+/// A deliberation's bulk with `open` — the header's size bar and the rail's
+/// value step.  Saturating: a count read as a magnitude may not wrap.
+fn thinking_lines(burst: &Burst, open: &str) -> u32 {
+    let n: usize = burst
+        .thinking()
+        .chain([open])
+        .map(|t| t.lines().count())
+        .sum();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Rows for what the human has typed and is still waiting on — prompts and the
@@ -297,8 +461,8 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
 
     let mut out = Vec::new();
     for message in messages {
-        let prompt = Block::chrome(Chrome::Prompt(message.clone()), None);
-        let (railed, _) = prompt.railed(width, AgentSlot::default(), None, "");
+        let prompt = Face::aside(Chrome::Prompt(message.clone()));
+        let (railed, _) = prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, "");
         let rows = trim_blanks(railed, Row::is_blank);
         let _ = lay_rows(&mut out, rows, width, true, Some(QUEUED_PROMPT_BG));
     }
@@ -348,7 +512,7 @@ pub(super) fn lay_rows(
 /// `rows` after a tail that is or is not blank: a block's leading blanks
 /// collapse against an already-blank tail, so a turn separator before
 /// leading-blank chrome reads as one gap.  The transcript's one seam rule,
-/// read by the screen, by a group's two parts, and by the export alike.
+/// read by the screen, by a burst's two parts, and by the export alike.
 pub(super) fn seam(prev_blank: bool, rows: &[Row]) -> &[Row] {
     if !prev_blank {
         return rows;
@@ -365,185 +529,65 @@ struct Memo {
     thinking: usize,
     /// The dials it was built under: a dial moved is a memo stale.
     dials: [Option<Dial>; 2],
+    /// The fold's revision of the block it drew: a block changed is a memo
+    /// stale.
+    rev: u64,
 }
 
-/// A block paired with the visual rows it last rendered.
-pub(super) struct Block {
-    kind: BlockKind,
-    /// The fold block this was built from — `None` for chrome, which no
-    /// record authors.  It is this block's place in the fold's order, so the
-    /// mirror's head trim and a result patch both address it by this.
-    seq: Option<Seq>,
+/// How one fold block faces the reader — the slot this frontend keeps in it.
+#[derive(Default)]
+pub(super) struct Face {
+    gloss: Gloss,
     /// A dial per [`Part`], by `part as usize`; `None` where the kind has none.
     dials: [Option<Dial>; 2],
     memo: Option<Memo>,
 }
 
-impl Block {
-    pub(super) fn new(kind: BlockKind, seq: Option<Seq>) -> Self {
-        let run = |floor| {
-            Some(Dial {
-                at: Detail::Summary,
-                floor,
-            })
-        };
-        let dials = match &kind {
-            BlockKind::Group(_) => [run(Detail::Summary), run(Detail::Tally)],
-            BlockKind::Act { .. } => [None, run(Detail::Summary)],
-            BlockKind::Changes { .. } => [None, run(Detail::Tally)],
-            BlockKind::Card { card, .. } if card.has_diff() => [None, run(Detail::Tally)],
+impl Face {
+    /// The face a block of `kind` lands with, its deliberation born at
+    /// `thinking`.
+    pub(super) fn new(kind: &BlockKind, gloss: Gloss, thinking: Detail) -> Self {
+        let run = |at, floor| Some(Dial { at, floor });
+        let dials = match kind {
+            BlockKind::Burst(_) => [
+                run(thinking, Detail::Summary),
+                run(Detail::Summary, Detail::Tally),
+            ],
+            BlockKind::HarnessCall { .. } => [None, run(Detail::Summary, Detail::Summary)],
+            BlockKind::Changes { .. } => [None, run(Detail::Summary, Detail::Tally)],
+            BlockKind::Card { card } if card.has_diff() => {
+                [None, run(Detail::Summary, Detail::Tally)]
+            }
             _ => [None, None],
         };
         Self {
-            kind,
-            seq,
+            gloss,
             dials,
             memo: None,
         }
     }
 
-    pub(super) fn prose(
-        src: String,
-        fidelity: Fidelity,
-        continues: bool,
-        seq: Option<Seq>,
-    ) -> Self {
-        Self::new(
-            BlockKind::Prose {
-                src,
-                fidelity,
-                continues,
-            },
-            seq,
-        )
-    }
-
-    /// A group opening on `member`, its deliberation born at `thinking`.
-    pub(super) fn group(member: Member, thinking: Detail, seq: Option<Seq>) -> Self {
-        let mut block = Self::new(BlockKind::Group(Group::opening(member)), seq);
-        block.set_thinking(thinking);
-        block
-    }
-
-    pub(super) fn chrome(chrome: Chrome, seq: Option<Seq>) -> Self {
-        Self::new(BlockKind::Chrome(chrome), seq)
-    }
-
-    /// Where this block sits in the fold's order — `None` for chrome, which
-    /// inherits the expiry of the block it was drawn after.
-    pub(super) fn seq(&self) -> Option<Seq> {
-        self.seq
-    }
-
-    fn group_mut(&mut self) -> Option<&mut Group> {
-        match &mut self.kind {
-            BlockKind::Group(group) => Some(group),
-            _ => None,
+    pub(super) fn aside(chrome: Chrome) -> Self {
+        Self {
+            gloss: Gloss::Chrome(chrome),
+            ..Self::default()
         }
     }
 
-    /// Take `member` into this block's group, or hand it back for the next
-    /// block to try.  A group standing at the mirror's tail is open by
-    /// construction: every barrier pushes a block after it, so a group that is
-    /// still the tail is a group nothing has closed.
-    pub(super) fn admit(&mut self, member: Member) -> Option<Member> {
-        let Some(group) = self.group_mut() else {
-            return Some(member);
-        };
-        if group.grow(member) {
-            self.memo = None;
-        }
-        None
-    }
-
-    /// Take `change` into this block's run of changes, or hand it back for a
-    /// run of its own.
-    pub(super) fn admit_change(&mut self, change: Change) -> Option<Change> {
-        let BlockKind::Changes { changes, .. } = &mut self.kind else {
-            return Some(change);
-        };
-        changes.push(change);
-        self.memo = None;
-        None
-    }
-
-    /// The human turn's echo — the one block ruled full-width.
-    fn prompt(&self) -> bool {
-        matches!(self.kind, BlockKind::Chrome(Chrome::Prompt(_)))
-    }
-
-    /// Whether this block puts anything on screen.  A call whose input did
-    /// not parse renders nothing, and a prose run reads across it.
-    pub(super) fn renders(&self) -> bool {
-        !matches!(self.kind, BlockKind::Tool { details: None })
-    }
-
-    pub(super) fn is_prose(&self) -> bool {
-        matches!(self.kind, BlockKind::Prose { .. })
-    }
-
-    /// The session's *code* footprint — a card's changed lines and nothing
-    /// else.  The matrix's "lines touched" is a write footprint, not a volume.
-    pub(super) fn lines_changed(&self) -> Option<u32> {
-        match &self.kind {
-            BlockKind::Changes { changes, .. } => Some(changes.iter().map(Change::lines).sum()),
-            BlockKind::Card { card, .. } => card.magnitude(),
-            _ => None,
-        }
-    }
-
-    /// The epistemic signal this block was built with — what a live tail
+    /// The epistemic signal prose was stamped with — what a live tail
     /// re-renders under, so growing prose keeps the ink it commits in.  Sound
     /// (`0/0`) off the prose lane: only prose degrades its medium.
     pub(super) fn fidelity(&self) -> Fidelity {
-        match &self.kind {
-            BlockKind::Prose { fidelity, .. } => *fidelity,
+        match &self.gloss {
+            Gloss::Prose { fidelity, .. } => *fidelity,
             _ => Fidelity::default(),
         }
     }
 
-    /// Whether an open prose line continues this block.
-    pub(super) fn takes_prose(&self) -> bool {
-        self.is_prose()
-    }
-
-    /// The mass of the prose this block holds — the deliberation grain's
-    /// denominator, for the group above it.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "prose char count; u32 headroom far exceeds any one answer"
-    )]
-    pub(super) fn prose_chars(&self) -> Option<u32> {
-        match &self.kind {
-            BlockKind::Prose { src, .. } => Some(src.chars().count() as u32),
-            _ => None,
-        }
-    }
-
-    /// Whether an open thinking line continues this block — a group admits
-    /// any thinking, so the line is drawn where its record will land.
-    pub(super) fn takes_thinking(&self) -> bool {
-        matches!(&self.kind, BlockKind::Group(_))
-    }
-
-    /// Replace the text the fold just grew — the prose this block is, or its
-    /// group's last stretch of thinking — with the memo's own.
-    pub(super) fn set_text(&mut self, text: String) {
-        match &mut self.kind {
-            BlockKind::Prose { src, .. } => *src = text,
-            BlockKind::Group(g) => match g.thinking.text.last_mut() {
-                Some(last) => *last = text,
-                None => return,
-            },
-            _ => return,
-        }
-        self.memo = None;
-    }
-
-    /// Restamp a prose block's epistemic signal, which its growing text and
-    /// the turn's own pressure both move.
+    /// Restamp prose's epistemic signal, which its growing text and the
+    /// turn's own pressure both move.
     pub(super) fn set_fidelity(&mut self, ink: Fidelity) {
-        if let BlockKind::Prose { fidelity, .. } = &mut self.kind
+        if let Gloss::Prose { fidelity, .. } = &mut self.gloss
             && *fidelity != ink
         {
             *fidelity = ink;
@@ -551,52 +595,33 @@ impl Block {
         }
     }
 
-    /// The mass of the prose this block's deliberation became — the grain's
-    /// denominator, which the view measures because the record precedes it.
-    pub(super) fn set_answer_chars(&mut self, chars: u32) {
-        if let BlockKind::Group(g) = &mut self.kind
-            && g.thinking.answer_chars != chars
-        {
-            g.thinking.answer_chars = chars;
-            self.memo = None;
-        }
-    }
-
-    /// Settle the call `at` names with its result's verdict, if this block
-    /// holds it.  Reports whether it did, so the mirror's walk stops there.
-    pub(super) fn settle(&mut self, at: Seq, verdict: Verdict) -> bool {
-        let Some(call) = self
-            .group_mut()
-            .and_then(|g| g.calls.iter_mut().find(|c| c.at() == at))
-        else {
+    /// Weigh a burst's deliberation against the prose it became, reporting
+    /// whether that moved it.
+    pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
+        let Gloss::Burst { answer_chars, .. } = &mut self.gloss else {
             return false;
         };
-        call.settle(verdict);
-        self.memo = None;
-        true
-    }
-
-    /// Join `effect` to the call `at` names, if this block holds it, or hand
-    /// it back for the next block to try.
-    pub(super) fn join(&mut self, at: Seq, effect: Effect) -> Option<Effect> {
-        let Some(call) = self
-            .group_mut()
-            .and_then(|g| g.calls.iter_mut().find(|c| c.at() == at))
-        else {
-            return Some(effect);
-        };
-        if call.absorb(effect) {
+        let moved = *answer_chars != chars;
+        *answer_chars = chars;
+        if moved {
             self.memo = None;
         }
-        None
+        moved
+    }
+
+    /// Stamp `call` with the context floor it was made under, once.
+    pub(super) fn stamp(&mut self, call: BlockId, floor: u8) {
+        if let Gloss::Burst { floors, .. } = &mut self.gloss {
+            let _ = floors.entry(call).or_insert(floor);
+        }
     }
 
     /// `part`'s dial, `None` where the part has none — the one answer every
     /// question of disclosure reads.
-    fn dial(&self, part: Part) -> Option<Dial> {
-        let present = match (&self.kind, part) {
-            (BlockKind::Group(g), Part::Thinking) => !g.thinking.is_empty(),
-            (BlockKind::Group(g), Part::Run) => !g.calls.is_empty(),
+    fn dial(&self, kind: &BlockKind, part: Part) -> Option<Dial> {
+        let present = match (kind, part) {
+            (BlockKind::Burst(b), Part::Thinking) => b.thinking().next().is_some(),
+            (BlockKind::Burst(b), Part::Run) => b.calls().next().is_some(),
             _ => true,
         };
         self.dials[part as usize].filter(|_| present)
@@ -604,13 +629,13 @@ impl Block {
 
     /// Whether `part` is dialable — a property of its kind, not its rung, so
     /// a click on its glyph claims the gesture even at the ceiling.
-    pub(super) fn dialable(&self, part: Part) -> bool {
-        self.dial(part).is_some()
+    pub(super) fn dialable(&self, kind: &BlockKind, part: Part) -> bool {
+        self.dial(kind, part).is_some()
     }
 
     /// One click on `part`: a rung up, wrapping at the ceiling to its floor.
-    pub(super) fn cycle(&mut self, part: Part) -> bool {
-        let Some(mut dial) = self.dial(part) else {
+    pub(super) fn cycle(&mut self, kind: &BlockKind, part: Part) -> bool {
+        let Some(mut dial) = self.dial(kind, part) else {
             return false;
         };
         dial.cycle();
@@ -625,17 +650,17 @@ impl Block {
         }
     }
 
-    /// Fill the render memo at `width`, so one walk of the mirror sees the
-    /// whole screen.  A block whose memo already stands renders nothing again.
-    pub(super) fn fill(&mut self, width: u16, agent: AgentSlot) {
+    /// Fill the render memo at `width`, so one walk of the screen sees the
+    /// whole of it.  A face whose memo already stands renders nothing again.
+    pub(super) fn fill(&mut self, kind: &BlockKind, rev: u64, width: u16, agent: AgentSlot) {
         if self
             .memo
             .as_ref()
-            .is_some_and(|m| m.width == width && m.dials == self.dials)
+            .is_some_and(|m| m.width == width && m.dials == self.dials && m.rev == rev)
         {
             return;
         }
-        self.memo = Some(self.wrapped(width, agent, None, ""));
+        self.memo = Some(self.wrapped(kind, rev, width, agent, None, ""));
     }
 
     /// The rows the last [`Self::fill`] left behind — empty for a block no
@@ -646,48 +671,69 @@ impl Block {
     }
 
     /// This block's rows with `open` — the lane's still-uncommitted line —
-    /// spliced onto the text it will join.  Never memoised: the line moves
-    /// with every delta, and the record that completes it must change the
-    /// text without changing the picture.
-    pub(super) fn live(&self, width: u16, agent: AgentSlot, open: &str) -> Vec<Row> {
-        self.wrapped(width, agent, None, open).rows
+    /// spliced onto the text it will join, and how many of them its `∴` part
+    /// holds.  Never memoised: the line moves with every delta, and the
+    /// record that completes it must change the text without changing the
+    /// picture.
+    pub(super) fn live(
+        &self,
+        kind: &BlockKind,
+        width: u16,
+        agent: AgentSlot,
+        open: &str,
+    ) -> (Vec<Row>, usize) {
+        let memo = self.wrapped(kind, 0, width, agent, None, open);
+        (memo.rows, memo.thinking)
     }
 
     /// The block as it belongs in the session log: at the readable width and
     /// forced whole, so the script, diff or prose is on the record even while
     /// reduced on screen.
-    pub(super) fn log_rows(&self, agent: AgentSlot) -> Vec<Row> {
-        self.wrapped(READ_W, agent, Some(Detail::Full), "").rows
+    pub(super) fn log_rows(&self, kind: &BlockKind, agent: AgentSlot) -> Vec<Row> {
+        self.wrapped(kind, 0, READ_W, agent, Some(Detail::Full), "")
+            .rows
     }
 
     /// The part visual row `i` of this block belongs to — which dial a click
     /// there moves.
     pub(super) fn part_at(&self, i: usize) -> Part {
-        match self.memo.as_ref() {
-            Some(m) if i < m.thinking => Part::Thinking,
-            _ => Part::Run,
-        }
+        Part::at(i, self.thinking())
     }
 
     /// The first visual row of `part`.
     pub(super) fn part_start(&self, part: Part) -> usize {
-        match (part, self.memo.as_ref()) {
-            (Part::Run, Some(m)) => m.thinking,
-            _ => 0,
-        }
+        part.start(self.thinking())
     }
 
-    fn wrapped(&self, width: u16, agent: AgentSlot, at: Option<Detail>, open: &str) -> Memo {
-        let (mut head, split) = self.railed(width, agent, at, open);
+    /// The rows of the `∴` part in the memo, `0` with none.
+    fn thinking(&self) -> usize {
+        self.memo.as_ref().map_or(0, |m| m.thinking)
+    }
+
+    fn wrapped(
+        &self,
+        kind: &BlockKind,
+        rev: u64,
+        width: u16,
+        agent: AgentSlot,
+        at: Option<Detail>,
+        open: &str,
+    ) -> Memo {
+        let (mut head, split) = self.railed(kind, width, agent, at, open);
         let tail = head.split_off(split);
         let mut rows = Vec::new();
         let thinking = lay_rows(&mut rows, head, width, false, None);
-        let _ = lay_rows(&mut rows, tail, width, self.prompt(), None);
+        let prompt = matches!(
+            (kind, &self.gloss),
+            (BlockKind::Prompt { .. }, _) | (_, Gloss::Chrome(Chrome::Prompt(_)))
+        );
+        let _ = lay_rows(&mut rows, tail, width, prompt, None);
         Memo {
             width,
             rows,
             thinking,
             dials: self.dials,
+            rev,
         }
     }
 
@@ -697,30 +743,42 @@ impl Block {
     /// still-uncommitted line.
     fn railed(
         &self,
+        kind: &BlockKind,
         width: u16,
         agent: AgentSlot,
         at: Option<Detail>,
         open: &str,
     ) -> (Vec<Row>, usize) {
         let content = content_w(width);
-        if let BlockKind::Group(g) = &self.kind {
+        let shape = Shape::of(kind, &self.gloss);
+        if let Shape::Burst {
+            burst,
+            answer_chars,
+            floors,
+        } = shape
+        {
             let rung = |part: Part| {
                 at.unwrap_or_else(|| self.dials[part as usize].map_or(Detail::Summary, |d| d.at))
             };
             let mut rows = Vec::new();
-            if !g.thinking.is_empty() || !open.is_empty() {
-                let body = g.deliberation(rung(Part::Thinking), content, open);
-                let glyph = rail::span(RailKind::Thinking, agent, Some(g.thinking.lines(open)));
+            if burst.thinking().next().is_some() || !open.is_empty() {
+                let body = deliberation(burst, answer_chars, rung(Part::Thinking), content, open);
+                let lines = thinking_lines(burst, open);
+                let glyph = rail::span(RailKind::Thinking, agent, Some(lines));
                 rows.extend(Row::rail(body, Some(glyph)));
             }
             let split = rows.len();
-            if !g.calls.is_empty() {
+            let calls: Vec<_> = burst
+                .calls()
+                .map(|c| (c, floors.and_then(|f| f.get(&c.id()).copied()).unwrap_or(0)))
+                .collect();
+            if !calls.is_empty() {
                 let run = rung(Part::Run);
-                let body = group::body(&g.calls, run, content.into());
+                let body = group::body(&calls, run, content.into());
                 let glyph = rail::span(
                     RailKind::ToolCall(run >= Detail::Full),
                     agent,
-                    group::aggregate_magnitude(&g.calls),
+                    group::aggregate_magnitude(&calls),
                 );
                 // The two parts meet under the one seam rule, so the run's
                 // leading blank never doubles the deliberation's.
@@ -730,142 +788,38 @@ impl Block {
             }
             return (rows, split);
         }
-        let rung = self.dial(Part::Run).map_or(Detail::Full, |d| d.at);
-        let mut lines = self.body(content, at.unwrap_or(rung), open);
+        let rung = self.dial(kind, Part::Run).map_or(Detail::Full, |d| d.at);
+        let mut lines = shape.body(content, at.unwrap_or(rung), open);
         // Prose is the one body that opens flush, so a lead answer would abut
-        // the work above it; the mirror folds this blank against any trailing
+        // the work above it; the screen folds this blank against any trailing
         // one, so the gap never doubles.
-        if self.leads() && self.is_prose() && !lines.first().is_some_and(is_blank) {
+        if shape.leads()
+            && matches!(shape, Shape::Prose { .. })
+            && !lines.first().is_some_and(is_blank)
+        {
             lines.insert(0, Line::default());
         }
-        let glyph = self
+        let glyph = shape
             .rail_kind()
-            .filter(|_| self.leads())
-            .map(|kind| rail::span(kind, agent, self.magnitude()));
+            .filter(|_| shape.leads())
+            .map(|kind| rail::span(kind, agent, shape.magnitude()));
         (Row::rail(lines, glyph), 0)
     }
+}
 
-    /// Whether this block leads its own rail mark.  A continuing paragraph
-    /// keeps the margin and drops the glyph, so one response wears one `·`.
-    fn leads(&self) -> bool {
-        !matches!(
-            self.kind,
-            BlockKind::Prose {
-                continues: true,
-                ..
-            }
-        )
-    }
+/// Whether a block puts anything on screen.  A call whose input did not
+/// parse renders nothing, and a prose run reads across it.
+pub(super) fn renders(kind: &BlockKind) -> bool {
+    !matches!(kind, BlockKind::Tool { cmd, .. } if cmd == INVALID_INPUT)
+}
 
-    /// Changed lines for a card, source lines for prose.  The rail's value
-    /// step reads it, so prose volume lightens the rail as a diff's does.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "transcript line count; u32 headroom far exceeds any in-memory transcript"
-    )]
-    fn magnitude(&self) -> Option<u32> {
-        match &self.kind {
-            BlockKind::Prose { src, .. } => Some(src.lines().count() as u32),
-            BlockKind::Changes { .. } | BlockKind::Card { .. } => self.lines_changed(),
-            _ => None,
-        }
-    }
-
-    /// The rail-less body of a one-part block at `width`, graded by `at`.
-    fn body(&self, width: u16, at: Detail, open: &str) -> Vec<Line<'static>> {
-        match &self.kind {
-            BlockKind::Prose { src, fidelity, .. } => {
-                let text = if open.is_empty() {
-                    src.clone()
-                } else {
-                    format!("{src}{open}")
-                };
-                md::render_md(&text, width, MD_INDENT, *fidelity)
-            }
-            // The row *is* the act, so there are only two readings: the
-            // payload cut to its column, or laid out whole.
-            BlockKind::Act {
-                verb,
-                subject,
-                payload,
-                failed,
-                ..
-            } => line::act_row(
-                verb,
-                subject.as_deref(),
-                payload,
-                // `reply` is the one act whose payload is a ral value rather
-                // than a sentence, so it is the one that reads in ral's hues.
-                &match (*failed, verb.as_str()) {
-                    (true, _) => line::Payload::Refusal,
-                    (false, "reply") => line::Payload::Value,
-                    _ => line::Payload::Prose,
-                },
-                width,
-                at >= Detail::Full,
-            ),
-            // Opens on the one blank an unframed card opens on.
-            BlockKind::Changes { changes, .. } => std::iter::once(Line::default())
-                .chain(super::diff::changes_body(changes, width.into(), at))
-                .collect(),
-            // A surfaced general card is a deliberate bounded artifact. Diffs
-            // already carry the patch rail and gutters, and an effect card
-            // that reached the mirror with no run to join belongs to none, so
-            // both render unframed.
-            BlockKind::Card { card, framed, .. } => {
-                if !card.has_diff() && *framed {
-                    line::render_card_framed(card, line::CARD_INDENT, width, at)
-                } else {
-                    line::render_card_unframed(card, width.into(), at)
-                }
-            }
-            BlockKind::Tool { details } => match details {
-                Some(q) => line::tool_call_static(q, width),
-                None => Vec::new(),
-            },
-            // A notice is not prose: it sits in its own gap, one blank row
-            // above and below, whatever blanks its builder happened to bring.
-            // The mirror collapses the gap against a blank tail, so framing
-            // here reads as one row between neighbours, never two.
-            BlockKind::Chrome(chrome) => {
-                let body = trim_blanks(chrome.render(width), |l| text::is_blank(l));
-                if body.is_empty() {
-                    // The turn rule *is* a gap; there is nothing to frame.
-                    vec![Line::default()]
-                } else {
-                    std::iter::once(Line::default())
-                        .chain(body)
-                        .chain(std::iter::once(Line::default()))
-                        .collect()
-                }
-            }
-            // A group renders each of its parts in `railed`; it has no
-            // one-part body of its own.
-            BlockKind::Group(_) => Vec::new(),
-        }
-    }
-
-    /// The rail shape a one-part block wears, `None` for one that wears no
-    /// rail.  A group's two glyphs are set per part instead.
-    fn rail_kind(&self) -> Option<RailKind> {
-        match &self.kind {
-            BlockKind::Prose { .. } => Some(RailKind::Markdown),
-            // A summary-less query is a tool call still, shut.
-            BlockKind::Tool { .. } => Some(RailKind::ToolCall(false)),
-            // The shape says when the act lands — `◷` on a clock, `↗` now —
-            // and holds across every rung: an act is one thing disclosed.
-            BlockKind::Act { verb, .. } => Some(match verb.as_str() {
-                "schedule" | "unschedule" => RailKind::TimeAct,
-                _ => RailKind::FleetAct,
-            }),
-            // A file mutation wears `▎`, whether a run of changes or a kit's
-            // diff. A framed card's frame is its own mark, and an unowned
-            // effect folds into nothing, so neither wears a glyph.
-            BlockKind::Changes { .. } => Some(RailKind::Patch),
-            BlockKind::Card { card, .. } => card.has_diff().then_some(RailKind::Patch),
-            BlockKind::Chrome(chrome) => chrome.rail(),
-            BlockKind::Group(_) => None,
-        }
+/// The session's *code* footprint — a card's changed lines and nothing
+/// else.  The matrix's "lines touched" is a write footprint, not a volume.
+pub(super) fn lines_changed(kind: &BlockKind) -> Option<u32> {
+    match kind {
+        BlockKind::Changes { changes } => Some(changes.iter().map(Change::lines).sum()),
+        BlockKind::Card { card } => card.magnitude(),
+        _ => None,
     }
 }
 

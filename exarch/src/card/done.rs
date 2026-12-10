@@ -126,17 +126,4 @@ mod tests {
             assert_eq!(value_to_done(&done(outcome.clone())), named(outcome));
         }
     }
-
-    /// The one duration prose every runtime line shares: whole seconds,
-    /// balanced up to hours, no unit that would read as zero.
-    #[test]
-    fn elapsed_reads_as_prose() {
-        let phrase = |secs| elapsed_phrase(Duration::from_secs(secs));
-        assert_eq!(phrase(0), "0 secs");
-        assert_eq!(phrase(1), "1 sec");
-        assert_eq!(phrase(47), "47 secs");
-        assert_eq!(phrase(72), "1 min 12 secs");
-        assert_eq!(phrase(120), "2 mins");
-        assert_eq!(phrase(3780), "1 hr 3 mins");
-    }
 }

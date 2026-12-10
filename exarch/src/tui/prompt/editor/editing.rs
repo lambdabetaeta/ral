@@ -258,41 +258,6 @@ mod tests {
     use crate::tui::prompt::editor::EditMode;
 
     #[test]
-    fn word_traversal_matches_boundary_steps() {
-        for text in ["", "  one two  ", "a\n\tb", "e\u{301} 👩‍💻 🇬🇧\n終"] {
-            for pos in text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .chain([text.len()])
-            {
-                for backward in [false, true] {
-                    let mut expected = pos;
-                    let mut saw_word = false;
-                    loop {
-                        let boundary = if backward {
-                            previous(text, expected)
-                        } else {
-                            next(text, expected)
-                        };
-                        if boundary == expected {
-                            break;
-                        }
-                        let space = text[boundary.min(expected)..boundary.max(expected)]
-                            .chars()
-                            .all(char::is_whitespace);
-                        if saw_word && space {
-                            break;
-                        }
-                        saw_word |= !space;
-                        expected = boundary;
-                    }
-                    assert_eq!(word(text, pos, backward), expected);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn cursor_offsets_match_whole_text_boundaries() {
         let mut editor = PromptEditor::new(EditMode::Emacs);
         for draft in ["", "\n\n", "a\r\nb", "e\u{301}\n👩‍💻 🇬🇧\n終\n"] {

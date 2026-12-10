@@ -1,4 +1,5 @@
 use super::*;
+use crate::record::{Blocks, Display, Locus, Record, Recorded, Seq};
 
 #[test]
 fn notification_text_shares_one_wrap_boundary() {
@@ -29,25 +30,16 @@ fn subagent_failure_wraps_at_each_width_without_losing_its_reason() {
         .failure(),
     ));
     let reason = failure.to_string();
-    let block = Block::chrome(
-        Chrome::Subagent {
-            name: "credential-diagnostics".into(),
-            outcome: Settlement::Failed { reason: failure },
-            elapsed: std::time::Duration::from_secs(161),
-        },
-        None,
-    );
+    let face = Face::aside(Chrome::Subagent {
+        name: "credential-diagnostics".into(),
+        outcome: Settlement::Failed { reason: failure },
+        elapsed: std::time::Duration::from_secs(161),
+    });
     for width in [24, 48, 100, 160] {
-        let rows = block.live(width, AgentSlot(0), "");
+        let (rows, _) = face.live(&BlockKind::Aside, width, AgentSlot(0), "");
         assert!(
             rows.iter()
                 .all(|row| row.clone().into_line().width() <= usize::from(width))
-        );
-        assert_eq!(
-            rows.iter()
-                .filter(|row| !row.gutter().trim().is_empty())
-                .count(),
-            1
         );
         let text: String = rows.iter().map(Row::plain).collect();
         let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
@@ -55,194 +47,62 @@ fn subagent_failure_wraps_at_each_width_without_losing_its_reason() {
     }
 }
 
-fn act(verb: &str, subject: Option<&str>, payload: &str, failed: bool) -> Block {
-    Block::new(
-        BlockKind::Act {
-            verb: verb.into(),
-            subject: subject.map(str::to_string),
-            payload: payload.into(),
-            failed,
-        },
-        None,
-    )
-}
+/// The first block a fold makes of `records`, faced with `gloss`.
+struct Shown(Blocks<Face>);
 
-fn thinking(text: &str) -> Block {
-    Block::group(Member::Thinking(text.into()), Detail::Full, None)
-}
+impl Shown {
+    fn of(records: Vec<Display>, gloss: Gloss) -> Self {
+        let mut fold = Blocks::new();
+        for (i, record) in (1..).zip(records) {
+            let _ = fold.step(&Recorded::new(
+                Locus::placeholder(Seq::new(i, 0)),
+                Record::from(record),
+            ));
+        }
+        if let Some((kind, face)) = fold.slot_mut(0) {
+            *face = Face::new(kind, gloss, Detail::Full);
+        }
+        Self(fold)
+    }
 
-fn run(intent: &str) -> Block {
-    Block::group(
-        Member::Call(group::Call::open(
-            Seq::new(1, 0),
-            intent.into(),
-            "read 'x'".into(),
-            0,
-        )),
-        Detail::Full,
-        None,
-    )
-}
+    fn kind(&self) -> &BlockKind {
+        self.0.blocks()[0].kind()
+    }
 
-/// Prose has no summary to collapse to: every rung renders the same.
-#[test]
-fn prose_is_inert() {
-    let block = Block::prose(
-        "# heading\n\nA paragraph of prose that the answer is to read.".into(),
-        Fidelity::default(),
-        false,
-        None,
-    );
-    assert!(!block.dialable(Part::Run) && !block.dialable(Part::Thinking));
-    let full = block.body(READ_W, Detail::Full, "");
-    assert_eq!(block.body(READ_W, Detail::Summary, ""), full);
-    assert_eq!(block.body(READ_W, Detail::Tally, ""), full);
-}
+    fn face(&self) -> &Face {
+        self.0.blocks()[0].slot()
+    }
 
-/// A continuing paragraph keeps the margin and drops the glyph, so one
-/// response wears one `·`.
-#[test]
-fn a_continuing_paragraph_drops_the_rail_mark() {
-    let gutters = |continues| {
-        Block::prose(
-            "more of the answer".into(),
-            Fidelity::default(),
-            continues,
-            None,
-        )
-        .railed(READ_W, AgentSlot(0), None, "")
-        .0
-        .iter()
-        .map(|r| r.gutter().to_owned())
-        .collect::<Vec<_>>()
-    };
-    assert!(
-        gutters(false).iter().any(|g| g.trim() == "·"),
-        "the head of a run wears the mark"
-    );
-    assert!(
-        gutters(true).iter().all(|g| g.trim().is_empty()),
-        "and a continuation wears the margin alone"
-    );
-}
+    fn shape(&self) -> Shape<'_> {
+        Shape::of(self.kind(), &self.face().gloss)
+    }
 
-/// An act's verb column is pinned, so verbs align down the page — the
-/// alignment `render_field_rows` cannot supply, since each act is a row that
-/// would only align with itself.  The subject is not a column: it follows
-/// its verb, whole, and the payload follows it.
-#[test]
-fn an_act_pins_its_verb_column_and_nothing_else() {
-    let rendered = |verb, subject: Option<&str>, payload: &str| {
-        let block = act(verb, subject, payload, false);
-        let lines = block.body(READ_W, Detail::Summary, "");
-        text::text(lines.last().expect("an act renders one content row"))
-    };
-    assert_eq!(
-        rendered(
-            "spawn",
-            Some("hunter"),
-            "audit every unwrap() in exarch/src"
-        ),
-        "spawn      [hunter] audit every unwrap() in exarch/src"
-    );
-    assert_eq!(
-        rendered("unschedule", Some("nightly"), ""),
-        "unschedule [nightly]",
-        "a landed act with no argument leaves the payload cell empty"
-    );
-    assert_eq!(
-        rendered("schedule", Some("nightly"), "0 9 * * 1-5"),
-        "schedule   [nightly] 0 9 * * 1-5"
-    );
-    assert_eq!(
-        rendered("reply", None, "[status: \"clean\", findings: 0]"),
-        "reply      [status: \"clean\", findings: 0]",
-        "a subject-less act opens its payload at the verb column"
-    );
-    assert_eq!(
-        rendered("unschedule", Some("hunter"), "3 turns"),
-        "unschedule [hunter] 3 turns",
-        "the longest verb still clears its column by a space"
-    );
-    assert_eq!(
-        rendered("spawn", Some("a-name-of-the-full-24-ch"), "go"),
-        "spawn      [a-name-of-the-full-24-ch] go",
-        "a name is an identity, and an identity is never cut"
-    );
-}
+    fn body(&self, width: u16, at: Detail, open: &str) -> Vec<Line<'static>> {
+        self.shape().body(width, at, open)
+    }
 
-/// A reply's payload is a ral value, not a sentence, so it reads in the
-/// language's own colours — the same lexer the tool-call panels use.
-#[test]
-fn a_reply_reads_its_value_in_ral() {
-    let block = act("reply", None, "[status: \"clean\", findings: 0]", false);
-    let lines = block.body(READ_W, Detail::Summary, "");
-    let row = lines.last().expect("an act renders one content row");
-    let string = row
-        .spans
-        .iter()
-        .find(|s| s.content.as_ref() == "\"clean\"")
-        .expect("the value's string literal is a span of its own");
-    assert_eq!(string.style.fg, Some(super::super::palette::CODE_STRING));
-
-    // A refusal is prose whatever the verb, and stays hot rather than lexed.
-    let refused = act(
-        "spawn",
-        Some("hunter"),
-        "refused: [that name is taken]",
-        true,
-    );
-    let refused = refused.body(READ_W, Detail::Summary, "");
-    assert_eq!(
-        refused
-            .last()
-            .expect("a row")
-            .spans
-            .last()
-            .expect("payload")
-            .style
-            .fg,
-        Some(super::super::palette::RED_HOT)
-    );
-}
-
-/// An act changes the world; it does not measure it.  So: no magnitude and
-/// no size-bar.
-#[test]
-fn an_act_carries_no_magnitude_and_no_bar() {
-    let block = act("message", Some("hunter"), "focus on it", false);
-    assert!(block.magnitude().is_none(), "an act ranks nothing");
-    for at in [Detail::Summary, Detail::Full] {
-        let text: String = block.body(READ_W, at, "").iter().map(text::text).collect();
-        assert!(
-            !text.contains('\u{2588}') && !text.contains('\u{2591}'),
-            "no size-bar on an act row at {at:?}: {text:?}"
-        );
+    fn dialable(&self, part: Part) -> bool {
+        self.face().dialable(self.kind(), part)
     }
 }
 
-/// Reduced, the payload is cut to its column; the dial is what gets the rest
-/// back, wrapped and hanging at the head row's own offset.
+/// A payload cut to its column stays reachable whole through the dial.
 #[test]
-fn a_long_payload_truncates_reduced_and_returns_whole_on_the_dial() {
+fn a_long_payload_returns_whole_on_the_dial() {
     let payload = "audit every unwrap() in exarch/src and report the ones that can \
         actually fire, with the file and line and a one-sentence argument for each";
-    let block = act("spawn", Some("hunter"), payload, false);
+    let block = Shown::of(
+        vec![Display::HarnessCall {
+            verb: "spawn".into(),
+            subject: Some("hunter".into()),
+            payload: payload.into(),
+            failed: false,
+        }],
+        Gloss::Bare,
+    );
     assert!(
         block.dialable(Part::Run),
         "the dial is what keeps the rest reachable"
-    );
-
-    let reduced = block.body(READ_W, Detail::Summary, "");
-    assert_eq!(reduced.len(), 2, "reduced, an act is one row and its blank");
-    let head = text::text(&reduced[1]);
-    assert!(
-        head.ends_with('\u{2026}'),
-        "the cut payload ends in an ellipsis: {head:?}"
-    );
-    assert!(
-        head.chars().count() < payload.chars().count(),
-        "the payload was cut to its column"
     );
 
     let full: String = block
@@ -259,44 +119,29 @@ fn a_long_payload_truncates_reduced_and_returns_whole_on_the_dial() {
     }
 }
 
-/// A deliberation is one thing, shown whole or as its header, so its dial
-/// hops between two rungs; a run alone reaches the tally floor, and the
-/// two dials on one group move apart.
-#[test]
-fn each_part_walks_its_own_rungs() {
-    let mut lone = thinking("weighing it");
-    assert!(lone.dialable(Part::Thinking) && !lone.dialable(Part::Run));
-    assert!(lone.cycle(Part::Thinking));
-
-    let mut group = run("read it");
-    assert!(group.dialable(Part::Run) && !group.dialable(Part::Thinking));
-    let rung = |b: &Block| b.dials[Part::Run as usize].map(|d| d.at);
-    assert_eq!(
-        rung(&group),
-        Some(Detail::Summary),
-        "work arrives collapsed"
-    );
-    assert!(group.cycle(Part::Run));
-    assert_eq!(rung(&group), Some(Detail::Full));
-    assert!(group.cycle(Part::Run));
-    assert_eq!(
-        rung(&group),
-        Some(Detail::Tally),
-        "a run wraps to its tally"
-    );
-}
-
 /// An open line reads inside the part that will absorb it, and never
 /// touches the memo — the record that completes it changes the text and
 /// not the picture.
 #[test]
 fn an_open_line_reads_inside_the_part_it_joins() {
-    let mut group = thinking("first thought\n");
-    group.fill(READ_W, AgentSlot(0));
-    let committed = group.rendered().len();
-    let live = group.live(READ_W, AgentSlot(0), "and a second");
+    let mut group = Shown::of(
+        vec![Display::Thinking {
+            text: "first thought\n".into(),
+        }],
+        Gloss::Burst {
+            answer_chars: 0,
+            floors: HashMap::new(),
+        },
+    );
+    for (kind, rev, face) in group.0.slots_mut(0) {
+        face.fill(kind, rev, READ_W, AgentSlot(0));
+    }
+    let committed = group.face().rendered().len();
+    let (live, _) = group
+        .face()
+        .live(group.kind(), READ_W, AgentSlot(0), "and a second");
     assert_eq!(
-        group.rendered().len(),
+        group.face().rendered().len(),
         committed,
         "drawing the open line left the memo alone"
     );

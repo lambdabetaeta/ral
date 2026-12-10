@@ -9,15 +9,15 @@ use crate::card::resources::{Policy, ProbeRow};
 /// them all, in one struct so a figure cannot drift from its bound.
 #[derive(Clone, Copy)]
 pub(super) struct ScrollbackFigures {
-    /// Scrollback blocks resident, one per reader's atom.
+    /// Blocks the view fold holds, chrome set aside among them included.
     pub blocks: u64,
     /// Rendered rows those blocks put on screen, as of the last paint.
     pub rows: u64,
     /// Those rows' summed text bytes.
     pub bytes: u64,
-    /// `record::BLOCKS_WINDOW` — the view fold's resident-row window, which is
-    /// the only thing that bounds the three figures above: a block leaves the
-    /// screen when the row it was built from leaves the fold.
+    /// `record::BLOCKS_WINDOW` — the view fold's block window, which is the
+    /// only thing that bounds the three figures above: a block leaves the
+    /// screen when it leaves the fold.
     pub window: u64,
 }
 
@@ -61,7 +61,7 @@ pub(super) fn frontend_rows(
             None,
             Policy::Evict,
             Some(format!(
-                "one per reader's atom; bounded by the view fold's {}-row window",
+                "the view fold's blocks; bounded by its {}-block window",
                 scrollback.window
             )),
         ),
@@ -77,7 +77,9 @@ pub(super) fn frontend_rows(
             scrollback.bytes,
             None,
             Policy::Evict,
-            Some("no byte cap of its own; bounded indirectly by the fold's row window".to_string()),
+            Some(
+                "no byte cap of its own; bounded indirectly by the fold's block window".to_string(),
+            ),
         ),
         ProbeRow::new(
             "views.live",
