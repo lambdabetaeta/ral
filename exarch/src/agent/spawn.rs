@@ -4,7 +4,9 @@ use crate::agent::build::Parent;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::{Agent, AgentHandle};
 use crate::bus::{Emitter, Input, WORKER_PANIC_PREFIX, panic_msg};
-use crate::record::{Born, ChildStatus, Forensic, Memory, Transient, Unavailable};
+use crate::record::{
+    BlockId, Born, ChildStatus, Display, Forensic, Memory, Transient, Unavailable, Verdict,
+};
 use std::io;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -160,13 +162,24 @@ pub(crate) fn human_child(
         Memory::Amnemon => "/new",
         Memory::Mnemon => "/branch",
     };
-    session
+    let call = session
         .recorder()
-        .emit_or_end(crate::record::Display::ToolCall {
+        .emit(Display::ToolCall {
             tool: tool.to_string(),
             cmd: "(waiting for you)".to_string(),
             summary: Some(format!("Agent {name} spawned ({tool}).")),
-        });
+        })
+        .ok()
+        .map(|recorded| BlockId::new(recorded.locus().seq()));
+    // Settled at launch, so no later effect can join it.
+    let settle = |session: &Agent, failed| {
+        if let Some(call) = call {
+            session.recorder().emit_or_end(Display::Verdict {
+                call,
+                verdict: Verdict::of("", failed),
+            });
+        }
+    };
     let handle = root.handle();
     let born = Born {
         log_dir: root.log_dir().clone(),
@@ -178,6 +191,7 @@ pub(crate) fn human_child(
     let thread = match root.launch(born, None, emit) {
         Ok(thread) => thread,
         Err(error) => {
+            settle(session, true);
             session.body.failures.extend(error.failures);
             return Err(format!(
                 "could not spawn a worker thread for agent {}: {}",
@@ -187,6 +201,7 @@ pub(crate) fn human_child(
         }
     };
     session.fleet.adopt(handle.clone(), thread);
+    settle(session, false);
     Ok(handle)
 }
 
