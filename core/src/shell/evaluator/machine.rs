@@ -1193,12 +1193,14 @@ mod tests {
     use crate::ir::{GroupNode, Name, Occ, Phrase};
     use crate::shell::evaluator::{run_source, with_capture};
     use crate::shell::runtime::{Break, Escape, Stop};
+    use crate::ty::{Binders, CompTy, Grade, Kind, Ty};
     use std::borrow::Cow;
 
     /// Run every phrase of `source` through the machine: a `Define` binds
-    /// into the running `Env` with `pattern::bind`, a `Run` phrase's
+    /// into a local `Env` with `pattern::bind`, a `Run` phrase's
     /// value is the previous one, mirroring `run_phrases`'s shape without
-    /// its lease machinery, irrelevant to what these tests probe.
+    /// its lease machinery, irrelevant to what these tests probe. The
+    /// session env is left untouched: these bindings carry no scheme.
     fn run_with(source: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
         let file =
             shell.install_script_context(&crate::source::SourceOrigin::named("<machine>"), source);
@@ -1226,7 +1228,6 @@ mod tests {
                 }
             }
         }
-        shell.env = env;
         value
     }
 
@@ -1639,7 +1640,14 @@ mod tests {
         let map = ValClos::builtin(entry.into());
         let mooring = Mooring::adrift();
         let partial = apply(map, vec![f], &mooring, &mut shell).expect("partial map");
-        crate::test_access::bind_untyped(&mut shell, "held", partial);
+        let held = Binders::close(|b| {
+            let elems = Ty::list(Ty::var(b.ty(Kind::Any)));
+            Ty::thunk(CompTy::fun(
+                elems.clone(),
+                CompTy::ret(Grade::Var(b.grade()), elems),
+            ))
+        });
+        shell.set_var("held".into(), partial, held);
         let file = shell.install_script_context(
             &crate::source::SourceOrigin::named("<native-call>"),
             "held           held 1",
@@ -1708,7 +1716,7 @@ mod tests {
     fn a_recursive_call_reuses_its_node_and_its_environment() {
         let mut shell = new_shell();
         let mooring = Mooring::adrift();
-        crate::test_access::bind_untyped(&mut shell, "k", ValClos::int(1));
+        shell.set_var("k".into(), ValClos::int(1), Binders::close(|_| Ty::int()));
 
         // `even`/`odd`, both closing over the session `k`: occ(g) = {k}.
         let even_body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(

@@ -37,8 +37,6 @@ pub(crate) const TOP: NonZeroU32 = NonZeroU32::MIN;
 pub enum WeakSource {
     /// The result of a boundary, named as the program spells it.
     Boundary { name: Arc<str>, span: Option<Span> },
-    /// A host binding without a scheme.
-    Host(Arc<str>),
     /// A residual an earlier unit stored, whose own source is gone.
     Residual,
 }

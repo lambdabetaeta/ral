@@ -27,18 +27,16 @@ use ral_core::authority::policy::Capabilities;
 #[cfg(unix)]
 use ral_core::authority::policy::FsPolicy;
 use ral_core::compile::{CompileError, compile_and_typecheck};
-use ral_core::ir::Phrase;
 use ral_core::path::shown;
 use ral_core::protocol::Run;
-use ral_core::shell::boot::HostSurface;
 use ral_core::shell::run::{RunReport, StaticDiagnostics};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::source::{FileId, SourceOrigin};
 use ral_core::syntax::quote_word;
-use ral_core::test_access::{bind_untyped, binding_scheme as scheme_of, has_weak_residuals};
+use ral_core::test_access::binding_scheme as scheme_of;
 use ral_core::test_helper::{fresh_shell, layer};
 use ral_core::typecheck::{TypeErrorKind, Unit};
-use ral_core::{Break, SessionSchemes, Shell, TypeError, ValClos};
+use ral_core::{Break, Shell, TypeError, ValClos};
 use std::path::{Path, PathBuf};
 
 // ── Harness ─────────────────────────────────────────────────────────────
@@ -558,107 +556,6 @@ fn decoder_output_is_rejected_as_a_function_at_its_use_in_the_same_unit() {
     let pos = error.pos.expect("the decoded value's function use");
     assert_eq!(pos.start as usize, src.find("$f").unwrap());
     assert_eq!(&src[pos.start as usize..pos.end as usize], "$f");
-}
-
-#[test]
-fn scheme_less_host_binding_exports_a_closed_weak_scheme() {
-    let mut sh = shell();
-    bind_untyped(&mut sh, "sv", ValClos::int(1));
-    let checked = compile_and_typecheck(
-        "let y = $sv",
-        sh.session_schemes(),
-        FileId::DUMMY,
-        None,
-        Unit::Script,
-        &mut crate::common::no_modules,
-    )
-    .unwrap();
-    let Phrase::Define { schemes, .. } = &checked.phrases[0].item else {
-        panic!("expected a Define for y");
-    };
-    let (_, scheme) = schemes.iter().find(|(name, _)| name == "y").unwrap();
-    assert!(has_weak_residuals(scheme));
-    assert_eq!(scheme.to_string(), "_α");
-}
-
-#[test]
-fn host_fold_wrapper_exports_a_closed_grade_polymorphic_scheme() {
-    let mut sh = shell();
-    bind_untyped(&mut sh, "sv", ValClos::int(1));
-    let first = compile_and_typecheck(
-        "let take_step = { |f| fold $f () [()] }\n\
-         take_step $sv\n\
-         let y = { sv () () }",
-        sh.session_schemes(),
-        FileId::DUMMY,
-        None,
-        Unit::Script,
-        &mut crate::common::no_modules,
-    )
-    .unwrap();
-    let Phrase::Define { schemes, .. } = &first.phrases[2].item else {
-        panic!("expected a Define for y");
-    };
-    let (_, scheme) = schemes.iter().find(|(name, _)| name == "y").unwrap();
-    assert!(!has_weak_residuals(scheme));
-    // The quantified grade can still become a command (SPEC §17.3).
-    assert_eq!(scheme.to_string(), "∀ν. Command[ν] Unit");
-
-    let next = compile_and_typecheck(
-        "if true { y } else { echo a }; let result = y",
-        SessionSchemes::from_prelude(&first, HostSurface::default().manifest()),
-        FileId::DUMMY,
-        None,
-        Unit::Script,
-        &mut crate::common::no_modules,
-    )
-    .unwrap();
-    let Phrase::Define { schemes, .. } = &next.phrases[1].item else {
-        panic!("expected a Define for result");
-    };
-    let (_, scheme) = schemes.iter().find(|(name, _)| name == "result").unwrap();
-    assert_eq!(scheme.to_string(), "Unit");
-}
-
-#[test]
-fn host_fold_wrapper_keeps_a_grade_fixed_after_generalization_next_unit() {
-    let mut sh = shell();
-    bind_untyped(&mut sh, "sv", ValClos::int(1));
-    bind_untyped(&mut sh, "sv_data", ValClos::int(1));
-    let first = compile_and_typecheck(
-        "let take_step = { |f| fold $f () [()] }\n\
-         take_step $sv\n\
-         let y = [run: { sv () () }, data: $sv_data]\n\
-         if true { sv () () } else { echo a }",
-        sh.session_schemes(),
-        FileId::DUMMY,
-        None,
-        Unit::Script,
-        &mut crate::common::no_modules,
-    )
-    .unwrap();
-    let Phrase::Define { schemes, .. } = &first.phrases[2].item else {
-        panic!("expected a Define for y");
-    };
-    let (_, scheme) = schemes.iter().find(|(name, _)| name == "y").unwrap();
-    assert!(has_weak_residuals(scheme));
-    assert!(scheme.to_string().contains("run: {Command}"));
-    assert!(!scheme.to_string().starts_with('∀'));
-
-    let next = compile_and_typecheck(
-        "let run = $y[run]; let captured = run; upper $captured",
-        SessionSchemes::from_prelude(&first, HostSurface::default().manifest()),
-        FileId::DUMMY,
-        None,
-        Unit::Script,
-        &mut crate::common::no_modules,
-    )
-    .unwrap();
-    let Phrase::Define { schemes, .. } = &next.phrases[1].item else {
-        panic!("expected a Define for captured");
-    };
-    let (_, scheme) = schemes.iter().find(|(name, _)| name == "captured").unwrap();
-    assert_eq!(scheme.to_string(), "String");
 }
 
 // ─── a generalised binding stays polymorphic across runs ───────────────────

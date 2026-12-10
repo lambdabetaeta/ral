@@ -166,7 +166,7 @@ fn a_manifest_lacking_a_key_is_refused_at_its_element() {
 /// The rc is checked whole before any of it runs, a module's top level
 /// included.
 #[test]
-fn an_ill_typed_manifest_refuses_the_rc_before_anything_runs() {
+fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
     let dir = tempfile::tempdir().unwrap();
     let greeter = module(
         dir.path(),

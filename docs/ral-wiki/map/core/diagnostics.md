@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 30a5ec5f
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, core/src/source.rs, core/src/diagnostic.rs, core/src/compile.rs, core/src/syntax/report.rs, core/src/io/terminal.rs, core/src/io/terminal/stderr.rs, core/src/text.rs, core/src/io/ansi.rs, core/src/shell/runtime/exit_hints.rs, core/src/shell/runtime/error.rs, core/src/shell/runtime/flow.rs]
 ---
 
@@ -46,16 +46,6 @@ cause, not a general message fallback. Native I/O subjects, path-error operands,
 non-Unicode refusals and environment-key subjects use `text::quote_native`
 before losing native units. Their portable strings include escaped quotes;
 renderers insert them once, without path normalization or re-quoting.
-
-**A block the checker refuses at install is one fact.** A handler, catch-all,
-hook that the runtime vets and the checker refuses becomes
-`InvalidCause::IllTyped { role: BlockRole, diagnostics }`
-(`fact/error/invalid.rs`): each `TypeDiagnostic` is the stable code and
-rendered message of one checker error, projected by `TypeError::diagnostic`
-and gathered by `ill_typed` (`shell/runtime/coerce.rs`). The checker's runtime
-entry points return every close error, not the first. `IllTyped::new` and its
-`Datum` decoder reject an empty diagnostic list; callers read it through
-`diagnostics()`.
 
 **A failure carries one provenance: the failing frame's name and site.**
 `prov` is `None` until claimed. `Break::locate(name, span, shell)`

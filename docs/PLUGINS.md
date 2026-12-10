@@ -76,8 +76,9 @@ inside the plugin's own file.
 
 `handlers:` is a map, as in the rc, of type `Map(U([String] → Command))`.
 Its keys are data, not table keys. A record such as `[hi: …]` is refused;
-write `[:, hi: { |args| … }]`, or `[:]` for none. Each handler is vetted
-again by its actual name at installation.
+write `[:, hi: { |args| … }]`, or `[:]` for none. Each handler is checked
+against this type at the rc's `plugins:` element, as below; installation
+does not check it again.
 
 `hooks:` is a list of hook events, each tagged with its handler:
 `` [`chpwd $handler] ``. The events are a closed vocabulary, so a
@@ -204,9 +205,9 @@ rc's settings are judged, then every manifest in list order, reading the
 shell only: key notation and guard regexes, each event listed once, a name
 no plugin holds, no hook the engine already holds in that plugin's
 namespace, no handler the session, the rc's `handlers:`, or an earlier
-plugin defines, and each hook and command handler vetted by its actual
-name. A refusal is reported as `plugin 'NAME': …` and refuses the rc; the
-shell starts with defaults and none of the rc's bindings.
+plugin defines. Each hook and command handler was already checked at the
+manifest's `plugins:` element. A refusal is reported as `plugin 'NAME': …` and
+refuses the rc; the shell starts with defaults and none of the rc's bindings.
 
 Once every manifest passes, the rc's bindings are published and its
 settings committed, then each plugin in list order: the host is told of

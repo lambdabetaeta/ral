@@ -22,8 +22,9 @@ the catch-all must be a **function of two**, such as `{ |name args| … }`,
 applied to the command's name and its argument list. The calling convention
 is fixed by the surface position, and an arm's arity is its type, not its
 spelling: `{ forward 'git' }` is an arm when `forward 'git'` takes the argv;
-`{ echo hi }` is not. A scoped arm is checked statically; a persistent
-handler is also vetted at installation.
+`{ echo hi }` is not. Every arm is checked statically: where it is written in
+`within` and the rc, and at the rc's `plugins:` element for a manifest's;
+installation trusts that check.
 
 **Every handler is a command.** A named arm has type
 `U([String] → Command)`, the catch-all `U(String → [String] → Command)`,
@@ -44,9 +45,9 @@ Persistent handlers are installed by the host between units from the rc's or
 manifest's `handlers:` map, held by one equation against
 `Map(U([String] → Command))`. Scoped handlers use `within`: a written map is
 checked entry by entry for named diagnostics, any other value by the same
-map equation. This check is total, so scoped handlers are not re-vetted at runtime;
-interactive functions use `let`. No statement or builtin value installs or
-removes a persistent handler.
+map equation. This check is total, so no handler is checked again at
+runtime; interactive functions use `let`. No statement or builtin value
+installs or removes a persistent handler.
 
 ral's handlers are the **tail-resumptive fragment** of algebraic-effect handlers,
 along three axes — the first two recorded in

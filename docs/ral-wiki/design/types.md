@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 4b1619ac
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 ---
 
 # The type system: Hindley–Milner with rows
@@ -177,9 +177,9 @@ A mismatch is `Reason::StandsIn`; the name supplies diagnostic wording only.
 entry through `arm`, with a name and site for each diagnostic; a manifest's
 meets the manifest's type with the rest of its record. A bound or computed map is held by one equation against
 `Map(U([String] → Command))`; a record is refused, with the map spelling.
-The catch-all also uses the arm rule. Only persistent handlers retain the
-run-time vet (`arm_stands_in`), which yields a verdict, not a scheme. Imported arms retain their module's
-sites. `within`'s static check is total and needs no install-time vet. An arm's
+The catch-all also uses the arm rule. Imported arms retain their module's
+sites. The static check is total, for `within` and persistent handlers alike:
+installation trusts it and infers nothing. An arm's
 parameters are its slot's, read off its type, never its spelling (SPEC §17.7).
 
 The module boundary checks complete used-export schemes, including nested

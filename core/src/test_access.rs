@@ -26,7 +26,7 @@ use crate::authority::sandbox::{ExecProjection, SandboxProjection};
 use crate::builtin::BuiltinEntry;
 use crate::carrier::{IdentityTransport, ProbeError, Transport};
 use crate::data::FOValue;
-use crate::ir::{Binding, CaseArm, Comp, CompKind, Exec, Val, ValClos};
+use crate::ir::{CaseArm, Comp, CompKind, Exec, Val};
 #[cfg(unix)]
 use crate::path::Walked;
 use crate::protocol::Frame;
@@ -190,26 +190,13 @@ pub fn check_file(shell: &mut Shell, real: &str) -> Settled<()> {
         .map_err(|denial| shell.exec_refused(*denial, &Mooring::adrift()))
 }
 
-/// Bind a test value without a scheme, bypassing the host binding door.
-pub fn bind_untyped(shell: &mut Shell, name: &str, value: ValClos) {
-    shell.env.bind(
-        name.into(),
-        Binding {
-            value,
-            scheme: None,
-        },
-    );
-}
-
-/// The scheme `name` carries on the live scope: `None` when it is unbound or
-/// bound without one.
+/// The scheme `name` carries on the live scope: `None` when it is unbound.
 pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
     shell
         .session_schemes()
         .bindings
         .into_iter()
-        .find(|(n, _)| n == name)
-        .and_then(|(_, scheme)| scheme)
+        .find_map(|(n, scheme)| (n == name).then_some(scheme))
 }
 
 /// `elaborator::word_val`: the value a bare word denotes — the numeral doctrine's

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 30a5ec5f
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/enquiry.rs, ral/src/repl/prompt.rs, ral/src/repl/config.rs, ral/src/repl/config/, ral/src/repl/theme.rs, ral/src/repl/errfmt.rs, ral/src/repl/cursor.rs, ral/src/boot_builtin.rs, ral/src/surface.rs]
 ---
 
@@ -145,11 +145,12 @@ their source for the session.
   `let`s are dropped, and completed effects stay.
   `exit N` ends the session with status N; other failures let boot continue.
 - **The rc is a plan judged whole, then committed.** The type guarantees
-  every shape, so `RcPlan::decode`, reading the shell only, checks domains:
+  every shape, so `RcPlan::decode`, reading no shell, checks domains:
   it decodes `env:` with `EnvVars::decode`, the decoder `within` shares,
   which refuses `PWD` and `OLDPWD`, and vets prompt and startup blocks with
-  `vet_hook` and persistent handlers with `HandlerEntry::vet`; a refusal is
-  a string naming the rc. `source_rc` then calls `install::vet` over the
+  `Hook::vet` and persistent handlers with `HandlerEntry::vet`, trusting the
+  rc's check of their types; a refusal is a string naming the rc.
+  `source_rc` then calls `install::vet` over the
   `plugins:` manifests ([[map/repl/plugins|plugins]]); a refusal is
   `Stop::Refused`, which `source_rc` reports in full by `report_failed_load`,
   "the rc was not applied". Only then does `RcPlan::apply` commit the
@@ -173,7 +174,7 @@ schemes. Persistent command handlers come from its `handlers:` field,
 installed by the host after the rc unit has run and been validated.
 No statement or builtin value changes persistent frames;
 interactive helpers use `let`, scoped interception uses `within [handlers: …]`.
-Install-time arm checking yields only a verdict, not a stored handler scheme.
+Installation infers nothing and stores no handler scheme.
 The next unit imports handled names for diagnostics; its head types and gates
 come only from Σ and lexical bindings.
 

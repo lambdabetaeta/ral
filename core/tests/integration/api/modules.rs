@@ -345,13 +345,13 @@ fn unreadable_and_malformed_modules_are_compile_errors() {
     let (_tmp, root) = scratch();
     let directory = root.join("directory.ral");
     let unparsed = root.join("unparsed.ral");
-    let ill_typed = root.join("ill-typed.ral");
+    let mistyped = root.join("mistyped.ral");
     let non_utf8 = root.join("non-utf8.ral");
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(&unparsed, "$[").unwrap();
-    std::fs::write(&ill_typed, "let answer = $[1 + true]").unwrap();
+    std::fs::write(&mistyped, "let answer = $[1 + true]").unwrap();
     std::fs::write(&non_utf8, [0xff]).unwrap();
-    for module in [&directory, &unparsed, &ill_typed, &non_utf8] {
+    for module in [&directory, &unparsed, &mistyped, &non_utf8] {
         let rendered = refused(&mut fresh_shell(), use_module(module)).render();
         assert!(rendered.contains(&shown(module)), "{rendered}");
     }

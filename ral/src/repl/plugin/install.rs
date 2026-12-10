@@ -85,8 +85,7 @@ pub(crate) fn vet(
             let handlers = handlers
                 .into_iter()
                 .map(|(handler, value)| {
-                    shell
-                        .vet_handler(handler.clone(), value)
+                    HandlerEntry::vet(handler.clone(), value)
                         .map_err(|e| named(e.with_context(format!("handler '{handler}'"))))
                 })
                 .collect::<Result<_, _>>()?;
@@ -126,8 +125,7 @@ fn gate(
     if shell.has_hook(&name) {
         return Err(RegisterError::AlreadyRegistered { name }.into_error());
     }
-    shell
-        .vet_hook(&name, value, HookSig::Hook { kind: kind.into() }, policy)
+    Hook::vet(&name, value, HookSig::Hook { kind: kind.into() }, policy)
         .map(|hook| (name, hook))
         .map_err(RegisterError::into_error)
 }
@@ -192,7 +190,7 @@ mod tests {
     fn vetted_on(mut shell: Shell, list: &str) -> Result<Vec<Plugin>, Error> {
         let manifests = crate::repl::eval(&mut shell, list);
         let ll = crate::repl::eval(&mut shell, "{ |args| echo $args }");
-        let rc = shell.vet_handler("ll".into(), ll).expect("an arm");
+        let rc = HandlerEntry::vet("ll".into(), ll).expect("an arm");
         let View::List(manifests) = manifests.view() else {
             panic!("a list of manifests")
         };

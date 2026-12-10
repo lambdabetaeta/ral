@@ -8,7 +8,7 @@ use crate::ir::{
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
-use crate::ty::{Binders, RawGraph, RawSite, Scheme, Site, Ty, UnitId, ValIx, ValShape};
+use crate::ty::{Binders, CompTy, RawGraph, RawSite, Scheme, Site, Ty, UnitId, ValIx, ValShape};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -804,13 +804,7 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
     )
     .unwrap();
     let mut shell = crate::test_helper::core_shell();
-    shell.env.bind(
-        "ir".into(),
-        Binding {
-            value: ValClos::thunk(body, &env),
-            scheme: Some(closed()),
-        },
-    );
+    shell.set_var("ir".into(), ValClos::thunk(body, &env), closed());
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let (image, grant) = marshal::read(&shell.session.runtime, &parent).unwrap();
     assert!(matches!(grant, SpawnGrant::Inherit));
@@ -946,12 +940,10 @@ fn recursive_ir_admission_grows_its_json_stack_at_bounded_depth() {
                 body = comp(CompKind::Capture(body));
             }
             let mut shell = crate::test_helper::core_shell();
-            shell.env.bind(
+            shell.set_var(
                 "ir".into(),
-                Binding {
-                    value: ValClos::thunk(body, &Env::EMPTY),
-                    scheme: None,
-                },
+                ValClos::thunk(body, &Env::EMPTY),
+                Binders::close(|_| Ty::thunk(CompTy::pure(Ty::bytes()))),
             );
             let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
             // Leave room for bounded raw-IR drop, independently of admission's guard.

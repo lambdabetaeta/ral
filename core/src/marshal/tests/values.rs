@@ -1,6 +1,6 @@
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{
-    DataStep, DecodeCause, DecodeFailure, EvalFailure, InvalidResidual, ProtocolData,
+    DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, InvalidResidual, ProtocolData,
     ProtocolFailure, Reason, ResidualDefect, RowDefect, UnresolvedRow,
 };
 use crate::ir::{
@@ -11,6 +11,8 @@ use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell, outcome_value};
 use crate::source::Spanned;
+use crate::ty::{Binders, CompTy, Grade, Kind, Ty, Typed as _, closed_variant};
+use crate::typecheck::builtins::outcome_ty;
 use std::sync::Arc;
 
 fn no_base(
@@ -31,6 +33,11 @@ fn child(parent: &Shell) -> Shell {
 
 fn builtin(shell: &Shell, name: &str) -> ValClos {
     ValClos::builtin(Arc::new(shell.lookup_builtin(name).unwrap()))
+}
+
+/// `has` holding its map: `String → F Bool`.
+fn awaits_key() -> Ty {
+    Ty::thunk(CompTy::fun(Ty::string(), CompTy::pure(Ty::bool())))
 }
 
 fn apply(shell: &mut Shell, value: &ValClos, args: Vec<ValClos>) -> Settled<ValClos> {
@@ -100,57 +107,89 @@ fn binding_path(row: usize, entry: usize) -> Vec<DataStep> {
 #[test]
 fn live_handles_cross_withheld_in_every_value_position() {
     use crate::handle::{Handle, idle_handle};
-    use crate::test_access::bind_untyped;
 
+    // Neither handle here ever succeeds, so each has every handle type.
+    let handle = |b: &mut Binders| Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)));
     let mut parent = crate::test_helper::core_shell();
     let live = idle_handle();
     assert!(matches!(live.view(), View::Handle(Handle::Live(_))));
-    bind_untyped(&mut parent, "live", live.clone());
-    let capture = block_over(&parent.env);
-    bind_untyped(&mut parent, "capture", capture.clone());
+    parent.set_var("live".into(), live.clone(), Binders::close(handle));
+    // The session holds `live` alone, so the block returns `[$live]`.
+    parent.set_var(
+        "capture".into(),
+        block_over(&parent.env),
+        Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b))))),
+    );
+    let other = ValClos::withheld("other");
+    parent.set_var("other".into(), other.clone(), Binders::close(handle));
+    let variable = |name: &str| Spanned::synthetic(Val::Variable(name.into()));
     for (name, list) in [
         (
             "literal",
             ValClos::closure(
                 Vec::new(),
-                Val::list(vec![
-                    Spanned::synthetic(Val::Variable("live".into())),
-                    Spanned::synthetic(Val::Int(7)),
-                    Spanned::synthetic(Val::Variable("live".into())),
-                ]),
+                Val::list(vec![variable("live"), variable("other"), variable("live")]),
                 parent.env.clone(),
             )
             .unwrap(),
         ),
         (
             "built",
-            ValClos::list(vec![live.clone(), ValClos::int(7), live.clone()]),
+            ValClos::list(vec![live.clone(), other, live.clone()]),
         ),
     ] {
-        bind_untyped(&mut parent, name, list);
+        parent.set_var(name.into(), list, Binders::close(|b| Ty::list(handle(b))));
     }
-    bind_untyped(
-        &mut parent,
-        "map",
-        ValClos::map(vec![("worker".into(), live.clone())]),
+    let map = ValClos::map(vec![("worker".into(), live.clone())]);
+    parent.set_var(
+        "map".into(),
+        map.clone(),
+        Binders::close(|b| Ty::map(handle(b))),
     );
     let has = builtin(&parent, "has");
-    let residual = apply(&mut parent, &has, vec![live.clone()]).unwrap();
-    bind_untyped(&mut parent, "residual", residual);
-    bind_untyped(
-        &mut parent,
-        "tagged",
-        ValClos::variant("worker", Some(live)),
+    let residual = apply(&mut parent, &has, vec![map]).unwrap();
+    parent.set_var(
+        "residual".into(),
+        residual,
+        Binders::close(|_| awaits_key()),
     );
-    // An arm is a thunk, so a handle reaches a frame only through a capture.
+    parent.set_var(
+        "tagged".into(),
+        ValClos::variant("worker", Some(live)),
+        Binders::close(|b| closed_variant(&[("worker", handle(b))])),
+    );
+    // An arm is a thunk, so a handle reaches a frame only through a capture:
+    // `{ |args| return $live; return () }`, and its catch-all `{ |name args| … }`.
+    let lam = |param: &str, body: Comp| {
+        Comp::synthetic(CompKind::Lam {
+            param: param.into(),
+            body: Arc::new(body),
+        })
+    };
+    let command = lam(
+        "args",
+        Comp::synthetic(CompKind::Seq {
+            first: Arc::new(Comp::synthetic(CompKind::Return(Val::Variable(
+                "live".into(),
+            )))),
+            rest: Arc::new(Comp::synthetic(CompKind::Return(Val::Unit))),
+        }),
+    );
+    let arm = |comp: Comp| ValClos::thunk(Arc::new(comp), &parent.env);
     parent.context.handlers.push(
         vec![crate::shell::runtime::HandlerEntry::ral_per_name(
             "captured".into(),
-            capture.clone(),
+            arm(command.clone()),
         )],
-        Some(capture),
+        Some(arm(lam("name", command))),
     );
 
+    let worker = |map: &ValClos| {
+        let View::Map(map) = map.view() else {
+            panic!("the map remains a map")
+        };
+        map.get("worker").unwrap().into_owned()
+    };
     let mut child = child(&parent);
     let mut handles = vec![
         child.env.get("live").unwrap().clone(),
@@ -158,23 +197,20 @@ fn live_handles_cross_withheld_in_every_value_position() {
             .get("live")
             .unwrap()
             .clone(),
-        captured(child.env.get("residual"))
-            .get("%arg0")
-            .unwrap()
-            .clone(),
+        worker(child.env.get("map").unwrap()),
+        worker(captured(child.env.get("residual")).get("%arg0").unwrap()),
     ];
     for name in ["literal", "built"] {
         let View::List(items) = child.env.get(name).unwrap().view() else {
             panic!("{name} remains a list")
         };
         assert_eq!(items.len(), 3);
-        assert_eq!(items.get(1).unwrap().into_owned(), ValClos::int(7));
+        assert!(matches!(
+            items.get(1).unwrap().into_owned().view(),
+            View::Handle(Handle::Withheld(title)) if title.as_ref() == "other"
+        ));
         handles.extend([0, 2].map(|index| items.get(index).unwrap().into_owned()));
     }
-    let View::Map(map) = child.env.get("map").unwrap().view() else {
-        panic!("the map remains a map")
-    };
-    handles.push(map.get("worker").unwrap().into_owned());
     let (tags, payload) = VClosRef::from(child.env.get("tagged").unwrap()).peel_variants();
     assert_eq!(
         tags.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
@@ -202,20 +238,27 @@ fn live_handles_cross_withheld_in_every_value_position() {
 
 #[test]
 fn bare_zero_supplied_and_partial_builtins_saturate_in_the_child() {
-    use crate::test_access::bind_untyped;
-
     let mut parent = crate::test_helper::core_shell();
     let has = builtin(&parent, "has");
+    let has_scheme = parent.lookup_builtin("has").unwrap().decl.scheme().clone();
     let map = ValClos::map(vec![("present".into(), ValClos::int(7))]);
     let zero = apply(&mut parent, &has, Vec::new()).unwrap();
     let partial = apply(&mut parent, &has, vec![map.clone()]).unwrap();
     assert!(matches!(zero.view(), View::Thunk { .. }));
     assert_eq!(zero.residual().unwrap().1, 2);
     assert_eq!(partial.residual().unwrap().1, 1);
-    bind_untyped(&mut parent, "bare", has);
-    bind_untyped(&mut parent, "zero", zero);
-    bind_untyped(&mut parent, "partial", partial.clone());
-    bind_untyped(&mut parent, "tagged", outcome_value(Ok(partial)));
+    parent.set_var("bare".into(), has, has_scheme.clone());
+    parent.set_var("zero".into(), zero, has_scheme);
+    parent.set_var(
+        "partial".into(),
+        partial.clone(),
+        Binders::close(|_| awaits_key()),
+    );
+    parent.set_var(
+        "tagged".into(),
+        outcome_value(Ok(partial)),
+        Binders::close(|_| outcome_ty(awaits_key())),
+    );
 
     let mut child = child(&parent);
     assert!(matches!(
@@ -688,8 +731,6 @@ fn malformed_environment_rows_are_structural_failures_at_the_row_payload() {
 
 #[test]
 fn a_caught_failure_crosses_as_closed_record_data_including_under_err() {
-    use crate::test_access::bind_untyped;
-
     let mut parent = crate::test_helper::core_shell();
     let await_builtin = builtin(&parent, "await");
     let caught = error(apply(
@@ -699,8 +740,16 @@ fn a_caught_failure_crosses_as_closed_record_data_including_under_err() {
     ));
     let fact = caught.fact(&parent);
     let record = ValClos::from_datum(fact.record());
-    bind_untyped(&mut parent, "caught", record.clone());
-    bind_untyped(&mut parent, "outcome", outcome_value(Err(fact)));
+    parent.set_var(
+        "caught".into(),
+        record.clone(),
+        Binders::close(|_| ErrorRecord::ty()),
+    );
+    parent.set_var(
+        "outcome".into(),
+        outcome_value(Err(fact)),
+        Binders::close(|b| outcome_ty(Ty::var(b.ty(Kind::Any)))),
+    );
     let child = child(&parent);
 
     let sent = child.env.get("caught").unwrap();

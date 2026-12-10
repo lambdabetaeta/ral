@@ -507,7 +507,7 @@ mod tests {
         let stored = scratch.snapshot_scheme(residual_scheme);
 
         let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("imported".into(), Some(stored))],
+            bindings: vec![("imported".into(), stored)],
             ..SessionSchemes::new(Manifest::default())
         });
         let seeded = generator.env.lookup_scheme("imported").unwrap();

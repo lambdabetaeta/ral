@@ -14,23 +14,13 @@ impl Shell {
     /// Sibling of
     /// [`WithinScope::enter`](crate::shell::evaluator::scope::WithinScope::enter):
     /// same handler stack, but a persistent frame is never popped at scope exit,
-    /// only by [`Self::remove_handler`].
-    /// [`HandlerEntry::vet`] checks the arm against its command before installation.
+    /// only by [`Self::remove_handler`]. The caller supplies a block of the
+    /// handler map's arm type.
     ///
     /// # Errors
-    /// `thunk` not an arm: a block of one parameter, the argv, producing what
-    /// its head produces.
+    /// As [`HandlerEntry::vet`].
     pub fn install_handler(&mut self, name: String, thunk: ValClos) -> Result<FrameHandle, Error> {
-        self.vet_handler(name, thunk)
-            .map(|entry| self.commit_handler(entry))
-    }
-
-    /// The read-only half of [`Self::install_handler`]: the gate, nothing installed.
-    ///
-    /// # Errors
-    /// As [`Self::install_handler`].
-    pub fn vet_handler(&self, name: String, thunk: ValClos) -> Result<HandlerEntry, Error> {
-        HandlerEntry::vet(name, thunk, self)
+        HandlerEntry::vet(name, thunk).map(|entry| self.commit_handler(entry))
     }
 
     /// The committing half: replace any persistent handler of the same name.
@@ -108,11 +98,18 @@ impl Shell {
         self.schemes_over(&self.env)
     }
 
-    /// What a body over `env` is checked against: what `env` captured with its
-    /// installed schemes, then Σ's prelude, beside the handlers in force.
+    /// What a source over `env` is checked against: `env`'s bindings, then
+    /// Σ's prelude, each with its scheme, beside the handlers in force. `env`
+    /// is the session's or empty.
     pub(crate) fn schemes_over(&self, env: &Env) -> crate::typecheck::SessionSchemes {
         crate::typecheck::SessionSchemes {
-            bindings: env.binding_schemes(&self.sig),
+            bindings: env.fold_union(&self.sig, |b| {
+                Arc::clone(
+                    b.scheme
+                        .as_ref()
+                        .expect("a session binding carries its checker's scheme"),
+                )
+            }),
             handled: self.context.handlers.handled_names(),
             builtins: self.session.runtime.builtins.manifest().clone(),
         }

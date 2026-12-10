@@ -48,12 +48,6 @@ impl Scheme {
         }
     }
 
-    /// How many parameters a block of this scheme takes, read off its outer
-    /// thunk's arrow spine.
-    pub(crate) fn arity(&self) -> usize {
-        self.spine().map_or(0, |(params, _)| params.len())
-    }
-
     /// Every variable reachable from `from`, with whether it is weak.
     #[cfg(any(test, feature = "test-util"))]
     fn vars(&self, from: Ix) -> BTreeSet<(Var, bool)> {
@@ -677,24 +671,21 @@ mod tests {
     }
 
     #[test]
-    fn arity_and_result_only_var_read_the_arrow_spine() {
+    fn result_only_var_reads_the_arrow_spine() {
         let two_arg = Binders::close(|b| {
             let a = Ty::var(b.ty(Kind::Any));
             let r = Ty::var(b.ty(Kind::Any));
             Ty::thunk(CompTy::arrows([a, Ty::int()], CompTy::pure(r)))
         });
-        assert_eq!(two_arg.arity(), 2);
         assert!(two_arg.has_result_only_var());
 
         let id_fn = Binders::close(|b| {
             let a = Ty::var(b.ty(Kind::Any));
             Ty::thunk(CompTy::fun(a.clone(), CompTy::pure(a)))
         });
-        assert_eq!(id_fn.arity(), 1);
         assert!(!id_fn.has_result_only_var());
 
         let value = Binders::close(|_| Ty::int());
-        assert_eq!(value.arity(), 0);
         assert!(!value.has_result_only_var());
     }
 }

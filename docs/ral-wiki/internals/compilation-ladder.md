@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 4b1619ac
-verified_at_date: 2026-12-09
+verified_at_commit: b1ae6b5a
+verified_at_date: 2026-12-10
 anchors: [Unifier, Generator, SiteMap, compile, compile_and_typecheck, CompileError, SessionSchemes, table::Table, Unit, Module, UseRefusal, file_options, check_options, bake_prelude, BakedPrelude, postcard, Capture, captured_string, Scheme, run_phrases]
 ---
 
@@ -110,9 +110,9 @@ a `Result` whose `CompileError` is `Parse`, `Types` or `Use`).
   alone is free, so the manifest's type is ground up to grades.
 - Field equations are ordinary uses during inference and reach decoder
   admission sites before end-of-unit sealing. The type establishes the rc's
-  shape; the rc's decoder and the plugin installer retain domain and
-  installation checks. Grant's decoder also validates grants received
-  as data.
+  shape; the rc's decoder and the plugin installer retain domain checks and
+  trust the type for every hook and handler. Grant's decoder also validates
+  grants received as data.
 
 After `Generator::finish` succeeds, a module's public definitions are judged by
 `undecided_exports` **before snapshotting schemes**. A public type reaching any
@@ -130,8 +130,7 @@ remain plain variables. The walk follows the scheme's node graph in both data
 and delayed contexts, so a shared cyclic node cannot hide a delayed residual. A
 decided function beside undecided data is allowed. Recursive groups are memoised
 by `Arc` identity during inference and sealing, so projections share one group.
-An erroneous unit is refused whole and its inferred IR discarded; one-shot
-inference sessions also discard their IR.
+An erroneous unit is refused whole and its inferred IR discarded.
 
 Before any phrase runs, `run_phrases` readmits the whole checked `Toplevel`
 against the `Env` supplied for its execution, using the session's fixings.
@@ -152,8 +151,10 @@ A binding made in one run enters the next run's check at its inferred scheme
 rather than a fresh variable. The evaluator installs each top-level bind's
 scheme next to its value; rc `let`s above the options `return` use this same
 path. A host installs a session value with `set_var` and an explicit
-`Arc<Scheme>`. Handler entries carry no schemes: head typing and
-argument gates depend only on Σ and lexical bindings, not the dynamic stack.
+`Arc<Scheme>`, so every session binding has a scheme. A host installs a hook
+or handler on the same trust: the value was checked, or built, at its key's
+type, and installation infers nothing. Handler entries carry no schemes: head
+typing and argument gates depend only on Σ and lexical bindings, not the dynamic stack.
 
 The prelude is baked once at build time as a schema-less `postcard` blob of this
 same IR, so any field added to `Comp`, `Val`, or `Pattern` invalidates every

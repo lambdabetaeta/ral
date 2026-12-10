@@ -106,7 +106,7 @@ pub use host::{
 };
 pub use invalid::{
     AbsolutePathRefusal, AddressableRange, AdmissionAdvice, AdmissionCause, AdmissionExtraField,
-    AdmissionFailure, AdmissionShares, AdmissionUses, ArityFailure, BlockRole, CodecFailure,
+    AdmissionFailure, AdmissionShares, AdmissionUses, ArityFailure, CodecFailure,
     CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureCsvWidth, CodecFailureJsonLine,
     CodecFailureJsonPointer, CodecFailureMatchCount, CodecFailureNotJson, CodecFailureUtf8,
     CodecJsonNumberFailure, CsvDeserializeCause, CsvPosition, CsvReadFailure,
@@ -114,13 +114,12 @@ pub use invalid::{
     GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax, GrantFailure, GrantFailureAbsolutePath,
     GrantFailureGitPointer, GrantFailureOutsideHome, GrantFailureRefusedKey,
     GrantFailureRelativeAnchor, GrantFailureSubpath, GrantFailureUnknownVocabulary,
-    GrantFailureUnwalkable, GrantFailureWorldSelector, HalfOpenRange, HomeClassification, IllTyped,
+    GrantFailureUnwalkable, GrantFailureWorldSelector, HalfOpenRange, HomeClassification,
     InvalidCause, InvalidFailure, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
     LiteralOrRegex, MissingGrantAnchor, Multiline, NonData, NumberFailure, NumberRange,
     PathFailure, PathFailureGlob, PathFailureNoProcessCwd, PathFailureNotUnicode,
     PathFailureNotWorkingDirectory, RefusedGrantKey, RelativeSubpathRefusal, RuntimeSigilFailure,
-    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, TypeDiagnostic, Utf8Subject, Vocabulary,
-    WorldRelation,
+    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, Utf8Subject, Vocabulary, WorldRelation,
 };
 pub use invariant::InvariantFailure;
 pub use io::{

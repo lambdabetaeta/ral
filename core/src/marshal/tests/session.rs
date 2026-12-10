@@ -16,6 +16,7 @@ use crate::shell::runtime::{
 };
 use crate::source::{SourceFile, SourceOrigin, Spanned};
 use crate::sync::LockExt as _;
+use crate::ty::{Binders, CompTy, Grade, Kind, Ty, closed_record};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -385,10 +386,18 @@ fn nested_linked_modules_round_trip_as_ir() {
         body: Arc::new(Spanned::synthetic(CompKind::Use(outer))),
     }));
     let mut parent = parent();
-    crate::test_access::bind_untyped(
-        &mut parent,
-        "nested",
+    let scheme = Binders::close(|b| {
+        let param = Ty::var(b.ty(Kind::Any));
+        let exports = closed_record(&[]);
+        Ty::thunk(CompTy::fun(
+            param,
+            CompTy::ret(Grade::Var(b.grade()), exports),
+        ))
+    });
+    parent.set_var(
+        "nested".into(),
         ValClos::thunk(comp.clone(), &Env::EMPTY),
+        scheme,
     );
     let (back, _) =
         marshal::read(&runtime(), &parent.marshal(&SpawnGrant::Inherit).unwrap()).unwrap();
@@ -559,15 +568,29 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
         &Marshalled(unknown.into_bytes().into()),
     )
     .unwrap();
+    // Only the session root's bindings must carry schemes.
     let mut optional = value.clone();
     optional["rows"] = json!([{"Env": [["bound", {"value": {"Closure": {"tags": [], "val": "Unit", "env": null}}}]]}]);
-    optional["env"] = json!(0);
-    let (back, _) = marshal::read(
+    optional["env"] = json!(null);
+    marshal::read(
         &crate::test_helper::core_runtime(),
         &Marshalled(serde_json::to_vec(&optional).unwrap().into()),
     )
     .unwrap();
-    assert!(back.env.binding("bound").unwrap().scheme.is_none());
+    optional["env"] = json!(0);
+    assert_eq!(
+        value_failure(&optional),
+        DecodeFailure {
+            path: vec![
+                DataStep::Field("rows".into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Payload("Env".into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Index(1usize.into()),
+            ],
+            cause: Box::new(DecodeCause::MissingField("scheme".into())),
+        }
+    );
     let mut value = value;
     value.as_object_mut().unwrap().remove("terms");
     assert_eq!(

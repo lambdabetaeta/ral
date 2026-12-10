@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 4b1619ac
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [core/src/typecheck/, core/src/typecheck.rs]
 ---
 
@@ -32,19 +32,16 @@ end-of-unit site sealing.
   refused unit. Re-checking a checked tree accepts it and inserts no further
   elaboration; raw node ids are not canonical, so the two trees need not be
   `==`.
-- `SessionSchemes` carries `bindings: Vec<(String, Option<Arc<Scheme>>)>`,
+- `SessionSchemes` carries `bindings: Vec<(String, Arc<Scheme>)>`,
   `handled: Vec<String>` for diagnostics only, and the host's `Manifest`.
-  `Generator::seeded` imports every binding via `Unifier::import_scheme`;
-  scheme-less captured block locals during hook or handler closure
-  re-inference receive one weak monomorphic node (`WeakSource::Host`).
+  Every session binding carries its checker's scheme, and
+  `Generator::seeded` imports each via `Unifier::import_scheme`.
 - `bake_prelude` checks against the manifest and returns the annotated prelude,
   whose definitions carry their schemes; there is no separate scheme blob.
-- `arm_stands_in(name, comp, schemes)` checks a persistent handler against
-  `U([String] → Command)` and calls `finish`, returning only an install verdict
-  (`within` needs no runtime vet). `binding_value_scheme` checks a hook body
-  under `generalizing`, calls `finish`, and exports its `snapshot_scheme` on
-  success. `takes` tests whether a block scheme unifies with an `n`-argument
-  producer.
+- A hook or persistent handler is checked at its key's type in the rc's unit:
+  where written for the rc's own keys, and at the rc's `plugins:` element for a
+  manifest's. A plugin function returning a wrong hook is accepted as a module
+  and refused at that element. Installation infers nothing.
 
 ## Single-pass inference
 
@@ -62,7 +59,7 @@ their `CompId`/`TyId` nodes in `Unifier`.
   producer (`DiscardedValueShape`, enriched with `discarded_builtin_arity` in
   `meet`). The `generalizing` combinator runs a body in a fresh region and
   generalises the types it names as the region closes; `bind_pattern` (under
-  `let_`), `rec_group` and `binding_value_scheme` use it. `bind_rhs` decides a
+  `let_`) and `rec_group` use it. `bind_rhs` decides a
   binding's `BindMode::{Run, Capture}` from `CompHead`
   ([[design/capture|grades and capture]]) and records its one guess in
   `commitments`; `held` attaches the matching `Commitment` and clash-site

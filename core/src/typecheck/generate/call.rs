@@ -542,7 +542,7 @@ mod tests {
             ))
         });
         let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("f".into(), Some(decided))],
+            bindings: vec![("f".into(), decided)],
             ..SessionSchemes::new(Manifest::default())
         });
         let source = bare("f", vec![ValListElem::Single(block(1))].into());
@@ -566,7 +566,7 @@ mod tests {
         let delayed = scratch.snapshot_scheme(thunk_scheme);
 
         let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("f".into(), Some(delayed))],
+            bindings: vec![("f".into(), delayed)],
             ..SessionSchemes::new(Manifest::default())
         });
         generator.comp(&source);
@@ -824,17 +824,10 @@ mod tests {
 
     #[test]
     fn a_session_head_must_be_a_thunk() {
-        let bound = |ty: Option<Ty>| {
-            let scheme = ty.map(|ty| Binders::close(|_| ty));
-            vec![("date".to_string(), scheme)]
-        };
+        let bound = vec![("date".to_string(), Binders::close(|_| Ty::int()))];
         assert_eq!(
-            super::super::tests::error_codes_seeded("date +%s", bound(Some(Ty::int()))),
+            super::super::tests::error_codes_seeded("date +%s", bound),
             ["T0072"]
-        );
-        assert_eq!(
-            super::super::tests::error_codes_seeded("date +%s", bound(None)),
-            Vec::<&str>::new()
         );
     }
 }

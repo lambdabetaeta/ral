@@ -1,24 +1,55 @@
 use crate::builtin::BuiltinEntry;
 use crate::data::json::{JsonDocument, decode_structural};
-use crate::ir::{
-    Binding, CompKind, Env, VClosRef, Val, ValClos, View, block_over, deep_block_chain,
-};
+use crate::ir::{Binding, Comp, CompKind, Env, VClosRef, Val, ValClos, View, deep_block_chain};
 use crate::marshal::wire::{self, Row, Value, Wire};
 use crate::marshal::{Marshalled, read};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::Mooring;
 use crate::source::Spanned;
+use crate::ty::{Binders, CompTy, Grade, Kind, Scheme, Ty};
 use crate::{Shell, test_helper};
 use std::sync::{Arc, Barrier, Weak};
 
-fn bind(shell: &mut Shell, name: &str, value: ValClos) {
-    shell.env.bind(
-        name.into(),
-        Binding {
-            value,
-            scheme: None,
+/// A withheld handle never succeeds, so it has every handle type.
+fn handle(b: &mut Binders) -> Ty {
+    Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)))
+}
+
+fn mono(ty: Ty) -> Arc<Scheme> {
+    Binders::close(|_| ty)
+}
+
+/// `{ return $n₁; …; return $nₖ; return () }` over `env`: a `U(F Unit)`
+/// capturing all of `env`, whatever it holds.
+fn discarding(env: &Env) -> ValClos {
+    let body = env.names().fold(
+        Comp::synthetic(CompKind::Return(Val::Unit)),
+        |rest, name| {
+            Comp::synthetic(CompKind::Seq {
+                first: Arc::new(Comp::synthetic(CompKind::Return(Val::Variable(
+                    name.clone(),
+                )))),
+                rest: Arc::new(rest),
+            })
         },
     );
+    ValClos::thunk(Arc::new(body), env)
+}
+
+/// Bind `held`, a typed session block whose capture row holds `value`
+/// unschemed: the graph under test need not be typable.
+fn hold(shell: &mut Shell, value: ValClos) {
+    shell.set_var(
+        "held".into(),
+        discarding(&environment("value", value)),
+        mono(Ty::thunk(CompTy::pure(Ty::unit()))),
+    );
+}
+
+fn held(env: &Env) -> &ValClos {
+    captured(env.get("held").expect("held"))
+        .get("value")
+        .expect("the holder keeps its value")
 }
 
 fn environment(name: &str, value: ValClos) -> Env {
@@ -69,10 +100,10 @@ fn wire(parent: &Marshalled) -> Wire {
 
 fn round_trip(value: &ValClos) -> ValClos {
     let mut shell = test_helper::core_shell();
-    bind(&mut shell, "value", value.clone());
+    hold(&mut shell, value.clone());
     let parent = shell.marshal(&SpawnGrant::Inherit).expect("marshal graph");
     let (image, _) = read(&shell.session.runtime, &parent).expect("read graph");
-    image.env.get("value").expect("root survives").clone()
+    held(&image.env).clone()
 }
 
 fn small_stack(f: impl FnOnce() + Send + 'static) {
@@ -129,9 +160,13 @@ fn environments_are_interned_by_allocation_not_contents() {
     let shared = environment("x", ValClos::int(7));
     let distinct = environment("x", ValClos::int(7));
     assert!(!shared.ptr_eq(&distinct));
-    bind(&mut shell, "a", capture("x", &shared));
-    bind(&mut shell, "b", capture("x", &shared));
-    bind(&mut shell, "c", capture("x", &distinct));
+    for (name, env) in [("a", &shared), ("b", &shared), ("c", &distinct)] {
+        shell.set_var(
+            name.into(),
+            capture("x", env),
+            mono(Ty::thunk(CompTy::pure(Ty::int()))),
+        );
+    }
 
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let encoded = wire(&parent);
@@ -148,19 +183,21 @@ fn environments_are_interned_by_allocation_not_contents() {
 fn built_collections_share_a_row_by_allocation_not_contents() {
     let mut shell = test_helper::core_shell();
     // A handle is never inlined, so each collection holding one has a row.
-    let handle = ValClos::withheld("h");
-    let list = ValClos::list(vec![handle.clone()]);
+    let withheld = ValClos::withheld("h");
+    let list = ValClos::list(vec![withheld.clone()]);
     let map = ValClos::map(vec![("x".into(), list.clone())]);
     let other_map = ValClos::map(vec![("x".into(), list.clone())]);
-    for (name, value) in [
-        ("list", list.clone()),
-        ("list_alias", list),
-        ("other_list", ValClos::list(vec![handle])),
-        ("map", map.clone()),
-        ("map_alias", map),
-        ("other_map", other_map),
+    let lists = Binders::close(|b| Ty::list(handle(b)));
+    let maps = Binders::close(|b| Ty::map(Ty::list(handle(b))));
+    for (name, value, scheme) in [
+        ("list", list.clone(), &lists),
+        ("list_alias", list, &lists),
+        ("other_list", ValClos::list(vec![withheld]), &lists),
+        ("map", map.clone(), &maps),
+        ("map_alias", map, &maps),
+        ("other_map", other_map, &maps),
     ] {
-        bind(&mut shell, name, value);
+        shell.set_var(name.into(), value, scheme.clone());
     }
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let encoded = wire(&parent);
@@ -184,22 +221,21 @@ fn built_collections_share_a_row_by_allocation_not_contents() {
 #[test]
 fn a_built_list_crosses_as_a_closure_over_its_row() {
     let mut shell = test_helper::core_shell();
-    bind(
+    hold(
         &mut shell,
-        "list",
         ValClos::list(vec![ValClos::withheld("h"), ValClos::int(7)]),
     );
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let encoded = wire(&parent);
-    let [Row::Env(items), Row::Env(session)] = encoded.rows.as_slice() else {
-        panic!("the list's row and the session's");
+    let [Row::Env(items), Row::Env(holder), Row::Env(_)] = encoded.rows.as_slice() else {
+        panic!("the list's row, its holder's and the session's");
     };
     assert!(matches!(
         items.as_slice(),
         [(name, wire::Binding { value: Value::Handle(_), .. })] if name == "%item0"
     ));
-    let [(_, binding)] = session.as_slice() else {
-        panic!("the session binds the list alone");
+    let [(_, binding)] = holder.as_slice() else {
+        panic!("the holder captures the list alone");
     };
     let Value::Closure {
         tags,
@@ -213,7 +249,7 @@ fn a_built_list_crosses_as_a_closure_over_its_row() {
     assert_eq!(node.shape().len(), 2, "the 7 is inline syntax");
 
     let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let View::List(items) = image.env.get("list").unwrap().view() else {
+    let View::List(items) = held(&image.env).view() else {
         panic!("the list stays a list");
     };
     assert!(matches!(items.get(0).unwrap().view(), View::Handle(_)));
@@ -224,8 +260,12 @@ fn a_built_list_crosses_as_a_closure_over_its_row() {
 fn forty_definitions_write_forty_rows_not_exponentially_many() {
     let mut shell = test_helper::core_shell();
     for i in 0..40 {
-        let block = block_over(&shell.env);
-        bind(&mut shell, &format!("d{i}"), block);
+        let block = discarding(&shell.env);
+        shell.set_var(
+            format!("d{i}"),
+            block,
+            mono(Ty::thunk(CompTy::pure(Ty::unit()))),
+        );
     }
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     assert_eq!(wire(&parent).rows.len(), 40);
@@ -241,9 +281,13 @@ fn one_built_list_captured_by_three_closures_is_written_once() {
     let mut shell = test_helper::core_shell();
     let list = ValClos::list(vec![ValClos::withheld("h")]);
     let env = environment("list", list.clone());
-    bind(&mut shell, "list", list);
+    shell.set_var("list".into(), list, Binders::close(|b| Ty::list(handle(b))));
     for name in ["a", "b", "c"] {
-        bind(&mut shell, name, capture("list", &env));
+        shell.set_var(
+            name.into(),
+            capture("list", &env),
+            Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b))))),
+        );
     }
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     assert_eq!(
@@ -261,13 +305,17 @@ fn one_built_list_captured_by_three_closures_is_written_once() {
 #[test]
 fn an_empty_capture_names_no_row() {
     let mut shell = test_helper::core_shell();
-    bind(&mut shell, "unused", ValClos::int(7));
+    shell.set_var("unused".into(), ValClos::int(7), mono(Ty::int()));
     let block = ValClos::thunk(
         Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit))),
         &shell.env,
     );
     assert!(captured(&block).is_empty());
-    bind(&mut shell, "block", block);
+    shell.set_var(
+        "block".into(),
+        block,
+        mono(Ty::thunk(CompTy::pure(Ty::unit()))),
+    );
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let encoded = wire(&parent);
     let [Row::Env(entries)] = encoded.rows.as_slice() else {
@@ -286,7 +334,7 @@ fn the_session_row_carries_no_prelude_binding() {
         test_helper::process_cwd(),
     )
     .expect("boot with the prelude");
-    bind(&mut shell, "only_mine", ValClos::int(1));
+    shell.set_var("only_mine".into(), ValClos::int(1), mono(Ty::int()));
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let encoded = wire(&parent);
     let [Row::Env(entries)] = encoded.rows.as_slice() else {
@@ -402,18 +450,22 @@ fn ten_thousand_tags_round_trip_flat_and_env_broken_on_small_stacks() {
                     };
                 }
                 let mut shell = test_helper::core_shell();
-                bind(&mut shell, "value", value.clone());
+                hold(&mut shell, value.clone());
                 let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
                 let encoded = wire(&parent);
                 let Row::Env(root) = &encoded.rows[encoded.env.unwrap() as usize];
-                let Value::Closure { tags, val, .. } = &root[0].1.value else {
+                let Value::Closure { env: Some(row), .. } = &root[0].1.value else {
+                    panic!("the holder captures a row");
+                };
+                let Row::Env(holder) = &encoded.rows[*row as usize];
+                let Value::Closure { tags, val, .. } = &holder[0].1.value else {
                     panic!("tag spine stays a closure");
                 };
                 assert_eq!(tags.len(), if broken { 5_000 } else { 10_000 });
                 assert!(!matches!(val, Val::Variant { .. }), "wire spine is flat");
                 drop(encoded);
                 let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-                let back = image.env.get("value").unwrap().clone();
+                let back = held(&image.env).clone();
                 drop(image);
                 drop(shell);
                 let (labels, terminal) = VClosRef::from(&back).peel_variants();

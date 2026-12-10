@@ -1,6 +1,6 @@
 //! Portable invalid failure facts.
 
-use super::decode::{DecodeCause, DecodeFailure, DecodeLength, JsonShape};
+use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
     Count, CountRule, DataStep, Expected, Found, IntOrFloat, IntegerParseCause, JsonSyntaxFailure,
@@ -127,12 +127,11 @@ pub enum InvalidCause {
     ZeroStatus,
     Admission(AdmissionFailure),
     Decode(DecodeFailure),
-    IllTyped(IllTyped),
     Path(PathFailure),
     Grant(GrantFailure),
     Codec(CodecFailure),
 }
-variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", IllTyped(IllTyped): "ill-typed", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
+variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionFailure {
@@ -192,70 +191,6 @@ pub enum AdmissionAdvice {
     DecoderHasNoVariants,
 }
 label!(AdmissionAdvice);
-
-/// A block the runtime asked the checker to vet, and the checker refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IllTyped {
-    pub role: BlockRole,
-    diagnostics: Vec<TypeDiagnostic>,
-}
-
-impl IllTyped {
-    pub fn new(role: BlockRole, diagnostics: Vec<TypeDiagnostic>) -> Option<Self> {
-        (!diagnostics.is_empty()).then_some(Self { role, diagnostics })
-    }
-
-    pub fn diagnostics(&self) -> &[TypeDiagnostic] {
-        &self.diagnostics
-    }
-}
-
-impl crate::data::datum::Datum for IllTyped {
-    fn encode(self) -> crate::data::FOValue {
-        crate::data::FOValue::Map {
-            entries: vec![
-                ("diagnostics".into(), self.diagnostics.encode()),
-                ("role".into(), self.role.encode()),
-            ],
-        }
-    }
-
-    fn decode(value: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        use crate::data::datum::{exact_keys, field};
-        exact_keys(value, &["role", "diagnostics"])?;
-        let role = field(value, "role")?;
-        let diagnostics = field(value, "diagnostics")?;
-        Self::new(role, diagnostics).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::Length(DecodeLength {
-                expected: CountRule::AtLeast(1usize.into()),
-                got: 0usize.into(),
-            }))
-            .field("diagnostics")
-        })
-    }
-}
-
-/// What a vetted block was to stand in for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlockRole {
-    /// A persistent per-command handler.
-    Handler(String),
-    Hook(String),
-    /// An rc `bindings:` entry.
-    Binding(String),
-}
-variant!(BlockRole { Handler(String): "handler", Hook(String): "hook", Binding(String): "binding" });
-
-/// One checker diagnostic: its stable code (`T0057`) and rendered message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypeDiagnostic {
-    pub code: String,
-    pub message: String,
-}
-record!(TypeDiagnostic {
-    code: "code",
-    message: "message"
-});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -938,7 +873,6 @@ impl InvalidCause {
             Self::ZeroStatus => "a failure's status is 1 to 255; 0 is success".to_owned(),
             Self::Admission(cause) => cause.describe(),
             Self::Decode(cause) => cause.describe(),
-            Self::IllTyped(cause) => cause.describe(),
             Self::Path(cause) => cause.describe(),
             Self::Grant(cause) => cause.describe(),
             Self::Codec(cause) => cause.describe(),
@@ -1046,28 +980,6 @@ impl AdmissionCause {
 impl AdmissionAdvice {
     pub fn describe(&self) -> String {
         <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl IllTyped {
-    pub fn describe(&self) -> String {
-        let diagnostics = self
-            .diagnostics
-            .iter()
-            .map(|TypeDiagnostic { code, message }| format!("{code} {message}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        format!("{} does not typecheck: {diagnostics}", self.role.describe())
-    }
-}
-
-impl BlockRole {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Handler(command) => format!("the `{command}` handler"),
-            Self::Hook(name) => format!("hook `{name}`"),
-            Self::Binding(name) => format!("binding `{name}`"),
-        }
     }
 }
 

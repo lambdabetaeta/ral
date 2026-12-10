@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 4b1619ac
-verified_at_date: 2026-12-09
+verified_at_commit: b1ae6b5a
+verified_at_date: 2026-12-10
 anchors: [Unifier, Generator, SolvedUnit, Rank, SchemeId, Graph, Scheme, Site, SiteMap, bind_rhs, comp_in, Expected, generalizing, apply_args, file_options, check_options, check_option, check_val, unify_as, unify_comp_as, TypeRule, generalize, instantiate, import_scheme, unify_producers, unify_row, snapshot_scheme, snapshot_site, SessionSchemes]
 ---
 
@@ -148,8 +148,8 @@ arena.**
 **A boundary result has one type per unit because `mark_weak` lowers its nodes
 to `Rank::Weak(source)`, and no `let` generalises `Rank::Weak`.** Top-level
 unknowns sit at `Rank::Region(TOP)` (`1`), so every weak node comes from
-`mark_weak` or `import_scheme` and carries its `WeakSource` (`Boundary`, `Host`,
-or `Residual`) inline in `Rank::Weak`; failed equations capture weak provenance
+`mark_weak` or `import_scheme` and carries its `WeakSource` (`Boundary` or
+`Residual`) inline in `Rank::Weak`; failed equations capture weak provenance
 at the clashing nodes themselves (`UnifyError.weak`). Merging lowers whatever
 meets a weak node to `Rank::Weak`.
 
@@ -262,12 +262,10 @@ blame, not acceptance.
 
 ## End-of-unit finalisation and site sealing
 
-A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
-`binding_value_scheme`.
+A unit is one `typecheck` session.
 
-- **Seeding.** `Generator::seeded` imports `SessionSchemes` bindings via
-  `import_scheme` (scheme-less captured block locals in hook/handler closure
-  re-inference receive fresh nodes at `Rank::Weak(Host)`), handled
+- **Seeding.** `Generator::seeded` imports every `SessionSchemes` binding via
+  `import_scheme` (every session binding carries its checker's scheme), handled
   names for diagnostics only, and the host's `Manifest`.
 - **Unit finish (`Generator::finish`).** Consumes `Generator` by value into
   `Result<SolvedUnit, Vec<TypeError>>`, checking deferred argv `gates` against
@@ -286,10 +284,12 @@ A unit is `typecheck` or one of the one-shot entries `arm_stands_in` and
   `ir::SiteMap`, whose closure looks each placeholder up by address and
   snapshots its sealed `Site`; an unknown placeholder is a checker bug. A
   recursive group is rebuilt once, so its projections share one image.
-- **One-shot entries.** `arm_stands_in` checks a persistent handler and calls
-  `finish`, returning only a verdict. `binding_value_scheme` checks a hook body
-  under `generalizing`, calls `finish`, and returns its `snapshot_scheme` on
-  success.
+- **No check at installation.** A hook or persistent handler is checked at its
+  key's type: in the rc where written, and for a manifest at the rc's
+  `plugins:` element, since a plugin's function is inferred in its module and
+  its result met with the manifest's type where the rc applies it.
+  Installation trusts that check and infers nothing
+  ([[map/core/shell-state|shell state]]).
 - **Idempotence.** Re-checking an already-checked tree accepts it and inserts no
   further capture/decode; raw node IDs are not canonical across runs.
 

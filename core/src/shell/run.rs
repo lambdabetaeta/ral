@@ -272,8 +272,8 @@ impl Shell {
                     };
                 };
 
-                // The host conveys data, not closures: hook args are
-                // first-order by type (`FOValue`).
+                // `FOValue` makes hook args first-order; the dispatching host
+                // supplies the hook's payload, unchecked here.
                 let args: Vec<ValClos> = args.iter().cloned().map(ValClos::from).collect();
 
                 // Capture, terminal authority and aside are the registered
@@ -285,7 +285,7 @@ impl Shell {
 
                 let label = name.fault_label();
                 let body = move |m: &Mooring, s: &mut Self| {
-                    crate::shell::evaluator::apply(&hook.binding.value, args, m, s)
+                    crate::shell::evaluator::apply(&hook.value, args, m, s)
                         .map_err(|brk| brk.map_error(|e| e.with_context(label)))
                 };
                 if hook.policy.aside {

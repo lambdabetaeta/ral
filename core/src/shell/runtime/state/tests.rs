@@ -14,42 +14,8 @@ fn host_bindings_keep_the_declared_closed_scheme() {
             .bindings
             .into_iter()
             .find(|(name, _)| name == "TERMINAL"),
-        Some(("TERMINAL".into(), Some(scheme))),
+        Some(("TERMINAL".into(), scheme)),
     );
-}
-
-#[test]
-fn refused_host_blocks_install_no_hook() {
-    use crate::fact::{BlockRole, InvalidCause, Reason};
-    use crate::ir::Env;
-    use crate::ir::{CommandName, CommandWord, CompKind, Exec, Val, ValListElem};
-    use crate::shell::runtime::{DefaultPolicy, HookName, HookSig};
-    use crate::source::Spanned;
-    let refused_as = |error: crate::error::Error, role: BlockRole| {
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("a refused block is an invalid claim")
-        };
-        let InvalidCause::IllTyped(refusal) = failure.cause else {
-            panic!("the cause is the checker's refusal")
-        };
-        assert_eq!(refusal.role, role);
-        assert!(refusal.diagnostics().iter().any(|d| d.code == "T0057"));
-    };
-    let mut shell = crate::test_helper::core_shell();
-    let body = Spanned::synthetic(CompKind::Exec(Exec {
-        head: CommandWord::External(CommandName::Bare("echo".into())),
-        argv: vec![ValListElem::Single(Spanned::synthetic(Val::Unit))].into(),
-        redirects: crate::ir::Redirects::default(),
-        site: None,
-    }));
-    let value = ValClos::thunk(std::sync::Arc::new(body), &Env::EMPTY);
-    let name = HookName::session("refused");
-    let error = shell
-        .register_hook(name.clone(), value, HookSig::Block, DefaultPolicy::denied())
-        .unwrap_err()
-        .into_error();
-    refused_as(error, BlockRole::Hook("refused".into()));
-    assert!(!shell.has_hook(&name));
 }
 
 #[test]

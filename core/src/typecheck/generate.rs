@@ -12,9 +12,7 @@ use super::error::{
     Clash, Commitment, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
 };
 use super::table::{self, Table};
-use super::unify::{
-    CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier, WeakSource,
-};
+use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
 use crate::ir::{
     Argv, CommandName, CommandWord, Comp, CompKind, Exec, Fields, FieldsNode, GroupNode, Name,
     Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
@@ -186,17 +184,10 @@ impl Generator {
     pub(super) fn seeded(schemes: SessionSchemes) -> Self {
         let mut u = Unifier::new();
         let mut env = TyEnv::new();
-        for (name, scheme) in schemes.bindings {
-            if let Some(closed) = scheme {
-                let scheme = u.import_scheme(&closed);
-                let residual = closed.has_weak().then_some(closed);
-                env.bind_seeded(name, scheme, residual);
-            } else {
-                let ty = u.fresh_ty();
-                u.mark_weak(ty, &WeakSource::Host(name.as_str().into()));
-                let scheme = u.monomorphic(ty);
-                env.bind(name, scheme);
-            }
+        for (name, closed) in schemes.bindings {
+            let scheme = u.import_scheme(&closed);
+            let residual = closed.has_weak().then_some(closed);
+            env.bind_seeded(name, scheme, residual);
         }
         for name in schemes.handled {
             env.bind_handler(name);
@@ -511,7 +502,7 @@ impl Generator {
             }
             CompKind::Rec { group, index } => self.rec(group, *index),
             CompKind::Builtin { .. } => unreachable!(
-                "δ never reaches the checker: the elaborator writes none, and a runtime body is checked only through `ValClos::block`, which excludes η residuals"
+                "δ never reaches the checker: elaboration never emits it, and no runtime body is checked"
             ),
             CompKind::Tilde(path) => {
                 let string = self.u.string();
@@ -950,7 +941,7 @@ mod tests {
     use crate::source::FileId;
     use crate::syntax::parser::parse;
     use crate::ty::{CompTy, Ty};
-    use crate::typecheck::Manifest;
+    use crate::typecheck::{Manifest, WeakSource};
     use crate::{elaborator::elaborate, typecheck};
 
     pub(super) fn error_codes(src: &str) -> Vec<&'static str> {
@@ -962,7 +953,7 @@ mod tests {
     /// an `Exec`.
     pub(super) fn error_codes_seeded(
         src: &str,
-        bindings: Vec<(String, Option<Arc<Scheme>>)>,
+        bindings: Vec<(String, Arc<Scheme>)>,
     ) -> Vec<&'static str> {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let comp = elaborate(&ast, [], None, &mut crate::compile::no_modules)
@@ -1264,7 +1255,7 @@ mod tests {
         let weak_scheme = scratch.monomorphic(weak_var);
         let stored = scratch.snapshot_scheme(weak_scheme);
         let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("imported".into(), Some(stored.clone()))],
+            bindings: vec![("imported".into(), stored.clone())],
             ..SessionSchemes::new(Manifest::default())
         });
         let imported_scheme = generator.env.lookup_scheme("imported").unwrap();

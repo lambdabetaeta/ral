@@ -348,6 +348,7 @@ mod chokepoint_tests {
     use crate::shell::runtime::{Settled, Shell};
     use crate::source::SourceOrigin;
     use crate::test_helper::eventually;
+    use crate::ty::{Binders, Grade, Ty};
     use std::time::Duration;
 
     use super::BindingLease;
@@ -516,7 +517,11 @@ mod chokepoint_tests {
             .into_iter()
             .next()
             .expect("the prelude seeds at least one binding");
-        crate::test_access::bind_untyped(&mut shell, "host_seed", ValClos::int(1));
+        shell.set_var(
+            "host_seed".into(),
+            ValClos::int(1),
+            Binders::close(|_| Ty::int()),
+        );
         shell.arm_binding_lease(BindingLease {
             idle_calls: 64,
             large_binding_bytes: u64::MAX,
@@ -791,7 +796,11 @@ mod chokepoint_tests {
         handle.claim_and_stop();
         assert_eq!(handle.sample(), Sample::Stopping);
 
-        crate::test_access::bind_untyped(&mut shell, "h_stopping", ValClos::handle(handle.clone()));
+        shell.set_var(
+            "h_stopping".into(),
+            ValClos::handle(handle.clone()),
+            Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit())),
+        );
         shell.local.bindings.note_install("h_stopping");
         idle_spin(&mut shell, 2);
 
@@ -867,7 +876,11 @@ mod chokepoint_tests {
     #[test]
     fn stray_untracked_name_is_adopted_not_pruned() {
         let mut shell = armed_shell(2);
-        crate::test_access::bind_untyped(&mut shell, "stray_y", ValClos::int(1));
+        shell.set_var(
+            "stray_y".into(),
+            ValClos::int(1),
+            Binders::close(|_| Ty::int()),
+        );
         assert!(!is_leased(&shell, "stray_y"));
         assert!(!is_baseline(&shell, "stray_y"));
 

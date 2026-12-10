@@ -13,13 +13,13 @@
 //! handler and what the handler returns, and a keybinding's guard.
 
 use crate::fact::{
-    BlockRole, HookArity, HookNotFunction, HookRef, HookRegistrationFailure, HookSignature,
-    PluginHookRef, Reason, StateFailure, ValueShape,
+    HookArity, HookNotFunction, HookRef, HookRegistrationFailure, HookSignature, PluginHookRef,
+    Reason, StateFailure, ValueShape,
 };
 use crate::io::RunIo;
-use crate::ir::{Binding, ValClos, View};
+use crate::ir::{ValClos, View};
 use crate::process::RequestedTerminalAccess;
-use crate::shell::runtime::{Shell, ill_typed};
+use crate::shell::runtime::Shell;
 use crate::ty::Typed;
 use crate::{label, record, variant};
 
@@ -227,8 +227,8 @@ variant!(typed Guard {
 
 // ── Hook signature ──────────────────────────────────────────────────────
 
-/// A hook kind's fixed arity and diagnostic label, checked at registration so
-/// a wrongly-shaped hook is rejected at load time rather than at dispatch.
+/// A hook kind's fixed arity and diagnostic label. Registration checks a
+/// native's residual arity against it; a block's is not checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookSig {
     /// A parameterless `Block`: the prompt body and the startup block.
@@ -239,7 +239,7 @@ pub enum HookSig {
 }
 
 impl HookSig {
-    /// Parameters a thunk must take to register under this signature.
+    /// Parameters a hook under this signature takes.
     pub(crate) fn expected_arity(&self) -> usize {
         match self {
             Self::Block => 0,
@@ -260,11 +260,11 @@ impl From<&HookName> for HookRef {
     }
 }
 
-impl From<&HookSig> for HookSignature {
-    fn from(sig: &HookSig) -> Self {
+impl From<HookSig> for HookSignature {
+    fn from(sig: HookSig) -> Self {
         match sig {
             HookSig::Block => Self::Block,
-            HookSig::Hook { kind } => Self::Hook(kind.clone()),
+            HookSig::Hook { kind } => Self::Hook(kind),
         }
     }
 }
@@ -318,67 +318,48 @@ impl DefaultPolicy {
 
 // ── Hook ────────────────────────────────────────────────────────────────
 
-/// One entry in the hook table: a named, typechecked, policy-tagged run root.
+/// One entry in the hook table: a named, policy-tagged run root.
 #[derive(Debug, Clone)]
 pub struct Hook {
-    /// Non-builtin thunks carry their inferred scheme; residuals carry none.
-    pub binding: Binding,
-    pub(crate) sig: HookSig,
+    pub(crate) value: ValClos,
     pub(crate) policy: DefaultPolicy,
 }
+
 impl Hook {
-    /// The single registration gate: the bound value must be a function — a
-    /// `Block`, a `Lambda`, or a builtin — taking as many parameters as `sig`
-    /// expects, a block's read off its type (`typecheck::takes`).
+    /// The registration gate: `value` must be a block or a native, and a
+    /// native must take `sig`'s arity. The registering host supplies a block
+    /// of the slot's type; nothing here checks it.
     ///
     /// # Errors
     /// [`RegisterError::NotFunction`] if it is neither,
-    /// [`RegisterError::ArityMismatch`] if the parameter count differs.
-    pub(crate) fn validate(&self, name: &HookName) -> Result<(), RegisterError> {
-        let expected = self.sig.expected_arity();
-        let value = &self.binding.value;
-        let actual = if let Some((_, remaining)) = value.residual() {
-            remaining
-        } else {
-            match value.view() {
-                View::Thunk { .. } => {
-                    let scheme = self
-                        .binding
-                        .scheme
-                        .as_ref()
-                        .expect("vet_hook infers every non-builtin block's scheme");
-                    if crate::typecheck::takes(scheme, expected) {
-                        return Ok(());
-                    }
-                    scheme.arity()
-                }
-                _ => {
-                    return Err(RegisterError::NotFunction {
-                        name: name.clone(),
-                        actual: value.shape(),
-                    });
-                }
-            }
-        };
-        if actual != expected {
-            return Err(RegisterError::ArityMismatch {
+    /// [`RegisterError::ArityMismatch`] if a native's residual arity differs.
+    pub fn vet(
+        name: &HookName,
+        value: ValClos,
+        sig: HookSig,
+        policy: DefaultPolicy,
+    ) -> Result<Self, RegisterError> {
+        let expected = sig.expected_arity();
+        match (value.residual(), value.view()) {
+            (Some((_, actual)), _) if actual != expected => Err(RegisterError::ArityMismatch {
                 name: name.clone(),
                 expected,
                 actual,
-                signature: (&self.sig).into(),
-            });
+                signature: sig.into(),
+            }),
+            (Some(_), _) | (None, View::Thunk { .. }) => Ok(Self { value, policy }),
+            (None, _) => Err(RegisterError::NotFunction {
+                name: name.clone(),
+                actual: value.shape(),
+            }),
         }
-        Ok(())
     }
 }
+
 // ── Registration errors ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub enum RegisterError {
-    Typecheck {
-        name: HookName,
-        errors: Vec<crate::typecheck::TypeError>,
-    },
     NotFunction {
         name: HookName,
         actual: ValueShape,
@@ -405,9 +386,6 @@ impl RegisterError {
 impl From<&RegisterError> for Reason {
     fn from(error: &RegisterError) -> Self {
         let failure = match error {
-            RegisterError::Typecheck { name, errors } => {
-                return ill_typed("register", BlockRole::Hook(name.to_string()), errors).reason;
-            }
             RegisterError::NotFunction { name, actual } => {
                 HookRegistrationFailure::NotFunction(HookNotFunction {
                     name: name.into(),
@@ -450,45 +428,14 @@ pub(crate) struct HookTable {
 }
 
 impl Shell {
-    /// The read-only half of registration: infer the scheme and check `value`
-    /// is a function of the arity `sig` expects.
-    ///
-    /// # Errors
-    /// A block fails type checking, or whatever [`Hook::validate`] raises.
-    pub fn vet_hook(
-        &self,
-        name: &HookName,
-        value: ValClos,
-        sig: HookSig,
-        policy: DefaultPolicy,
-    ) -> Result<Hook, RegisterError> {
-        let scheme = value
-            .block()
-            .map(|(comp, env)| {
-                crate::typecheck::binding_value_scheme(comp, self.schemes_over(env)).map_err(
-                    |errors| RegisterError::Typecheck {
-                        name: name.clone(),
-                        errors,
-                    },
-                )
-            })
-            .transpose()?;
-        let hook = Hook {
-            binding: Binding { value, scheme },
-            sig,
-            policy,
-        };
-        hook.validate(name).map(|()| hook)
-    }
-
     /// Register a function [`ValClos`] — a `Block`, `Lambda`, or builtin — as a
     /// named run root in the session hook table.
     ///
     /// It fires only on a host-dispatched `Program::Hook` run, never as `$name`
-    /// and never as a command.
+    /// and never as a command. The caller supplies a block of the slot's type.
     ///
     /// # Errors
-    /// Whatever [`Self::vet_hook`] raises, [`RegisterError::NoSession`] on a
+    /// Whatever [`Hook::vet`] raises, [`RegisterError::NoSession`] on a
     /// child shell, [`RegisterError::AlreadyRegistered`] if `name` is taken.
     pub fn register_hook(
         &mut self,
@@ -497,7 +444,7 @@ impl Shell {
         sig: HookSig,
         policy: DefaultPolicy,
     ) -> Result<(), RegisterError> {
-        let hook = self.vet_hook(&name, value, sig, policy)?;
+        let hook = Hook::vet(&name, value, sig, policy)?;
         let table = self
             .session
             .hooks
@@ -600,18 +547,17 @@ mod tests {
             &mut shell,
         )
         .expect("one argument leaves has's η residual");
-        shell
-            .vet_hook(
-                &prompt(),
-                native.clone(),
-                HookSig::Hook {
-                    kind: "test".into(),
-                },
-                DefaultPolicy::denied(),
-            )
-            .expect("one held argument leaves a one-argument hook");
+        Hook::vet(
+            &prompt(),
+            native.clone(),
+            HookSig::Hook {
+                kind: "test".into(),
+            },
+            DefaultPolicy::denied(),
+        )
+        .expect("one held argument leaves a one-argument hook");
         assert!(matches!(
-            shell.vet_hook(&prompt(), native, HookSig::Block, DefaultPolicy::denied()),
+            Hook::vet(&prompt(), native, HookSig::Block, DefaultPolicy::denied()),
             Err(RegisterError::ArityMismatch {
                 expected: 0,
                 actual: 1,
@@ -635,14 +581,13 @@ mod tests {
     #[test]
     fn a_child_shell_has_no_session_to_keep_hooks_or_plugins() {
         let parent = crate::test_helper::core_shell();
-        let hook = parent
-            .vet_hook(
-                &prompt(),
-                block_over(&parent.env),
-                HookSig::Block,
-                DefaultPolicy::denied(),
-            )
-            .expect("vet");
+        let hook = Hook::vet(
+            &prompt(),
+            block_over(&parent.env),
+            HookSig::Block,
+            DefaultPolicy::denied(),
+        )
+        .expect("vet");
         let mut aside = parent.join_session();
         assert!(matches!(
             register(&mut aside, prompt()),

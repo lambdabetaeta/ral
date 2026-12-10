@@ -123,8 +123,8 @@ pub(super) fn decode_setting(value: VClosRef<'_>) -> Option<VClosRef<'_>> {
 }
 
 /// A fully judged rc: every field already has its final shape and every hook
-/// and handler has passed the shell's gate, so [`Self::apply`] refuses only a
-/// shell that is not the session, before committing anything.
+/// and handler has been vetted, so [`Self::apply`] refuses only a shell that
+/// is not the session, before committing anything.
 #[derive(Default)]
 pub(crate) struct RcPlan {
     settings: RcSettings,
@@ -138,9 +138,8 @@ pub(crate) struct RcPlan {
 }
 
 impl RcPlan {
-    /// Judge the settings against `shell`, which it only reads; the
-    /// `plugins:` manifests are [`install::vet`]'s.
-    pub(crate) fn decode(pairs: MapRef<'_>, shell: &Shell) -> Result<Self, String> {
+    /// Judge the settings; the `plugins:` manifests are [`install::vet`]'s.
+    pub(crate) fn decode(pairs: MapRef<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
         for (key, value) in pairs.iter() {
             let value = match key {
@@ -168,8 +167,7 @@ impl RcPlan {
                     plan.handlers = m
                         .iter()
                         .map(|(name, f)| {
-                            shell
-                                .vet_handler(name.to_string(), f.into_owned())
+                            HandlerEntry::vet(name.to_string(), f.into_owned())
                                 .map_err(|e| refuse(format!("handler '{name}': {}", e.describe())))
                         })
                         .collect::<Result<_, _>>()?;
@@ -204,8 +202,7 @@ impl RcPlan {
                         "prompt" => DefaultPolicy::denied_capture(),
                         _ => DefaultPolicy::denied(),
                     };
-                    let hook = shell
-                        .vet_hook(&name, value.into_owned(), HookSig::Block, policy)
+                    let hook = Hook::vet(&name, value.into_owned(), HookSig::Block, policy)
                         .map_err(|e| refuse(format!("'{k}': {e}")))?;
                     plan.settings.startup |= k == "startup";
                     plan.hooks.push((name, hook));
@@ -389,8 +386,8 @@ mod tests {
         (scope, value)
     }
 
-    fn decode(pairs: &ValClos, shell: &Shell) -> Result<RcPlan, String> {
-        RcPlan::decode(pairs.as_map("test rc").expect("a written record"), shell)
+    fn decode(pairs: &ValClos) -> Result<RcPlan, String> {
+        RcPlan::decode(pairs.as_map("test rc").expect("a written record"))
     }
 
     /// Decode then commit, as the boot builtin does.
@@ -399,7 +396,7 @@ mod tests {
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Result<RcSettings, String> {
-        let plan = decode(&pairs, shell)?;
+        let plan = decode(&pairs)?;
         Ok(plan
             .apply(scope, Vec::new(), mooring, shell)
             .expect("a test shell is a session"))
@@ -445,7 +442,7 @@ mod tests {
         let (_, skeleton) = rc_map(&mut shell, DEFAULT_RC);
         let (_, blanks) = rc_map(&mut shell, &rc_source(&[]));
         assert_eq!(skeleton, blanks);
-        assert!(decode(&skeleton, &shell).is_ok());
+        assert!(decode(&skeleton).is_ok());
     }
 
     #[test]
@@ -485,7 +482,7 @@ mod tests {
     fn limits_inherit_leaves_child_limits_unchanged() {
         let mut shell = prelude_shell();
         let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
-        let plan = decode(&pairs, &shell).unwrap();
+        let plan = decode(&pairs).unwrap();
         assert_eq!(plan.child_limits, ral_core::process::ChildLimits::default());
     }
 
@@ -494,9 +491,9 @@ mod tests {
     fn umask_inherit_leaves_the_process_mask_and_set_decodes_it() {
         let mut shell = prelude_shell();
         let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
-        assert!(decode(&pairs, &shell).unwrap().umask.is_none());
+        assert!(decode(&pairs).unwrap().umask.is_none());
         let (_, pairs) = rc_map(&mut shell, &rc_source(&[("umask", "`set '022'")]));
-        let plan = decode(&pairs, &shell).unwrap();
+        let plan = decode(&pairs).unwrap();
         assert_eq!(plan.umask.unwrap().as_raw_mode(), 0o22);
         let (_, error) = apply_to_fresh_env_rejected(&[("umask", "`set '888'")]);
         assert!(error.contains("octal digits"), "{error}");
@@ -613,7 +610,7 @@ mod tests {
                 "[open-files: `set 0, core-bytes: `set 0, stack-bytes: `set 0]",
             )]),
         );
-        let plan = decode(&pairs, &shell).unwrap();
+        let plan = decode(&pairs).unwrap();
         assert_eq!(
             plan.child_limits,
             ral_core::process::ChildLimits {

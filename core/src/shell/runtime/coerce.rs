@@ -3,8 +3,8 @@
 use super::{Break, Error};
 use crate::environ::EnvVars;
 use crate::fact::{
-    BlockRole, CodecFailure, CodecFailureUtf8, Expected, Found, IllTyped, InvalidCause,
-    InvalidFailure, Reason, ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, CodecFailureUtf8, Expected, Found, InvalidCause, InvalidFailure, Reason,
+    ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::handle::HandleInner;
 use crate::ir::{Comp, Env, ListRef, MapRef, VClosRef, ValClos, View};
@@ -150,27 +150,6 @@ pub(crate) fn invalid(operation: &str, cause: InvalidCause) -> Error {
         operation.into(),
         cause,
     ))))
-}
-
-/// `role`, a block the checker refused with `errors`, at `operation`.
-pub(crate) fn ill_typed(
-    operation: &str,
-    role: BlockRole,
-    errors: &[crate::typecheck::TypeError],
-) -> Error {
-    invalid(
-        operation,
-        InvalidCause::IllTyped(
-            IllTyped::new(
-                role,
-                errors
-                    .iter()
-                    .map(crate::typecheck::TypeError::diagnostic)
-                    .collect(),
-            )
-            .expect("the checker refuses a block only with nonempty diagnostics"),
-        ),
-    )
 }
 
 /// # Errors

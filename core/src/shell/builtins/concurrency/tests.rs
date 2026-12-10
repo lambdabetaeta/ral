@@ -710,7 +710,11 @@ fn cap_refused_spawn_observes_no_birth() {
 #[test]
 fn a_worker_explains_against_its_creators_session() {
     let mut shell = crate::test_helper::core_shell();
-    crate::test_access::bind_untyped(&mut shell, "sess_name", ValClos::int(1));
+    shell.set_var(
+        "sess_name".into(),
+        ValClos::int(1),
+        crate::ty::Binders::close(|_| crate::ty::Ty::int()),
+    );
     let (direct, printed) = run_captured(&mut shell, "!{ explain sess_name }", None);
     direct.expect("explain must run");
     assert!(String::from_utf8_lossy(&printed).contains("sess_name · session"));

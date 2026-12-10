@@ -35,7 +35,6 @@ impl TypeErrorKind {
             } => {
                 let origin = match source {
                     WeakSource::Boundary { name, .. } => format!("`{name}`"),
-                    WeakSource::Host(name) => format!("the host binding `${name}`"),
                     WeakSource::Residual => "an earlier unit".into(),
                 };
                 format!(
@@ -817,9 +816,6 @@ fn weak_note(source: &WeakSource) -> String {
             "{SHARED}what `{name}` reads has one type for the whole unit, and every value \
              it yields is checked against that type as it arrives. Write one function per \
              shape, or decode once and bind the result"
-        ),
-        WeakSource::Host(name) => format!(
-            "{SHARED}the host set `${name}` without a type, so it has one type for the whole unit"
         ),
         WeakSource::Residual => format!(
             "{SHARED}data of a shape the program did not decide keeps its type across units. \

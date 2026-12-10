@@ -69,8 +69,8 @@ fn apply_rc(
     let View::Map(pairs) = rc.view() else {
         unreachable!("the rc's type is a record (SPEC §15.3)")
     };
-    let plan = RcPlan::decode(pairs, shell)
-        .map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
+    let plan =
+        RcPlan::decode(pairs).map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
     let Some(View::List(manifests)) = pairs.get("plugins").map(ral_core::VClosRef::view) else {
         unreachable!("the rc's type holds a list of manifests (SPEC §15.3)")
     };

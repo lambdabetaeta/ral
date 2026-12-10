@@ -141,8 +141,7 @@ static LANGUAGE_GUIDES: &[(&str, &str)] = &[(
 
 /// A checked `let` installs its generalised scheme beside the value, so a
 /// definition's most general type reads straight off its binding — the baked
-/// prelude's `Bind` nodes carry theirs too.  `None` for a binding from an
-/// unchecked path, which has no scheme to show.
+/// prelude's `Bind` nodes carry theirs too.  `None` without a binding.
 fn scheme_of(binding: Option<&Binding>) -> Option<String> {
     binding?.scheme.as_deref().map(ToString::to_string)
 }

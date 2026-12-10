@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6ba9cadd
-generated_at_date: 2026-12-07
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [core/src/ir.rs, core/src/ir/]
 ---
 
@@ -117,8 +117,9 @@ operations in `Prim`.
   `CompKind::Builtin { builtin, args }` is δ (serde-skipped in both
   directions): a cached builtin η-expansion's λs bind `args`, and its
   environment binds `builtin` to the entry itself. `Mentions` includes all
-  these names; the elaborator writes none, and `ValClos::block` keeps η
-  residuals from the checker.
+  these names; the elaborator writes none, and no runtime body enters
+  inference. `ValClos::block` tells an ordinary thunk from an η residual for
+  callers that need it, such as `HandlerEntry::vet`.
   Partial builtins are boxed λ residuals; marshalling writes their builtin
   name, environment row and supplied count, then rebuilds the receiver's η
   suffix through `BuiltinEntry::residual`. δ itself never crosses.

@@ -334,8 +334,7 @@ pub enum Expected {
     StringLiterals(Vec<String>),
     Kind(DataKind),
     Type(String),
-    /// A block where the named builtin was given: it is the same value as its
-    /// η-expansion, whose body the checker cannot read.
+    /// A block where the named builtin, an η residual, was given.
     BlockNotBuiltin(String),
 }
 variant!(Expected {

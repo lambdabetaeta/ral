@@ -229,6 +229,13 @@ TypeDiagnostic = [code: String, message: String]                       -- "T0057
   `TypeDiagnostic`, and `ill_typed` (`core/src/shell/runtime/coerce.rs`) the
   one builder. Handlers keep their caret through `Break::locate`.
 
+> **Amended (261210).** Installation trusts the static check of each hook and
+> handler at its key's type and infers nothing, so no block is checked at
+> runtime and this fact has no producer. `IllTyped`, `BlockRole`,
+> `TypeDiagnostic`, `ill_typed` and `TypeError::diagnostic` are gone; an
+> ill-typed hook or handler is refused statically, where it is written or, for
+> a plugin's manifest, at the rc's `plugins:` element.
+
 ## Hosts and transport
 
 - The wire ending is `Ending<FOValue, ErrorFact, CancelCause>`

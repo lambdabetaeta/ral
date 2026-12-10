@@ -25,9 +25,8 @@ pub use self::unify::WeakSource;
 #[cfg(test)]
 pub(crate) use self::unify::{RowId, TyId};
 
-use self::builtins::Arm;
 use self::generate::{Generator, LiveSchemes, sort_errors};
-use crate::ir::{Comp, Phrase, SiteMap, Toplevel, Val};
+use crate::ir::{Comp, Phrase, SiteMap, Toplevel};
 use crate::source::Spanned;
 use crate::ty::{Scheme, Site, UnitId};
 use std::sync::Arc;
@@ -35,12 +34,11 @@ use std::sync::Arc;
 /// The seed of a run's check, read off the live session by
 /// `Shell::session_schemes`.
 ///
-/// Every session binding has a scheme. Captured block locals can still lack
-/// one when a hook's closure is re-inferred; those receive fresh monomorphic
-/// variables rather than the unsound scheme `∀a. a`.
+/// Every session binding has a scheme: `Phrase::Define` and `Shell::set_var`
+/// write one beside each value, and the prelude its exported ones.
 #[derive(Debug, Clone)]
 pub struct SessionSchemes {
-    pub(crate) bindings: Vec<(String, Option<Arc<Scheme>>)>,
+    pub(crate) bindings: Vec<(String, Arc<Scheme>)>,
     /// Installed handler names, used only to word diagnostics.
     pub(crate) handled: Vec<String>,
     pub(crate) builtins: Manifest,
@@ -60,11 +58,7 @@ impl SessionSchemes {
     /// manifest, for compile-only callers with no live shell, including tests.
     pub fn from_prelude(prelude: &Toplevel, builtins: Manifest) -> Self {
         Self {
-            bindings: prelude
-                .exported_schemes()
-                .into_iter()
-                .map(|(name, scheme)| (name, Some(scheme)))
-                .collect(),
+            bindings: prelude.exported_schemes(),
             ..Self::new(builtins)
         }
     }
@@ -199,56 +193,11 @@ pub fn bake_prelude(phrases: &[Spanned<Phrase<()>>], manifest: &Manifest) -> Top
     }
 }
 
-/// Decide whether `comp` is a handler for `name`.
-///
-/// # Errors
-/// The handler takes other than an argv, or produces other than `Command`.
-pub(crate) fn arm_stands_in(
-    name: &str,
-    comp: &Arc<Comp>,
-    schemes: SessionSchemes,
-) -> Result<(), Vec<TypeError>> {
-    let mut generator = Generator::seeded(schemes);
-    generator.arm(&Val::thunk(Arc::clone(comp)), Arm::Named(name), None);
-    generator.finish().map(|_| ())
-}
-
-/// The scheme for a hook's captured closure (`Shell::register_hook`):
-/// the closure's comp inferred as written, closed against its own unifier.
-pub(crate) fn binding_value_scheme(
-    body: &Comp,
-    schemes: SessionSchemes,
-) -> Result<Arc<Scheme>, Vec<TypeError>> {
-    let mut generator = Generator::seeded(schemes);
-    let ((), schemes) = generator.generalizing(|this| {
-        let (cty, _) = this.scope(|this| this.comp(body));
-        ((), vec![this.u.thunk(cty)])
-    });
-    let solved = generator.finish()?;
-    Ok(solved.u.snapshot_scheme(schemes[0]))
-}
-
-/// Whether a block of `scheme` takes `n` arguments and then produces: its
-/// type is met, as an arm's is, so a type still a variable there fits.
-pub(crate) fn takes(scheme: &Arc<Scheme>, n: usize) -> bool {
-    let mut u = Unifier::new();
-    let imported = u.import_scheme(scheme);
-    let instance = u.instantiate(imported);
-    let params: Vec<_> = (0..n).map(|_| u.fresh_ty()).collect();
-    let grade = u.fresh_grade();
-    let result = u.fresh_ty();
-    let ret = u.ret(grade, result);
-    let body = u.arrows(params, ret);
-    let shape = u.thunk(body);
-    u.unify_ty(shape, instance).is_ok()
-}
-
 #[cfg(test)]
 mod unit_tests {
     use super::*;
     use crate::compile::{CompileError, compile_and_typecheck};
     use crate::source::FileId;
-    use crate::ty::{Binders, CompTy, Ty};
 
     fn check(source: &str) -> Result<Toplevel, CompileError> {
         compile_and_typecheck(
@@ -362,7 +311,7 @@ mod unit_tests {
         scratch.mark_weak(weak, &WeakSource::Residual);
         let scheme = scratch.monomorphic(weak);
         let schemes = SessionSchemes {
-            bindings: vec![("config".into(), Some(scratch.snapshot_scheme(scheme)))],
+            bindings: vec![("config".into(), scratch.snapshot_scheme(scheme))],
             ..crate::test_helper::core_schemes()
         };
         let checked = compile_and_typecheck(
@@ -391,19 +340,5 @@ mod unit_tests {
         }
         assert!(!sites.is_empty(), "`from-json` is a boundary");
         assert!(sites.iter().all(|site| site.same_unit(admit)));
-    }
-
-    #[test]
-    fn takes_matches_exact_arity_and_polymorphic_thunks() {
-        let unary = Binders::close(|b| {
-            let a = Ty::var(b.ty(crate::ty::Kind::Any));
-            Ty::thunk(CompTy::arrows([a.clone()], CompTy::pure(a)))
-        });
-        assert!(takes(&unary, 1));
-        assert!(!takes(&unary, 0));
-        assert!(!takes(&unary, 2));
-
-        let data = Binders::close(|_| Ty::int());
-        assert!(!takes(&data, 0));
     }
 }

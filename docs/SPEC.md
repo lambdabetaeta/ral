@@ -1345,10 +1345,11 @@ Thus `ls [1, 2]` is refused under a handler for `ls` too: spread the list or
 bind a function with `let`. Handled names inform diagnostics, not typing.
 
 ral checks a handler's arity, which is its type and not its spelling,
-statically. Persistent handlers (rc, manifest) are checked again when installed;
-`within` needs no install-time check. A written `within` map entry is also
-checked as an arm standing in for the head it names (§9.4). A handler for
-`echo`, for example, stands in for a command, so its value is its output.
+statically: in `within` and the rc's `handlers:` where it is written, and in a
+manifest at the rc's `plugins:` element that receives it (§15.5). A written
+`within` map entry is also checked as an arm standing in for the head it names
+(§9.4). A handler for `echo`, for example, stands in for a command, so its
+value is its output.
 
 Handlers are self-masking. While a selected handler runs, its own frame is
 temporarily absent. A call to the same name from its body reaches an outer
@@ -2554,11 +2555,11 @@ the command name as a `String` and its argument list as a `List String`.
 
 The number of parameters is the arm's type, not its spelling: with
 `let forward = { |tool args| echo $tool ...$args }`, `{ forward 'git' }` is an
-arm, while `{ echo hi }` and `{ |a b| … }` are not. `within` checks its named
-handlers and catch-all statically and does not re-vet them at installation.
-Persistent handlers (rc, manifest) retain an install-time check: a refusal is
-one failure naming the block's role and every checker diagnostic with its code
-(``the `git` handler does not typecheck: T0057 …``).
+arm, while `{ echo hi }` and `{ |a b| … }` are not. Every handler is checked
+statically: `within`'s named handlers and catch-all and the rc's `handlers:`
+where they are written, and a manifest's handlers at the rc's `plugins:`
+element that receives the manifest (§15.5). Installation performs neither
+check: it trusts them and refuses only a value that is not a block.
 
 A written `handlers:` map in `within` is checked entry by entry, so a
 diagnostic names the command and points at that handler. Any other value, including a bound map or a map with a spread or computed key,
@@ -5063,7 +5064,8 @@ return a `String`, an untagged block, a non-string `env:` value, or a record
 for a map is refused before the rc runs. Setting domains such as octal masks,
 positive recursion limits, limit bounds, and colour names, and `env:`'s
 reserved names, remain runtime checks of the rc decoder, which shares
-`env:`'s with `within` (§9.3); installation still vets each hook. The built-in
+`env:`'s with `within` (§9.3); installation trusts the rc's check of each
+hook. The built-in
 base prompt is itself a host-made thunk, not a declared native. Windows
 accepts `` umask: `inherit `` and an all-`` `inherit `` `limits:`, refusing
 only actual settings.
@@ -5095,9 +5097,8 @@ arm by arm, with duplicates refused. Any other value, a manifest's included,
 is constrained as a whole to `Map(U([String] → Command))`.
 Write `[:, ll: { |args| ls -lh ...$args }]`, or `[:]` for none; a record such
 as `[ll: …]` is refused with the map spelling. These uses reach decoder
-admission sites inside locally checked handlers. Persistent handlers are
-still vetted against the same constant type at installation; names supply
-diagnostic wording only.
+admission sites inside locally checked handlers. Installation trusts this
+check; names supply diagnostic wording only.
 
 The prompt block returns the prompt, a `String`, used unchanged. Its writes
 are captured, so they never reach the terminal. A failing prompt is reported
@@ -5246,7 +5247,8 @@ are decoded, every manifest is judged in list order, reading the shell only:
 - its key notations, sequences, and guards are valid (§15.6);
 - it claims no hook name the engine already holds in the plugin's
   namespace (its events and `key#N` keybinding hooks);
-- each hook, binding handler, and handler passes its install-time check.
+- each handler is a block, and each hook and binding handler a block or a
+  native of its event's arity; the rc's check stands for their types.
 
 A failure refuses the whole rc, naming its plugin; no setting, binding or
 plugin is committed, and the shell starts with defaults (§15.3). Otherwise
@@ -6367,19 +6369,13 @@ At each use site, `instantiate` copies the `Generic` subgraph at the current
 rank (registering fresh grade watchers on copied producers) while sharing every
 node with `rank ≤ r` directly. No environment free-variable scan is needed.
 
-**Unit finish.** A unit is one `typecheck` session, or one of the one-shot
-sessions `arm_stands_in` and `binding_value_scheme`. A top-level `Run` opens no
+**Unit finish.** A unit is one `typecheck` session. A top-level `Run` opens no
 region: its unknowns stay at the unit's top-level rank (`1`), and its result is
 never captured. A REPL phrase is a unit whose predecessors are imported as
 stored schemes; a script can therefore refuse shared boundary uses that separate
 REPL units admit (§17.3).
 
-A one-shot session seeds its environment at the unit's top-level rank (with
-imported weak and host residuals at `Weak`). `binding_value_scheme`
-infers its body in a region, generalizes the thunk as the region closes,
-finishes the unit, and snapshots a scheme only on success; `arm_stands_in`
-checks the arm, finishes the unit, and returns only a verdict. A `typecheck`
-unit runs in three steps:
+A unit runs in three steps:
 
 1. Walk all phrases in a single pass, inferring types, checking any host-file
    options inline (§15.3), inserting capture/decode at command bindings, and
@@ -6613,19 +6609,18 @@ all other names. `detach` is a first-class builtin: an arm named `detach`
 must be a command, not return a receipt, and is never reached because the
 value binding wins. Stub `detach` by binding its name (§11.5). A call through
 an arm types as its head does. The catch-all has the same command result,
-so `{ |name args| cd $name }` is valid. A host-installed persistent arm is
-checked by the same rule when it is installed. Inference first equates the
-arm with a thunk taking the slot's parameters and producing a fresh result,
-then equates that result with `Command`. The name affects diagnostics only.
+so `{ |name args| cd $name }` is valid. A persistent arm is checked by the
+same rule: in the rc's `handlers:` where it is written, and in a manifest at
+the rc's `plugins:` element that receives it (§15.5). Inference first
+equates the arm with a thunk taking the slot's parameters and producing a fresh
+result, then equates that result with `Command`. The name affects diagnostics only.
 Handler arms are never coerced. An equation's
 success flag only suppresses a second complaint when the slot shape has already
 failed. The constraint is on the arm's type, never its spelling:
 `{ forward 'git' }` is an arm when `forward 'git'` is a function of the argv,
 and `{ echo hi }`, whose type takes
-no parameter, is not. For persistent handlers only (rc, manifest), the
-install-time one-shot check must succeed before installation
-(§17.5); it returns only a verdict, never a stored handler scheme. `within`'s
-static check is total and needs no install-time re-vet. Session checking
+no parameter, is not. This static check is total: installation trusts it and
+stores no handler scheme. Session checking
 imports handled names for diagnostics alone.
 
 ### 17.8. Operational outcomes
@@ -6841,8 +6836,8 @@ for names bound to unit-valued calls. The runtime builds no IR for a contract.
 
 Recursive groups are memoised by `Arc` identity during inference and (when
 sealing boundaries) in `SiteMap`, so projections share one group. A unit
-with errors is refused whole and its inferred IR discarded; one-shot inference
-sessions also discard their IR. Pipelines carry no per-stage type annotations.
+with errors is refused whole and its inferred IR discarded. Pipelines carry no
+per-stage type annotations.
 
 The machine decides nothing about capture: it runs the `capture` the checker
 wrote. The capture frame has three rules, with `buf` a fresh buffer and `prev`

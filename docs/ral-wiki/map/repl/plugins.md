@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 4b1619ac
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/repl/enquiry.rs]
 ---
 
@@ -255,8 +255,8 @@ earlier, or on a proper prefix wherever loaded.
   key, any other element met whole. A list with a spread meets the list type
   whole, at the list. A clash is worded by the key whose field clashed (a `handlers:` arm by the handler map, a hook by the hook-event
   vocabulary), a missing key with its blank.
-  Command arms are vetted again at install against the same constant
-  `U([String] → Command)` type, yielding a verdict, never a scheme.
+  Installation trusts this check and infers nothing; no handler scheme is
+  stored.
   Head types and argument gates depend only on Σ and lexical bindings;
   handled names contribute only diagnostic context. A handler for an external name therefore cannot widen
   its external argument gate. `handlers:` installs persistent handlers;
@@ -270,10 +270,11 @@ earlier, or on a proper prefix wherever loaded.
     the ledger and earlier manifests, each handler name against the
     session's, the rc's `handlers:` and earlier manifests', no hook name the
     engine already holds (`gate`'s `has_hook` on each event and `key#N`
-    under the plugin's name), `vet_hook` for every hook and keybinding
-    handler, and `vet_handler`. It yields `Plugin`s, each its `Manifest`,
-    vetted hooks and handler entries. A refusal names its plugin and refuses
-    the rc: no setting, binding or plugin is committed.
+    under the plugin's name), `Hook::vet` for every hook and keybinding
+    handler, and `HandlerEntry::vet` for every handler. It yields `Plugin`s,
+    each its `Manifest`, vetted hooks and handler entries. A refusal names
+    its plugin and refuses the rc: no setting, binding or plugin is
+    committed.
   - `commit`, from `RcPlan::apply` after the settings, takes each plugin in
     list order: it tells the host first (`` `repl-plugin `loaded ``), then
     `settle` commits its hooks, handlers and ledger entry, which cannot fail

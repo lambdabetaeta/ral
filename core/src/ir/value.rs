@@ -400,7 +400,7 @@ impl<'a> VClosRef<'a> {
             _ => None,
         }
     }
-    /// A thunk whose body the checker reads: not a builtin's η residual.
+    /// An ordinary thunk: not a builtin's η residual.
     pub(crate) fn block(self) -> Option<(&'a Arc<Comp>, &'a Env)> {
         match self.view() {
             View::Thunk { comp, env } if self.residual().is_none() => Some((comp, env)),

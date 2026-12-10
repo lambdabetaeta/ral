@@ -64,6 +64,7 @@ pub(super) fn image(
     let env = reader
         .environment(wire.env)
         .map_err(|error| error.field("env"))?;
+    wire.env.map_or(Ok(()), |root| schemed(&wire.rows, root))?;
     let mut context = wire
         .context
         .validate_with(|frames| {
@@ -93,6 +94,31 @@ pub(super) fn image(
         },
         grant,
     ))
+}
+
+/// I1: each binding of the session root carries its checker's scheme; a
+/// capture row's need not.
+///
+/// # Errors
+/// [`DecodeCause::MissingField`] at the first unschemed binding of `root`.
+fn schemed(rows: &[Row<RawData>], root: RowId) -> Result<(), DecodeFailure> {
+    let row = usize::try_from(root).unwrap_or(usize::MAX);
+    let Some(Row::Env(entries)) = rows.get(row) else {
+        return Ok(());
+    };
+    entries
+        .iter()
+        .position(|(_, binding)| binding.scheme.is_none())
+        .map_or(Ok(()), |entry| {
+            Err(
+                DecodeFailure::new(DecodeCause::MissingField("scheme".into()))
+                    .index(1usize.into())
+                    .index(entry.into())
+                    .payload("Env")
+                    .index(row.into())
+                    .field("rows"),
+            )
+        })
 }
 
 struct Reader<'a> {

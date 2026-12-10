@@ -1,7 +1,7 @@
 ---
-verified_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-verified_at_date: 2026-11-11
-anchors: [HandlerStack, lookup, HandlerLookup, HandlerStack::over, natives_and_base, strip_matched, restore_matched, step_exec, BuiltinEntry::framed, render_handler_args, Frame::Unmask, WithinUndo, WithinScope::parse, HandlerEntry::vet, arm_stands_in]
+verified_at_commit: b1ae6b5a
+verified_at_date: 2026-12-10
+anchors: [HandlerStack, lookup, HandlerLookup, HandlerStack::over, natives_and_base, strip_matched, restore_matched, step_exec, BuiltinEntry::framed, render_handler_args, Frame::Unmask, WithinUndo, WithinScope::parse, HandlerEntry::vet]
 ---
 
 # Handler dispatch: deep, self-masking, by frame
@@ -62,10 +62,12 @@ rather than inspecting the stored value; an arm whose type takes other
 parameters, or a value that is no block, is refused statically in `within`
 (`docs/SPEC.md` §9.4). `WithinScope::parse` consumes the checked option
 record, builds per-name entries from its `handlers:` map and takes `handler:`
-as checked; neither is re-vetted. Naming either option installs a frame, even
-for `handlers: [:]`; naming neither leaves the stack alone. Persistent rc and
-manifest handlers retain install-time `arm_stands_in`, which returns only a
-verdict: no handler scheme is persisted or shipped. The checker imports
+as checked. Naming either option installs a frame, even for `handlers: [:]`;
+naming neither leaves the stack alone. Persistent handlers are checked
+statically too: the rc's where written, a manifest's at the rc's `plugins:`
+element; `HandlerEntry::vet` trusts that check and tests only that the value is
+a block. No handler scheme is persisted or
+shipped. The checker imports
 handled names for diagnostics alone; Σ and lexical bindings determine the
 head's type and argument gate, with the external gate for every non-base
 command name even when handled.

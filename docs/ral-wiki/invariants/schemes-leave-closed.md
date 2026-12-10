@@ -36,13 +36,9 @@ Live `SchemeId`s exist only inside a unit:
 - During the single inference pass, `Phrase::Define` holds its binders' live
   `SchemeId`s (`LiveSchemes`). Only after `Generator::finish` (and, for modules,
   `undecided_exports`) succeeds does `typecheck` snapshot them.
-- `binding_value_scheme` checks a hook body under `generalizing`, calls
-  `finish`, and exports its snapshot only on success. `arm_stands_in` checks a
-  persistent handler and returns only a verdict; handler entries carry no
-  schemes.
-- Every session binding carries a scheme; captured block locals in hook or
-  handler closure re-inference may lack one and receive a fresh weak
-  monomorphic node (`WeakSource::Host`).
+- Every session binding carries its checker's scheme, so seeding a unit
+  imports a scheme for every name. Installing a hook or handler infers
+  nothing; hooks and handler entries carry no schemes.
 
 **Importing a scheme preserves ranks, kinds, and sharing without aliasing.**
 `Unifier::import_scheme` allocates every `weak` node at `Rank::Weak(Residual)`

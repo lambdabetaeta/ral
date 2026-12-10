@@ -272,8 +272,9 @@ host's base interpretation of a command-shaped name, and the operating system
 share one convention, differing in what they do with it rather than in what
 they receive.
 
-Arity is the handler's type, not its spelling. `within` checks handlers
-statically; persistent handlers (rc, manifest) are also vetted at installation.
+Arity is the handler's type, not its spelling, and every handler is checked
+statically: in `within` and the rc where it is written, and in a plugin's
+manifest at the rc's `plugins:` element. Installation checks nothing again.
 Inferring arity at dispatch would be unsafe under currying: applying one
 argument to a binary lambda returns a closure, so a malformed handler could
 otherwise succeed with a plausible but nonsensical result.
@@ -285,8 +286,7 @@ remain syntax, but their values are ordinary values. A written handler map is
 checked entry by entry so each diagnostic names its command and points at its
 handler. Other values, and the rc and manifest fields, take one equation
 against the map type. Written map labels inform diagnostics in the body,
-never typing. Only persistent installation needs to re-vet handlers: `within`'s
-static check is total.
+never typing. The static check is total.
 
 Every handler is a command: a named arm has type `U([String] → Command)`,
 the catch-all `U(String → [String] → Command)`, independent of the name and Σ.

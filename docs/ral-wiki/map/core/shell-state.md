@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 30a5ec5f
-generated_at_date: 2026-12-09
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [core/src/shell/runtime/, core/src/shell/runtime.rs, core/src/ir/value.rs, core/src/ir/value/, core/src/ir/env.rs, core/src/builtin.rs, core/src/handle.rs, core/src/handle/]
 ---
 
@@ -64,8 +64,8 @@ Beside it:
 - `ir/env.rs` — `Env` is ρ alone, and `Env::place` the one placement rule. A scope entry is `Binding { value, scheme:
   Option<Arc<Scheme>> }`. Entries are `Empty`, a sorted `ThinArc` array of at most
   8, or a persistent hash map, so a shared write copies only the touched node.
-  Session bindings always carry a scheme; block-local ones may not
-  ([[internals/type-inference|type-inference]]). `Env::from_bindings` refuses
+  Session bindings always carry their checker's scheme; block-local ones may
+  not ([[internals/type-inference|type-inference]]). `Env::from_bindings` refuses
   duplicate names.
 - `signature.rs` — **Σ, the natives and the frozen prelude, stored as typed
   `Binding`s**, one `Signature` per shell, `Arc`-shared into every child. A
@@ -125,14 +125,13 @@ Beside it:
 - A named arm has `U([String] → Command)`; a catch-all
   `U(String → [String] → Command)`. Base-frame builtins (`Convention::Argv`)
   have that type by construction.
-- Persistent installation (`Shell::install_handler` = `vet_handler` +
-  `commit_handler`) vets each arm once:
-  - `arm_closure` refuses anything but a block the checker can read; a bare
-    builtin is named, with the block that wraps it
-    (`Expected::BlockNotBuiltin`);
-  - `arm_stands_in` checks the block against its slot, inferred over its own
-    capture by `Shell::schemes_over`, refusing as one `IllTyped` fact.
-- Scoped arms are checked statically and never re-vetted. No statement or
+- Persistent installation (`Shell::install_handler` = `HandlerEntry::vet` +
+  `commit_handler`) trusts the static check at the arm's key, made where the
+  rc wrote it or at the rc's `plugins:` element for a manifest's, as `set_var`
+  trusts its caller's scheme. `HandlerEntry::vet` refuses only a
+  value that is not a block; a bare builtin is named, with the block that
+  wraps it (`Expected::BlockNotBuiltin`).
+- Scoped arms are checked statically and installed as checked. No statement or
   builtin changes persistent frames; only the host installs them between units
   ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]]).
 
@@ -253,20 +252,22 @@ each settled source run:
 - `inherit.rs` — `Shell::child`, the one literal for thread children.
 - `host.rs` — host accessors, probe counts (`binding_count`,
   `leased_binding_count`), `group_owner`.
-- `scope.rs` — handler install/vet/remove, `set_var`, `note_define`,
-  `schemes_over`.
+- `scope.rs` — handler install/remove, `set_var`, `note_define`,
+  `schemes_over`, which expects a scheme on every session binding.
 - `checks.rs` — the [[map/core/capabilities|authority adapter]]: judged path
   lookups, `with_layer` (pushes, then removes its own layers by position with
   `GrantStack::remove`), `push_session_capabilities`, sandbox projection.
 - `cwd.rs` — the cwd cell: `enter_cwd` / `restore_cwd` for `within [dir:]`,
   `seed_cwd` for an in-process front end.
 - `hooks.rs` — the hook table: named run roots (block, lambda or builtin),
-  `vet_hook` / `register_hook` / `set_hooks`, the plugin ledger
+  `Hook::vet` / `register_hook` / `set_hooks`, the plugin ledger
   (`plugin_loaded`, `commit_plugin`), dispatched by `Program::Hook` under each
-  hook's `DefaultPolicy`. Vetting reads the shell only, and committing fails
-  only on a shell that is not the session, so a plugin installer judges
-  before it commits and never rolls back. Beside it, what a plugin's hooks
-  are passed and return: one `hook_events!` row per event,
+  hook's `DefaultPolicy`. `Hook::vet` infers nothing: it checks a native's
+  residual arity against the event's, and takes a block's arity from the
+  static type its caller checked or built it at. It reads no shell, and
+  committing fails only on a shell that is not the session, so a plugin
+  installer judges before it commits and never rolls back. Beside it, what a
+  plugin's hooks are passed and return: one `hook_events!` row per event,
   `Event(Payload) -> Result: "label"`, spells its variant, payload, result
   and label once, and is applied both here, to emit `HookEvent` and each
   payload's `HookPayload` with its `Result`, and by the checker, to emit the

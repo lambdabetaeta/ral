@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6ba9cadd
-generated_at_date: 2026-12-07
+generated_at_commit: b1ae6b5a
+generated_at_date: 2026-12-10
 covers_paths: [core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs, core/src/marshal.rs, core/src/marshal/, core/src/io/frame.rs, core/src/shell/grant/spawn.rs, core/src/protocol/json.rs, core/src/carrier/json.rs, exarch/src/record/json.rs, exarch/src/record/json/, exarch/src/record/log/raw.rs]
 ---
 
@@ -113,6 +113,9 @@ wrapped once as `ProtocolFailure::Decode { kind: Parent, operation: "child" }`.
 - *Rows.* Row `i` is built from rows `j < i`; then the root env and handler
   frames from any row. A bad reference is `UnresolvedRow` with a `RowDefect`:
   `Forward` or `Absent`. `Env::from_bindings` refuses duplicate names.
+- *Root schemes.* Every binding of the session root carries its checker's
+  scheme (I1); one without is `MissingField("scheme")`. A closure's captures
+  may lack one.
 - *IR admission* (`admit_val`, `admit_comp`, `admit_module`) rebuilds each
   node through its constructor, recursing into linked modules:
   - byte leaves pass `Bytes::from_base64`; `Define` and binding schemes pass

@@ -1,16 +1,12 @@
 //! The user handler stack, ordered innermost-last. Scoped frames come off by
 //! handle; host-installed handler frames also come off by name.
 
-use super::{Error, Shell, ill_typed};
+use super::Error;
 use crate::builtin::BuiltinEntry;
-use crate::error::Prov;
-use crate::fact::{
-    BlockRole, Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape,
-};
-use crate::ir::{Comp, Env, ValClos};
+use crate::fact::{Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape};
+use crate::ir::ValClos;
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
 
 /// Frame identity, minted from a monotonic counter on [`HandlerStack`].
 ///
@@ -52,42 +48,23 @@ impl HandlerEntry {
     /// its entry. A name that a binding or a native holds installs, and no bare
     /// head reaches it; `^name` bypasses every handler.
     ///
+    /// The installing host supplies a block of the handler map's arm type;
+    /// nothing here checks it.
+    ///
     /// # Errors
-    /// `thunk` not a block, or not an arm by its type: one parameter, the
-    /// argv, producing what its head produces (`crate::typecheck::arm_stands_in`).
-    pub(crate) fn vet(name: String, thunk: ValClos, shell: &Shell) -> Result<Self, Error> {
-        let (comp, env) = arm_closure(&thunk, &name)?;
-        crate::typecheck::arm_stands_in(&name, comp, shell.schemes_over(env))
-            .map_err(|errors| refused_arm(&name, &errors, comp.span, shell))?;
+    /// `thunk` is not a block.
+    pub fn vet(name: String, thunk: ValClos) -> Result<Self, Error> {
+        arm_closure(&thunk, &name)?;
         Ok(Self::ral_per_name(name, thunk))
     }
 }
 
-/// A refused arm, in the checker's own sentences, caret on the arm when the
-/// session holds its span.
-fn refused_arm(
-    subject: &str,
-    errors: &[crate::typecheck::TypeError],
-    span: Option<crate::source::Span>,
-    shell: &Shell,
-) -> Error {
-    let mut error = ill_typed("handler", BlockRole::Handler(subject.into()), errors);
-    error.prov = span
-        .filter(|span| shell.session.sources.get(span.file).is_some())
-        .map(|span| Prov::Live {
-            name: "handler".into(),
-            span,
-        });
-    error
-}
-
-/// An arm's thunk, excluding builtin η residuals before checking its type.
+/// Whether `value` is an arm's block, builtin η residuals excluded.
 ///
 /// # Errors
-/// `value` is not a block the checker can read; a builtin is named, with the
-/// block that wraps it.
-fn arm_closure<'a>(value: &'a ValClos, subject: &str) -> Result<(&'a Arc<Comp>, &'a Env), Error> {
-    value.block().ok_or_else(|| {
+/// `value` is not a block; a builtin is named, with the block that wraps it.
+fn arm_closure(value: &ValClos, subject: &str) -> Result<(), Error> {
+    value.block().map(|_| ()).ok_or_else(|| {
         // Only a bare builtin's wrapper can be spelled from its name alone.
         let expected = match value.residual() {
             Some((entry, remaining)) if remaining == entry.decl.fixed_arity() => {
@@ -302,40 +279,8 @@ impl HandlerStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{DataStep, IllTyped};
-
-    #[test]
-    fn a_refused_arm_is_one_ill_typed_fact_located_at_its_span() {
-        let mut shell = crate::test_helper::core_shell();
-        let file = shell.install_script_context(
-            &crate::source::SourceOrigin::named("handler.ral"),
-            "handler",
-        );
-        let span = Some(crate::source::Span::new(file, 0, 7));
-        let error = crate::typecheck::TypeError {
-            pos: span,
-            kind: crate::typecheck::TypeErrorKind::RecursiveRow,
-            reason: None,
-            weak: None,
-            unit: None,
-            committed: None,
-        };
-        let refused = refused_arm("echo", std::slice::from_ref(&error), span, &shell);
-        let Reason::Invalid(failure) = &refused.reason else {
-            panic!("invalid")
-        };
-        assert_eq!(failure.operation, "handler");
-        assert_eq!(
-            failure.cause,
-            InvalidCause::IllTyped(
-                IllTyped::new(BlockRole::Handler("echo".into()), vec![error.diagnostic()]).unwrap(),
-            )
-        );
-        assert_eq!(
-            refused.prov.as_ref().and_then(crate::error::Prov::span),
-            span
-        );
-    }
+    use crate::fact::DataStep;
+    use std::sync::Arc;
 
     #[test]
     fn a_residual_is_refused_as_a_handler_arm() {
