@@ -382,16 +382,27 @@ impl Sink for Headless<'_> {
 }
 
 impl Headless<'_> {
-    /// Step the root's fold and print what the step opened.
+    /// Step the root's fold and print what the step opened or joined.
     ///
-    /// A block opened is a block to narrate; a block *grown* is prose or
+    /// A block opened is a block to narrate, as is an observation joining its
+    /// call; a block *grown* is prose or
     /// reasoning, the two lanes this projection draws nothing for at all, and
     /// a patched call's line count reaches stderr through no line either.
     fn step(&mut self, rec: &Recorded<Record>) {
         let mut fold = std::mem::take(&mut self.fold);
         let delta = fold.step(rec);
-        if let (Delta::Opened(_) | Delta::Cleared, Some(block)) = (delta, fold.blocks().last()) {
-            self.print_block(block.kind());
+        match delta {
+            Delta::Opened(_) | Delta::Cleared => {
+                if let Some(block) = fold.blocks().last() {
+                    self.print_block(block.kind());
+                }
+            }
+            Delta::Joined(call) => {
+                if let Some(value) = fold.observed(call) {
+                    self.print_observation(value);
+                }
+            }
+            Delta::Grew(_) | Delta::Patched(_) | Delta::Rewound(_) | Delta::Quiet => {}
         }
         self.fold = fold;
     }

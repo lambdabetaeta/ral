@@ -334,6 +334,36 @@ fn the_window_bounds_the_fold_as_blocks_land() {
     );
 }
 
+/// A call's own effects must never crowd it out of the window.
+#[test]
+fn a_calls_effects_never_evict_it() {
+    use ral_core::data::datum::Datum as _;
+    use ral_core::fact::{Observation, Observed, Read};
+
+    let mut memo = Blocks::default();
+    let call = BlockId::new(Seq::new(1, 0));
+    let _ = memo.step_display(
+        Seq::new(1, 0),
+        Display::ToolCall {
+            tool: "ral".into(),
+            cmd: "glob '**'".into(),
+            summary: Some("read everything".into()),
+        },
+    );
+    for i in 0..=BLOCKS_WINDOW as u64 {
+        let value = Observation::instant(
+            ral_core::test_helper::site(),
+            None,
+            Observed::Read(Read {
+                path: format!("f{i}"),
+            }),
+        )
+        .encode();
+        let _ = memo.step_display(Seq::new(2 + i, 0), Display::Observation { value });
+    }
+    assert_eq!(memo.blocks().first().map(Block::id), Some(call));
+}
+
 #[test]
 fn a_model_change_carries_its_window_and_a_bare_one_clears_it() {
     let selected = |window| crate::record::Selected {

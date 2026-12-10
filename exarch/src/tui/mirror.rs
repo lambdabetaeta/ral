@@ -11,7 +11,7 @@ use super::palette::AgentSlot;
 use crate::card::{self, Card, Change, Landed, observation_card, observation_spans};
 use crate::record::{self, BlockId, Blocks, Delta, Record, Recorded, Refusal, Seq};
 use ral_core::data::datum::Datum as _;
-use ral_core::shell::runtime::{Observation, Observed};
+use ral_core::shell::runtime::Observation;
 use std::time::Duration;
 
 pub(super) struct Mirror {
@@ -75,6 +75,7 @@ impl Mirror {
             Delta::Opened(_) => self.opened(),
             Delta::Grew(id) => self.grew(id),
             Delta::Patched(id) => self.patched(id),
+            Delta::Joined(id) => self.joined(id),
             Delta::Rewound(cut) => {
                 if let Some(at) =
                     cut.and_then(|id| self.blocks.iter().position(|b| b.seq() == Some(id.seq())))
@@ -185,6 +186,30 @@ impl Mirror {
         }
     }
 
+    /// Draw the observation the fold just attached to `call`: an effect
+    /// joins that call's group, past whatever barrier landed since — the `▎`
+    /// run of changes above all, so `read a · write b · read c` is one run.
+    /// Anything else, or an effect whose call drew no group, stands alone at
+    /// the tail as chrome would.
+    fn joined(&mut self, call: BlockId) {
+        let Some(landed) = self.fold.observed(call).and_then(landed) else {
+            return;
+        };
+        let landed = match landed {
+            Landed::Effect(mut effect) => {
+                for block in self.blocks.iter_mut().rev() {
+                    match block.join(call.seq(), effect) {
+                        None => return,
+                        Some(back) => effect = back,
+                    }
+                }
+                Landed::Effect(effect)
+            }
+            other => other,
+        };
+        self.blocks.push(Block::new(alone(landed), None));
+    }
+
     /// Weigh the deliberation above the prose block at `at` against it: the
     /// grain's denominator is the mass of the prose that deliberation became,
     /// which the record precedes and the view therefore measures.
@@ -200,19 +225,6 @@ impl Mirror {
     /// Take `item` into the group it belongs to, or draw it as its own block.
     fn absorb(&mut self, seq: Seq, item: Item) {
         match item {
-            // An effect belongs to the call that issued it, and a redirect
-            // writes at the seam mid-call: so the walk passes whatever barrier
-            // landed since — the `▎` run of changes above all — back to the
-            // nearest call.  `read a · write b · read c` is one run.
-            Item::Member(mut member @ Member::Effect(_)) => {
-                for block in self.blocks.iter_mut().rev() {
-                    match block.admit(member) {
-                        None => return,
-                        Some(back) => member = back,
-                    }
-                }
-                self.open(seq, member);
-            }
             // Deliberation and work grow the tail alone: a barrier between
             // them is a boundary, not a seam.
             Item::Member(member) => {
@@ -244,19 +256,11 @@ impl Mirror {
     }
 
     /// The block a member with no group to join reads as: deliberation and
-    /// work each open one, an effect that reached the mirror with no call
-    /// belongs to none and renders alone, and a turn rule outside a burst is
-    /// the boundary it draws.
+    /// work each open one, and a turn rule outside a burst is the boundary it
+    /// draws.
     fn open(&mut self, seq: Seq, member: Member) {
         let block = match member {
             Member::Thinking(_) | Member::Call(_) => Block::group(member, self.thinking, Some(seq)),
-            Member::Effect(e) => Block::new(
-                BlockKind::Card {
-                    card: observation_card(&Landed::Effect(e)),
-                    framed: false,
-                },
-                Some(seq),
-            ),
             Member::Turn => Block::chrome(Chrome::Turn, Some(seq)),
         };
         self.blocks.push(block);
@@ -358,7 +362,10 @@ impl Mirror {
                 outcome: outcome.clone(),
                 elapsed: Duration::from_millis(*elapsed_ms),
             }),
-            K::Observation { value } => observation_items(value),
+            K::Observation { value } => landed(value)
+                .map(|l| Item::Barrier(alone(l)))
+                .into_iter()
+                .collect(),
             K::Change { change } => vec![Item::Change(change.clone())],
             K::Card { card } => vec![surfaced(card.clone())],
             // Not a card: a settled block is announced, not bounded — a line
@@ -410,20 +417,22 @@ fn surfaced(card: Card) -> Item {
 /// Decode one [`Display::Observation`](crate::record::Display::Observation),
 /// through the same [`Landed::of`] the live rail draws from — a rendering, never
 /// recorded, built as the fact arrives.
-fn observation_items(value: &ral_core::data::FOValue) -> Vec<Item> {
-    let Ok(obs) = Observation::decode(value) else {
-        return Vec::new();
-    };
-    observed_items(&obs.what)
+fn landed(value: &ral_core::data::FOValue) -> Option<Landed> {
+    Landed::of(&Observation::decode(value).ok()?.what)
 }
 
-fn observed_items(what: &Observed) -> Vec<Item> {
-    match Landed::of(what) {
-        None => Vec::new(),
-        Some(Landed::Effect(e)) => vec![Item::Member(Member::Effect(e))],
-        Some(l @ Landed::Surfaced(_)) => vec![surfaced(observation_card(&l))],
-        Some(l @ Landed::Announced(_)) => vec![Item::Barrier(BlockKind::Chrome(Chrome::Spawned(
-            observation_spans(&l),
-        )))],
+/// What an observation reads as on its own: an effect with no call to join as
+/// an unframed line, a denial framed whole, a worker's birth on the rail.
+fn alone(landed: Landed) -> BlockKind {
+    match landed {
+        l @ Landed::Effect(_) => BlockKind::Card {
+            card: observation_card(&l),
+            framed: false,
+        },
+        l @ Landed::Surfaced(_) => BlockKind::Card {
+            card: observation_card(&l),
+            framed: true,
+        },
+        l @ Landed::Announced(_) => BlockKind::Chrome(Chrome::Spawned(observation_spans(&l))),
     }
 }

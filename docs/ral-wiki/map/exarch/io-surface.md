@@ -215,24 +215,28 @@ carries a real hue, so the subject of every row stands as figure against the
 muted label and the body prose.
 
 The record carries raw facts — one `Display::Observation` per observation,
-one `Display::Change` per write or edit — and the **grouping is the frontend's**, derived
-online by [[map/exarch/frontend|the mirror]] from three tail rules. Core
-surfaces each effect as its own observation, so a burst would otherwise read
-as `read…`, `$…`, `read…`, `$…` — noisy clutter at the rail. The rules:
+one `Display::Change` per write or edit. Ownership is the view fold's; the
+**grouping is the frontend's**, derived online by [[map/exarch/frontend|the
+mirror]]. Core surfaces each effect as its own observation, so a burst would
+otherwise read as `read…`, `$…`, `read…`, `$…` — noisy clutter at the rail.
+The rules:
 
-- **An effect joins the most recent call.** `Landed::Effect` walks back from
-  the mirror's tail past whatever landed since to the nearest group holding a
-  call, and folds onto it (`Scrollback::absorb`); with no such group it
-  renders alone, unframed. A redirect writes at the *seam*, mid-call, so
-  `read a · write b · read c` would otherwise strand `read c` behind a
-  barrier, where the run's tally could not count it. Walking back, every
-  effect of one call reaches the mirror's picture of that call whatever landed
-  between the two.
+- **An observation belongs to the most recent call.** The fold
+  (`Blocks::observe`, `record/view.rs`) appends it to the nearest resident
+  `ToolCall` and reports `Delta::Joined`; it opens a block of its own only
+  when no call is resident. So the window counts calls, never effects: a call
+  that reads more files than `BLOCKS_WINDOW` cannot evict itself and strand
+  the rest of its reads as lone lines. The mirror (`Mirror::joined`) joins an
+  effect to the group holding that call by `Seq` (`Block::join`), past
+  whatever landed since: a redirect writes at the *seam*, mid-call, so
+  `read a · write b · read c` stays one run. An effect whose call drew no
+  group renders alone, unframed.
 - **A change joins the run of changes.** A mutation, not a foldable
   observation: it joins the always-visible `▎` run standing at the tail or
   opens one, which *closes* the group, so the next call opens a new one.
 - **Dedupe and list at render.** `group::Call` holds its effects as the
-  facts themselves and drops a repeat — a read by path, an exec by argv, a
+  facts themselves and drops a repeat in constant time, keyed by its
+  `Fact` — a read by path, an exec by argv, a
   grep by `(scope, pattern)` — then renders each non-empty effect bucket
   (reads, greps) and each exec as a `card::Listing`, a head and items split
   between items, never within, in a fixed Read → Exec → Grep order, the
@@ -241,7 +245,7 @@ as `read…`, `$…`, `read…`, `$…` — noisy clutter at the rail. The rules
   (`Call::buckets`), so the tally is the three bucket lengths rather than a
   second sort that has to be kept in agreement.
 
-A capability check or worker birth joins no call — rare and high-signal enough
+A capability check or worker birth joins no group — rare and high-signal enough
 to earn its own line. A denial stands as its own card; a **worker birth** is
 not a card at all but a rail notice wearing the `↗` of the fleet act that made
 it, mirroring the `↘` its settlement arrives on — the departure and the return

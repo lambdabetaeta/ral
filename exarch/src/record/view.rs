@@ -39,6 +39,8 @@ pub enum BlockKind {
         cmd: String,
         summary: Option<String>,
         verdict: Option<Verdict>,
+        /// What the call was observed doing, in arrival order.
+        observations: Vec<FOValue>,
     },
     HarnessCall {
         verb: String,
@@ -51,6 +53,7 @@ pub enum BlockKind {
         outcome: Settlement,
         elapsed_ms: u64,
     },
+    /// An observation with no resident call to belong to.
     Observation {
         value: FOValue,
     },
@@ -146,6 +149,8 @@ pub enum Delta {
     Grew(BlockId),
     /// A result was attached to the named call.
     Patched(BlockId),
+    /// An observation joined the named call, as its last.
+    Joined(BlockId),
     /// Every block from the named one on was dropped — `None` when that block
     /// had already left the window — and a block opened at the tail.
     Rewound(Option<BlockId>),
@@ -218,6 +223,21 @@ impl Blocks {
         self.model
             .as_ref()
             .map(|model| (model.name(), model.selected().label.as_str()))
+    }
+
+    /// The last observation the named call holds: what a [`Delta::Joined`]
+    /// naming it added.
+    pub fn observed(&self, call: BlockId) -> Option<&FOValue> {
+        self.blocks
+            .iter()
+            .rev()
+            .find(|b| b.id() == call)
+            .and_then(|b| {
+                let BlockKind::ToolCall { observations, .. } = &b.kind else {
+                    return None;
+                };
+                observations.last()
+            })
     }
 
     /// The context window the model in force was minted with, if known.
@@ -308,6 +328,24 @@ impl Blocks {
         Delta::Quiet
     }
 
+    /// Attach an observation to the call it was made under, the nearest
+    /// resident one, so a call's effects never crowd it out of the window.
+    fn observe(&mut self, seq: Seq, value: FOValue) -> Delta {
+        let call = self.blocks.iter_mut().rev().find_map(|b| {
+            let BlockKind::ToolCall { observations, .. } = &mut b.kind else {
+                return None;
+            };
+            Some((b.seq, observations))
+        });
+        match call {
+            Some((at, observations)) => {
+                observations.push(value);
+                Delta::Joined(BlockId::new(at))
+            }
+            None => self.push(seq, BlockKind::Observation { value }),
+        }
+    }
+
     fn step_transcript(&mut self, seq: Seq, p: &Transcript) -> Delta {
         match p {
             Transcript::UserPrompt {
@@ -376,6 +414,7 @@ impl Blocks {
                     cmd,
                     summary,
                     verdict: None,
+                    observations: Vec::new(),
                 },
             ),
             Display::HarnessCall {
@@ -405,7 +444,7 @@ impl Blocks {
                     elapsed_ms,
                 },
             ),
-            Display::Observation { value } => self.push(seq, BlockKind::Observation { value }),
+            Display::Observation { value } => self.observe(seq, value),
             Display::Change { change } => self.push(seq, BlockKind::Change { change }),
             Display::Card { card } => self.push(seq, BlockKind::Card { card }),
             Display::Done {

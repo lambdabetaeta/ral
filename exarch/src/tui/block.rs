@@ -164,14 +164,11 @@ pub(super) struct Group {
     last: Part,
 }
 
-/// What may join a group: deliberation, work, the effects that work
-/// produced, and the turn rules between them.
+/// What may join a group: deliberation, work, and the turn rules between
+/// them.  A call's effects join the call itself, by [`Block::join`].
 pub(super) enum Member {
     Thinking(String),
     Call(group::Call),
-    /// One of a call's `|>` effects, as the fact itself: the group dedupes it
-    /// and renders its bucket at every width.
-    Effect(Effect),
     /// A turn boundary interior to a burst: each call is its own provider
     /// round-trip, so one lands between consecutive calls.  Bookkeeping,
     /// drawn as nothing — left a barrier it would cut every burst to one call.
@@ -190,12 +187,6 @@ impl Group {
         group
     }
 
-    /// Whether `member` may join this group.  An effect belongs to the call
-    /// that issued it, so one reaching a group with no call belongs to none.
-    fn admits(&self, member: &Member) -> bool {
-        !matches!(member, Member::Effect(_)) || !self.calls.is_empty()
-    }
-
     /// Take `member` in, reporting whether the group's picture moved: a turn
     /// rule interior to a burst is bookkeeping and changes nothing.
     fn grow(&mut self, member: Member) -> bool {
@@ -207,12 +198,6 @@ impl Group {
             Member::Call(call) => {
                 self.calls.push(call);
                 self.last = Part::Run;
-            }
-            Member::Effect(e) => {
-                let Some(call) = self.calls.last_mut() else {
-                    return false;
-                };
-                call.absorb(e);
             }
             Member::Turn => return false,
         }
@@ -465,9 +450,6 @@ impl Block {
         let Some(group) = self.group_mut() else {
             return Some(member);
         };
-        if !group.admits(&member) {
-            return Some(member);
-        }
         if group.grow(member) {
             self.memo = None;
         }
@@ -538,10 +520,10 @@ impl Block {
         }
     }
 
-    /// Whether an open thinking line continues this block — by the fold's own
-    /// admission rule, so the line is drawn where its record will land.
+    /// Whether an open thinking line continues this block — a group admits
+    /// any thinking, so the line is drawn where its record will land.
     pub(super) fn takes_thinking(&self) -> bool {
-        matches!(&self.kind, BlockKind::Group(g) if g.admits(&Member::Thinking(String::new())))
+        matches!(&self.kind, BlockKind::Group(_))
     }
 
     /// Replace the text the fold just grew — the prose this block is, or its
@@ -592,6 +574,21 @@ impl Block {
         call.settle(verdict);
         self.memo = None;
         true
+    }
+
+    /// Join `effect` to the call `at` names, if this block holds it, or hand
+    /// it back for the next block to try.
+    pub(super) fn join(&mut self, at: Seq, effect: Effect) -> Option<Effect> {
+        let Some(call) = self
+            .group_mut()
+            .and_then(|g| g.calls.iter_mut().find(|c| c.at() == at))
+        else {
+            return Some(effect);
+        };
+        if call.absorb(effect) {
+            self.memo = None;
+        }
+        None
     }
 
     /// `part`'s dial, `None` where the part has none — the one answer every

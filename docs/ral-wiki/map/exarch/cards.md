@@ -216,8 +216,8 @@ sharing `DIFF_PEEK_ROWS` across the run and `Full` ending a source-cut diff in
 (`diff_body`, `card_stderr`, desktop's `renderMarkCard`, which the change
 report shares) heads it with the true counts and marks the cut itself. Every other card is its own block: the scrollback reads a
 `Display::Card`'s card once, as the fold opens it, and pushes it as a barrier;
-an observation effect is instead a `Member::Effect` folded onto the call that
-issued it.
+an observation effect instead joins the call the view fold attached it to
+(`Delta::Joined`, `Block::join`).
 
 ## Machine log
 

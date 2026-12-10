@@ -4,9 +4,9 @@
 //! A [`Call`] is opened by its tool call and grows as that call's effects —
 //! reads, greps, execs — land on it; a diff or a write is a barrier that ends
 //! the burst and renders as its own always-visible block.  An effect joins
-//! the call that issued it whatever barrier landed at the seam between the two
-//! (`Scrollback::absorb`), so a burst reads as one run and a call's effects
-//! are never stranded past its end.  This module renders the run's body at
+//! the call the view fold attached it to, whatever barrier landed at the seam
+//! between the two, so a burst reads as one run and a call's effects are
+//! never stranded past its end.  This module renders the run's body at
 //! one of three [`Detail`] rungs:
 //!
 //! - `Tally` — one line counting the run's `|>` effects by verb.  A run is
@@ -16,6 +16,7 @@
 //!   sparkline of one bar per call; the bar count stands in for an `×N`.
 //! - `Full` — every call: intent, bar, effects, and its ral source.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use super::dial::Detail;
@@ -55,6 +56,7 @@ pub(super) struct Call {
     verdict: Option<Verdict>,
     context: u8,
     effects: Vec<Effect>,
+    seen: HashSet<Fact>,
 }
 
 impl Call {
@@ -68,16 +70,19 @@ impl Call {
             verdict: None,
             context,
             effects: Vec::new(),
+            seen: HashSet::new(),
         }
     }
 
     /// Fold one of this call's effects in, dropping a repeat: a call that read
     /// one file twice, ran one argv twice, or searched one pattern in one
-    /// scope twice did the one thing worth showing.
-    pub(super) fn absorb(&mut self, what: Effect) {
-        if !self.effects.iter().any(|seen| same_effect(seen, &what)) {
+    /// scope twice did the one thing worth showing.  Reports whether it was new.
+    pub(super) fn absorb(&mut self, what: Effect) -> bool {
+        let new = self.seen.insert(Fact::of(&what));
+        if new {
             self.effects.push(what);
         }
+        new
     }
 
     /// Settle this call with the verdict the fold patched onto it.
@@ -110,14 +115,22 @@ impl Call {
     }
 }
 
-/// When two effects are the one fact: a path read again, an argv run again, a
+/// What makes two effects the one fact: a path read again, an argv run again, a
 /// pattern searched again in the same scope.
-fn same_effect(a: &Effect, b: &Effect) -> bool {
-    match (a, b) {
-        (Effect::Read(p), Effect::Read(q)) => p.path == q.path,
-        (Effect::Command(p), Effect::Command(q)) => p.argv == q.argv,
-        (Effect::Grep(p), Effect::Grep(q)) => (&p.scope, &p.pattern) == (&q.scope, &q.pattern),
-        _ => false,
+#[derive(PartialEq, Eq, Hash)]
+enum Fact {
+    Read(String),
+    Command(Vec<String>),
+    Grep(String, String),
+}
+
+impl Fact {
+    fn of(what: &Effect) -> Self {
+        match what {
+            Effect::Read(r) => Self::Read(r.path.clone()),
+            Effect::Command(c) => Self::Command(c.argv.clone()),
+            Effect::Grep(g) => Self::Grep(g.scope.clone(), g.pattern.clone()),
+        }
     }
 }
 
