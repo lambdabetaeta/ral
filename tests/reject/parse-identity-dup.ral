@@ -1,5 +1,5 @@
 # codes: P0001
 # status: 2
 # at: 5:5
-# contains: names the stream it already is
+# contains: is not one of ral's redirects
 cmd 1>&1

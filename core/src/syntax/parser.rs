@@ -570,7 +570,7 @@ impl Parser {
         let head = self.peek().as_plain_word().map(str::to_owned);
         if head.as_deref().is_some_and(is_stage_keyword) {
             let keyword = self.span();
-            if self.atom_starts_at(1, keyword.end) {
+            if self.glued_atom(1) {
                 self.advance();
                 return Err(self.touching(keyword));
             }
@@ -1040,22 +1040,9 @@ impl Parser {
     }
 
     /// The `cond body` pair after `keyword`: the leading `if` or an `elsif`.
-    ///
-    /// A condition is a Bool, which no bracket literal is, so a `[` there is
-    /// test(1)'s reflex, and refused needing no types.
     fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch, ParseError> {
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` condition"))?;
-        if self.peek() == &Token::LBracket {
-            return Err(self
-                .error(format!(
-                    "an `{keyword}` condition is a Bool, never a `[…]` literal"
-                ))
-                .with_hint(
-                    "test(1)'s `[ … ]` is not ral's: write a comparison as `$[$a == 1]`, \
-                     and a file test as a command, `!{is-file $f}`",
-                ));
-        }
         let (cond_span, cond) = self.capture_span(Self::parse_atom)?;
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` body"))?;
@@ -1400,7 +1387,7 @@ impl Parser {
             return Ok(node);
         }
         let mut new_keys = Vec::new();
-        while self.peek() == &Token::LBracket && self.next_token_is_adjacent() {
+        while self.peek() == &Token::LBracket && self.glued(self.pos) {
             // Brackets included, so the caret underlines what the user wrote.
             let (span, k) = self.capture_span(|p| {
                 p.advance();
@@ -1485,19 +1472,20 @@ impl Parser {
         )
     }
 
-    /// The token `ahead` of the cursor starts an atom exactly at byte `end`.
-    fn atom_starts_at(&self, ahead: usize, end: u32) -> bool {
+    /// Token `i` starts where token `i - 1` ends: no gap, as in `$xs[0]` but
+    /// not `cmd $xs [0]`.
+    fn glued(&self, i: usize) -> bool {
+        let Some(prev) = i.checked_sub(1).and_then(|j| self.tokens.get(j)) else {
+            return false;
+        };
         self.tokens
-            .get(self.pos + ahead)
-            .is_some_and(|l| is_atom_start(&l.token) && l.span.start == end)
+            .get(i)
+            .is_some_and(|l| l.span.start == prev.span.end)
     }
 
-    /// Nothing separates the token at the cursor from the one after it.
-    fn touches_next(&self) -> bool {
-        let end = self.span().end;
-        self.tokens
-            .get(self.pos + 1)
-            .is_some_and(|l| l.span.start == end)
+    /// An atom starts `ahead` of the cursor, glued to the token before it.
+    fn glued_atom(&self, ahead: usize) -> bool {
+        is_atom_start(self.peek_at(ahead)) && self.glued(self.pos + ahead)
     }
 
     /// The numeral the sign at the cursor spells with the word it touches,
@@ -1513,18 +1501,14 @@ impl Parser {
             return None;
         };
         let numeral = format!("{sign}{word}");
-        (self.touches_next() && numeral::shape(&numeral).is_some()).then_some(numeral)
-    }
-
-    /// An atom begins where `unit` ends.
-    fn touches_after(&self, unit: Span) -> bool {
-        self.atom_starts_at(0, unit.end)
+        (self.glued(self.pos + 1) && numeral::shape(&numeral).is_some()).then_some(numeral)
     }
 
     /// The words rule, checked once at the end of a unit: nothing may begin
-    /// where it ends.
+    /// where it ends.  Called with the unit's last token just consumed;
+    /// `unit` labels the error.
     fn end_unit(&mut self, unit: Span) -> Result<(), ParseError> {
-        if self.touches_after(unit) {
+        if self.glued_atom(0) {
             return Err(self.touching(unit));
         }
         Ok(())
@@ -1537,7 +1521,7 @@ impl Parser {
         let mut run = || -> Result<ParseError, ParseError> {
             let (second, _) = self.capture_span(Self::parse_arg_unchecked)?;
             let mut last = second;
-            while self.touches_after(last) {
+            while self.glued_atom(0) {
                 (last, _) = self.capture_span(Self::parse_arg_unchecked)?;
             }
             Ok(ParseError {
@@ -1557,29 +1541,11 @@ impl Parser {
 
     /// A marker (`^`, `...`, `!`) must touch what it marks.
     fn attached(&self, message: &str) -> Result<(), ParseError> {
-        if self.next_token_is_adjacent() {
+        if self.glued(self.pos) {
             Ok(())
         } else {
             Err(self.error(message))
         }
-    }
-
-    /// No gap since the previous token — what separates `$xs[0]` (an index)
-    /// from `cmd $xs [0]` (a second argument).
-    fn next_token_is_adjacent(&self) -> bool {
-        let Some(Lexeme {
-            span: prev_span, ..
-        }) = self.tokens.get(self.pos.saturating_sub(1))
-        else {
-            return false;
-        };
-        let Some(Lexeme {
-            span: next_span, ..
-        }) = self.tokens.get(self.pos)
-        else {
-            return false;
-        };
-        prev_span.end == next_span.start
     }
 
     /// A redirect and its target, which is any atom: the checker decides
@@ -1796,11 +1762,11 @@ impl Parser {
             Token::Bang => self.parse_bang(),
             Token::Tag(label) => {
                 self.advance();
-                let payload = if self.at_tag_payload_end() {
-                    None
-                } else {
+                let payload = if self.tag_takes_payload() {
                     let (payload_span, p) = self.capture_span(Self::parse_atom)?;
                     Some(Spanned::boxed(payload_span, p))
+                } else {
+                    None
                 };
                 Ok(Ast::Tag { label, payload })
             }
@@ -1825,28 +1791,12 @@ impl Parser {
             .with_hint(hint)
     }
 
-    /// Separators, closers, and `$[…]`'s operators other than a numeral's
-    /// sign, at which a backtick tag stays nullary.  It is otherwise greedy:
-    /// anything value-shaped after it becomes the payload.
-    fn at_tag_payload_end(&self) -> bool {
+    /// A backtick tag is greedy: the next atom is its payload, a spread
+    /// excepted, and so is a numeral's sign in `$[…]`.
+    fn tag_takes_payload(&self) -> bool {
         match self.peek() {
-            Token::Op(_) => self.signed_numeral().is_none(),
-            tok => matches!(
-                tok,
-                Token::Newline
-                    | Token::Semi
-                    | Token::Eof
-                    | Token::RBrace
-                    | Token::RBracket
-                    | Token::RParen
-                    | Token::Pipe
-                    | Token::Question
-                    | Token::Comma
-                    | Token::Colon
-                    | Token::Spread
-                    | Token::Redirect(_)
-                    | Token::StderrToStdout
-            ),
+            Token::Op(_) => self.signed_numeral().is_some(),
+            tok => *tok != Token::Spread && is_atom_start(tok),
         }
     }
 
@@ -1861,7 +1811,7 @@ impl Parser {
         let (span, inner) = self.capture_span(|p| {
             let bang = p.span();
             p.advance(); // consume `!`
-            if !(is_atom_start(p.peek()) && p.next_token_is_adjacent()) {
+            if !p.glued_atom(0) {
                 return Err(ParseError::new(
                     Some(bang),
                     "`!` forces the block or variable it touches, as in `!{…}` or `!$f`",
@@ -1995,7 +1945,7 @@ impl Parser {
         }
         if let Token::Word(Word::Plain(word)) = self.peek()
             && let Some(key) = word.strip_suffix(':')
-            && self.touches_next()
+            && self.glued(self.pos + 1)
         {
             return Err(self.glued_colon(&format!("`{key}`"), &format!("`{key}: value`")));
         }
@@ -2104,9 +2054,6 @@ impl Parser {
         while let Token::Op(op) = *self.peek()
             && precedence(op) >= min_prec
         {
-            if let Some(error) = self.test_comparison() {
-                return Err(error);
-            }
             let at = self.span();
             self.advance(); // consume operator token
             if self.peek() == &Token::Eof {
@@ -2121,8 +2068,8 @@ impl Parser {
                 Operator::Or => Ast::Or(left, right),
                 Operator::Binary(o) => {
                     if !matches!(o, BinaryOp::Eq(_)) {
-                        numeric_operand(&left)?;
-                        numeric_operand(&right)?;
+                        numeric_operand(&left, false)?;
+                        numeric_operand(&right, o == BinaryOp::Arith(ArithOp::Sub))?;
                     }
                     Ast::Binary(left, o, right)
                 }
@@ -2135,35 +2082,6 @@ impl Parser {
             )));
         }
         Ok(left)
-    }
-
-    /// test(1)'s `-lt` and kin, which `$[…]` lexes as `-` touching a word.
-    fn test_comparison(&self) -> Option<ParseError> {
-        let Token::Op(Operator::Binary(BinaryOp::Arith(ArithOp::Sub))) = self.peek() else {
-            return None;
-        };
-        let Some(Lexeme {
-            token: Token::Word(Word::Plain(word)),
-            span,
-        }) = self.tokens.get(self.pos + 1)
-        else {
-            return None;
-        };
-        let ral = match word.as_str() {
-            "eq" => "==",
-            "ne" => "!=",
-            "lt" => "<",
-            "le" => "<=",
-            "gt" => ">",
-            "ge" => ">=",
-            _ => return None,
-        };
-        self.touches_next().then(|| {
-            ParseError::new(
-                Some(self.span().join(*span)),
-                format!("`-{word}` is test(1)'s comparison: `$[…]` writes it `{ral}`"),
-            )
-        })
     }
 
     /// The prefix operator `name`, at `at`, has its operand ahead.
@@ -2205,7 +2123,7 @@ impl Parser {
                 p.operand_after(minus, "-")?;
                 let (span, inner) = p.capture_span(Self::parse_expr_operand)?;
                 let inner = Spanned::boxed(span, inner);
-                numeric_operand(&inner)?;
+                numeric_operand(&inner, false)?;
                 Ok(Ast::Negate(inner))
             }
             Token::Word(Word::Plain(s)) if s == "not" => {
@@ -2257,12 +2175,15 @@ fn redirect_needs_a_target(op: RedirectOp) -> String {
 /// A bare non-numeral word is a string in `$[…]` as everywhere, so under an
 /// operator that wants numbers it is a certain type error — and almost always
 /// a dropped `$`.  Refused here so the error can say so; `==` and `!=` accept
-/// strings and are exempt.
-fn numeric_operand(operand: &Spanned<Box<Ast>>) -> Result<(), ParseError> {
+/// strings and are exempt.  Right of a binary `-`, the words of test(1)'s
+/// `-lt` and kin are named for what they spell.
+fn numeric_operand(operand: &Spanned<Box<Ast>>, right_of_minus: bool) -> Result<(), ParseError> {
     match &*operand.item {
         Ast::Word(Word::Plain(w)) if WordLiteral::classify(w).is_none() => Err(ParseError::new(
             operand.span,
-            if lexer::is_ident(w) {
+            if right_of_minus && let Some(ral) = test_comparison(w) {
+                format!("`-{w}` is test(1)'s comparison: `$[…]` writes it `{ral}`")
+            } else if lexer::is_ident(w) {
                 format!("`{w}` is the string '{w}' here, not a number: did you mean `${w}`?")
             } else if let Some(mantissa) = exponent_only(w) {
                 format!(
@@ -2275,6 +2196,19 @@ fn numeric_operand(operand: &Spanned<Box<Ast>>) -> Result<(), ParseError> {
         )),
         _ => Ok(()),
     }
+}
+
+/// What `$[…]` writes for test(1)'s `-eq` … `-ge`, given the word after the `-`.
+fn test_comparison(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "eq" => "==",
+        "ne" => "!=",
+        "lt" => "<",
+        "le" => "<=",
+        "gt" => ">",
+        "ge" => ">=",
+        _ => return None,
+    })
 }
 
 /// The integer mantissa of an exponent-only spelling such as `1e5`.

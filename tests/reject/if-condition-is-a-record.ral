@@ -1,5 +1,5 @@
-# codes: P0001
-# status: 2
+# codes: T0010
+# status: 1
 # at: 5:4
-# contains: `if` condition is a Bool
+# contains: couldn't match
 if [a: 1] { return 1 } else { return 2 }

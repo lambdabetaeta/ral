@@ -23,8 +23,9 @@ use crate::syntax::ast::Word;
 use crate::syntax::numeral;
 use std::fmt;
 
-/// The identifier alphabet, `[a-zA-Z_][a-zA-Z0-9_-]*`, as the two
-/// predicates the char-by-char scan needs.
+/// The identifier alphabet, `[a-zA-Z_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?`: the
+/// two predicates the char-by-char scan needs, and the rule that a name
+/// never ends with `-`.
 fn is_ident_start(ch: char) -> bool {
     ch.is_ascii_alphabetic() || ch == '_'
 }
@@ -36,7 +37,7 @@ fn is_ident_cont(ch: char) -> bool {
 /// Validate a whole candidate string against the identifier alphabet.
 pub(crate) fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
-    chars.next().is_some_and(is_ident_start) && chars.all(is_ident_cont)
+    chars.next().is_some_and(is_ident_start) && chars.all(is_ident_cont) && !s.ends_with('-')
 }
 
 /// Whether a raw fence of `level` hashes admits `body` without either fence inside it.
@@ -224,20 +225,38 @@ pub enum RedirectOp {
     Stderr(WriteMode),
 }
 
+/// Every redirect spelling ral accepts, and the token each lexes to.
+const REDIRECTS: [(&str, Token); 9] = [
+    ("<", Token::Redirect(RedirectOp::Read)),
+    ("<<", Token::Redirect(RedirectOp::HereString)),
+    (">", Token::Redirect(RedirectOp::Stdout(WriteMode::Write))),
+    (">>", Token::Redirect(RedirectOp::Stdout(WriteMode::Append))),
+    (">~", Token::Redirect(RedirectOp::Stdout(WriteMode::Stream))),
+    ("2>", Token::Redirect(RedirectOp::Stderr(WriteMode::Write))),
+    (
+        "2>>",
+        Token::Redirect(RedirectOp::Stderr(WriteMode::Append)),
+    ),
+    (
+        "2>~",
+        Token::Redirect(RedirectOp::Stderr(WriteMode::Stream)),
+    ),
+    ("2>&1", Token::StderrToStdout),
+];
+
+impl Token {
+    /// The spelling of a redirect token; the table has one for each.
+    fn redirect_spelling(&self) -> &'static str {
+        REDIRECTS
+            .iter()
+            .find_map(|(spelling, token)| (token == self).then_some(*spelling))
+            .expect("not a redirect token")
+    }
+}
+
 impl fmt::Display for RedirectOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (stream, mode) = match self {
-            Self::Read => return f.write_str("<"),
-            Self::HereString => return f.write_str("<<"),
-            Self::Stdout(mode) => ("", mode),
-            Self::Stderr(mode) => ("2", mode),
-        };
-        let op = match mode {
-            WriteMode::Write => ">",
-            WriteMode::Append => ">>",
-            WriteMode::Stream => ">~",
-        };
-        write!(f, "{stream}{op}")
+        f.write_str(Token::Redirect(*self).redirect_spelling())
     }
 }
 
@@ -263,8 +282,7 @@ impl fmt::Display for Token {
             } => format!("$({name})"),
             Self::Expr(_) => "$[…]".into(),
             Self::Op(op) => op.to_string(),
-            Self::Redirect(op) => op.to_string(),
-            Self::StderrToStdout => "2>&1".into(),
+            Self::Redirect(_) | Self::StderrToStdout => self.redirect_spelling().into(),
             Self::Caret => "^".into(),
             Self::Pipe => "|".into(),
             Self::Question => "?".into(),
@@ -837,10 +855,9 @@ impl<'a> Lexer<'a> {
             Some('?') => self.bump_simple(Token::Question),
             Some('\'') => self.scan_quoted(span, 0)?,
             Some('"') => self.scan_double_quoted(span)?,
-            Some('>') => self.scan_redirect_gt(None, span)?,
-            Some('<') => self.scan_redirect_lt(None, span)?,
+            Some('>' | '<') => self.scan_redirect(span)?,
             Some(ch) if !self.in_expr() && ch.is_ascii_digit() && self.is_fd_redirect_start() => {
-                self.scan_fd_redirect(span)?
+                self.scan_redirect(span)?
             }
             Some('.') if self.rest().starts_with("...") => {
                 self.pos += 3;
@@ -1329,15 +1346,15 @@ impl<'a> Lexer<'a> {
     }
 
     /// The token after a `$` the caller consumed: `$name`, `$(name)`, or
-    /// `$[…]`; `None` for a bare `$`.  The bare name stops before a trailing
-    /// `-` (see [`Self::scan_deref_ident`]); the explicit `$(name)` keeps one.
+    /// `$[…]`; `None` for a bare `$`.  A name never ends with `-`, so
+    /// `$os-$arch` is two derefs around a `-`.
     /// A following `[key]` is not this token's business: outside a string it
     /// lexes as an ordinary bracket group and the parser reads the adjacency.
     fn scan_dollar(&mut self) -> Result<Option<Token>, LexError> {
         let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
         match self.peek() {
             Some(ch) if is_ident_start(ch) => Ok(Some(Token::Variable {
-                name: self.scan_deref_ident().into(),
+                name: self.scan_ident().into(),
                 delimited: false,
             })),
             Some('{') => Err(Self::error(
@@ -1399,7 +1416,7 @@ impl<'a> Lexer<'a> {
                             self.finish(dollar),
                             format!(
                                 "expected `)` after `$({name}`: a name holds only letters, \
-                                 digits, `_` and `-`"
+                                 digits, `_` and `-`, and does not end with `-`"
                             ),
                         ));
                     }
@@ -1433,19 +1450,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// A name; a trailing `-` run goes back to the stream as literal text.
     fn scan_ident(&mut self) -> &'a str {
-        if self.peek().is_some_and(is_ident_start) {
-            self.take_while(is_ident_cont)
-        } else {
-            ""
+        if !self.peek().is_some_and(is_ident_start) {
+            return "";
         }
-    }
-
-    /// The name of a bare `$name` or `!$name`.  A `-` is an interior name
-    /// char, but a trailing one goes back to the stream as literal text, so
-    /// `$os-$arch` is two derefs around a `-`.
-    fn scan_deref_ident(&mut self) -> &'a str {
-        let name = self.scan_ident();
+        let name = self.take_while(is_ident_cont);
         let trimmed = name.trim_end_matches('-');
         self.pos -= name.len() - trimmed.len();
         trimmed
@@ -1490,141 +1500,89 @@ impl<'a> Lexer<'a> {
         matches!(self.rest().as_bytes().get(n), Some(b'>' | b'<'))
     }
 
-    /// A digit run glued to `>`/`<`: read whole, then judged against the
-    /// nine-spelling vocabulary by `redirect` and `dup`.
-    fn scan_fd_redirect(&mut self, span: Span) -> Result<Token, LexError> {
-        let digits = self.take_while(|ch| ch.is_ascii_digit());
-        match self.peek() {
-            Some('>') => self.scan_redirect_gt(Some(digits), span),
-            Some('<') => self.scan_redirect_lt(Some(digits), span),
-            // `is_fd_redirect_start` already saw a `>`/`<` past the digits,
-            // and `take_while` consumed exactly those digits.
-            _ => unreachable!("scan_fd_redirect entered without a trailing '>' or '<'"),
-        }
-    }
-
-    /// ral has no numbered descriptors, so anything but `2>` is refused here
-    /// rather than left to mean whatever that fd happens to be in the
-    /// process: a pipe or a pinned binary of the runtime's own.
-    fn fd_refusal(digits: &str) -> String {
-        if digits.len() > 1 && digits.starts_with('0') {
-            return format!(
-                "file-descriptor spelling `{digits}` has leading zeros: \
-                 write `2> file` or `2>&1` exactly; stdin and stdout need no prefix"
-            );
-        }
-        format!(
-            "file descriptor {digits}: ral has only standard input (0), \
-             standard output (1) and standard error (2), so write a file \
-             with `> file` or `2> file`"
-        )
-    }
-
-    /// Descriptor prefixes are spellings, never numbers.
-    fn redirect(&self, fd: Option<&str>, op: RedirectOp, span: Span) -> Result<Token, LexError> {
-        let Some(digits) = fd else {
-            return Ok(Token::Redirect(op));
-        };
-        let refuse = |m: String| Err(Self::error(self.finish(span), m));
-        match (digits, op) {
-            ("2", RedirectOp::Stdout(mode)) => Ok(Token::Redirect(RedirectOp::Stderr(mode))),
-            ("0", RedirectOp::Stdout(_)) => refuse(STDIN_UNWRITABLE.into()),
-            ("0", _) => refuse("`<` already reads standard input: drop the `0`".into()),
-            ("1", RedirectOp::Stdout(_)) => refuse(
-                "`>` already writes standard output: drop the `1`; \
-                 to pass `1` as an argument, put a space before `>`"
-                    .into(),
-            ),
-            (n @ ("1" | "2"), RedirectOp::Read) => refuse(format!(
-                "`<` always feeds standard input, so `{n}<` reads nothing in ral: \
-                 drop the `{n}`, or did you mean `{n}> file` to write there?"
-            )),
-            ("1" | "2", RedirectOp::HereString) => {
-                refuse("`<<` always feeds stdin: drop the file-descriptor prefix".into())
-            }
-            _ => refuse(Self::fd_refusal(digits)),
-        }
-    }
-
-    /// `fd>&to`: `2>&1` is the one dup ral models.
-    fn dup(&self, fd: Option<&str>, to: &str, span: Span) -> Result<Token, LexError> {
-        let refuse = |m: String| Err(Self::error(self.finish(span), m));
-        let fd = fd.unwrap_or("1");
-        match (fd, to) {
-            ("0", "0" | "1" | "2") => refuse(STDIN_UNWRITABLE.into()),
-            ("2", "1") => Ok(Token::StderrToStdout),
-            // A bare `>` writes fd 1, so `>&2` is `1>&2` spelled short.  Both
-            // are the bash idiom for a diagnostic, and a diagnostic is a
-            // builtin here rather than a second name for the byte channel.
-            ("1", "2") => refuse(
-                "ral has no `1>&2`: to write a diagnostic, use \
-                 `warn \"…\"`, which puts one line on standard error. \
-                 Did you mean `2>&1`, folding a command's standard error \
-                 into its standard output?"
-                    .into(),
-            ),
-            (a @ ("1" | "2"), b @ ("1" | "2")) if a == b => refuse(format!(
-                "`{a}>&{a}` names the stream it already is: drop it"
-            )),
-            (a @ ("1" | "2"), b @ ("0" | "1" | "2")) => refuse(format!(
-                "ral has no fd plumbing beyond `2>&1`, so `{a}>&{b}` has nothing to mean"
-            )),
-            ("0" | "1" | "2", _) => refuse(Self::fd_refusal(to)),
-            _ => refuse(Self::fd_refusal(fd)),
-        }
-    }
-
-    fn scan_redirect_gt(&mut self, fd: Option<&str>, span: Span) -> Result<Token, LexError> {
-        self.bump();
-        if self.eat('>') {
-            return self.redirect(fd, RedirectOp::Stdout(WriteMode::Append), span);
-        }
-        // `>~` is the stream-write operator only when the `~` stands alone:
-        // a bare char after it makes a word, so `>~/path` writes to `~/path`.
-        if self.peek() == Some('~') && !self.peek_n(1).is_some_and(continues_bare_word) {
-            self.bump();
-            return self.redirect(fd, RedirectOp::Stdout(WriteMode::Stream), span);
-        }
-        if self.eat('&') {
-            let to = self.take_while(|ch| ch.is_ascii_digit());
-            if to.is_empty() {
-                return Err(Self::error(
-                    self.finish(span),
-                    "`>&` joins one stream to another, and ral's only such join is \
-                     `2>&1`: to send standard output and standard error to one file, \
-                     write `> file 2>&1`",
-                ));
-            }
-            return self.dup(fd, to, span);
-        }
-        self.redirect(fd, RedirectOp::Stdout(WriteMode::Write), span)
-    }
-
-    fn scan_redirect_lt(&mut self, fd: Option<&str>, span: Span) -> Result<Token, LexError> {
-        self.bump();
+    /// A whole redirect spelling, digit prefix included, looked up in
+    /// [`REDIRECTS`]; one outside it is refused.
+    fn scan_redirect(&mut self, span: Span) -> Result<Token, LexError> {
+        let start = self.pos;
+        self.take_while(|ch| ch.is_ascii_digit());
         if self.eat('<') {
             if self.eat('<') {
-                return Err(Self::error(
-                    self.finish(span),
-                    "`<<<` is bash's here-string operator: ral's `<<` already \
-                     feeds a string to stdin, so drop one `<`",
-                ));
+                self.refuse_bash_here_string(span)?;
             }
-            // A payload glued to `<<` is the bash heredoc reflex; a genuine
-            // here-string takes a space.  Rejecting it stops the quoted
-            // delimiter becoming stdin while the body lines run as commands.
-            if self.peek().is_some_and(|ch| !is_blank(ch)) {
-                return Err(Self::error(
-                    self.finish(span),
-                    format!(
-                        "`<<` takes a space before its payload: {}",
-                        crate::syntax::NO_HEREDOCS
-                    ),
-                ));
+        } else {
+            self.bump();
+            match self.peek() {
+                Some('>') => {
+                    self.bump();
+                }
+                // `>~` is the stream-write operator only when the `~` stands alone:
+                // a bare char after it makes a word, so `>~/path` writes to `~/path`.
+                Some('~') if !self.peek_n(1).is_some_and(continues_bare_word) => {
+                    self.bump();
+                }
+                Some('&') => {
+                    self.bump();
+                    if self.take_while(|ch| ch.is_ascii_digit()).is_empty() {
+                        return Err(Self::error(
+                            self.finish(span),
+                            "`>&` joins one stream to another, and ral's only such join is \
+                             `2>&1`: to send standard output and standard error to one file, \
+                             write `> file 2>&1`",
+                        ));
+                    }
+                }
+                _ => {}
             }
-            return self.redirect(fd, RedirectOp::HereString, span);
         }
-        self.redirect(fd, RedirectOp::Read, span)
+        let spelling = &self.source[start..self.pos];
+        REDIRECTS
+            .iter()
+            .find_map(|(accepted, token)| (*accepted == spelling).then(|| token.clone()))
+            .ok_or_else(|| Self::error(self.finish(span), Self::redirect_refusal(spelling)))
+    }
+
+    /// After `<<`: the bash forms that look like here-strings.
+    fn refuse_bash_here_string(&mut self, span: Span) -> Result<(), LexError> {
+        if self.eat('<') {
+            return Err(Self::error(
+                self.finish(span),
+                "`<<<` is bash's here-string operator: ral's `<<` already \
+                 feeds a string to stdin, so drop one `<`",
+            ));
+        }
+        // A payload glued to `<<` is the bash heredoc reflex; a genuine
+        // here-string takes a space.  Rejecting it stops the quoted
+        // delimiter becoming stdin while the body lines run as commands.
+        if self.peek().is_some_and(|ch| !is_blank(ch)) {
+            return Err(Self::error(
+                self.finish(span),
+                format!(
+                    "`<<` takes a space before its payload: {}",
+                    crate::syntax::NO_HEREDOCS
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn redirect_refusal(spelling: &str) -> String {
+        // A bare `>` writes fd 1, so `>&2` is `1>&2` spelled short.  Both are
+        // the bash idiom for a diagnostic, and a diagnostic is a builtin here.
+        if matches!(spelling, ">&2" | "1>&2") {
+            return "ral has no `1>&2`: to write a diagnostic, use \
+                    `warn \"…\"`, which puts one line on standard error. \
+                    Did you mean `2>&1`, folding a command's standard error \
+                    into its standard output?"
+                .into();
+        }
+        let spellings = REDIRECTS.map(|(spelling, _)| format!("`{spelling}`"));
+        let (last, init) = spellings.split_last().expect("REDIRECTS is not empty");
+        format!(
+            "`{spelling}` is not one of ral's redirects, which are {} and {last}: ral has \
+             no numbered descriptors, and a number meant as an argument takes a space \
+             before the redirect, as in `echo 1 > file`",
+            init.join(", ")
+        )
     }
 }
 
@@ -1663,9 +1621,6 @@ fn bash_parameter(ch: char) -> Option<String> {
         _ => return None,
     })
 }
-
-const STDIN_UNWRITABLE: &str =
-    "standard input cannot be written to: did you mean `< file`, which reads one into it?";
 
 const NO_LINE_CONTINUATION: &str = "ral has no line continuation: this `\\` would be passed \
      as an argument, and the next line run as a command of its own. Keep the command on one \
@@ -2026,8 +1981,8 @@ mod tests {
         );
     }
 
-    /// A bare `$name` never eats a trailing `-`, so a kebab-adjacent
-    /// interpolation cannot fold the dash into the first name.
+    /// A name never ends with `-`, so a kebab-adjacent interpolation cannot
+    /// fold the dash into the first name.
     #[test]
     fn interpolation_stops_before_trailing_dash() {
         let parts = string_parts("\"$os-$arch\"");
@@ -2046,13 +2001,12 @@ mod tests {
         assert_eq!(splice_kinds(&parts[0].item), vec![&variable("os-arch")]);
     }
 
-    /// `$(name)` fixes where the name ends, so it keeps the trailing `-`
-    /// that the bare form drops.
+    /// `$(name)` follows the same rule: `foo-` is no name.
     #[test]
-    fn explicit_boundary_keeps_trailing_dash() {
-        let parts = string_parts("\"$(foo-)\"");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(splice_kinds(&parts[0].item), vec![&delimited("foo-")]);
+    fn explicit_boundary_refuses_trailing_dash() {
+        for src in ["$(foo-)", "\"$(foo-)\""] {
+            lex(src).expect_err("a trailing `-` ends no name");
+        }
     }
 
     /// A bare deref outside strings obeys the same rule.
@@ -2564,35 +2518,51 @@ mod tests {
         }
     }
 
-    /// No numbered descriptors: an fd past 2 on either side of a redirect is
-    /// refused at the lexer, so nothing downstream ever names one.
+    /// The nine spellings are the whole vocabulary: each lexes to its table
+    /// entry, which is also its `Display`.
     #[test]
-    fn redirect_fd_above_two_is_refused() {
-        for src in [
-            "cmd 3> f",
-            "cmd 3>> f",
-            "cmd 4< f",
-            "cmd 2>&3",
-            "cmd 99999999999> f",
-        ] {
-            lex(src).expect_err("numbered descriptors must not lex");
+    fn redirect_table_round_trips() {
+        for (spelling, token) in &REDIRECTS {
+            assert_eq!(tok_types(&format!("cmd {spelling} f"))[1], *token);
+            assert_eq!(token.to_string(), format!("`{spelling}`"));
         }
     }
 
-    /// `1>` is refused with advice, so `echo 1>file` cannot write an empty
-    /// file; the other fd-prefixed spellings are refused alike.
+    /// No numbered descriptors: any other digit-prefixed spelling is refused
+    /// by one message that lists the nine, over the whole spelling.
     #[test]
-    fn fd_prefixed_spellings_are_refused() {
-        for src in [
-            "echo 1>file",
-            "cat 0< f",
-            "cat 1< f",
-            "cmd 0> f",
-            "cmd 1>&1",
-            "cmd 2>&2",
-            "cmd 1>&0",
+    fn other_fd_prefixed_spellings_are_refused() {
+        for spelling in [
+            "3>",
+            "3>>",
+            "4<",
+            "2>&3",
+            "99999999999>",
+            "1>",
+            "0<",
+            "1<",
+            "2<",
+            "0>",
+            "1<<",
+            "1>&1",
+            "2>&2",
+            "1>&0",
+            "0>&1",
+            "02>",
+            "2>&01",
         ] {
-            lex(src).expect_err("fd-prefixed spelling must not lex");
+            let src = format!("cmd {spelling} f");
+            let err = lex(&src).expect_err("numbered descriptors must not lex");
+            assert_eq!(err.span.range(), 4..4 + spelling.len(), "{src:?}");
+            let msg = err.message();
+            assert!(
+                msg.contains("is not one of ral's redirects"),
+                "{src:?}: {msg}"
+            );
+            assert!(
+                msg.contains("`2>&1`") && msg.contains("echo 1 > file"),
+                "{msg}"
+            );
         }
     }
 

@@ -48,6 +48,9 @@ sees raw bytes and bare words.
   A trailing backslash in a double-quoted string is incomplete too: the next
   newline can continue it. `RedirectOp` is `Read | HereString | Stdout(mode) |
   Stderr(mode)`, so an output stream cannot carry a read operator.
+  `scan_redirect` reads a redirect's whole spelling and looks it up in
+  `REDIRECTS`, the nine spellings and their tokens, which `Display` reads
+  too; any other spelling is refused by one message listing them.
   Folding fd 1 onto fd 2 (`1>&2`, and `>&2`, which is the same redirect
   spelled short) is refused at the lexer, pointing at the `warn` builtin, and
   at `2>&1` for a program holding the direction backwards: a diagnostic is a
@@ -99,11 +102,11 @@ sees raw bytes and bare words.
   an operator in operand position, or two operands with no operator between
   them, each earn an error naming the gap; a bare non-numeral word under
   `-`, arithmetic, or ordering (`numeric_operand`) is refused as the string
-  it is, asking whether `$name` was meant; `test_comparison` refuses
-  test(1)'s `-lt` and kin, and `word_connective` names `&&` and `||`
-  for `and` and `or`. Other shells' reflexes are refused where they parse:
-  `shell_assignment` for a `name=value` head, an `if` condition opening with
-  `[`, and `else if`. `trailed` reads a fixed-shape stage form and demands
+  it is, asking whether `$name` was meant, or, right of a binary `-`, naming
+  test(1)'s `-lt` and kin by their operator; `word_connective` names `&&`
+  and `||` for `and` and `or`. Other shells' reflexes are refused where they
+  parse: `shell_assignment` for a `name=value` head, and `else if`.
+  Adjacency is one primitive, `glued`, and `glued_atom` beside it. `trailed` reads a fixed-shape stage form and demands
   the stage end after its redirects; `require_continuation` is the one place
   a missing stage, branch, body or right-hand side is reported, incomplete
   only at the end of input.

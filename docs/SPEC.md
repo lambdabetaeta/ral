@@ -460,7 +460,8 @@ a bare name searched on `PATH`.
 ### 3.6. Names and reserved words
 
 A binding name starts with an ASCII letter or `_`. Later characters can be
-ASCII letters, digits, `_`, or `-`. Names are case-sensitive.
+ASCII letters, digits, `_`, or `-`, but a name never ends with `-`. Names are
+case-sensitive.
 
 These words cannot be binding names or block parameters:
 
@@ -929,7 +930,7 @@ echo $colur                  # error: undefined variable: $colur
 ```
 
 A `-` inside a name continues it, so `"$os-gnu"` reads `$os-gnu`; `"$(os)-gnu"` ends it.
-(A trailing `-` does not: `"$os-$arch"` is `$os`, a `-`, and `$arch`.)
+(No name ends with `-`, so `"$os-$arch"` is `$os`, a `-`, and `$arch`.)
 
 ```ral
 echo "$os-gnu"               # error: undefined variable: $os-gnu
@@ -1879,7 +1880,7 @@ All redirect operands are evaluated before any file is opened. Files are then
 opened in the order stdin, stdout, stderr. Relative paths are resolved against
 the scoped working directory.
 
-ral has no numbered descriptors beyond these three streams. A redirect naming any other file descriptor — `3> path`, `4< path`, `>&5` — is rejected outright, with a diagnostic naming standard input, output, and error as the only three that exist; there is no general facility for managing a spawned process's own inherited handles.
+ral has no numbered descriptors beyond these three streams. A redirect naming any other file descriptor — `3> path`, `4< path`, `>&5` — is rejected outright, with a diagnostic listing the nine spellings; there is no general facility for managing a spawned process's own inherited handles.
 
 Descriptor duplication runs in that one direction only. `1>&2`, and its short spelling `>&2`, are rejected: their only honest use is the shell idiom for writing a diagnostic, and a diagnostic is what `warn` is for. The message names `warn`, and names `2>&1` too, since a program holding the exchange backwards means that one.
 
@@ -1983,10 +1984,7 @@ elsif other-condition { other-body }
 else { fallback-body }
 ```
 
-A condition is never a bracket literal, which is no `Bool`: test(1)'s
-`if [ $a -eq 1 ]` is refused, naming ral's spellings, `$[$a == 1]` for a
-comparison and a command such as `!{is-file $f}` for a file test. `else if` is
-refused too: the keyword is `elsif`.
+`else if` is refused: the keyword is `elsif`.
 
 Conditions are evaluated in order and must return `Bool`. The body belonging to
 the first true condition runs. If none is true, the `else` body runs. The
@@ -5695,10 +5693,9 @@ stage         ::= (return | conditional | case | scope-form | module-use | comma
                   redirects
 
 return        ::= "return" atom?
-conditional   ::= "if" NL* condition NL* atom
-                  (NL* "elsif" NL* condition NL* atom)*
+conditional   ::= "if" NL* atom NL* atom
+                  (NL* "elsif" NL* atom NL* atom)*
                   (NL* "else" NL* atom)?
-condition     ::= atom                      /* not opening with "[" */
 case          ::= "case" NL* atom NL* "[" case-arm ("," case-arm)* ","? "]"
 case-arm      ::= tag-key ":" atom
 tag-key       ::= "`" identifier

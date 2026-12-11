@@ -16,8 +16,9 @@ one.
 
 **The fd number is spelling, eliminated at the lexer.** The vocabulary is
 exactly nine spellings: `< f`, `<< str`, `> f`, `>> f`, `>~ f`, `2> f`,
-`2>> f`, `2>~ f` and `2>&1`. A digit run glued to `>` or `<` is read whole and
-matched as spelling, never parsed numerically: `02>` and `2>&01` are refused.
+`2>> f`, `2>~ f` and `2>&1`, one table in the lexer (`REDIRECTS`). A digit run
+glued to `>` or `<` is read whole with its operator and looked up as spelling,
+never parsed numerically: `02>` and `2>&01` are refused.
 The token stream never carries an fd number. `Token::Redirect(RedirectOp)`
 holds `Read | HereString | Stdout(WriteMode) | Stderr(WriteMode)`, so a stderr
 read cannot be constructed. `Token::StderrToStdout` is `2>&1`. The parser's

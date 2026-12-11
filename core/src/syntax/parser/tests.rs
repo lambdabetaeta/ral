@@ -2015,16 +2015,6 @@ fn other_shells_reflexes_name_ral_s_spelling() {
             "`else if` is spelled `elsif`",
             "elsif $cond",
         ),
-        (
-            "if [ $a -eq 1 ] { b }",
-            "`if` condition is a Bool",
-            "`$[$a == 1]`",
-        ),
-        (
-            "if $c {a} elsif [[ $d ]] {b}",
-            "`elsif` condition is a Bool",
-            "`!{is-file $f}`",
-        ),
         ("x=5", "the shell's assignment", "`let x = 5`"),
         ("FOO=bar ls", "a program named `FOO=bar`", "[:, FOO: bar]"),
         ("echo hi!", "`!` forces", "'hello!'"),
@@ -2048,7 +2038,15 @@ fn other_shells_reflexes_name_ral_s_spelling() {
         assert!(err.message.contains(says), "{src:?}: {}", err.message);
     }
     assert!(parse("^x=5").is_ok());
-    assert!(parse("$[$a - lt]").is_err_and(|e| e.message.contains("did you mean `$lt`?")));
+    for src in ["$[$a - lt]", "$[$a - lt 5]"] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            err.message.contains("`-lt` is test(1)'s comparison"),
+            "{src:?}: {}",
+            err.message
+        );
+    }
+    assert!(parse("$[-lt]").is_err_and(|e| e.message.contains("did you mean `$lt`?")));
 }
 
 /// A token is named by its spelling as code; a string by its shape alone.

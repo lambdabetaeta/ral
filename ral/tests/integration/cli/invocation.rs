@@ -175,18 +175,22 @@ fn exit_escapes_try_and_guard_cleanup_with_its_own_code() {
 
 #[test]
 fn a_file_descriptor_prefix_on_input_redirects_is_a_parse_error() {
-    for (source, message) in [
-        ("audit { /bin/cat 1< f }", "always feeds standard input"),
-        ("audit { /bin/cat 2< f }", "always feeds standard input"),
-        ("/bin/cat 1< f", "always feeds standard input"),
-        ("/bin/echo hi 0> f", "standard input cannot be written to"),
-        ("/bin/echo hi 0>> f", "standard input cannot be written to"),
-        ("/bin/echo hi 0>~ f", "standard input cannot be written to"),
-        ("/bin/cat 1<< body", "drop the file-descriptor prefix"),
+    for source in [
+        "audit { /bin/cat 1< f }",
+        "audit { /bin/cat 2< f }",
+        "/bin/cat 1< f",
+        "/bin/echo hi 0> f",
+        "/bin/echo hi 0>> f",
+        "/bin/echo hi 0>~ f",
+        "/bin/cat 1<< body",
     ] {
         let o = run_c(source);
         assert_ne!(o.status, 0, "{source:?} must not run");
-        assert!(o.stderr.contains(message), "{source:?} gave {}", o.stderr);
+        assert!(
+            o.stderr.contains("is not one of ral's redirects"),
+            "{source:?} gave {}",
+            o.stderr
+        );
     }
 }
 

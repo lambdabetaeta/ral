@@ -1,5 +1,5 @@
 # codes: P0001
 # status: 2
 # at: 5:6
-# contains: put a space before
+# contains: a number meant as an argument takes a space
 echo 1>file

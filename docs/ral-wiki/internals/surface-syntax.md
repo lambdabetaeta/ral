@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 075b9dea
 verified_at_date: 2026-12-11
-anchors: [lex, parse, Head, DelimKind, Operator, scan_token_group, scan_splice, end_unit, touches_after, eat_continuation, require_continuation, parse_control_op, collect_trailing_redirects, Ast::Redirected, LexErrorKind::Mismatched, LexErrorKind::OpenerInRaw, fence_admits, WordLiteral::classify, is_bare_word, parse_entry_value, signed_numeral, opens_comment, ends_unit, bash_parameter, shell_assignment, test_comparison]
+anchors: [lex, parse, Head, DelimKind, Operator, scan_token_group, scan_splice, end_unit, glued, eat_continuation, require_continuation, parse_control_op, collect_trailing_redirects, Ast::Redirected, LexErrorKind::Mismatched, LexErrorKind::OpenerInRaw, fence_admits, WordLiteral::classify, is_bare_word, parse_entry_value, signed_numeral, opens_comment, ends_unit, bash_parameter, shell_assignment, REDIRECTS]
 ---
 
 # Surface syntax: lexing and parsing
@@ -28,10 +28,10 @@ Everywhere else those characters keep their shell meaning: `1+1` is a word,
 arithmetic / test / glob lexers a POSIX shell inherits
 ([[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
 The two sigils stay lexically distinct: `$name` is a value dereference, a bare
-word in head position is a command token. A bare `$name` never absorbs a
-*trailing* `-` even though `-` is a name character, so `"$os-$arch"` splits
-into two derefs around a literal `-`; `$(name)` is the explicit interpolation
-boundary and keeps such a dash.
+word in head position is a command token. `-` is a name character, but no
+name ends with one (`is_ident`, `scan_ident`), so `"$os-$arch"` splits into two
+derefs around a literal `-` without a rule of its own; `$(name)` is the
+explicit interpolation boundary.
 
 **A mismatched closer is a definite lexer error, not an incomplete input.**
 `close_delim` meeting a closer that is not the innermost opener's returns
@@ -88,7 +88,8 @@ delimited name, so `$(red)[x]` is two words that touch
 ([[design/words|words]]), and `$red[x]` is the index.
 
 **The words rule is one check at the end of a unit.** `Parser::end_unit(span)`
-refuses the unit when `touches_after` finds an atom starting where it ended;
+refuses the unit when an atom is `glued` to its last token, the parser's one
+adjacency primitive;
 `parse_atom`, a keyword head (`try{a}{b}`, `return'x'`, `let[a]`), a binder,
 `let`'s `=`, `2>&1`, a `case`'s arm list, a parenthesised group and `not` in
 `$[…]` each end their unit there, and nowhere else, so the rule holds in every
@@ -135,9 +136,9 @@ admitted by the parser and judged by the checker. The one judgement the parser
 keeps is the one that needs no types: a bare non-numeral word is a string, so
 under `-`, arithmetic or ordering it can never typecheck, and `numeric_operand`
 refuses `$[x + 1]` asking whether `$x` was meant — the old sublanguage's best
-diagnostic, kept without its leaf grammar. test(1)'s `-lt` and kin, which lex
-as `-` touching a word, are refused naming their operator (`test_comparison`),
-and so are `and` and `or` written as words. A numeral keeps its sign there: the
+diagnostic, kept without its leaf grammar. The same judgement names test(1)'s
+`-lt` and kin, a word right of a binary `-`, by their operator, and `and` and
+`or` written as words are named likewise. A numeral keeps its sign there: the
 lexer emits every `+` and `-` as an operator, and where a value is expected
 `signed_numeral` reads one touching a numeral as that numeral's sign, so
 `$[-9223372036854775808]` is the smallest `Int` and the lexer's context stays
@@ -157,9 +158,10 @@ both parse. A `;` never continues anything. Every place that demands more — a
 `require_continuation`, which is incomplete only at the end of input; a `;` or
 `}` standing there is named as what was found.
 
-**Redirects are the three standard streams.** The lexer refuses every fd-prefixed
-spelling but `2>`, `2>>`, `2>~` and `2>&1`, matched exactly without leading
-zeros. Its `Redirect(RedirectOp)` and `StderrToStdout` tokens carry no fd number;
+**Redirects are the three standard streams.** The lexer reads a redirect's
+whole spelling, digit prefix included, and looks it up in one table of the nine
+(`REDIRECTS`), which also prints them; any other spelling gets one refusal
+listing the nine, and only `1>&2` keeps its own, pointing at `warn`. Its `Redirect(RedirectOp)` and `StderrToStdout` tokens carry no fd number;
 `RedirectOp` distinguishes stdin reads from stdout and stderr writes by variant.
 `parse_redirect_into` eliminates them
 into the sum `Redirect<Ast>` through the total `redirect_word` — so no fd number
@@ -203,9 +205,7 @@ never in a value's arity
 ([[decisions/261019_await-is-the-block-run-here|await-is-the-block-run-here]]);
 `else` and `elsif` are refused as heads (they continue an `if`), as is a
 `name=value` word, the shell's assignment (`shell_assignment`), and everything
-else is a library binding. An `if` or `elsif` condition opening with `[` is
-refused as test(1)'s reflex, a judgement needing no types, and `else if` as
-`elsif` misspelled. `group.rs` partitions a
+else is a library binding. `else if` is refused as `elsif` misspelled. `group.rs` partitions a
 statement list into statements and stretches of block definitions for the
 elaborator.
 
