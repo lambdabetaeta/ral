@@ -1,6 +1,6 @@
 ---
-generated_at_commit: ed1b37eb
-generated_at_date: 2026-11-12
+generated_at_commit: 075b9dea
+generated_at_date: 2026-12-11
 covers_paths: [core/src/syntax.rs, core/src/syntax/, editors/]
 ---
 
@@ -17,18 +17,25 @@ sees raw bytes and bare words.
   no source is appended or re-lexed, and no closing tokens are invented.
   `OpenLexemes` carries the written tokens and an unclosed-string span for
   editor quote stripping; all spans remain within the original source. The innermost open delimiter (`DelimKind`: `Brace`,
-  `Bracket`, `Expr`) is the lexer's whole context: it decides whether a
+  `Bracket`, `Expr`) is the lexer's whole mode: it decides whether a
   newline separates, whether `,` punctuates, and — inside `$[…]` only —
   whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are
-  `Token::Op(Operator)` (a closed enum over `ir::BinaryOp` plus `And`, `Or`,
-  `Assign`) rather than a redirect, refused punctuation or word characters. A
+  `Token::Op(Operator)` (a closed enum over `ir::BinaryOp` plus `And`, `Or`)
+  rather than a redirect, refused punctuation or word characters; a lone `=`
+  there is refused. Its one other memory, `unit_end`, is where the last token
+  that `ends_unit` ended: `opens_comment` refuses a `#` there, the words rule
+  for comments. A
   closer that is not the innermost opener's is `LexErrorKind::Mismatched`
   (L0006), a definite error. In a level-`n ≥ 1` raw body, a non-closing `'`
   preceded by at least `n` body `#`s is `LexErrorKind::OpenerInRaw` (L0007),
   also definite. `fence_admits` defines admissible fences for both printers
   (`quote_word` and `data/print.rs`'s `quote_string`): neither opener nor closer
-  may occur in the body. The bash reflexes `${…}` and `$(cmd args)` are
-  refused at `scan_dollar`. Outside `$[…]` a word starting with `&`
+  may occur in the body. The bash reflexes `${…}`, `$(cmd args)`, `$((…))` and the
+  special parameters (`bash_parameter`: `$0`–`$9`, `$@`, `$*`, `$#`, `$?`)
+  are refused at `scan_dollar`, in a string as out of one; `&>`, `>& file`
+  and `|&` name `2>&1`; `scan_bare_word` refuses a lone `\` ending a line,
+  the shell's line continuation. `continues_bare_word` excludes every control
+  and spacing character, so a no-break space is refused, not joined. Outside `$[…]` a word starting with `&`
   is refused naming `spawn { … }`, one starting `&&` naming `;`, while a `&`
   inside a word is ordinary (`?a=1&b=2`); a bare `$` is refused naming
   the three things it can open. A splice inside `"…"` (`scan_splice`) is the
@@ -70,7 +77,7 @@ sees raw bytes and bare words.
   nothing. `parse_options(form, example)` returns one `Options` record for
   `within` or `grant`. Its values are ordinary atoms: `handlers: $table` and
   `handlers: [:, name: { |args| … }]` need no special parser. A repeated option
-  uses the generic duplicate-key refusal. `parse_index_key` emits
+  is refused at its second key. `parse_index_key` emits
   `IndexKey::{Label, Position, Data}`:
   written names, whole-number positions from zero, or computed expressions.
   Negative and fractional numerals, path and tilde words, and tags are refused
@@ -92,12 +99,19 @@ sees raw bytes and bare words.
   an operator in operand position, or two operands with no operator between
   them, each earn an error naming the gap; a bare non-numeral word under
   `-`, arithmetic, or ordering (`numeric_operand`) is refused as the string
-  it is, asking whether `$name` was meant.
+  it is, asking whether `$name` was meant; `test_comparison` refuses
+  test(1)'s `-lt` and kin, and `word_connective` names `&&` and `||`
+  for `and` and `or`. Other shells' reflexes are refused where they parse:
+  `shell_assignment` for a `name=value` head, an `if` condition opening with
+  `[`, and `else if`. `trailed` reads a fixed-shape stage form and demands
+  the stage end after its redirects; `require_continuation` is the one place
+  a missing stage, branch, body or right-hand side is reported, incomplete
+  only at the end of input.
   `<<` is the here-string redirect; the bash spellings (`<<<`, a glued
   heredoc `<<EOF`) earn targeted diagnostics naming ral's form. A run of
   separators collapses to one token, `Token::Semi` when it contains a `;` and
   the soft `Token::Newline` otherwise: a `;` is *hard*, never crossed by a
-  pipeline or chain continuation. `parse_pattern` is the one place a duplicate
+  pipeline or chain continuation. `parse_binder` is the one place a duplicate
   binder is refused — a pattern binds all its names or none, so
   `let [same, same] = [1, 2]` is a parse error at the pattern's span, while a
   repeat across curried parameters stays ordinary shadowing.

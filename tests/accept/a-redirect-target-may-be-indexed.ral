@@ -1,0 +1,2 @@
+let logs = [out: 'out.log']
+echo hi > $logs[out]

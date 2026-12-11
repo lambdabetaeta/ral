@@ -1,0 +1,7 @@
+# codes: P0001
+# status: 2
+# at: 7:4
+# contains: `if` condition is a Bool
+# contains: `$[$a == 1]`
+let n = 3
+if [ $n -gt 2 ] { echo big }

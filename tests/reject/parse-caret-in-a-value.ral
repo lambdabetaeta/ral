@@ -1,5 +1,5 @@
 # codes: P0001
 # status: 2
 # at: 5:8
-# contains: command-head position
+# contains: `^name` stands only at the head of a command
 return ^name

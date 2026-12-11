@@ -1906,18 +1906,18 @@ fn a_key_with_its_colon_glued_to_its_value_says_to_space_it() {
     refused_helping(&[
         (
             "echo [host:\"h\"]",
-            "`host:` is one word",
-            "for the key `host`, put a space after the colon: `host: value`",
+            "the colon after `host` touches what follows it",
+            "put a space after the colon: `host: value`",
         ),
         (
             "echo [a: 1, port:$p]",
-            "`port:` is one word",
-            "for the key `port`",
+            "the colon after `port`",
+            "`port: value`",
         ),
         (
             "within [dir:$d] { a }",
-            "`dir:` is one word",
-            "for the key `dir`",
+            "the colon after `dir`",
+            "`dir: value`",
         ),
     ]);
     assert!(parse("echo [http://x, y]").is_ok());
@@ -1931,4 +1931,159 @@ fn a_forced_variable_touching_an_atom_is_reported_whole() {
     };
     let src = "f !$x'a'";
     assert_eq!(&src[first.start as usize..first.end as usize], "!$x");
+}
+
+/// `let`, its pattern and its `=` are words like any other: nothing may
+/// touch them, and a lambda's parameters are refused alike.
+#[test]
+fn a_binding_obeys_the_words_rule() {
+    for src in [
+        "let[a] = [1]",
+        "let x =[1]",
+        "let x =$y",
+        "let [a]= [1]",
+        "let x'y' = 1",
+        "f { |a[b]| $a }",
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            matches!(err.kind, ParseErrorKind::Touching { .. }),
+            "{src:?}: {err:?}"
+        );
+    }
+    parse("let x =\n  1").unwrap();
+}
+
+/// A dup is a unit too, and a `case`'s arm list is one.
+#[test]
+fn a_dup_and_a_case_obey_the_words_rule() {
+    for src in ["cmd 2>&1x", "case $x [`a: $f]b"] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            matches!(err.kind, ParseErrorKind::Touching { .. }),
+            "{src:?}: {err:?}"
+        );
+    }
+}
+
+/// A redirect's target is any atom, so a path held in a record is indexed
+/// where it is used; which values name a file is the checker's question.
+#[test]
+fn a_redirect_target_is_an_atom() {
+    assert!(matches!(
+        redirects_of("cmd > $c[log]").stdout,
+        Some((WriteMode::Write, Ast::Index { .. }))
+    ));
+    let err = parse("cmd > > f").unwrap_err();
+    assert!(
+        err.message.contains("`>` needs a file to write to"),
+        "{err:?}"
+    );
+}
+
+/// Where a keyword or operator demands more, a `;` or `}` is named as what
+/// stands in its place, and only the end of input asks for another line.
+#[test]
+fn a_missing_continuation_names_what_stands_there() {
+    for (src, says) in [
+        (
+            "let x = ; y",
+            "expected the right-hand side of the `let` binding, found `;`",
+        ),
+        ("a |; b", "expected a command after `|`, found `;`"),
+        ("{ a ? }", "expected a command after `?`, found `}`"),
+        ("if $c;", "expected the `if` body, found `;`"),
+        (
+            "if $c {a} elsif $d;",
+            "expected the `elsif` body, found `;`",
+        ),
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(err.message.contains(says), "{src:?}: {}", err.message);
+        assert!(!needs_continuation(src), "{src:?}");
+    }
+    assert!(needs_continuation("case"));
+    assert!(parse("case\n$x\n[`a: $f]").is_ok());
+}
+
+/// The reflexes of other shells are refused, each with ral's spelling.
+#[test]
+fn other_shells_reflexes_name_ral_s_spelling() {
+    refused_helping(&[
+        (
+            "if $c {a} else if $d {b}",
+            "`else if` is spelled `elsif`",
+            "elsif $cond",
+        ),
+        (
+            "if [ $a -eq 1 ] { b }",
+            "`if` condition is a Bool",
+            "`$[$a == 1]`",
+        ),
+        (
+            "if $c {a} elsif [[ $d ]] {b}",
+            "`elsif` condition is a Bool",
+            "`!{is-file $f}`",
+        ),
+        ("x=5", "the shell's assignment", "`let x = 5`"),
+        ("FOO=bar ls", "a program named `FOO=bar`", "[:, FOO: bar]"),
+        ("echo hi!", "`!` forces", "'hello!'"),
+        ("let [a:x] = $r", "the colon after `a`", "`[a: x]`"),
+        (
+            "case $x [`a:{ |v| $v }]",
+            "the colon after `` `a ``",
+            "[`a: { |v| … }]",
+        ),
+    ]);
+    for (src, says) in [
+        (
+            "$[$a -lt 5]",
+            "`-lt` is test(1)'s comparison: `$[…]` writes it `<`",
+        ),
+        ("$[$a -ge 5]", "writes it `>=`"),
+        ("$[$a and $b]", "`$[…]` writes it `&&`"),
+        ("$[$a or $b]", "`$[…]` writes it `||`"),
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(err.message.contains(says), "{src:?}: {}", err.message);
+    }
+    assert!(parse("^x=5").is_ok());
+    assert!(parse("$[$a - lt]").is_err_and(|e| e.message.contains("did you mean `$lt`?")));
+}
+
+/// A token is named by its spelling as code; a string by its shape alone.
+#[test]
+fn tokens_are_named_as_code() {
+    for (src, says) in [
+        ("echo ]", "expected a value, found `]`"),
+        ("$[(1 + 2]", "expected `)`, found end of input"),
+        ("if $c {a} 'b'", "unexpected `'…'` after the `if` form"),
+        ("$[1 2]", "expected an operator before `2`"),
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(err.message.contains(says), "{src:?}: {}", err.message);
+    }
+}
+
+/// A nested pattern is a unit as the whole one is.
+#[test]
+fn a_nested_pattern_obeys_the_words_rule() {
+    for src in ["let [a'b'] = $x", "let [k: v'w'] = $r"] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            matches!(err.kind, ParseErrorKind::Touching { .. }),
+            "{src:?}: {err:?}"
+        );
+    }
+}
+
+/// A connective spelled as a word is named inside parentheses too.
+#[test]
+fn a_word_connective_is_named_in_a_group() {
+    let err = parse("$[($a or $b) && $c]").unwrap_err();
+    assert!(
+        err.message.contains("`$[…]` writes it `||`"),
+        "{}",
+        err.message
+    );
 }

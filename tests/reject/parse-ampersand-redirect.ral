@@ -1,0 +1,5 @@
+# codes: P0001
+# status: 2
+# at: 5:10
+# contains: `> file 2>&1`
+make all &> build.log

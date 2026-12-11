@@ -760,14 +760,16 @@ mod tests {
         );
     }
 
-    /// The lexer reads U+2003 as a word character, so the atom starts at 0;
-    /// no byte arithmetic may split the multibyte character.
+    /// The lexer refuses U+2003 outside a string, so nothing is offered; no
+    /// byte arithmetic may split the multibyte character on the way.
     #[test]
     fn complete_after_an_em_space_does_not_panic() {
         let src = sources(&["git"], &[]);
         let line = "\u{2003}gi";
-        let (start, _) = complete(line, line.len(), &src.view());
-        assert_eq!(start, 0);
+        assert_eq!(
+            complete(line, line.len(), &src.view()),
+            (line.len(), vec![])
+        );
     }
 
     #[test]

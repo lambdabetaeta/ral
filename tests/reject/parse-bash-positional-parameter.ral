@@ -1,0 +1,6 @@
+# codes: P0001
+# status: 2
+# at: 6:20
+# contains: `$1` is bash's positional parameter
+# contains: `!{args}[0]`
+echo "copying from $1"

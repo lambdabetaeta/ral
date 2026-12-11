@@ -1,0 +1,6 @@
+# codes: P0001
+# status: 2
+# at: 6:1
+# contains: the shell's assignment
+# contains: `let DEBUG = 1`
+DEBUG=1

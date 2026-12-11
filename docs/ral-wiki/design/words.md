@@ -32,6 +32,12 @@ wrapping the source text in quotes: `C:\tmp\$leaf` must come back as
 `"C:\\tmp\\$leaf"`, since a bare word processes no escapes and an
 interpolation does.
 
+A comment is held to the rule too. A `#` begins a comment only where a word
+could begin, and the end of a unit is not such a place: read as a comment,
+the `#` in `$url#top` would cut off what reads as the rest of the word without
+a sound. The lexer refuses it instead, so a comment touches only whitespace,
+an opener or a separator, and a `#` that is text is quoted with its word.
+
 Two things that look like the same question are not. `a\ b` is two words,
 `a\` and `b`: backslash is an ordinary character so that `C:\Users\x` is one
 word, and the space between them is a real separator. And sh's

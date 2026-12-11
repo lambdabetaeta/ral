@@ -45,9 +45,20 @@ pub(crate) fn fence_admits(body: &str, level: usize) -> bool {
     !body.contains(&format!("{hashes}'")) && !body.contains(&format!("'{hashes}"))
 }
 
+/// The whitespace within a line.
+fn is_inline_blank(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\r')
+}
+
+/// The whitespace that separates words: every other spacing character is
+/// refused outside strings, since it would look like a separator and join.
+fn is_blank(ch: char) -> bool {
+    is_inline_blank(ch) || ch == '\n'
+}
+
 /// The word-*continuation* predicate: true when `ch` may appear after the
-/// first char of a bare word; the rest are metacharacters that always need
-/// quoting.
+/// first char of a bare word.  Control and spacing characters are refused
+/// outside strings; the rest are metacharacters that always need quoting.
 ///
 /// Word *start* is narrower: `?`, `&`, `#`, `...`, `~`-forms, a digit run
 /// before `>`/`<`, `:` and `,` all begin something else when they open a
@@ -57,11 +68,11 @@ pub(crate) fn fence_admits(body: &str, level: usize) -> bool {
 /// [`crate::syntax::quote::is_bare_word`], which lexes rather than scanning
 /// chars.
 fn continues_bare_word(ch: char) -> bool {
-    !(ch.is_ascii_control()
+    !(ch.is_control()
+        || ch.is_whitespace()
         || matches!(
             ch,
-            ' ' | '|'
-                | '{'
+            '|' | '{'
                 | '}'
                 | '['
                 | ']'
@@ -121,7 +132,6 @@ fn operator_prefix(source: &str) -> Option<(Operator, usize)> {
         [b'*', ..] => (arith(ArithOp::Mul), 1),
         [b'/', ..] => (arith(ArithOp::Div), 1),
         [b'%', ..] => (arith(ArithOp::Mod), 1),
-        [b'=', ..] => (Operator::Assign, 1),
         _ => return None,
     })
 }
@@ -186,15 +196,13 @@ pub enum Token {
     Eof,
 }
 
-/// An operator inside `$[…]`: the binary ones the IR already names, the two
-/// connectives, and the one spelling that is an error wherever it stands.
+/// An operator inside `$[…]`: the binary ones the IR already names, and the
+/// two connectives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operator {
     Binary(BinaryOp),
     And,
     Or,
-    /// A lone `=`.
-    Assign,
 }
 
 impl fmt::Display for Operator {
@@ -203,7 +211,6 @@ impl fmt::Display for Operator {
             Self::Binary(op) => fmt::Display::fmt(op, f),
             Self::And => f.write_str("&&"),
             Self::Or => f.write_str("||"),
-            Self::Assign => f.write_str("="),
         }
     }
 }
@@ -217,36 +224,63 @@ pub enum RedirectOp {
     Stderr(WriteMode),
 }
 
+impl fmt::Display for RedirectOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (stream, mode) = match self {
+            Self::Read => return f.write_str("<"),
+            Self::HereString => return f.write_str("<<"),
+            Self::Stdout(mode) => ("", mode),
+            Self::Stderr(mode) => ("2", mode),
+        };
+        let op = match mode {
+            WriteMode::Write => ">",
+            WriteMode::Append => ">>",
+            WriteMode::Stream => ">~",
+        };
+        write!(f, "{stream}{op}")
+    }
+}
+
+/// A token as a diagnostic names it: its spelling as code, a string's
+/// shape without its body.
 impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Word(Word::Tilde(path)) => write!(f, "{}", path.to_literal()),
-            Self::Word(Word::Plain(s) | Word::Path(s)) | Self::SingleQuoted(s) => {
-                write!(f, "'{s}'")
-            }
-            Self::DoubleQuoted(_) => write!(f, "\"...\""),
-            Self::Caret => write!(f, "^"),
-            Self::Pipe => write!(f, "|"),
-            Self::Question => write!(f, "?"),
-            Self::Colon => write!(f, ":"),
-            Self::LBrace => write!(f, "{{"),
-            Self::RBrace => write!(f, "}}"),
-            Self::LBracket => write!(f, "["),
-            Self::RBracket => write!(f, "]"),
-            Self::LParen => write!(f, "("),
-            Self::RParen => write!(f, ")"),
-            Self::Comma => write!(f, ","),
-            Self::Spread => write!(f, "..."),
-            Self::Tag(s) => write!(f, "`{s}"),
-            Self::Variable { name, .. } => write!(f, "${name}"),
-            Self::Expr(_) => write!(f, "$[...]"),
-            Self::Bang => write!(f, "!"),
-            Self::Op(op) => write!(f, "{op}"),
-            Self::Newline => write!(f, "newline"),
-            Self::Semi => write!(f, "';'"),
-            Self::Redirect(_) | Self::StderrToStdout => write!(f, "redirect"),
-            Self::Eof => write!(f, "end of input"),
-        }
+        let spelling = match self {
+            Self::Newline => return f.write_str("a newline"),
+            Self::Eof => return f.write_str("end of input"),
+            Self::Tag(s) => return write!(f, "`` `{s} ``"),
+            Self::Word(Word::Tilde(path)) => path.to_literal(),
+            Self::Word(Word::Plain(s) | Word::Path(s)) => s.clone(),
+            Self::SingleQuoted(_) => "'…'".into(),
+            Self::DoubleQuoted(_) => "\"…\"".into(),
+            Self::Variable {
+                name,
+                delimited: false,
+            } => format!("${name}"),
+            Self::Variable {
+                name,
+                delimited: true,
+            } => format!("$({name})"),
+            Self::Expr(_) => "$[…]".into(),
+            Self::Op(op) => op.to_string(),
+            Self::Redirect(op) => op.to_string(),
+            Self::StderrToStdout => "2>&1".into(),
+            Self::Caret => "^".into(),
+            Self::Pipe => "|".into(),
+            Self::Question => "?".into(),
+            Self::Colon => ":".into(),
+            Self::LBrace => "{".into(),
+            Self::RBrace => "}".into(),
+            Self::LBracket => "[".into(),
+            Self::RBracket => "]".into(),
+            Self::LParen => "(".into(),
+            Self::RParen => ")".into(),
+            Self::Comma => ",".into(),
+            Self::Spread => "...".into(),
+            Self::Bang => "!".into(),
+            Self::Semi => ";".into(),
+        };
+        write!(f, "`{spelling}`")
     }
 }
 
@@ -352,7 +386,7 @@ impl LexErrorKind {
             Self::UnterminatedBalanced { open, close, .. } => {
                 format!("unterminated `{open}…{close}`")
             }
-            Self::UnclosedDeref { .. } => "unclosed `$(…)` dereference".into(),
+            Self::UnclosedDeref { .. } => "unclosed `$(…)`".into(),
             Self::Mismatched { open, close, .. } => {
                 format!("mismatched `{close}`: the innermost open delimiter is `{open}`")
             }
@@ -521,6 +555,8 @@ struct Lexer<'a> {
     /// suppression, and every entry keeps its opener's span so a delimiter
     /// still open at EOF can be reported where it began.
     delim_stack: Vec<OpenDelim>,
+    /// Where the last token that [`ends_unit`] ended.
+    unit_end: Option<usize>,
 }
 
 /// Which paired delimiter is open, and so which lexical mode holds: a `{…}`
@@ -566,6 +602,7 @@ impl<'a> Lexer<'a> {
             unclosed_string: None,
             rules,
             delim_stack: Vec::new(),
+            unit_end: None,
         }
     }
 
@@ -681,13 +718,13 @@ impl<'a> Lexer<'a> {
     fn skip_inline_whitespace(&mut self) {
         while let Some(ch) = self.peek() {
             match ch {
-                ' ' | '\t' | '\r' => {
+                _ if is_inline_blank(ch) => {
                     self.bump();
                 }
                 '\n' if self.suppress_newline() => {
                     self.bump();
                 }
-                '#' if !self.hash_opens_quoted() => {
+                '#' if self.opens_comment() => {
                     while self.peek().is_some_and(|ch| ch != '\n') {
                         self.bump();
                     }
@@ -695,6 +732,12 @@ impl<'a> Lexer<'a> {
                 _ => break,
             }
         }
+    }
+
+    /// The words rule, for comments: a `#` where a unit ends would hide the
+    /// rest of a word, as in `$url#frag`, so `next_token` refuses it.
+    fn opens_comment(&self) -> bool {
+        !self.hash_opens_quoted() && self.unit_end != Some(self.pos)
     }
 
     fn eof_or_unterminated(&self) -> Result<Token, LexError> {
@@ -727,10 +770,24 @@ impl<'a> Lexer<'a> {
                 self.pos += width;
                 Token::Op(op)
             }
+            Some('=') if self.in_expr() => {
+                return Err(Self::error(
+                    self.bump_spanned(),
+                    "`=` is not an operator in `$[…]`: did you mean `==`?",
+                ));
+            }
             Some('#') if self.hash_opens_quoted() => {
                 let level = self.count_hash_run();
                 self.pos += level;
                 self.scan_quoted(span, level)?
+            }
+            Some('#') => {
+                return Err(Self::error(
+                    self.bump_spanned(),
+                    "this `#` touches the word before it, so it starts no comment: a \
+                     comment needs a space before its `#`, and a `#` in text is quoted \
+                     with the rest of it, as in `\"$url#top\"`",
+                ));
             }
             Some('\n' | ';') => self.scan_separator(),
             Some('{') => self.open_delim(Token::LBrace, DelimKind::Brace),
@@ -739,10 +796,21 @@ impl<'a> Lexer<'a> {
             Some(']') => self.close_delim(Token::RBracket)?,
             Some('(') => self.bump_simple(Token::LParen),
             Some(')') => self.bump_simple(Token::RParen),
+            Some('|') if self.rest().starts_with("|&") => {
+                self.pos += 2;
+                return Err(Self::error(
+                    self.finish(span),
+                    "`|&` is bash's: to pipe standard error along with standard output, \
+                     write `cmd 2>&1 | next`",
+                ));
+            }
             Some('|') => self.bump_simple(Token::Pipe),
             Some('&') => {
                 self.bump();
-                let message = if self.eat('&') {
+                let message = if self.eat('>') {
+                    "`&>` is bash's: to send standard output and standard error to one \
+                     file, write `> file 2>&1`"
+                } else if self.eat('&') {
                     "ral has no `&&`: a newline or `;` sequences commands, and an \
                      uncaught failure already stops the script. Inside `$[…]`, \
                      `&&` is the Boolean connective"
@@ -796,18 +864,25 @@ impl<'a> Lexer<'a> {
             {
                 self.scan_numeral_word(len)
             }
-            Some(ch) if continues_bare_word(ch) => self.scan_bare_word(),
+            Some(ch) if continues_bare_word(ch) => self.scan_bare_word()?,
             Some(ch) => {
-                return Err(Self::error(
-                    self.bump_spanned(),
+                let cp = u32::from(ch);
+                let message = if ch.is_whitespace() {
                     format!(
-                        "control character U+{:04X} cannot appear bare in ral source: \
-                         inside a double-quoted string it is written `\\u{{{:X}}}`",
-                        ch as u32, ch as u32
-                    ),
-                ));
+                        "the space character U+{cp:04X} cannot appear bare in ral source: \
+                         it looks like a space but would join the words around it; \
+                         write a plain space, or put it inside quotes"
+                    )
+                } else {
+                    format!(
+                        "control character U+{cp:04X} cannot appear bare in ral source: \
+                         inside a double-quoted string it is written `\\u{{{cp:X}}}`"
+                    )
+                };
+                return Err(Self::error(self.bump_spanned(), message));
             }
         };
+        self.unit_end = ends_unit(&token).then_some(self.pos);
         Ok(Lexeme {
             token,
             span: self.finish(span),
@@ -890,21 +965,36 @@ impl<'a> Lexer<'a> {
     /// `[a:]` and `{a:}` split, `host:5432` does not.
     fn colon_splits_here(&self) -> bool {
         self.peek_n(1)
-            .is_none_or(|next| matches!(next, ' ' | '\t' | '\r' | '\n' | ']' | '}' | ')' | ','))
+            .is_none_or(|next| is_blank(next) || matches!(next, ']' | '}' | ')' | ','))
     }
 
-    fn scan_bare_word(&mut self) -> Token {
+    fn scan_bare_word(&mut self) -> Result<Token, LexError> {
         if self.peek() == Some(':') && self.colon_splits_here() {
-            return self.bump_simple(Token::Colon);
+            return Ok(self.bump_simple(Token::Colon));
         }
+        let start = self.span();
         let word = self.scan_bare_fragment();
-        Token::Word(if let Some(path) = TildePath::parse_for(word, self.rules) {
-            Word::Tilde(path)
-        } else if names_a_path_for(word, self.rules) {
-            Word::Path(word.into())
-        } else {
-            Word::Plain(word.into())
-        })
+        if word == "\\" && self.line_ends_here() {
+            return Err(Self::error(self.finish(start), NO_LINE_CONTINUATION));
+        }
+        Ok(Token::Word(
+            if let Some(path) = TildePath::parse_for(word, self.rules) {
+                Word::Tilde(path)
+            } else if names_a_path_for(word, self.rules) {
+                Word::Path(word.into())
+            } else {
+                Word::Plain(word.into())
+            },
+        ))
+    }
+
+    /// Nothing but spaces and tabs before the end of the line.
+    fn line_ends_here(&self) -> bool {
+        self.rest()
+            .trim_start_matches(is_inline_blank)
+            .chars()
+            .next()
+            .is_none_or(|ch| ch == '\n')
     }
 
     fn scan_bare_fragment(&mut self) -> &'a str {
@@ -920,8 +1010,9 @@ impl<'a> Lexer<'a> {
                 break;
             }
 
-            // `&` ends a word here because `&&` is a connective.
-            if self.in_expr() && (operator_prefix(self.rest()).is_some() || ch == '&') {
+            // `&` and `=` end a word here, being refused alone.
+            if self.in_expr() && (operator_prefix(self.rest()).is_some() || matches!(ch, '&' | '='))
+            {
                 break;
             }
 
@@ -1027,7 +1118,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') => {
                     let escape = self.bump_spanned();
-                    if let Some(ch) = self.scan_double_quoted_escape(escape, opened)? {
+                    if let Some(ch) = self.scan_double_quoted_escape(escape)? {
                         run.push(cursor, ch);
                     }
                 }
@@ -1072,11 +1163,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Decode after `\`; a line continuation contributes no character.
-    fn scan_double_quoted_escape(
-        &mut self,
-        escape: Span,
-        opened: Span,
-    ) -> Result<Option<char>, LexError> {
+    fn scan_double_quoted_escape(&mut self, escape: Span) -> Result<Option<char>, LexError> {
         let ch = match self.bump() {
             Some('n') => '\n',
             Some('r') => '\r',
@@ -1084,7 +1171,8 @@ impl<'a> Lexer<'a> {
             Some('0') => '\0',
             Some('e') => '\x1b',
             Some(ch @ ('\\' | '"' | '$' | '!' | '~')) => ch,
-            Some('\n') => return Ok(None),
+            // At the end of input the caller's loop reports the string open.
+            Some('\n') | None => return Ok(None),
             Some('\r') => {
                 self.eat('\n');
                 return Ok(None);
@@ -1140,10 +1228,6 @@ impl<'a> Lexer<'a> {
                     self.finish(escape),
                     format!("unknown escape `\\{ch}` in double-quoted string"),
                 ));
-            }
-            None => {
-                self.unclosed_string(opened, StringForm::DoubleQuoted)?;
-                return Ok(None);
             }
         };
         Ok(Some(ch))
@@ -1250,23 +1334,37 @@ impl<'a> Lexer<'a> {
     /// A following `[key]` is not this token's business: outside a string it
     /// lexes as an ordinary bracket group and the parser reads the adjacency.
     fn scan_dollar(&mut self) -> Result<Option<Token>, LexError> {
+        let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
         match self.peek() {
             Some(ch) if is_ident_start(ch) => Ok(Some(Token::Variable {
                 name: self.scan_deref_ident().into(),
                 delimited: false,
             })),
-            Some('{') => {
-                let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
+            Some('{') => Err(Self::error(
+                dollar,
+                "`${…}` is bash: write `$name`, `$(name)` to mark where a name ends, \
+                 or `!{…}` to run a command",
+            )),
+            Some(ch) if let Some(meaning) = bash_parameter(ch) => {
+                self.bump();
                 Err(Self::error(
-                    dollar,
-                    "`${…}` is bash: write `$name`, `$(name)` to mark where a name ends, \
-                     or `!{…}` to run a command",
+                    self.finish(dollar),
+                    format!(
+                        "`${ch}` is bash's {meaning}; the text `${ch}` is written \
+                         `'${ch}'`, or `\\${ch}` inside double quotes"
+                    ),
                 ))
             }
             Some('(') => {
-                let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
                 self.bump();
                 let opened = self.finish(dollar);
+                if self.peek() == Some('(') {
+                    self.bump();
+                    return Err(Self::error(
+                        self.finish(dollar),
+                        "`$((…))` is bash arithmetic: ral's is `$[…]`, as in `$[$n + 1]`",
+                    ));
+                }
                 let body = self.pos;
                 let name = self.scan_ident();
                 // `$(123)` is a mistake; `$(` at EOF is merely unfinished,
@@ -1281,7 +1379,7 @@ impl<'a> Lexer<'a> {
                 if name.is_empty() {
                     return Err(Self::error(
                         self.finish(dollar),
-                        "expected identifier after `$(`",
+                        "expected a name after `$(`, as in `$(name)`",
                     ));
                 }
                 match self.peek() {
@@ -1299,7 +1397,10 @@ impl<'a> Lexer<'a> {
                     _ => {
                         return Err(Self::error(
                             self.finish(dollar),
-                            "expected `)` to close `$(...)` dereference",
+                            format!(
+                                "expected `)` after `$({name}`: a name holds only letters, \
+                                 digits, `_` and `-`"
+                            ),
                         ));
                     }
                 }
@@ -1489,7 +1590,9 @@ impl<'a> Lexer<'a> {
             if to.is_empty() {
                 return Err(Self::error(
                     self.finish(span),
-                    "expected file descriptor after `>&`",
+                    "`>&` joins one stream to another, and ral's only such join is \
+                     `2>&1`: to send standard output and standard error to one file, \
+                     write `> file 2>&1`",
                 ));
             }
             return self.dup(fd, to, span);
@@ -1510,7 +1613,7 @@ impl<'a> Lexer<'a> {
             // A payload glued to `<<` is the bash heredoc reflex; a genuine
             // here-string takes a space.  Rejecting it stops the quoted
             // delimiter becoming stdin while the body lines run as commands.
-            if self.peek().is_some_and(|ch| !ch.is_whitespace()) {
+            if self.peek().is_some_and(|ch| !is_blank(ch)) {
                 return Err(Self::error(
                     self.finish(span),
                     format!(
@@ -1525,8 +1628,49 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// The tokens a word could be glued to, after which nothing may begin.
+fn ends_unit(token: &Token) -> bool {
+    matches!(
+        token,
+        Token::Word(_)
+            | Token::SingleQuoted(_)
+            | Token::DoubleQuoted(_)
+            | Token::Variable { .. }
+            | Token::Expr(_)
+            | Token::Tag(_)
+            | Token::RBrace
+            | Token::RBracket
+            | Token::RParen
+            | Token::StderrToStdout
+    )
+}
+
+/// What bash means by `$ch`, where ral has a spelling of its own; refused
+/// in a string as out of one, so a bash reflex is never silently text.
+fn bash_parameter(ch: char) -> Option<String> {
+    Some(match ch {
+        '0' => "script name: ral binds a script's path to `$SCRIPT`".into(),
+        '1'..='9' => format!(
+            "positional parameter: ral's arguments are the list `args`, so this one \
+             is `!{{args}}[{}]`",
+            u32::from(ch) - u32::from('1')
+        ),
+        '@' | '*' => "argument list: ral's is `args`, spread into a command as `...!{args}`".into(),
+        '#' => "argument count: ral's is `length !{args}`".into(),
+        '?' => "exit status: ral has none, since a failing command raises; recover \
+                with `try`, or fall back with `?`"
+            .into(),
+        _ => return None,
+    })
+}
+
 const STDIN_UNWRITABLE: &str =
     "standard input cannot be written to: did you mean `< file`, which reads one into it?";
+
+const NO_LINE_CONTINUATION: &str = "ral has no line continuation: this `\\` would be passed \
+     as an argument, and the next line run as a command of its own. Keep the command on one \
+     line, or bind its arguments to a list, which may span lines, and spread it: `cmd ...$args`. \
+     A pipeline continues after a trailing `|`; a lone backslash argument is quoted: `'\\'`";
 
 #[cfg(test)]
 mod tests {
@@ -1554,7 +1698,6 @@ mod tests {
             "!=" => eq(EqOp::Ne),
             "&&" => Operator::And,
             "||" => Operator::Or,
-            "=" => Operator::Assign,
             _ => panic!("no operator spelled {s:?}"),
         })
     }
@@ -2617,5 +2760,110 @@ mod tests {
                 StringPart::Literal("!$ !$-".into())
             )]
         );
+    }
+
+    /// The words rule, for comments: a `#` where a word, string, splice or
+    /// closer ends would hide the rest of the word, so it is refused; after
+    /// whitespace, an opener or a separator it opens a comment.
+    #[test]
+    fn a_hash_touching_a_unit_opens_no_comment() {
+        for src in [
+            "echo $x#y",
+            "echo 'a'#b",
+            "echo \"a\"#b",
+            "echo $h[k]#f",
+            "echo {a}#c",
+            "echo #'r'##c",
+            "cmd 2>&1#c",
+            "echo `ok#c",
+        ] {
+            assert!(lex_err(src).contains("starts no comment"), "{src:?}");
+            assert_eq!(&src[lex_err_span(src).range()], "#", "{src:?}");
+        }
+        for src in [
+            "echo a #c",
+            "{# c\n}",
+            "echo a;# c",
+            "[a,# c\n b]",
+            "#!/bin/ral",
+        ] {
+            lex_ok(src);
+        }
+    }
+
+    /// A lone `\` ending a line is the shell's line continuation, which
+    /// would run the next line as a command of its own.
+    #[test]
+    fn a_backslash_ending_a_line_is_refused() {
+        for src in ["cmd a \\", "cmd a \\  \nnext", "cmd \\\n--flag"] {
+            assert!(lex_err(src).contains("no line continuation"), "{src:?}");
+        }
+        for src in ["cmd a\\ b", "cmd '\\'", "cmd \\ # note", "cmd C:\\"] {
+            lex_ok(src);
+        }
+    }
+
+    /// Bash's special parameters are refused in a string as out of one, each
+    /// naming ral's spelling; a `$` that is text before them is escaped.
+    #[test]
+    fn bash_parameters_are_refused_everywhere() {
+        for (src, says) in [
+            ("echo $0", "`$SCRIPT`"),
+            ("echo $1", "`!{args}[0]`"),
+            ("echo \"$3\"", "`!{args}[2]`"),
+            ("echo \"$@\"", "`...!{args}`"),
+            ("echo $*", "`...!{args}`"),
+            ("echo \"$#\"", "`length !{args}`"),
+            ("echo \"$?\"", "`try`"),
+            ("echo $((1 + 2))", "`$[…]`"),
+        ] {
+            let message = lex_err(src);
+            assert!(message.contains(says), "{src:?}: {message}");
+        }
+        for src in [
+            "echo \"\\$1\"",
+            "echo \"$ 5\"",
+            "echo \"US$$x\"",
+            "echo '$1'",
+        ] {
+            lex_ok(src);
+        }
+    }
+
+    /// A space that is not one would join the words around it, and a C1
+    /// control is invisible: both are refused outside strings.
+    #[test]
+    fn unicode_spaces_and_c1_controls_are_refused_bare_only() {
+        for (src, says) in [
+            ("echo a\u{A0}b", "space character U+00A0"),
+            ("echo a\u{3000}b", "space character U+3000"),
+            ("echo a\u{9B}b", "control character U+009B"),
+        ] {
+            assert!(lex_err(src).contains(says), "{src:?}");
+        }
+        lex_ok("echo 'a\u{A0}b' \"a\u{3000}\u{9B}b\"");
+    }
+
+    /// Bash's ways of joining stdout and stderr name ral's one.
+    #[test]
+    fn bash_stream_joins_name_ral_s() {
+        for (src, says) in [
+            ("cmd &> f", "`> file 2>&1`"),
+            ("cmd >& f", "`> file 2>&1`"),
+            ("cmd |& next", "`cmd 2>&1 | next`"),
+        ] {
+            assert!(lex_err(src).contains(says), "{src:?}");
+        }
+    }
+
+    /// A lone `=` in `$[…]` is refused where it stands, and ends the word
+    /// before it as `&` does.
+    #[test]
+    fn a_lone_equals_in_an_expression_is_refused() {
+        for src in ["$[1 = 2]", "$[a=b]"] {
+            assert!(lex_err(src).contains("did you mean `==`?"), "{src:?}");
+        }
+        lex_ok("$[a==b]");
+        lex_ok("$[!{f --x=1}]");
     }
 }

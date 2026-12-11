@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 69c49a2f50f38693bb3057d7825a5daa88df3512
-verified_at_date: 2026-11-05
-anchors: [lex, parse, Head, DelimKind, Operator, scan_token_group, scan_splice, end_unit, touches_after, eat_continuation, parse_control_op, collect_trailing_redirects, Ast::Redirected, LexErrorKind::Mismatched, LexErrorKind::OpenerInRaw, fence_admits, WordLiteral::classify, is_bare_word, parse_entry_value, signed_numeral]
+verified_at_commit: 075b9dea
+verified_at_date: 2026-12-11
+anchors: [lex, parse, Head, DelimKind, Operator, scan_token_group, scan_splice, end_unit, touches_after, eat_continuation, require_continuation, parse_control_op, collect_trailing_redirects, Ast::Redirected, LexErrorKind::Mismatched, LexErrorKind::OpenerInRaw, fence_admits, WordLiteral::classify, is_bare_word, parse_entry_value, signed_numeral, opens_comment, ends_unit, bash_parameter, shell_assignment, test_comparison]
 ---
 
 # Surface syntax: lexing and parsing
@@ -9,15 +9,15 @@ anchors: [lex, parse, Head, DelimKind, Operator, scan_token_group, scan_splice, 
 The front of the [[internals/compilation-ladder|ladder]]. `core/src/syntax/` is
 the only code that sees raw bytes and bare words.
 
-**The lexer's only context is the innermost open delimiter.** `lex(source)`
+**The lexer's only mode is the innermost open delimiter.** `lex(source)`
 produces `Vec<Lexeme>` in one pass; the delimiter stack (`DelimKind`)
 picks among three modes and nothing else does. In a `{…}` block newlines
 separate statements. In a `[…]` collection newlines are whitespace and `,`
 punctuates. `$[…]` is a bracket in which, additionally, the comparison and
 Boolean spellings `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic
 characters `+ - * / % =` are *operators*, a token of their own
-(`Token::Op(Operator)`, a closed enum over `ir::BinaryOp` plus `And`, `Or` and
-the lone `=`, which is an error wherever it stands), and end a word (a numeral
+(`Token::Op(Operator)`, a closed enum over `ir::BinaryOp` plus `And` and `Or`;
+a lone `=` or `&` also ends a word, and is refused where it stands), and end a word (a numeral
 is read whole, sign of exponent included, per `numeral.rs`; the parser rejoins
 a leading sign where a value is due, below); an operator is never a word, which is
 what lets the [[design/words|words rule]] tell `1+1` from touching atoms. So `$[2>3]` is a comparison, `$[1+1]` a sum, and
@@ -44,8 +44,20 @@ with the enclosing opener as its `also`. The lexer's `fence_admits` is the
 single definition shared by both printers: neither fence may occur in the body,
 so literal fence text needs more hashes on both sides. A leading BOM is
 stripped when a source is loaded (`normalize_source_text`), before the line
-endings fold. The lexer also refuses bash's reflexes by name: `${…}` at the
-`$`, and `$(cmd args)`, which holds one name, pointing at `!{…}`.
+endings fold. The lexer also refuses bash's reflexes by name, each naming
+ral's spelling: `${…}` at the `$`; `$(cmd args)`, which holds one name,
+pointing at `!{…}`; `$((…))`, pointing at `$[…]`; the special parameters
+`$0`–`$9`, `$@`, `$*`, `$#` and `$?` (`bash_parameter`), in a string as out of
+one, where a dollar that is text is `\$`; `&>`, `>& file` and `|&`, pointing
+at `2>&1`; and a lone `\` ending a line, the line continuation, which would
+pass `\` as an argument and run the next line as a command of its own.
+
+**Comments obey the words rule.** The lexer's one memory besides the
+delimiter stack is where the last unit ended (`ends_unit`: a word, string,
+splice, tag, closer or `2>&1`). A `#` there opens no comment (`opens_comment`)
+and is refused: read as one it would silently cut off what reads as the rest
+of a word, `$url#top`. After whitespace, an opener or a separator a `#` opens
+a comment, so `{# …` still continues in the REPL.
 
 **Editor EOF admits unfinished forms, not invented source.** The same scanner
 reads an editor buffer once, leaving open groups without closing tokens and
@@ -77,10 +89,10 @@ delimited name, so `$(red)[x]` is two words that touch
 
 **The words rule is one check at the end of a unit.** `Parser::end_unit(span)`
 refuses the unit when `touches_after` finds an atom starting where it ended;
-`parse_atom`, a keyword head (`try{a}{b}`, `return'x'`), a redirect's target,
-a parenthesised group and `not` in `$[…]` each end their unit there, and
-nowhere else, so the rule holds in every position, brackets and `$[…]`
-included. The grammar's attachments (`^`, `...`, `!`, an index) are the
+`parse_atom`, a keyword head (`try{a}{b}`, `return'x'`, `let[a]`), a binder,
+`let`'s `=`, `2>&1`, a `case`'s arm list, a parenthesised group and `not` in
+`$[…]` each end their unit there, and nowhere else, so the rule holds in every
+position, brackets and `$[…]` included. The grammar's attachments (`^`, `...`, `!`, an index) are the
 exceptions that must *touch*: `^ ls` is an error naming `^ls`, not a spacing.
 
 **A collection entry is one atom.** A list element, an entry's value, a
@@ -102,9 +114,11 @@ printed text would come back as a value. `is_bare_word` *lexes* rather than
 scanning characters, so it inherits `continues_bare_word` and the positional splits
 together. A mid-word `&` remains literal, so a query URL can be emitted bare;
 a comma forces quoting because it punctuates inside collections.
-The ASCII control characters are not bare-word characters and are refused
-outside strings; the nine Unicode bidirectional controls are refused anywhere in
-the source, before lexing begins. In a double-quoted string `\u{…}` is the
+Control characters, and every spacing character but space, tab and the line
+ending, are not bare-word characters and are refused outside strings: a
+no-break space would look like a separator and join the words around it. The
+nine Unicode bidirectional controls are refused anywhere in the source, before
+lexing begins. In a double-quoted string `\u{…}` is the
 spelling for all of them.
 The remaining literals are
 *punctuation*, not words — `()` for unit beside `[]` and `[:]` — so no
@@ -121,7 +135,9 @@ admitted by the parser and judged by the checker. The one judgement the parser
 keeps is the one that needs no types: a bare non-numeral word is a string, so
 under `-`, arithmetic or ordering it can never typecheck, and `numeric_operand`
 refuses `$[x + 1]` asking whether `$x` was meant — the old sublanguage's best
-diagnostic, kept without its leaf grammar. A numeral keeps its sign there: the
+diagnostic, kept without its leaf grammar. test(1)'s `-lt` and kin, which lex
+as `-` touching a word, are refused naming their operator (`test_comparison`),
+and so are `and` and `or` written as words. A numeral keeps its sign there: the
 lexer emits every `+` and `-` as an operator, and where a value is expected
 `signed_numeral` reads one touching a numeral as that numeral's sign, so
 `$[-9223372036854775808]` is the smallest `Int` and the lexer's context stays
@@ -136,7 +152,10 @@ or `?` promises a stage or a branch, so the parser skips the newlines after it
 next line (`needs_continuation` runs the real parser and reads the `ParseError`'s
 own `incomplete` verdict; `join_continuation` folds lines in with `'\n'`). A
 newline *before* `?` is allowed too, so `cmd\n? fallback` and `cmd ?\nfallback`
-both parse. A `;` never continues anything.
+both parse. A `;` never continues anything. Every place that demands more — a
+`|` or `?`, `let`'s `=`, `if`, `elsif`, `else`, `case` — goes through
+`require_continuation`, which is incomplete only at the end of input; a `;` or
+`}` standing there is named as what was found.
 
 **Redirects are the three standard streams.** The lexer refuses every fd-prefixed
 spelling but `2>`, `2>>`, `2>~` and `2>&1`, matched exactly without leading
@@ -145,7 +164,9 @@ zeros. Its `Redirect(RedirectOp)` and `StderrToStdout` tokens carry no fd number
 `parse_redirect_into` eliminates them
 into the sum `Redirect<Ast>` through the total `redirect_word` — so no fd number
 exists anywhere downstream
-([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]). Each is then bound into `Redirects<Ast>` by `Redirects::bind`, which refuses a second binding of a stream with a caret on the second redirect
+([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
+A target is any atom, `> $paths[log]` included: which values name a file is
+the checker's question. Each is then bound into `Redirects<Ast>` by `Redirects::bind`, which refuses a second binding of a stream with a caret on the second redirect
 ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
 Redirects belong to the stage: every pipeline stage takes trailing redirects
 (`collect_trailing_redirects`), and one node, `Ast::Redirected`, holds them,
@@ -172,16 +193,19 @@ block definitions (SPEC §5.7), exactly where evaluation binds it, so the shadow
 agrees with what evaluation will see). A name-dispatched `Exec`
 then resolves binding → handler → PATH at *evaluation* time
 (`ir.rs` `CommandWord`), so handler installation and PATH state are read when
-the command runs, not when it was parsed. The seven reserved
+the command runs, not when it was parsed. The eight reserved
 [[design/control-operators|control operators]] (`try`, `guard`, `within`,
-`grant`, `audit`, `spawn`, `gather`) are recognised at the parser layer, by a
+`grant`, `audit`, `spawn`, `gather`, `use`) are recognised at the parser layer, by a
 `match` in `parse_control_op` over `syntax::CONTROL_OPERATORS`; `spawn` takes
 one operand or two, a second before the command's end or a redirect making
 the first its title — optionality lives in syntax, as `if`'s `else` does,
 never in a value's arity
 ([[decisions/261019_await-is-the-block-run-here|await-is-the-block-run-here]]);
-`else` and `elsif` are refused as heads (they continue an `if`), and
-everything else is a library binding. `group.rs` partitions a
+`else` and `elsif` are refused as heads (they continue an `if`), as is a
+`name=value` word, the shell's assignment (`shell_assignment`), and everything
+else is a library binding. An `if` or `elsif` condition opening with `[` is
+refused as test(1)'s reflex, a judgement needing no types, and `else if` as
+`elsif` misspelled. `group.rs` partitions a
 statement list into statements and stretches of block definitions for the
 elaborator.
 

@@ -403,7 +403,7 @@ fn nested_stream_error_spans_point_into_the_outer_source() {
         (
             "index_in_string",
             "let m = [a: 1]\necho \"xx $m[a b] yy\"",
-            "expected ]",
+            "expected `]`",
             "b",
             ":2:15",
         ),

@@ -236,11 +236,17 @@ endings (`CRLF`) and old-style `CR` line endings to `LF`. Source therefore has
 the same meaning on every platform, however it was supplied.
 
 Spaces and tabs separate words. They do not separate statements. A newline
-usually ends the current statement. A semicolon always ends it.
+usually ends the current statement. A semicolon always ends it. Any other
+spacing character, such as a no-break space, and any control character is
+refused outside a string: it would look like a separator, or like nothing, and
+still join the words around it.
 
 There is no general backslash continuation. A backslash outside a
 double-quoted string is an ordinary character. Double-quoted strings have
-their own escape and line rules; see *Strings*.
+their own escape and line rules; see *Strings*. A lone `\` ending a line is
+refused, because it is the shell's line continuation: passed as an argument,
+it would leave the next line to run as a command of its own. Quote it, `'\'`,
+to pass a backslash.
 
 ### 3.2. Comments
 
@@ -255,6 +261,13 @@ curl http://example.test/page#part
 
 The last `#` is part of the URL. It does not start a comment because it occurs
 inside a word.
+
+A `#` touching the end of a quoted string, a `$name`, a closing bracket, or
+any other word that a `#` cannot continue is an error, not a comment: there it
+would silently cut off what reads as the rest of the word, as in `$url#top`.
+Put a space before a comment, and write a `#` that is text inside the quotes
+of its word: `"$url#top"`. After an opening `{` or `[`, a `;`, or a `,` a
+comment needs no space.
 
 A run of `#` characters followed immediately by `'` starts a raw string, not
 a comment. For example, `#'can't'#` is one string. See *Strings* for the full
@@ -432,8 +445,8 @@ or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`),
 and a redirect before its target (`>file`). Except for redirects, these
 attachments must touch: `^ls`, `...$xs`, `!$x`, `$h[k]`. A space after `^`,
 `...`, or `!` is an error. The rule holds in every position, not only in a
-command's arguments: `if $c{a}`, `try{a}{b}`, and `[a'b']` are errors like
-`--prefix=$d`.
+command's arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `2>&1x`, and
+`[a'b']` are errors like `--prefix=$d`.
 
 Backslash escapes nothing in a bare word. For example, `C:\Users\name` is one
 bare word. A dot is also ordinary, so `.env` and `archive.tar` are bare words.
@@ -622,7 +635,11 @@ return "sum: $[2 + 3]"
 `$(name)` marks the exact end of a name when the following text could be part
 of it. A splice is `$name`, `$(name)`, `$[...]`, `!{...}`, or `!$name`, and
 means what the same text means outside the string. A `$` or `!` that opens
-none of these is text.
+none of these is text, with one exception: `$` before a digit, `@`, `*`, `#`,
+or `?` spells one of the shell's special parameters, so it is an error, in a
+string as out of one, naming ral's spelling (`$1` is `!{args}[0]`, `$@` is
+`...!{args}`). A dollar sign that is text there is written `\$`, as in
+`"price: \$5"`.
 
 `$(name)` takes nothing after it, inside a string or out: `"$(red)[$host]"`
 is a colour followed by a bracketed host, and `$(red)[x]` outside a string
@@ -1242,6 +1259,11 @@ or `PATH`.
 ral expands `~` when it resolves the command. A relative path uses ral's current
 logical directory.
 
+A bare head spelled `name=value` is refused: it is the shell's assignment, and
+would run a program of that name. Bind a value with `let name = value`, or set
+an environment variable for one command with `within [env: [:, name: value]]
+{ … }` (§9.3); `^name=value` still runs such a program.
+
 A literal word, a bare `~`, and a `$[...]` block are value heads wherever they
 stand: `let h = ~` binds the home directory, and `42 foo` or `~ foo` is a type
 error rather than a missing command.
@@ -1834,15 +1856,19 @@ A redirected stage must be ready to run, not a partial application waiting for
 arguments. This holds for every redirect, including stdin, stderr and `2>&1`:
 `to-json > f` is refused; `to-json $value > f` is ready. Redirect operands are
 checked whether the redirects are fused into a command call or scope another
-computation. An operand is a path, or after `<<` the text fed to standard
-input, rendered as an interpolation part is: a string, a number or a Bool.
-Bytes, a list, record, map, block or `()` is refused before anything runs.
+computation. An operand is any atom, so a path held in a record is indexed
+where it is used: `cmd > $paths[log]`. It must name a path, or after `<<` the
+text fed to standard input, rendered as an interpolation part is: a string, a
+number or a Bool. Bytes, a list, record, map, block or `()` is refused before
+anything runs.
 
 A stdout redirect has a fresh result grade at the body's value type (§17.3).
 Stdin/stderr redirects and `2>&1` preserve the body's grade. This affects
 result typing, not which bytes are written or where they go.
 
-Only the forms in the table are accepted: `1>`, `02>` and `2>&01` are errors.
+Only the forms in the table are accepted: `1>`, `02>` and `2>&01` are errors,
+and so are bash's `&> file`, `>& file` and `|&`, each naming `> file 2>&1` or
+`2>&1 |`.
 To pass a number as an argument before a redirect, leave a space: `echo 1 > file`.
 
 Each standard stream may be redirected at most once; `cmd > a > b` is an error.
@@ -1956,6 +1982,11 @@ if condition { then-body }
 elsif other-condition { other-body }
 else { fallback-body }
 ```
+
+A condition is never a bracket literal, which is no `Bool`: test(1)'s
+`if [ $a -eq 1 ]` is refused, naming ral's spellings, `$[$a == 1]` for a
+comparison and a command such as `!{is-file $f}` for a file test. `else if` is
+refused too: the keyword is `elsif`.
 
 Conditions are evaluated in order and must return `Bool`. The body belonging to
 the first true condition runs. If none is true, the `else` body runs. The
@@ -5641,8 +5672,9 @@ The lexer supplies words, quoted strings, interpolation segments, tags,
 redirect tokens, newlines, and punctuation. Its mode is set by the innermost
 open delimiter: inside `[...]` and `$[...]` newlines are whitespace and commas
 punctuate, and inside `$[...]` alone the spellings `<`, `>`, `<=`, `>=`, `!=`,
-`&&`, `||`, `+`, `-`, `*`, `/`, `%`, `=`, and `==` are operator tokens of their own,
-ending the word before them, a numeral being read whole. A newline or `;` separates
+`&&`, `||`, `+`, `-`, `*`, `/`, `%`, and `==` are operator tokens of their own,
+ending the word before them, a numeral being read whole; a lone `=` or `&` ends
+the word too, and is refused. A newline or `;` separates
 statements. The
 shared stage parser requires every stage to end at a statement boundary, `|`,
 `?`, a closing delimiter, or end of input; juxtaposed same-line statements are
@@ -5663,9 +5695,10 @@ stage         ::= (return | conditional | case | scope-form | module-use | comma
                   redirects
 
 return        ::= "return" atom?
-conditional   ::= "if" NL* atom NL* atom
-                  (NL* "elsif" NL* atom NL* atom)*
+conditional   ::= "if" NL* condition NL* atom
+                  (NL* "elsif" NL* condition NL* atom)*
                   (NL* "else" NL* atom)?
+condition     ::= atom                      /* not opening with "[" */
 case          ::= "case" NL* atom NL* "[" case-arm ("," case-arm)* ","? "]"
 case-arm      ::= tag-key ":" atom
 tag-key       ::= "`" identifier
@@ -5734,12 +5767,12 @@ record-pattern-entry ::= static-key ":" pattern
 static-key    ::= identifier | quoted-string | constant-double-quoted-string
 
 redirects     ::= redirect*
-redirect      ::= fd? ">" word-value
-                | fd? ">>" word-value
-                | fd? ">~" word-value
+redirect      ::= fd? ">" atom
+                | fd? ">>" atom
+                | fd? ">~" atom
                 | fd? ">&" fd
-                | fd? "<" word-value
-                | fd? "<<" word-value
+                | fd? "<" atom
+                | fd? "<<" atom
 ```
 
 A redirect list binds each stream at most once (§7.4); the parser refuses a second binding.
@@ -5796,6 +5829,9 @@ one exception: where a value is expected, as an operand or a tag's payload, a
 `` $[`a -1] `` is `` `a `` carrying -1, as `` `a -1 `` is outside `$[...]`,
 while `` $[`a - 1] `` subtracts from the nullary `` `a ``. A `-` that touches no
 numeral is unary minus, as in `$[- 5]` and `$[-$x]`; there is no unary `+`.
+test(1)'s comparisons are refused where they would read as subtraction, each
+naming its operator (`$[$n -gt 0]` is `$[$n > 0]`), as are the connectives
+spelled as words (`and` is `&&`, `or` is `||`).
 
 Inside `$[...]`, expressions have the following precedence, from low to high:
 

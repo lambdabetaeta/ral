@@ -1,5 +1,5 @@
 # codes: P0001
 # status: 2
-# at: 5:28
+# at: 5:24
 # contains: `fs` is written twice in `grant`'s options; write it once
 grant [fs: [read: []], fs: [write: []]] { return "ok" }

@@ -279,8 +279,8 @@ impl Form {
 struct Parser {
     tokens: Vec<Lexeme>,
     pos: usize,
-    /// Where the stream came from: the `$[…]` or `$(…)` token for a
-    /// sub-stream, the file's start at the top level.  A sub-stream carries
+    /// Where the stream came from: the `$[…]` token or the string splice for
+    /// a sub-stream, the file's start at the top level.  A sub-stream carries
     /// no `Eof`, so an empty one has no token to point at.
     at: Span,
     /// Descent depth, maintained only by [`Parser::nested`].  Values,
@@ -343,8 +343,8 @@ impl Parser {
     }
 
     /// Span of the current token, of the last one past the end, or — for an
-    /// empty sub-stream, which has no tokens at all — of the `$[…]` / `$(…)`
-    /// this stream came out of.
+    /// empty sub-stream, which has no tokens at all — of the `$[…]` this
+    /// stream came out of.
     fn span(&self) -> Span {
         self.tokens
             .get(self.pos)
@@ -403,16 +403,19 @@ impl Parser {
         ParseError::new(Some(self.span()), message)
     }
 
-    /// Called just after consuming a `|`, `?`, `if`, `elsif`, or `else` that
-    /// now demands a stage, branch, or body: end of input here is the user
-    /// mid-typing, not a dangling operator.
+    /// Called just after a `|`, `?`, `=`, or keyword that now demands a stage,
+    /// branch, or body: end of input here is the user mid-typing, not a
+    /// dangling operator, while a `;` or `}` can never be followed by one.
     fn require_continuation(&self, what: &str) -> Result<(), ParseError> {
-        if self.peek() == &Token::Eof {
-            return Err(self
-                .error(format!("expected {what} after the continuation"))
-                .incomplete());
+        match self.peek() {
+            Token::Eof => Err(self
+                .error(format!("expected {what}, but the input ends here"))
+                .incomplete()),
+            found if self.at_stmt_end() => {
+                Err(self.error(format!("expected {what}, found {found}")))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Run `parse` and report the span from the current token to the last it
@@ -511,7 +514,7 @@ impl Parser {
     fn parse_chain(&mut self) -> Result<Ast, ParseError> {
         let mut arms = vec![self.spanned(Self::parse_pipeline)?];
         while self.eat_continuation(&Token::Question) {
-            self.require_continuation("a chain branch")?;
+            self.require_continuation("a command after `?`")?;
             arms.push(self.spanned(Self::parse_pipeline)?);
         }
         Ok(if arms.len() == 1 {
@@ -529,7 +532,7 @@ impl Parser {
             if self.peek() == &Token::Pipe {
                 return Err(self.error(NO_OR_OR));
             }
-            self.require_continuation("a pipeline stage")?;
+            self.require_continuation("a command after `|`")?;
             stages.push(self.spanned(Self::parse_stage)?);
         }
 
@@ -558,11 +561,8 @@ impl Parser {
     /// stage = return-stage | if-stage | case-stage | control-op | command
     ///
     /// The dispatch below is also the list of words reserved in stage position.
-    ///
-    /// Every arm must leave the cursor at [`Self::at_cmd_end`] — checked once
-    /// here rather than trusted of each arm, so a fixed-shape form that stops
-    /// short (like `case`'s scrutinee-then-arms) can't hand its leftover
-    /// tokens to `parse_program` as a silent, separator-less next statement.
+    /// Every arm leaves the cursor at [`Self::at_cmd_end`]: a command reads up
+    /// to it, and [`Self::trailed`] demands it of each fixed-shape form.
     ///
     /// A keyword is a word like any other for the words rule: `return'x'` and
     /// `try{a}{b}` are refused before dispatch.
@@ -586,41 +586,44 @@ impl Parser {
             Some(word @ ("else" | "elsif")) => Err(p.error(format!(
                 "`{word}` continues an `if` on the line above; there is none here"
             ))),
-            Some("return") => p.trailed(Self::parse_return_stage),
-            Some("if") => p.trailed(Self::parse_if),
-            Some("case") => p.trailed(Self::parse_case),
+            Some(word @ "return") => p.trailed(word, Self::parse_return_stage),
+            Some(word @ "if") => p.trailed(word, Self::parse_if),
+            Some(word @ "case") => p.trailed(word, Self::parse_case),
             // `^try` and friends stay external: a `Token::Caret` head yields
             // no plain word, so it falls to `parse_command` below.
             Some(name) if CONTROL_OPERATORS.contains(&name) => {
-                p.trailed(|p| p.parse_control_op(name))
+                p.trailed(name, |p| p.parse_control_op(name))
             }
             _ => p.parse_command(),
         })?;
-        let stage = if redirects.is_empty() {
+        Ok(if redirects.is_empty() {
             form
         } else {
             Ast::Redirected {
                 stage: Spanned::boxed(span, form),
                 redirects: Box::new(redirects),
             }
-        };
-        if self.at_cmd_end() {
-            return Ok(stage);
-        }
-        let found = self.peek().clone();
-        Err(self.error(format!(
-            "unexpected {found} after `{name}`; a new statement needs a separator (newline or ';')",
-            name = head.as_deref().unwrap_or("this"),
-        )))
+        })
     }
 
-    /// A stage form followed by its trailing redirects.
+    /// The fixed-shape form `keyword` opens, its trailing redirects, and then
+    /// the stage's end: a form that stops short must not hand its leftover
+    /// tokens to `parse_program` as a separator-less next statement.
     fn trailed(
         &mut self,
+        keyword: &str,
         parse: impl FnOnce(&mut Self) -> Result<Ast, ParseError>,
     ) -> Result<(Ast, Redirects<Ast>), ParseError> {
         let form = parse(self)?;
-        Ok((form, self.collect_trailing_redirects()?))
+        let redirects = self.collect_trailing_redirects()?;
+        if !self.at_cmd_end() {
+            let found = self.peek().clone();
+            return Err(self.error(format!(
+                "unexpected {found} after the `{keyword}` form: a new statement \
+                 needs a separator (a newline or `;`)"
+            )));
+        }
+        Ok((form, redirects))
     }
 
     /// Only a fixed-arity form can collect redirects at the end like this;
@@ -778,10 +781,9 @@ impl Parser {
         }
         if self.peek() == &Token::Colon {
             return Err(self.error(format!(
-                "`{name}` takes its options by name ({operands_desc}), so `[:]` (a map, \
-                 whose keys are data) names none of them; write `[]` for no options",
+                "`{name}` names its options, so `[:]` (a map, whose keys are data) names \
+                 none of them; write `[]` for no options",
                 name = form.name,
-                operands_desc = form.desc,
             )));
         }
         let mut items = Vec::new();
@@ -801,7 +803,7 @@ impl Parser {
                 } => {
                     if options.iter().any(|(seen, _)| *seen == key.item) {
                         return Err(ParseError::new(
-                            value.span,
+                            key.span,
                             format!(
                                 "`{key}` is written twice in `{name}`'s options; write it once",
                                 key = key.item,
@@ -852,6 +854,7 @@ impl Parser {
     fn parse_case(&mut self) -> Result<Ast, ParseError> {
         self.advance(); // consume `case`
         self.skip_newlines();
+        self.require_continuation("the value `case` matches")?;
         let (scrut_span, scrutinee) = self.capture_span(Self::parse_atom)?;
         self.skip_newlines();
         self.require_continuation("the `case` arms")?;
@@ -864,6 +867,7 @@ impl Parser {
                  alternatives `case` must see to prove it covers every tag."
             )));
         }
+        let open = self.span();
         self.advance(); // consume `[`
         if self.peek() == &Token::RBracket {
             return Err(self.error(
@@ -874,11 +878,10 @@ impl Parser {
         let mut arms: Vec<CaseArm> = Vec::new();
         self.parse_bracket_items(Bracketed::CaseArms, |p| {
             let arm = p.parse_case_arm()?;
-            if let Some(prev) = arms.iter().find(|a| a.tag.item == arm.tag.item) {
+            if arms.iter().any(|a| a.tag.item == arm.tag.item) {
                 let label = &arm.tag.item;
-                let span = arm.tag.span.or(prev.tag.span).unwrap_or_else(|| p.span());
                 return Err(ParseError::new(
-                    Some(span),
+                    arm.tag.span,
                     format!(
                         "this `case` already has a `{label} arm, and exactly one \
                          computation may run per tag: merge the two bodies, or give \
@@ -889,6 +892,7 @@ impl Parser {
             arms.push(arm);
             Ok(SepFlow::Cont)
         })?;
+        self.end_unit(open.join(self.prev_byte_span()))?;
         Ok(Ast::Case {
             scrutinee: Spanned::boxed(scrut_span, scrutinee),
             arms,
@@ -921,6 +925,16 @@ impl Parser {
             )));
         };
         self.advance();
+        if self
+            .peek()
+            .as_plain_word()
+            .is_some_and(|w| w.starts_with(':'))
+        {
+            return Err(self.glued_colon(
+                &format!("`` `{label} ``"),
+                &format!("case $x [`{label}: {{ |v| … }}]"),
+            ));
+        }
         if self.peek() != &Token::Colon {
             let found = self.peek().clone();
             return Err(self.error(format!(
@@ -977,9 +991,7 @@ impl Parser {
     /// The leading `if` and every `elsif` collapse into one `branches` vector.
     fn parse_if(&mut self) -> Result<Ast, ParseError> {
         self.advance(); // consume 'if'
-        self.skip_newlines();
-        self.require_continuation("the `if` condition")?;
-        let mut branches = vec![self.parse_if_branch()?];
+        let mut branches = vec![self.parse_if_branch("if")?];
         let mut else_ = None;
 
         loop {
@@ -987,21 +999,24 @@ impl Parser {
             // speculatively and rewound if neither keyword follows.
             let save = self.pos;
             self.skip_newlines();
-            match self.peek() {
-                tok if tok.as_plain_word() == Some("elsif") => {
+            match self.peek().as_plain_word() {
+                Some("elsif") => {
                     let keyword = self.span();
                     self.advance();
                     self.end_unit(keyword)?;
-                    self.skip_newlines();
-                    self.require_continuation("the `elsif` condition")?;
-                    branches.push(self.parse_if_branch()?);
+                    branches.push(self.parse_if_branch("elsif")?);
                 }
-                tok if tok.as_plain_word() == Some("else") => {
+                Some("else") => {
                     let keyword = self.span();
                     self.advance();
                     self.end_unit(keyword)?;
                     self.skip_newlines();
                     self.require_continuation("the `else` body")?;
+                    if self.peek().as_plain_word() == Some("if") {
+                        return Err(self
+                            .error("`else if` is spelled `elsif` in ral")
+                            .with_hint("write `elsif $cond { … }`"));
+                    }
                     let (body_span, body) = self.capture_span(Self::parse_atom)?;
                     else_ = Some(Spanned::boxed(body_span, body));
                     break;
@@ -1024,11 +1039,26 @@ impl Parser {
         Ok(Ast::If { branches, else_ })
     }
 
-    /// One `cond body` pair, shared by the leading `if` and every `elsif`.
-    fn parse_if_branch(&mut self) -> Result<IfBranch, ParseError> {
+    /// The `cond body` pair after `keyword`: the leading `if` or an `elsif`.
+    ///
+    /// A condition is a Bool, which no bracket literal is, so a `[` there is
+    /// test(1)'s reflex, and refused needing no types.
+    fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch, ParseError> {
+        self.skip_newlines();
+        self.require_continuation(&format!("the `{keyword}` condition"))?;
+        if self.peek() == &Token::LBracket {
+            return Err(self
+                .error(format!(
+                    "an `{keyword}` condition is a Bool, never a `[…]` literal"
+                ))
+                .with_hint(
+                    "test(1)'s `[ … ]` is not ral's: write a comparison as `$[$a == 1]`, \
+                     and a file test as a command, `!{is-file $f}`",
+                ));
+        }
         let (cond_span, cond) = self.capture_span(Self::parse_atom)?;
         self.skip_newlines();
-        self.require_continuation("the `if` body")?;
+        self.require_continuation(&format!("the `{keyword}` body"))?;
         let (body_span, body) = self.capture_span(Self::parse_atom)?;
         Ok(IfBranch {
             cond: Spanned::boxed(cond_span, cond),
@@ -1051,7 +1081,7 @@ impl Parser {
 
         let (val_span, val) = self.capture_span(Self::parse_atom)?;
         if !(self.at_cmd_end() || self.at_redirect()) {
-            return Err(self.error("return expects at most one value argument"));
+            return Err(self.error("`return` takes at most one value"));
         }
         Ok(Ast::Return(Some(Spanned::boxed(val_span, val))))
     }
@@ -1064,25 +1094,21 @@ impl Parser {
         if self.peek().as_plain_word() != Some("let") {
             return Ok(None);
         }
+        let keyword = self.span();
         self.advance(); // consume 'let'
+        self.end_unit(keyword)?;
         let (pattern_span, pattern) = self.parse_binder()?;
-        match self.peek() {
-            tok if tok.as_plain_word() == Some("=") => {
-                self.advance();
-            }
-            _ => {
-                return Err(self.glued_equals().unwrap_or_else(|| {
-                    self.error("expected '=' after the binding name in `let`")
-                }));
-            }
+        if self.peek().as_plain_word() != Some("=") {
+            return Err(self
+                .glued_equals()
+                .unwrap_or_else(|| self.error("expected `=` after the binding name in `let`")));
         }
+        let equals = self.span();
+        self.advance();
+        self.end_unit(equals)?;
         // The RHS may start on the next line: `let x =\n  expr`.
         self.skip_newlines();
-        if self.peek() == &Token::Eof {
-            return Err(self
-                .error("expected the right-hand side of the `let` binding")
-                .incomplete());
-        }
+        self.require_continuation("the right-hand side of the `let` binding")?;
         let (value_span, value) = self.capture_span(Self::parse_chain)?;
         Ok(Some(Ast::Let {
             pattern: Spanned::new(pattern_span, pattern),
@@ -1107,29 +1133,40 @@ impl Parser {
 
     /// A binding LHS or lambda parameter, and the pattern grammar's sole entry:
     /// list and record patterns recurse back here per element, so the one
-    /// `nested()` guard bounds the whole recursion.
+    /// `nested()` guard bounds the whole recursion, and every pattern, nested
+    /// or not, is a unit of the words rule.
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
-        self.nested(|p| match p.peek() {
-            Token::LBracket => p.parse_pattern_inner(),
+        let (span, pattern) = self.capture_span(|p| p.nested(Self::parse_pattern_unit))?;
+        self.end_unit(span)?;
+        Ok(pattern)
+    }
+
+    /// One pattern, before the words rule is checked at its end.
+    fn parse_pattern_unit(&mut self) -> Result<Pattern, ParseError> {
+        match self.peek() {
+            Token::LBracket => self.parse_pattern_inner(),
             tok if tok.as_plain_word() == Some("_") => {
-                p.advance();
+                self.advance();
                 Ok(Pattern::Wildcard)
             }
             Token::Word(Word::Plain(name)) if is_reserved(name) => {
-                Err(p.error(crate::syntax::reserved_keyword_message(name)))
+                Err(self.error(crate::syntax::reserved_keyword_message(name)))
             }
             Token::Word(Word::Plain(name)) if lexer::is_ident(name) => {
                 let name = name.clone();
-                p.advance();
+                self.advance();
                 Ok(Pattern::Name(name.into()))
             }
-            _ => Err(p.glued_equals().unwrap_or_else(|| {
-                p.error(
-                    "expected a pattern: a name like `x`, `_` to ignore, \
-                     or a destructuring `[a, b]` / `[host: h, port: p]`",
-                )
-            })),
-        })
+            _ => Err(self
+                .glued_equals()
+                .or_else(|| self.glued_field())
+                .unwrap_or_else(|| {
+                    self.error(
+                        "expected a pattern: a name like `x`, `_` to ignore, \
+                         or a destructuring `[a, b]` / `[host: h, port: p]`",
+                    )
+                })),
+        }
     }
 
     /// The bash `x=5` where `let x = 5` is meant: a word with the `=` inside.
@@ -1137,11 +1174,25 @@ impl Parser {
         let Token::Word(Word::Plain(word) | Word::Path(word)) = self.peek() else {
             return None;
         };
-        word.contains('=').then(|| {
+        (word.contains('=') && word != "=").then(|| {
             self.error(format!(
                 "`{word}` is one word: `let` wants spaces around `=`, as in `let x = 5`"
             ))
         })
+    }
+
+    /// A record pattern's `field:x` written without the space after `:`.
+    fn glued_field(&self) -> Option<ParseError> {
+        let word = self.peek().as_plain_word()?;
+        let (field, _) = word.split_once(':').filter(|(f, _)| lexer::is_ident(f))?;
+        Some(self.glued_colon(&format!("`{field}`"), &format!("`[{field}: x]`")))
+    }
+
+    /// A colon after `key` that touches what follows it, so the lexer kept
+    /// the two together.
+    fn glued_colon(&self, key: &str, example: &str) -> ParseError {
+        self.error(format!("the colon after {key} touches what follows it"))
+            .with_hint(format!("put a space after the colon: {example}"))
     }
 
     fn parse_pattern_inner(&mut self) -> Result<Pattern, ParseError> {
@@ -1531,20 +1582,23 @@ impl Parser {
         prev_span.end == next_span.start
     }
 
+    /// A redirect and its target, which is any atom: the checker decides
+    /// which values name a file, as `> $paths[log]` does.
     fn parse_redirect(&mut self) -> Result<Redirect<Ast>, ParseError> {
         let op_span = self.span();
         match self.peek().clone() {
             Token::StderrToStdout => {
                 self.advance();
+                self.end_unit(op_span)?;
                 Ok(Redirect::StderrToStdout)
             }
             Token::Redirect(op) => {
                 self.advance();
-                if self.at_cmd_end() {
+                if self.at_cmd_end() || self.at_redirect() {
                     return Err(ParseError::new(Some(op_span), redirect_needs_a_target(op)));
                 }
-                let (word_span, word) = self.capture_span(Self::parse_word)?;
-                let redirect = redirect_word(op, word);
+                let (target_span, target) = self.capture_span(Self::parse_atom)?;
+                let redirect = redirect_word(op, target);
                 if let Redirect::Stdin(StdinSource::Here(Ast::Word(w))) = &redirect {
                     let message = match w {
                         Word::Plain(_) => crate::syntax::NO_HEREDOCS,
@@ -1553,12 +1607,11 @@ impl Parser {
                              to read a file into stdin, use `< path`"
                         }
                     };
-                    return Err(ParseError::new(Some(word_span), message));
+                    return Err(ParseError::new(Some(target_span), message));
                 }
-                self.end_unit(word_span)?;
                 Ok(redirect)
             }
-            _ => Err(self.error("expected redirect")),
+            _ => Err(self.error("expected a redirect")),
         }
     }
 
@@ -1618,14 +1671,17 @@ impl Parser {
                     Ok(Head::ExternalName(name))
                 }
                 Token::Word(Word::Path(_) | Word::Tilde(_)) => {
-                    Err(self.error("'^' expects a bare command name, not a path"))
+                    Err(self.error("`^` takes a bare command name, not a path"))
                 }
-                _ => Err(self.error("expected bare command name after '^'")),
+                _ => Err(self.error("expected a bare command name after `^`")),
             };
         }
         // `$[…]` is a value wherever it stands, whatever it unboxes to.
         if matches!(self.peek(), Token::Expr(_)) {
             return Ok(Head::Value(Box::new(self.parse_atom()?)));
+        }
+        if let Some(error) = self.shell_assignment() {
+            return Err(error);
         }
         // A literal word (`42`, `true`) and a lone `~` are values too.
         Ok(match self.parse_atom()? {
@@ -1634,6 +1690,26 @@ impl Parser {
             Ast::Word(Word::Tilde(path)) if path.suffix.is_some() => Head::TildePath(path),
             other => Head::Value(Box::new(other)),
         })
+    }
+
+    /// The shell's `x=5` or `X=1 cmd` written as a command head, which would
+    /// run a program of that name: no program has one, and `^` still reaches it.
+    fn shell_assignment(&self) -> Option<ParseError> {
+        let Token::Word(Word::Plain(word) | Word::Path(word)) = self.peek() else {
+            return None;
+        };
+        let (name, value) = word.split_once('=').filter(|(n, _)| lexer::is_ident(n))?;
+        let text = crate::syntax::quote::quote_word(value);
+        let bound: &str = if value.is_empty() { &text } else { value };
+        Some(
+            self.error(format!(
+                "`{word}` is the shell's assignment, and here it would run a program named `{word}`"
+            ))
+            .with_hint(format!(
+                "bind a value with `let {name} = {bound}`; to set an environment variable \
+                 for one command, write `within [env: [:, {name}: {text}]] {{ cmd }}`"
+            )),
+        )
     }
 
     /// command = head (arg | redir)*
@@ -1715,7 +1791,7 @@ impl Parser {
                 self.advance();
                 parse_expr_block(tokens, at)
             }
-            Token::Caret => Err(self.error("'^name' is only valid in command-head position")),
+            Token::Caret => Err(self.error("`^name` stands only at the head of a command")),
             Token::Colon => Err(self.stray_colon()),
             Token::Bang => self.parse_bang(),
             Token::Tag(label) => {
@@ -1728,7 +1804,7 @@ impl Parser {
                 };
                 Ok(Ast::Tag { label, payload })
             }
-            _ => Err(self.error(format!("unexpected token: {}", self.peek()))),
+            found => Err(self.error(format!("expected a value, found {found}"))),
         }
     }
 
@@ -1783,8 +1859,15 @@ impl Parser {
     /// from the forced result.
     fn parse_bang(&mut self) -> Result<Ast, ParseError> {
         let (span, inner) = self.capture_span(|p| {
+            let bang = p.span();
             p.advance(); // consume `!`
-            p.attached("`!` attaches to what it forces: write `!{…}` or `!$x`")?;
+            if !(is_atom_start(p.peek()) && p.next_token_is_adjacent()) {
+                return Err(ParseError::new(
+                    Some(bang),
+                    "`!` forces the block or variable it touches, as in `!{…}` or `!$f`",
+                )
+                .with_hint("a `!` that is text is quoted with its word: `'hello!'`"));
+            }
             if matches!(p.peek(), Token::Variable { .. }) {
                 p.parse_atom_unchecked()
             } else {
@@ -1914,11 +1997,7 @@ impl Parser {
             && let Some(key) = word.strip_suffix(':')
             && self.touches_next()
         {
-            return Err(self
-                .error(format!("`{word}` is one word"))
-                .with_hint(format!(
-                    "for the key `{key}`, put a space after the colon: `{key}: value`"
-                )));
+            return Err(self.glued_colon(&format!("`{key}`"), &format!("`{key}: value`")));
         }
         Ok(CollectionItem::Elem(self.parse_entry_value()?))
     }
@@ -2022,14 +2101,11 @@ impl Parser {
         let (span, first) = self.capture_span(Self::parse_expr_operand)?;
         let mut left = Spanned::boxed(span, first);
 
-        loop {
-            let (op, prec) = match *self.peek() {
-                Token::Op(Operator::Assign) => return Err(self.error(ASSIGN_IS_NO_OPERATOR)),
-                Token::Op(op) => (op, precedence(op)),
-                _ => break,
-            };
-            if prec < min_prec {
-                break;
+        while let Token::Op(op) = *self.peek()
+            && precedence(op) >= min_prec
+        {
+            if let Some(error) = self.test_comparison() {
+                return Err(error);
             }
             let at = self.span();
             self.advance(); // consume operator token
@@ -2039,7 +2115,7 @@ impl Parser {
                     format!("`{op}` needs an operand on its right"),
                 ));
             }
-            let right = self.parse_expr_prec(prec + 1)?;
+            let right = self.parse_expr_prec(precedence(op) + 1)?;
             let node = match op {
                 Operator::And => Ast::And(left, right),
                 Operator::Or => Ast::Or(left, right),
@@ -2050,12 +2126,44 @@ impl Parser {
                     }
                     Ast::Binary(left, o, right)
                 }
-                Operator::Assign => return Err(self.error(ASSIGN_IS_NO_OPERATOR)),
             };
             left = Spanned::boxed(start.join(self.prev_byte_span()), node);
         }
-
+        if let Some((word, op)) = word_connective(self.peek()) {
+            return Err(self.error(format!(
+                "`{word}` is not an operator: `$[…]` writes it `{op}`"
+            )));
+        }
         Ok(left)
+    }
+
+    /// test(1)'s `-lt` and kin, which `$[…]` lexes as `-` touching a word.
+    fn test_comparison(&self) -> Option<ParseError> {
+        let Token::Op(Operator::Binary(BinaryOp::Arith(ArithOp::Sub))) = self.peek() else {
+            return None;
+        };
+        let Some(Lexeme {
+            token: Token::Word(Word::Plain(word)),
+            span,
+        }) = self.tokens.get(self.pos + 1)
+        else {
+            return None;
+        };
+        let ral = match word.as_str() {
+            "eq" => "==",
+            "ne" => "!=",
+            "lt" => "<",
+            "le" => "<=",
+            "gt" => ">",
+            "ge" => ">=",
+            _ => return None,
+        };
+        self.touches_next().then(|| {
+            ParseError::new(
+                Some(self.span().join(*span)),
+                format!("`-{word}` is test(1)'s comparison: `$[…]` writes it `{ral}`"),
+            )
+        })
     }
 
     /// The prefix operator `name`, at `at`, has its operand ahead.
@@ -2080,7 +2188,7 @@ impl Parser {
         self.nested(|p| match p.peek().clone() {
             // `()` is the unit literal, an atom; anything else `(` opens
             // here is a grouped sub-expression.
-            Token::LParen if p.tokens.get(p.pos + 1).map(|l| &l.token) != Some(&Token::RParen) => {
+            Token::LParen if p.peek_at(1) != &Token::RParen => {
                 let (span, expr) = p.capture_span(|p| {
                     p.advance();
                     let expr = p.parse_expr_prec(0)?;
@@ -2110,7 +2218,6 @@ impl Parser {
                 let (span, inner) = p.capture_span(Self::parse_expr_operand)?;
                 Ok(Ast::Not(Spanned::boxed(span, inner)))
             }
-            Token::Op(Operator::Assign) => Err(p.error(ASSIGN_IS_NO_OPERATOR)),
             Token::Op(op) => Err(p.error(format!(
                 "`{op}` is an operator and needs an operand on each side"
             ))),
@@ -2138,12 +2245,13 @@ fn redirect_word<T>(op: RedirectOp, word: T) -> Redirect<T> {
 }
 
 /// What a word-taking redirect is missing when nothing follows it.
-fn redirect_needs_a_target(op: RedirectOp) -> &'static str {
-    match op {
-        RedirectOp::Stdout(_) | RedirectOp::Stderr(_) => "`>` needs a file to write to",
-        RedirectOp::Read => "`<` needs a file to read",
-        RedirectOp::HereString => "`<<` needs a string to feed",
-    }
+fn redirect_needs_a_target(op: RedirectOp) -> String {
+    let wants = match op {
+        RedirectOp::Stdout(_) | RedirectOp::Stderr(_) => "a file to write to",
+        RedirectOp::Read => "a file to read",
+        RedirectOp::HereString => "a string to feed",
+    };
+    format!("`{op}` needs {wants}")
 }
 
 /// A bare non-numeral word is a string in `$[…]` as everywhere, so under an
@@ -2180,11 +2288,9 @@ fn exponent_only(w: &str) -> Option<&str> {
 }
 
 /// Binding power, low to high: `||`, `&&`, comparison, add/sub, mul/div/mod.
-/// The unary prefixes bind tighter than all of these.  `=` binds nothing: it
-/// is refused wherever it stands.
+/// The unary prefixes bind tighter than all of these.
 fn precedence(op: Operator) -> u8 {
     match op {
-        Operator::Assign => 0,
         Operator::Or => 1,
         Operator::And => 2,
         Operator::Binary(BinaryOp::Eq(_) | BinaryOp::Compare(_)) => 3,
@@ -2195,8 +2301,6 @@ fn precedence(op: Operator) -> u8 {
 
 const NO_OR_OR: &str = "ral has no `||`: `a ? b` runs `b` when `a` fails; inside \
      `$[…]`, `||` is the Boolean connective";
-
-const ASSIGN_IS_NO_OPERATOR: &str = "`=` is not an operator in `$[…]`: did you mean `==`?";
 
 const SPREAD_ATTACHES: &str = "`...` attaches to the value it spreads: write `...$xs`";
 
@@ -2350,7 +2454,7 @@ impl MapKeyForm {
 }
 
 /// What a token the parse never reached means for a whole program or a
-/// `$(…)` splice.
+/// string splice.
 fn trailing_input(found: &Token) -> String {
     // `parse_program` stops at `}` without consuming it, so a leftover one
     // means an unmatched brace — which may sit mid-program, where "trailing
@@ -2376,6 +2480,15 @@ fn parse_expr_block(tokens: Vec<Lexeme>, at: Span) -> Result<Ast, ParseError> {
         |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
         |p| Ok(*p.parse_expr_prec(0)?.item),
     )
+}
+
+/// A connective spelled as a word, and the operator `$[…]` writes for it.
+fn word_connective(found: &Token) -> Option<(&str, &'static str)> {
+    match found.as_plain_word()? {
+        word @ "and" => Some((word, "&&")),
+        word @ "or" => Some((word, "||")),
+        _ => None,
+    }
 }
 
 /// What may follow a command's first word: an argument, or what hands its
