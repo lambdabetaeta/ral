@@ -1,8 +1,8 @@
 ---
 generated_at_commit: f63e5fdd
-verified_at_commit: f63e5fdd
+verified_at_commit: 90d55e6f
 verified_at_date: 2026-12-12
-anchors: [StartFailure, StartFailure::settle, Command::prepare, Prepared::start, Prepared::run, Prepared::detach, Started::register, Started::collect, ChildSetup::install, Program::unstarted, ending, exit_error, Started, denial_pids, payload_pids, Unstarted, Spawned, Group, Placement, Placement::land, Placement::command, TerminalAccess::reach, TerminalHold, PreparedTerminalLoan::lend, Unlanded, Drains::join_under, SpawnError, spawn_with_pgid_after, attributed, fork, Launcher, Launch::born, LeaderGroup, GroupHandle, EnvelopedLaunch, ProgramLaunch, prepare_io, vanished, Confined, Testimony, Witness, Record, Program::exec_error, offer_path_as_text, interpreter_of, interpreter_hint, supervise, into_watch]
+anchors: [StartFailure, StartFailure::settle, Command::prepare, Prepared::start, Prepared::run, Prepared::detach, Started::register, Started::collect, ChildSetup::install, Program::unstarted, ending, exit_error, Started, denial_pids, payload_pids, Unstarted, Spawned, Group, Placement, Placement::land, Placement::command, TerminalAccess::reach, TerminalHold, PreparedTerminalLoan::lend, Unlanded, Drains::join_under, SpawnError, spawn_with_pgid_after, attributed, fork, Launcher, Launch::born, LeaderGroup, GroupHandle, EnvelopedLaunch, ProgramLaunch, prepare_io, vanished, Confined, Testimony, Witness, Record, Program::exec_error, offer_path_as_text, interpreter_of, interpreter_hint, supervise, into_watch, Domain, Domain::abandon]
 ---
 
 # An external, end to end
@@ -22,7 +22,7 @@ is [[design/exec|exec]]; what a confined launch adds is
 |---|---|---|---|
 | prepare | `Command::prepare` | reads the head's verdict, vets argv and owns the launch, its image, interpreter and confinement context; `detach` alone asks for a surrendered one | the head's verdict; a refused argument; a preparation error |
 | start | `Prepared::start` / `run`, `Prepared::detach` | consumes the command, connects its streams (a survivor's to null), and spawns under the scope; a kept result owns the child, opaque terminal hold, pumps and denial PIDs, a detached result is `Survivor` | `Program::unstarted`, the one conversion of `Unstarted`, below |
-| ending | `ending` | a death by a signal of a cause in force is that cause's stop; any other end is a process failure (`Reason::process`), with the kernel's account of the deny lines its start claimed | a stop, or a process failure |
+| ending | `ending` | a death by a signal of a cause in force is that cause's stop; any other end is a process failure (`Reason::process`), with the kernel's account of the deny lines its start claimed; a guest command's domain cleanup amends it | a stop, or a process failure, or ral's cleanup failure |
 
 - **Every failure of a stage has one home.** Preparation raises its refusals as
   the `Error`s its building meets; `unstarted` is the only place a launch that
@@ -36,8 +36,9 @@ is [[design/exec|exec]]; what a confined launch adds is
   exec-readiness marker follow it. The parent drops child-only descriptors
   right after the fork, before waiting for the payload report.
 - **Building describes; starting acts** ([[design/exec|exec]]). Two things in
-  `prepare` touch the world: a guest jail's cgroup, which `JailCgroup::drop`
-  removes if the built launch is dropped, and Linux's bwrap host probe, which
+  `prepare` touch the world: a guest command's domain, whose `Drop` requests
+  its kill if the built launch is dropped, the empty leaf going at the
+  session's end, and Linux's bwrap host probe, which
   waits on bwrap children once per process. Whatever may be stopped, Windows'
   stamps and token and the wait for a trampoline's first word, is
   the direct or enveloped spawn's, under the scope `start` hands it. On Unix the scope is read
@@ -82,12 +83,14 @@ Which of the three cases a failure is, and so whom it blames, is
   payload's group, then the child's own fresh group when `Step::leads()`,
   through the child's unreaped pin, before reaping the child: no exit from a
   birth skips it. `born` then
-  drops the request, restoring captured state, and releases the jail. `detach` leaves its survivor: it is never
-  killed.
+  drops the request, restoring captured state, and abandons a guest command's
+  domain: killed within the grace and removed, a failure reaching the
+  session's notices (`Domain::abandon`). A fork that never happened abandons it
+  too. `detach` leaves its survivor: it is never killed.
 - **A refused terminal handoff may follow effects.** `Launch::spawn` lends a
   direct tenant's fresh group after exec. Refusal retains the captured guard
-  through group kill and child kill/reap, then restores state and releases the
-  jail before returning `Unstarted::Refused`, naming the operation and OS error.
+  through group kill and child kill/reap, then restores state and abandons the
+  domain before returning `Unstarted::Refused`, naming the operation and OS error.
   It does not claim the command never ran.
 - **A failed start owns its drains until caller settlement.**
   `Prepared::start` returns `StartFailure` with the reason and already-started
@@ -213,7 +216,7 @@ Otherwise the direct tenant's landing lends to the `LeaderGroup` it borrows
 from the unreaped child, which no number can stand in for; `spawn_leader`
 spawns the anchor as a bare leader, whose watch lends and mints its group.
 `Spawned<G>` varies only its group field. `Spawned.terminal` carries the opaque
-hold to collection, which reclaims it before jail settlement and pump joins.
+hold to collection, which reclaims it before domain disposition and pump settlement.
 Nothing downstream recomputes the landing ([[invariants/a-child-lands-once|a-child-lands-once]]);
 what each landing lets a collector signal is
 [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]'s. The process limit is a

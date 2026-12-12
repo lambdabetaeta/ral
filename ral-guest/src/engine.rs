@@ -13,7 +13,7 @@ use rustix::process::Pid;
 use crate::reap::{self, Death};
 use crate::vsock;
 use guest_abi::boot::Boot;
-use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, EXEC_CGROUP, HOME, SCRATCH, WORK};
+use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, HOME, SCRATCH, WORK};
 use guest_abi::link::PROXY_PORT;
 
 /// Engines live here, beside `ral-exec`, so maintenance can freeze them and nothing else.
@@ -57,9 +57,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 const RETRY: Duration = Duration::from_millis(100);
 
-fn command(boot: &Boot) -> Command {
+fn command(boot: &Boot, session: &str) -> Command {
     let mut cmd = Command::new(&boot.engine);
-    cmd.args([ENGINE_FLAG, EXEC_CGROUP]);
+    cmd.args([ENGINE_FLAG, session]);
     cmd.env_clear();
     cmd.envs(environment(boot.net.as_ref().map(|net| net.link().gateway)));
     cmd.current_dir(WORK);
@@ -88,7 +88,8 @@ pub(crate) fn control_plane(port: u32) -> Result<OwnedFd, String> {
 
 /// Each engine leads its own session, so a signal to its group reaches its descendants and not PID 1.
 /// It joins [`ENGINE_CGROUP`] before exec, so a frozen cgroup stops it there.
-pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd) -> Result<Pid, String> {
+/// Its one argument is its session, the cgroup its commands live in.
+pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd, session: &str) -> Result<Pid, String> {
     let socket = connection.as_raw_fd();
     let path = format!("{ENGINE_CGROUP}/cgroup.procs");
     let cgroup = File::options().write(true).open(&path).map_err(|err| {
@@ -97,7 +98,7 @@ pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd) -> Result<Pid, String> {
         )
     })?;
     let procs = cgroup.as_raw_fd();
-    let mut cmd = command(boot);
+    let mut cmd = command(boot, session);
     // SAFETY: between fork and exec, only async-signal-safe syscalls; no allocation or locking.
     unsafe {
         use std::os::unix::process::CommandExt;

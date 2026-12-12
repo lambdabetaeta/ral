@@ -137,17 +137,64 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     };
     let (reader, mut feed) = crate::process::cloexec_pipe().unwrap();
     let feeder = std::thread::spawn(move || feed.write_all(&vec![b'x'; 1 << 20]).unwrap());
-    let drains = PendingDrains(vec![PendingDrain { reader, sink }])
-        .start(&scope)
-        .unwrap();
+    let drains = PendingDrains(vec![PendingDrain {
+        reader,
+        sink,
+        #[cfg(target_os = "linux")]
+        stream: crate::fact::StandardStream::Stdout,
+    }])
+    .start(&scope)
+    .unwrap();
     std::thread::sleep(Duration::from_millis(30));
-    assert!(!drains.0[0].is_finished());
+    assert!(!drains.0[0].thread.is_finished());
     scope.cancel(CancelCause::Interrupted);
     let start = Instant::now();
-    while !drains.0[0].is_finished() {
+    while !drains.0[0].thread.is_finished() {
         assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
         std::thread::sleep(Duration::from_millis(1));
     }
     drains.join_under(&scope, || {});
     feeder.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hand_off_delivers_what_a_held_pipe_holds_and_keeps_it_open() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let sink = Sink::Watch {
+        line: Arc::new(move |line| log.lock().unwrap().push(line.to_vec())),
+        pending: Vec::new(),
+    };
+    let mut pending = PendingDrains::default();
+    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stderr).unwrap() else {
+        panic!("a drain has a writer");
+    };
+    let scope = DurableRoot::default().child();
+    let drains = pending.start(&scope).unwrap();
+    let mut writer = std::fs::File::from(writer);
+    writer.write_all(b"line\ntail").unwrap();
+    assert_eq!(drains.hand_off(), [crate::fact::StandardStream::Stderr]);
+    assert_eq!(*seen.lock().unwrap(), [b"line".to_vec(), b"tail".to_vec()]);
+    // No `EPIPE`: the discarding drain still holds the read end.
+    writer.write_all(b"later\n").unwrap();
+    drop(writer);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hand_off_names_no_stream_once_every_writer_closed() {
+    let (sink, bytes) = new_buffer();
+    let mut pending = PendingDrains::default();
+    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
+        panic!("a drain has a writer");
+    };
+    let scope = DurableRoot::default().child();
+    let drains = pending.start(&scope).unwrap();
+    let mut writer = std::fs::File::from(writer);
+    writer.write_all(b"everything").unwrap();
+    drop(writer);
+    assert_eq!(drains.hand_off(), Vec::<crate::fact::StandardStream>::new());
+    assert_eq!(bytes.take().bytes, b"everything");
 }

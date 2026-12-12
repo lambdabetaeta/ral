@@ -57,7 +57,7 @@ pub(crate) enum Confinement {
     Unconfined,
     Projected(Box<SandboxProjection>),
     #[cfg(seccomp)]
-    Guest(&'static crate::process::jail::GuestJail),
+    Guest(crate::process::jail::GuestJail),
 }
 
 pub(crate) enum ProgramLaunch {
@@ -151,12 +151,17 @@ impl Confinement {
         launch: &mut crate::process::Launch,
         ownership: Ownership,
         net: Option<crate::authority::policy::Net>,
+        shown: &str,
+        args: &[Cow<'_, str>],
     ) -> Result<(), Error> {
         if let Self::Guest(jail) = self {
-            let plan = jail
-                .plan(ownership, net)
-                .map_err(crate::process::jail::refused)?;
-            launch.apply_guest_jail(&plan)?;
+            // As typed, in ral's own quoting: what names the domain's remnants.
+            let command = std::iter::once(shown)
+                .chain(args.iter().map(AsRef::as_ref))
+                .map(crate::syntax::quote::quote_word)
+                .collect::<Vec<_>>()
+                .join(" ");
+            launch.apply_guest_jail(*jail, ownership, net, command)?;
         }
         Ok(())
     }

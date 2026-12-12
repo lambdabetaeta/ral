@@ -225,20 +225,20 @@ fn in_use(view: &Path) -> Refusal {
             .collect::<Vec<_>>()
             .join("; ");
         return Refusal::Failed(format!(
-            "the folder is in use by {listed}, {}, so stopping the detached commands cannot free \
+            "the folder is in use by {listed}, {}, so stopping the commands under `ral-exec` cannot free \
              it; engines are never stopped to free a folder, so let {} finish with it and \
              withdraw it again",
             if strangers.len() == 1 {
-                "which is not a detached command"
+                "which is not under `ral-exec`"
             } else {
-                "none of which is a detached command"
+                "none of which is under `ral-exec`"
             },
             if strangers.len() == 1 { "it" } else { "them" },
         ));
     }
     if survivors.is_empty() {
         return Refusal::Failed(
-            "the folder is in use, yet no detached command runs and no process's working \
+            "the folder is in use, yet nothing under `ral-exec` runs and no process's working \
              directory, root or open file lies inside it; a memory mapping may hold it"
                 .to_owned(),
         );

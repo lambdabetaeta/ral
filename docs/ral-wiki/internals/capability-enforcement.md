@@ -1,8 +1,8 @@
 ---
 generated_at_commit: 64b60eaf
-verified_at_commit: 3b3d46e2
-verified_at_date: 2026-12-01
-anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail::plan, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_ID, JailLimits]
+verified_at_commit: 90d55e6f
+verified_at_date: 2026-12-12
+anchors: [check_exec, check_exec_name, failure_trace, Admitted, admit, admit_name, Flag, ExecDenial, Refused, Denial, Withheld, refused, region, Table, Evidence, GrantStack, SandboxProjection, Fragment, decode_capability_map, Shell::freeze_ctx, sandboxed_command, Command::prepare, GuestJail, Session::admit, Domain, Launch::apply_guest_jail, Entry::prepare, Entry::enter_checked, GrantStack::net, GUEST_ID, JailLimits]
 ---
 
 # Capability enforcement: one model, two enforcers
@@ -235,15 +235,19 @@ heads alike.
   remain the filesystem perimeter, not arbitrary access to the host tree.
 - Every command runs as the one unprivileged uid/gid `GUEST_ID`, so tools
   and their caches under `HOME` (`/tmp/home`) agree on ownership.
-  `GuestJail::plan` places each launch in a resource-limited cgroup
-  (`JailLimits`: 6 GiB memory, 1024 pids, 400% CPU): kept commands own
-  transient `engine-<pid>/exec-<seq>` leaves;
+  `GuestJail` places each launch in a resource-limited cgroup
+  (`JailLimits`: 6 GiB memory, 1024 pids, 400% CPU): a kept command is
+  admitted to a fresh *domain*, `exec-<k>` in its engine's
+  `ral-exec/session-<n>` (`Session::admit`), which only that command may kill
+  and whose remnants the session adopts
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]);
   all survivors share `detached` and one command's allowance. Only kept
-  launches acquire a teardown guard, so failed preparation, failed exec and
-  abandoned launches never kill shared survivors. Engine teardown spares the
-  shared leaf; machine halt reaches it.
-  `Launch::apply_guest_jail` opens the leaf's `cgroup.procs` and compiles the
-  envelope's seccomp deny-set (`Entry::prepare`). As the last step of the
+  launches own a `Domain`, so failed preparation, failed exec and abandoned
+  launches never kill shared survivors. A session's end spares the shared
+  leaf; machine halt reaches it.
+  `Launch::apply_guest_jail` writes the budgets, opens the leaf's
+  `cgroup.procs` and compiles the envelope's seccomp deny-set
+  (`Entry::prepare`). As the last step of the
   launch's one pre-exec hook, `Entry::enter_checked` joins the cgroup, isolates an
   offline network, drops supplementary groups and credentials, sets
   `NO_NEW_PRIVS`, marks descriptors above stderr close-on-exec, then installs

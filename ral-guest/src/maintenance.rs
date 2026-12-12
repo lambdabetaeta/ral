@@ -1,13 +1,14 @@
-//! Folder maintenance freezes the engines and may stop the detached commands.
+//! Folder maintenance freezes the engines and may stop every command under
+//! `ral-exec`: detached ones, sessions' remnants, and those frozen sessions run.
 //! The freeze and kill waits are bounded; `syncfs`, `umount2` and the holder scan are not.
 
 use std::fs;
 use std::io;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use guest_abi::layout::EXEC_CGROUP;
 
+use crate::cgroup::Cgroup;
 use crate::engine::ENGINE_CGROUP;
 
 /// Well under the engines' 25 s liveness deadline. Checked once, after the frozen `syncfs` and
@@ -35,7 +36,7 @@ pub(crate) fn thaw() -> Result<(), String> {
 }
 
 pub(crate) fn await_frozen() -> Result<(), String> {
-    if settle(ENGINE_CGROUP, "frozen 1", FREEZE_PATIENCE)? {
+    if Cgroup::open(ENGINE_CGROUP)?.settle("frozen 1", FREEZE_PATIENCE, || Ok(()))? {
         Ok(())
     } else {
         Err(format!(
@@ -45,69 +46,18 @@ pub(crate) fn await_frozen() -> Result<(), String> {
     }
 }
 
-/// Every detached command stops, whether or not it holds the folder.
+/// Every command under `ral-exec` stops, whether or not it holds the folder.
 pub(crate) fn stop_survivors() -> Result<(), String> {
-    let kill = format!("{EXEC_CGROUP}/cgroup.kill");
-    fs::write(&kill, "1")
-        .map_err(|err| format!("could not stop the detached commands through `{kill}`: {err}"))?;
-    if settle(EXEC_CGROUP, "populated 0", KILL_PATIENCE)? {
-        Ok(())
-    } else {
-        Err(format!(
-            "detached commands still ran {} s after being killed through `{kill}`: pids {}",
-            KILL_PATIENCE.as_secs(),
-            survivors()?
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    }
+    Cgroup::open(EXEC_CGROUP)?
+        .empty(KILL_PATIENCE)
+        .map_err(|why| format!("could not stop the commands under `ral-exec`: {why}"))
 }
 
-/// The processes anywhere under `ral-exec`: kept and detached commands alike.
+/// The processes anywhere under `ral-exec`.
 pub(crate) fn survivors() -> Result<Vec<u32>, String> {
-    members(Path::new(EXEC_CGROUP))
-        .map_err(|err| format!("could not list the commands under `{EXEC_CGROUP}`: {err}"))
+    Cgroup::open(EXEC_CGROUP)?.members()
 }
 
 pub(crate) fn engines() -> Result<Vec<u32>, String> {
-    members(Path::new(ENGINE_CGROUP))
-        .map_err(|err| format!("could not list the engines in `{ENGINE_CGROUP}`: {err}"))
-}
-
-/// Whether `cgroup.events` shows `line` within `patience`.
-fn settle(cgroup: &str, line: &str, patience: Duration) -> Result<bool, String> {
-    let path = format!("{cgroup}/cgroup.events");
-    let deadline = Instant::now() + patience;
-    loop {
-        let events =
-            fs::read_to_string(&path).map_err(|err| format!("could not read `{path}`: {err}"))?;
-        if events.lines().any(|event| event == line) {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        std::thread::sleep(PULSE);
-    }
-}
-
-/// A nested cgroup removed meanwhile has no members.
-fn members(cgroup: &Path) -> io::Result<Vec<u32>> {
-    let mut pids: Vec<u32> = fs::read_to_string(cgroup.join("cgroup.procs"))?
-        .lines()
-        .filter_map(|line| line.parse().ok())
-        .collect();
-    for child in fs::read_dir(cgroup)? {
-        let child = child?;
-        if child.file_type()?.is_dir() {
-            match members(&child.path()) {
-                Ok(nested) => pids.extend(nested),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
-            }
-        }
-    }
-    Ok(pids)
+    Cgroup::open(ENGINE_CGROUP)?.members()
 }

@@ -22,7 +22,8 @@ cancelled and rejected before it can start. On exit it applies one rule,
   gather waits, within one shared cleanup grace, for **every** child it
   accepted to reach a terminal state (`ready` or `consumed`) — including
   children cancelled earlier by `cancel $h` inside the body (`stopping`). So
-  nothing a gather started outlives it by more than the grace.
+  nothing a gather started outlives it by more than the grace, bar a guest
+  command's adopted remnants (below).
 
 Claiming is atomic, so a child claimed elsewhere first — an inner `await $h`,
 a `race`, a `cancel $h` — is no longer the gather's to replay, and of that
@@ -41,6 +42,7 @@ not one hidden success obligation for every worker:
 | Brood: a gather's child, a worker's included | yes (I4) | owner joins on return; cancels and drains on halt |
 | Loose session `spawn`/`watch` | none; only explicit `await`, `race` or `poll` observes its ending | a returning last run waits and replays bytes; session end takes it down on halt |
 | External `detach` | none | outlives the session |
+| A guest command's remnants | none; the command's own status is its outcome | adopted by the session when the command ends; killed at its end |
 
 `Run.last`'s wait claims still-unclaimed session workers in birth order,
 writes stdout then stderr and drops every ending, even a panic. The script's
@@ -62,7 +64,16 @@ cancel made inside the session is a failure the awaiter can `try`, while a
 stop the host owns passes as the escape it is. A gather that is not a worker
 converts nothing.
 
+**One recorded exception: a remnant, once adopted, survives a later
+`cancel $h` and outlives its worker.** In a synod guest, what a command leaves
+running when its own process ends is adopted by the session, whether the
+command ran inline or in a worker; `await $h` is still `B` run here. A cancel
+that arrives while the command still runs still kills its whole domain
+([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+
 See [[decisions/261020_gather|gather]] (I3–I5, I4′),
+[[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]
+(the remnant exception),
 [[decisions/261019_await-is-the-block-run-here|await-is-the-block-run-here]]
 (I6), [[internals/cancellation|cancellation]], and `docs/SPEC.md` §11.1,
 §11.3.

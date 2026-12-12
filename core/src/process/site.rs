@@ -42,40 +42,26 @@ pub(in crate::process) enum Silent {
     /// Mark inherited descriptors before jailed exec; no model I/O.
     #[cfg(seccomp)]
     JailDescriptorMark,
-    /// The guest-global jail sequence counter file, opened and locked to mint
-    /// the next uid and cgroup number.  It raises no card: guest-boot and
-    /// exec-time jail setup, not model turn-time I/O.
+    /// A cgroup of the guest's command tree, or one of its control files:
+    /// the session or `detached` by the path init made it at, a leaf and its
+    /// `cgroup.*`, `pids.*` and budget files relative to a held directory.
+    /// It raises no card: ral's placement and teardown of its own commands,
+    /// not model I/O.
     #[cfg(target_os = "linux")]
-    JailSeqFile,
-    /// A cgroup control file of the jail (`memory.max`, `pids.max`,
-    /// `cpu.max`, `cgroup.subtree_control`), written to set its limits.  It
-    /// raises no card: the limits are policy the host sets, never data the
-    /// model reads or writes.
+    DomainOpen,
+    /// A session's leaf, `exec-<k>`, made on the held session directory.  It
+    /// raises no card: the name is the session's own counter's, not model I/O.
     #[cfg(target_os = "linux")]
-    JailCgroupWrite,
-    /// Whether the jail's own cgroup directory exists, asked before the chain
-    /// of its ancestors is walked to delegate controllers.  It raises no
-    /// card: the jail, not a name any grant judges.
+    DomainMake,
+    /// A session's leaf, removed once observed empty.  The kernel refuses it
+    /// while any member lives, so it raises no card: teardown, not model I/O.
     #[cfg(target_os = "linux")]
-    JailCgroupProbe,
-    /// `cgroup.procs` of a jailed exec's cgroup, opened to be kept across the
-    /// fork so the pre-exec closure can place the child without a second open
-    /// after the uid drop.  It raises no card: guest-boot and exec-time jail
-    /// setup, not model I/O.
+    DomainRemove,
+    /// `/proc/self/cgroup`, read for the domain this ral runs in, and a
+    /// remnant's `/proc/<pid>/comm`, read for its report.  It raises no card:
+    /// ral's own placement, not model I/O.
     #[cfg(target_os = "linux")]
-    JailCgroupProcs,
-    /// A directory of the jail's tree made where absent: the cgroup of a
-    /// jailed exec, the ancestors above it, and the directory of the sequence
-    /// counter.  The kernel makes a cgroup of a directory, and the names are
-    /// the daemon-set jail root's, so it raises no card: guest-boot and
-    /// exec-time jail setup, not model I/O.
-    #[cfg(target_os = "linux")]
-    JailCgroupMake,
-    /// A jailed exec's cgroup directory, removed once its members are dead.
-    /// The kernel refuses it while any live, and the name is the jail's own,
-    /// so it raises no card: exec-time jail teardown, not model I/O.
-    #[cfg(target_os = "linux")]
-    JailCgroupRemove,
+    DomainProc,
     /// `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`, which rustix's
     /// wrapper cannot pass: a group signalled by its original leader's pidfd,
     /// and the signal-0 probes that admit such a pidfd and ask whether the

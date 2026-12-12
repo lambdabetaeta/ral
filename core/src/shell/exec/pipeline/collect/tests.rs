@@ -45,6 +45,7 @@ fn window(scope: &Scope) -> Window<'_> {
         started: Instant::now(),
         scope,
         owned: None,
+        teardown: None,
     }
 }
 
@@ -319,53 +320,6 @@ fn a_collector_that_observed_every_stage_kills_nothing() {
     drop(group);
 }
 
-/// A collector dropped short of observation finishes each live external's
-/// jail.  A plain directory stands in for the cgroup, keeping the finish's
-/// `cgroup.kill`.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_dropped_collector_finishes_its_live_stages_jail() {
-    use super::super::stage::{ExternalEnd, LiveExternal, StageKind};
-    let dir = tempfile::tempdir().unwrap();
-    let (mut state, tx) = CollectState::for_step_test();
-    let slot = Slot { ix: 0, tx };
-    let child = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .spawn()
-        .expect("spawn /bin/sleep");
-    state.push(StageHandle::new(
-        StageKind::External(LiveExternal {
-            watch: slot.watch(crate::process::ChildHandle::from_std(child)),
-            payload: None,
-            end: ExternalEnd {
-                drain: Drain {
-                    jail: Some(crate::process::jail::JailCgroup::at(
-                        dir.path().to_path_buf(),
-                    )),
-                    drains: Drains::default(),
-                },
-                settlement: Settlement {
-                    name: "sleep".to_string(),
-                    frame: None,
-                    denial_pids: None,
-                },
-            },
-        }),
-        None,
-        slot,
-    ));
-    state.kill_live();
-    assert!(
-        dir.path().join("cgroup.kill").exists(),
-        "kill_live must kill the live stage's jail before any wait"
-    );
-    drop(state);
-    assert!(
-        dir.path().join("cgroup.kill").exists(),
-        "the live stage's jail must be finished"
-    );
-}
-
 /// A joining collector has no pgid to kill, so `cancel_all` must reach its
 /// external's pid itself rather than hang in the final drain.
 #[cfg(unix)]
@@ -600,7 +554,7 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
         StageEnd::External {
             end: ExternalEnd {
                 drain: Drain {
-                    jail: None,
+                    domain: None,
                     drains: Drains::default(),
                 },
                 settlement: Settlement {
@@ -639,7 +593,7 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
     let end = || StageEnd::External {
         end: ExternalEnd {
             drain: Drain {
-                jail: None,
+                domain: None,
                 drains: Drains::default(),
             },
             settlement: Settlement {
@@ -1354,14 +1308,14 @@ fn owned(spawned: Spawned<()>) -> Spawned<Group> {
     let Spawned {
         child,
         terminal,
-        jail,
+        domain,
         ..
     } = spawned;
     Spawned {
         child,
         group: Group::Owns,
         terminal,
-        jail,
+        domain,
     }
 }
 
@@ -1637,7 +1591,7 @@ fn interrupt_tears_down_external_subprocess_tree() {
         mut child,
         group,
         terminal,
-        jail,
+        domain,
     } = spawned(cmd);
     assert!(
         matches!(group, crate::process::Group::Owns),
@@ -1658,7 +1612,7 @@ fn interrupt_tears_down_external_subprocess_tree() {
         child,
         group,
         terminal,
-        jail,
+        domain,
     };
 
     let striker = DurableRoot::default().child();
@@ -1748,7 +1702,7 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
         let Spawned {
             child,
             terminal,
-            jail,
+            domain,
             ..
         } = spawned(cmd);
         let label = crate::process::Pgid::from_raw(child.id().cast_signed()).expect("a pid");
@@ -1758,7 +1712,7 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
             child,
             group: crate::process::Group::Joins(Membership::new(label, Scope::clone(&stage))),
             terminal,
-            jail,
+            domain,
         };
         let shell = lone_shell(&own);
         let striker = std::thread::spawn(move || {
@@ -1970,7 +1924,7 @@ fn an_external_is_hinted_from_its_own_pids() {
         let stage = StageEnd::External {
             end: ExternalEnd {
                 drain: Drain {
-                    jail: None,
+                    domain: None,
                     drains: Drains::default(),
                 },
                 settlement: Settlement {
@@ -2069,7 +2023,10 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 watch: slot.watch(child),
                 payload: None,
                 end: ExternalEnd {
-                    drain: Drain { jail: None, drains },
+                    drain: Drain {
+                        domain: None,
+                        drains,
+                    },
                     settlement: Settlement {
                         name: "sh".into(),
                         frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),

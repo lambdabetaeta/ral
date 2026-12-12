@@ -15,6 +15,7 @@ use crate::diagnostic::Rejection;
 use crate::fact::{FailureCode as _, IoOperation, IoSubject, Reason, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
 use crate::ir::ValClos;
+use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
 use crate::protocol::{Program, Run};
 use crate::shell::runtime::{
@@ -26,6 +27,7 @@ use crate::typecheck::Unit;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
+mod news;
 mod report;
 #[cfg(unix)]
 pub(crate) use report::ReportFault;
@@ -531,11 +533,11 @@ pub(crate) fn run_framed(
     });
 
     // Ready-boundary housekeeping — reap notices as `` `notice `` surface
-    // classes, the large-binding warning onto stderr — must go out while this
-    // run's frame is still installed, so each rides this run's own stream and
-    // is ordered before its Report. Once `guard` drops there is no sink left.
-    // A hook run is no ready boundary, nor a panicked one, whose checkpoint
-    // `run_under` restores.
+    // classes, the large-binding warning and session news onto stderr — must
+    // go out while this run's frame is still installed, so each rides this
+    // run's own stream and is ordered before its Report. Once `guard` drops
+    // there is no sink left. A hook run is no ready boundary, nor a panicked
+    // one, whose checkpoint `run_under` restores.
     if boundary && !matches!(ending, End::Panic(_)) {
         shell.emit_ready_boundary_notices(mooring);
     }
@@ -550,18 +552,23 @@ impl Shell {
     /// settled source run, *before* the frame tears down, so it rides the
     /// run's own streams and lands ahead of its report.
     ///
-    /// The large-binding warning goes to stderr, reaching the model in its tool
-    /// result rather than becoming a frontend card, and is ungated: stderr is
-    /// there whether a surface sink is or not.  Reap and prune go out as
-    /// [`Notice`]s; absent a sink that half leaves the ledgers *untouched*
-    /// rather than drained and dropped, so their notices wait for a run that
-    /// does install one.
+    /// The large-binding warning and the guest session's news (what commands
+    /// left running, and cleanup failures their endings outranked) go to
+    /// stderr, reaching the model in its tool result rather than becoming a
+    /// frontend card, and are ungated: stderr is there whether a surface sink
+    /// is or not.  Reap and prune go out as [`Notice`]s; absent a sink that
+    /// half leaves the ledgers *untouched* rather than drained and dropped, so
+    /// their notices wait for a run that does install one.
     fn emit_ready_boundary_notices(&mut self, mooring: &Mooring) {
         // Above the sink guard: expiry is a fact regardless of anyone
         // listening, and its notice waits in the ledger either way.
         self.local.workers.sweep_retention();
         for notice in self.local.bindings.take_large_binding_notices() {
             let _ = self.write_stderr(format!("{notice}\n").as_bytes());
+        }
+        let news = crate::process::domain::session().map_or_else(Vec::new, Session::take_news);
+        if !news.is_empty() {
+            let _ = self.write_stderr(news::lines(&news).as_bytes());
         }
         if mooring.surface.is_none() {
             return;

@@ -4,7 +4,8 @@
 a schedule, a top-level binding — is a *resident*,
 and a resident has exactly four facets: an identity in the session's
 ownership tree, a typed capability that reaches it, a lease, and a probe.**
-The session keeps one *ledger* of residents, in chapters that keep their own
+A guest command's remnants are the one recorded exception, a population with
+no capability ([[#Remnants|below]]). The session keeps one *ledger* of residents, in chapters that keep their own
 representations, and every management surface — listing, the exit story,
 cancellation cascade, `/clear`'s withdrawals, `/resources` — is a fold over
 that ledger, written once. Lifetime moves along one order of residency
@@ -67,6 +68,7 @@ whoever waits on it rather than parked as a resident of its own
 |---|---|---|---|---|
 | 0 | foreground | the run in progress | evaluation | completion, the wall, interrupt |
 | 1 | background | worker handles (`spawn`) | birth | completion, `cancel`, its owner's end, `/clear`, exit |
+| 1 | background | a guest command's remnants | adoption | their own exit, the session's end |
 | 2 | survives exit | `detach`ed processes | birth | outside the session's story |
 
 Leases are the downward pressure on the residents that carry one — a binding,
@@ -79,6 +81,25 @@ or group handle, each holding the witness of what it names
 ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
 A `detach`ed process leaves at grade 2 with no capability at all: its
 receipt's pid is a label, and its launch hands the session no group to hold.
+
+### Remnants
+
+**A guest command's remnants are the one resident population without a
+capability.** In a synod guest, what a command leaves running in its domain
+when its own process ends is adopted by the session
+([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]):
+
+- **identity** is the command text and its domain, a leaf of the session's
+  cgroup;
+- **lease** is none: the session is the bound, and its end kills them;
+- **probe** is the domain's `pids.current`, a `remnants` row in `/resources`;
+- **capability** is absent: no verb lists or kills a remnant, and only its own
+  command ends it early. The exit story is the report the next ready boundary
+  writes to stderr.
+
+Adoption also breaks hereditary cancellation in one place: a remnant once
+adopted survives a later `cancel $h` of the worker that ran its command
+([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
 ## Two traversal disciplines, one order
 
@@ -170,7 +191,9 @@ layer), [[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]]
 (the deferred survivor warning), [[internals/binding-leases|binding-leases]]
 (the binding chapter), [[decisions/260617_scheduled-wakeups|scheduled-wakeups]]
 (the schedules chapter), [[decisions/260619_terminal-lease|terminal-lease]]
-(why `fg` is a host affordance), [[decisions/260615_no-core-repr-leak-into-exarch|no-core-repr-leak-into-exarch]]
+(why `fg` is a host affordance),
+[[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]
+(the remnants chapter), [[decisions/260615_no-core-repr-leak-into-exarch|no-core-repr-leak-into-exarch]]
 (why the chapters keep separate homes), [[invariants/probe-convention|probe-convention]]
 (the probe facet as a checkable rule),
 [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]] (why there is

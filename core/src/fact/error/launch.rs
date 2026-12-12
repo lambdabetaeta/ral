@@ -20,11 +20,13 @@ pub enum LaunchFailure {
     Dacl(DaclFailure),
     Budget(BudgetFailure),
     Jail(JailFailure),
+    Domain(DomainFailure),
+    DetachInDomain(String),
     Launcher(LauncherFailure),
     BatchImage(String),
     DetachedPid(DetachedPidFailure),
 }
-variant!(LaunchFailure { Unavailable(UnavailableFailure): "unavailable", Prepare(PrepareFailure): "prepare", Pin(PinFailure): "pin", Projection(ProjectionFailure): "projection", Parcel(ParcelFailure): "parcel", Ruleset(RulesetFailure): "ruleset", Filter(FilterFailure): "filter", Warrant(WarrantFailure): "warrant", Seatbelt(SeatbeltFailure): "seatbelt", Dacl(DaclFailure): "dacl", Budget(BudgetFailure): "budget", Jail(JailFailure): "jail", Launcher(LauncherFailure): "launcher", BatchImage(String): "batch-image", DetachedPid(DetachedPidFailure): "detached-pid" });
+variant!(LaunchFailure { Unavailable(UnavailableFailure): "unavailable", Prepare(PrepareFailure): "prepare", Pin(PinFailure): "pin", Projection(ProjectionFailure): "projection", Parcel(ParcelFailure): "parcel", Ruleset(RulesetFailure): "ruleset", Filter(FilterFailure): "filter", Warrant(WarrantFailure): "warrant", Seatbelt(SeatbeltFailure): "seatbelt", Dacl(DaclFailure): "dacl", Budget(BudgetFailure): "budget", Jail(JailFailure): "jail", Domain(DomainFailure): "domain", DetachInDomain(String): "detach-in-domain", Launcher(LauncherFailure): "launcher", BatchImage(String): "batch-image", DetachedPid(DetachedPidFailure): "detached-pid" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -504,26 +506,30 @@ variant!(BudgetSetFailure { CreateJob(OsFailure): "create-job", SetJobLimit(OsFa
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JailFailure {
-    Sequence(JailFailureSequence),
-    NoParent(String),
-    Delegate(JailFailureDelegate),
-    Create(JailFailureCreate),
     Limit(JailFailureLimit),
     Membership(JailFailureMembership),
 }
-variant!(JailFailure { Sequence(JailFailureSequence): "sequence", NoParent(String): "no-parent", Delegate(JailFailureDelegate): "delegate", Create(JailFailureCreate): "create", Limit(JailFailureLimit): "limit", Membership(JailFailureMembership): "membership" });
+variant!(JailFailure { Limit(JailFailureLimit): "limit", Membership(JailFailureMembership): "membership" });
 
+/// A guest command domain's lifetime step that failed: ral's cleanup
+/// failure, never the program's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SequenceFailure {
-    CreateParent(Box<IoCause>),
-    Open(Box<IoCause>),
-    Lock(OsFailure),
-    Read(Box<IoCause>),
-    Malformed(Vec<u8>),
-    Exhausted,
-    Write(Box<IoCause>),
+pub enum DomainFailure {
+    Os(DomainFailureOs),
+    Outlived(DomainFailureOutlived),
 }
-variant!(SequenceFailure { CreateParent(Box<IoCause>): "create-parent", Open(Box<IoCause>): "open", Lock(OsFailure): "lock", Read(Box<IoCause>): "read", Malformed(Vec<u8>): "malformed", Exhausted: "exhausted", Write(Box<IoCause>): "write" });
+variant!(DomainFailure { Os(DomainFailureOs): "os", Outlived(DomainFailureOutlived): "outlived" });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum DomainStep {
+    Create,
+    Open,
+    Kill,
+    Observe,
+    Remove,
+}
+label!(DomainStep);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -1061,36 +1067,6 @@ record!(BudgetCountFailureKernel {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JailFailureSequence {
-    pub path: String,
-    pub cause: SequenceFailure,
-}
-record!(JailFailureSequence {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JailFailureDelegate {
-    pub parent: String,
-    pub cause: Box<IoCause>,
-}
-record!(JailFailureDelegate {
-    parent: "parent",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JailFailureCreate {
-    pub cgroup: String,
-    pub cause: Box<IoCause>,
-}
-record!(JailFailureCreate {
-    cgroup: "cgroup",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JailFailureLimit {
     pub cgroup: String,
     pub file: CgroupLimitFile,
@@ -1112,6 +1088,30 @@ record!(JailFailureMembership {
     cgroup: "cgroup",
     step: "step",
     cause: "cause"
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainFailureOs {
+    pub domain: String,
+    pub step: DomainStep,
+    pub cause: OsFailure,
+}
+record!(DomainFailureOs {
+    domain: "domain",
+    step: "step",
+    cause: "cause"
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainFailureOutlived {
+    pub domain: String,
+    pub grace_ms: Count,
+    pub pids: Vec<u32>,
+}
+record!(DomainFailureOutlived {
+    domain: "domain",
+    grace_ms: "grace-ms",
+    pids: "pids"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1212,6 +1212,11 @@ impl LaunchFailure {
             Self::Dacl(cause) => format!("AppContainer confinement failed: {}", cause.describe()),
             Self::Budget(cause) => cause.describe(),
             Self::Jail(cause) => format!("guest jail: {}", cause.describe()),
+            Self::Domain(cause) => cause.describe(),
+            Self::DetachInDomain(domain) => format!(
+                "this ral runs inside guest command domain `{domain}`, which ends when that \
+                 command is cancelled or its session ends, so nothing started here can outlive it"
+            ),
             Self::Launcher(cause) => cause.describe(),
             Self::BatchImage(program) => format!("refused Windows batch program {program:?}"),
             Self::DetachedPid(cause) => cause.describe(),
@@ -1900,38 +1905,31 @@ impl BudgetSetFailure {
 impl JailFailure {
     pub fn describe(&self) -> String {
         match self {
-            Self::Sequence(value) => value.describe(),
-            Self::NoParent(path) => {
-                format!("'{path}' has no parent, so it is not inside a cgroup2 mount")
-            }
-            Self::Delegate(value) => value.describe(),
-            Self::Create(value) => value.describe(),
             Self::Limit(value) => value.describe(),
             Self::Membership(value) => value.describe(),
         }
     }
 }
 
-impl SequenceFailure {
+impl DomainFailure {
     pub fn describe(&self) -> String {
-        self.describe_file("the sequence file")
-    }
-
-    fn describe_file(&self, file: &str) -> String {
         match self {
-            Self::CreateParent(cause) => format!(
-                "cannot create the parent directory for {file}: {}",
-                cause.describe()
-            ),
-            Self::Open(cause) => format!("cannot open {file}: {}", cause.describe()),
-            Self::Lock(cause) => format!("cannot lock {file}: {}", cause.describe()),
-            Self::Read(cause) => format!("cannot read {file}: {}", cause.describe()),
-            Self::Write(cause) => format!("cannot write {file}: {}", cause.describe()),
-            Self::Malformed(bytes) => {
-                format!("{file} holds {bytes:?}, not a count of jailed commands")
-            }
-            Self::Exhausted => "every UID reserved for jailed commands has been issued".into(),
+            Self::Os(value) => value.describe(),
+            Self::Outlived(value) => value.describe(),
         }
+    }
+}
+
+impl DomainStep {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Create => "create",
+            Self::Open => "open",
+            Self::Kill => "kill the processes in",
+            Self::Observe => "read whether processes remain in",
+            Self::Remove => "remove",
+        }
+        .into()
     }
 }
 
@@ -2568,33 +2566,6 @@ impl BudgetCountFailureKernel {
     }
 }
 
-impl JailFailureSequence {
-    pub fn describe(&self) -> String {
-        self.cause
-            .describe_file(&format!("sequence file '{}'", self.path))
-    }
-}
-
-impl JailFailureDelegate {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot delegate +memory +pids +cpu from '{}': {}; without these controllers the child cgroup cannot enforce its limits, so the command is refused rather than run uncapped",
-            self.parent,
-            self.cause.describe()
-        )
-    }
-}
-
-impl JailFailureCreate {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot create cgroup '{}': {}",
-            self.cgroup,
-            self.cause.describe()
-        )
-    }
-}
-
 impl JailFailureLimit {
     pub fn describe(&self) -> String {
         format!(
@@ -2613,6 +2584,37 @@ impl JailFailureMembership {
             self.step.describe(),
             self.cgroup,
             self.cause.describe()
+        )
+    }
+}
+
+impl DomainFailureOs {
+    pub fn describe(&self) -> String {
+        format!(
+            "could not {} guest command domain `{}`: {}",
+            self.step.describe(),
+            self.domain,
+            self.cause.describe()
+        )
+    }
+}
+
+impl DomainFailureOutlived {
+    pub fn describe(&self) -> String {
+        let held = match self.pids.as_slice() {
+            [] => "was still populated".to_owned(),
+            pids => format!(
+                "still held processes {}",
+                pids.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        format!(
+            "guest command domain `{}` {held} {} ms after ral killed it",
+            self.domain,
+            self.grace_ms.to_u64()
         )
     }
 }
@@ -2706,7 +2708,8 @@ impl LaunchFailure {
         match self {
             Self::Unavailable(cause) => cause.advice(),
             Self::Prepare(cause) => cause.advice(),
-            Self::Jail(cause) => cause.advice(),
+            Self::Domain(cause) => cause.advice(),
+            Self::DetachInDomain(_) => vec!["Run `detach` from the session's own shell; a program that daemonises here is adopted by the session.".into()],
             Self::Pin(cause) => cause.advice(),
             Self::Projection(cause) => cause.advice(),
             Self::Parcel(cause) => cause.advice(),
@@ -2733,17 +2736,22 @@ impl PrepareFailure {
     }
 }
 
-impl JailFailure {
+impl DomainFailure {
     pub fn advice(&self) -> Vec<String> {
         match self {
-            Self::Sequence(JailFailureSequence {
-                cause: SequenceFailure::Malformed(_) | SequenceFailure::Exhausted,
+            Self::Os(DomainFailureOs {
+                step: DomainStep::Create | DomainStep::Open,
                 ..
-            }) => vec!["Restarting the guest resets its sequence in /run.".into()],
-            Self::NoParent(_) => {
-                vec!["Is the jail root the path where this guest mounts cgroup2?".into()]
-            }
-            _ => Vec::new(),
+            }) => vec!["The command did not run.".into()],
+            Self::Os(DomainFailureOs {
+                step: DomainStep::Kill | DomainStep::Observe,
+                ..
+            }) => vec!["Its processes may still be running; the session kills them when it ends.".into()],
+            Self::Os(DomainFailureOs {
+                step: DomainStep::Remove,
+                ..
+            }) => vec!["Nothing runs in it; the empty directory goes when the session ends.".into()],
+            Self::Outlived(_) => vec!["The session keeps it, listed as unkilled among its remnants, and kills it again when the session ends.".into()],
         }
     }
 }

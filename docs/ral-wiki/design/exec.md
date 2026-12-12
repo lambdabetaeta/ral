@@ -270,7 +270,8 @@ stopped with `SIGTTIN`.
   with its owner's input and no capture.
 - **A refused command handoff retains restoration responsibility through
   teardown.** The owned group is killed before its leader is reaped, then the
-  child is killed/reaped, saved state restored, and the jail released.
+  child is killed/reaped, saved state restored, and a guest command's domain
+  killed.
   `Unstarted::Refused` names the handoff and OS error; the command may already
   have produced effects. Every failed start owns its already-started output
   drains until caller settlement: a lone run settles before propagating the
@@ -301,8 +302,9 @@ and `ending`
 
 - **Building a launch only describes it; starting it acts.** `prepare` waits
   on nothing a stop must end, so it can only be refused. Two exceptions touch
-  the world: a guest jail's cgroup, which `JailCgroup::drop` removes if the
-  built launch is dropped, and Linux's bwrap host probe, which waits on bwrap
+  the world: a guest command's domain, a cgroup leaf whose `Drop` requests
+  its kill if the built launch is dropped, leaving the empty leaf to the
+  session's end, and Linux's bwrap host probe, which waits on bwrap
   children once per process. Every step that can be stopped runs in `start`,
   through the direct or enveloped spawn, under the run's scope. On Unix the spawn reads the
   scope once before the fork and then waits under it for the trampoline's
@@ -359,7 +361,18 @@ and `ending`
   bypassing bindings and the whole handler stack, including base frames.
   Handlers cannot intercept `detach` itself; a value binding stubs it:
   `let detach = { |desc program args| return [pid: 0, desc: $desc] }`
-  (`core/src/shell/exec/command/detach.rs`, `docs/SPEC.md` §11.5).
+  (`core/src/shell/exec/command/detach.rs`, `docs/SPEC.md` §11.5). A ral
+  running inside a guest command's domain refuses `detach`
+  (`LaunchFailure::DetachInDomain`): that domain ends with its command or its
+  session, so nothing started there could outlive it.
+- **In a guest command domain.** In a synod guest a kept command lives in a
+  cgroup only it may kill. When its own process ends with no cause in force,
+  an empty domain is removed and a populated one, its *remnants*, is adopted
+  by the session: each drain delivers what its pipe holds and discards the
+  rest, the next ready boundary reports the remnants on stderr, and the
+  session's end kills them. A cause in force kills the domain instead
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]],
+  [[design/residency|residency]]).
 - **A host hook.** The REPL's external editor runs `$VISUAL`/`$EDITOR`
   through `Shell::run_external`, `^program args…` for a host holding no
   syntax, which skips bindings and handlers.
@@ -463,6 +476,7 @@ wording (`core/src/fact/error.rs`; `core/src/shell/runtime/error.rs`). The
 | grant refusal | the judgment denies the program | failure, `denied` | 1 |
 | argument refusal | an argument is not a word | failure, `invalid` | 1 |
 | launch refused | startup is refused: the envelope or launcher fails to exec, a step of ral's own before the `execve` fails, the trampoline refuses, the envelope dies before the program starts, or a terminal handoff is refused after exec | failure, `launch` | 1 |
+| cleanup failed | ral cannot kill, observe or remove a guest command's domain, or a killed domain is still populated after the grace; it displaces success or the program's own failure, kept as context, never an exit or a stop | failure, `launch` | 1 |
 | stopped | a death by a signal of a cause in force, or a cause the start sees before the program runs | stop | 124, 130, 131, 141, 143 |
 | cut at the write | a non-final stage writes after its reader ended | stop, forgiven by its pipeline | none |
 

@@ -12,6 +12,8 @@
 #[cfg(target_os = "linux")]
 mod assemble;
 #[cfg(target_os = "linux")]
+mod cgroup;
+#[cfg(target_os = "linux")]
 mod engine;
 #[cfg(target_os = "linux")]
 mod folders;

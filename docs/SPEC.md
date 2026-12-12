@@ -2972,6 +2972,7 @@ Lifetime and failure are independent:
 | A gather's child, including a worker's child | yes (§11.3) | its owner joins it |
 | A loose session `spawn` or `watch` | only when explicitly observed | a returning batch script waits; a halt takes it down |
 | An external started with `detach` | no | outlives the session |
+| What a guest command leaves running when it ends | no; the command's own status is its outcome | adopted by the session; killed when the session ends |
 
 A loose worker's ending never fails the run or the session; only `await`,
 `race` or `poll` observes it. A script that returns waits for its still-unclaimed
@@ -2981,6 +2982,28 @@ that halts — `exit`, an uncaught failure, a stop or a panic — takes them dow
 at session end instead; Ctrl-C during the wait halts it too. In batch, a
 failing unclaimed worker leaves no failure notice or diagnostic and does not
 change the exit status; any bytes it wrote are still replayed on return.
+
+In a synod guest every process a command starts lives in a cgroup that only
+that command can kill, its *domain*. When the command's own process ends and
+no cancellation is in force, an empty domain is removed and a populated one,
+the command's *remnants* (a daemon it started, say), is adopted by the
+session. Adoption is not a failure. The command's captured output is exactly
+what its pipes held when its process ended; what a remnant writes afterwards
+to an inherited stream is discarded. The next ready boundary reports each
+adoption on the run's stderr, naming the command, how many processes it left,
+up to three of them by name and pid, and which streams they still held. A
+host may list remnants among its resources; nothing else reaches them: no
+builtin lists or kills one, only the remnant's own command (`tmux
+kill-server`, say) ends it early, and the session kills them when it ends. A
+cancellation in force when the command ends (an interrupt, a wall, `cancel`, a
+sibling stage's failure or `exit`) kills the whole domain instead. A remnant
+already adopted therefore survives a later `cancel` of the worker that ran its
+command. A stage reading a pipeline edge that a remnant still holds waits
+until the remnant closes it or the run is cancelled. If ral cannot kill,
+observe or remove a domain, or a killed domain still holds processes after
+the grace, the command fails with that cleanup failure, which keeps the
+command's own failure as context; beside an `exit` or a stop, which it never
+displaces, the failure is reported at the next ready boundary instead.
 
 A forgotten `spawn { serve }` can therefore keep a returning script alive.
 A worker no longer needed is `cancel`led; an `exit` takes every loose worker
@@ -3540,8 +3563,12 @@ a new session. It preserves the logical working directory, environment, and
 the sandbox projection active at birth. Later grants cannot widen it. Inside a
 synod guest every survivor joins one shared `ral-exec/detached` cgroup:
 together they have one command's allowance (6 GiB memory, 1024 tasks, 400% CPU).
-Each runs under the guest's one command uid/gid and outlives the engine that
-birthed it; machine halt kills them all. An active grant may refuse the operation by omitting
+Each runs under the guest's one command uid/gid and outlives the session that
+birthed it; machine halt kills them all. Only the session's own shell can
+detach: a ral running inside a guest command's domain (§11.1) refuses
+`detach` before any process is born, since that domain ends with its command
+or its session and nothing started there could outlive it. A program that daemonises there is
+adopted by the session instead. An active grant may refuse the operation by omitting
 `` `detach `` from `shell` before any process is born.
 
 `detach` is Unix-only and present where the host installs it, with no call
@@ -3915,7 +3942,7 @@ Dynamic loader injection variables such as `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY
 
 Under a restricted filesystem no host terminal is reachable by name. Where bubblewrap can create a fresh devpts the child gets a private one; where it cannot (a container whose mount policy refuses devpts, as SELinux's `container_t` does), the envelope has no devpts at all: the child keeps the terminals it inherits and allocates none, so a program that needs a pty (`tmux`, `script`, `ssh -t`) fails there. Running the container `--privileged` lifts it.
 
-**Guest engines.** On Linux x86-64 and aarch64, `--guest-engine` requires root and one absolute cgroup root. Every command runs under one shared unprivileged uid/gid, with resource-limited cgroup membership, `NO_NEW_PRIVS`, the host envelope's seccomp deny-set, and close-on-exec marking above stderr. Kept commands own transient `engine-<pid>/exec-<seq>` cgroups whose teardown kills their members and removes them, including on setup or launch failure. A teardown that fails as the command settles is reported: it is the command's failure when the command otherwise succeeded, and a hint on the command's own failure; an exit or a stop is unchanged. A pipeline stage cut because its reader ended (§7.6) otherwise succeeded, so its failed teardown is reported; a stage the pipeline itself stopped is a stop, and its teardown's failure is not. Removing a cgroup is attempted even when killing its members fails, and a cgroup already gone counts as killed; when both steps fail, the kill's failure is reported first. Detached commands share the `detached` leaf and one command's allowance (§11.5); preparing, failing or abandoning a launch never tears down that shared membership. This needs Linux 5.11; any setup failure refuses launch. The guest sets Yama `ptrace_scope` to 3, so no command can attach to or open the memory of another; sharing a uid, any command may still signal another command and read its other `/proc` entries (`environ`, `fd/*`). `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with loopback up: local IP works within the command, IP egress and outside abstract Unix sockets are out of reach, and pathname Unix sockets remain reachable through the shared filesystem and can relay for it. The evaluator still checks ral-owned filesystem operations and direct command admission. The admitted utility's own file operations and internal execs, as well as its descendants', have no per-grant filesystem or executable-path projection: the jail replaces bubblewrap and Landlock. Guest-visible topology, read-only mounts and Unix ownership/modes remain the filesystem perimeter; the host-side `NetPolicy` remains the destination gate for guest egress. The protocol version covers confinement and frames; every attach refuses a mismatch, including media without the guest deny-set.
+**Guest engines.** On Linux x86-64 and aarch64, `--guest-engine` requires root and the absolute path of the session cgroup the guest's init made for it. Every command runs under one shared unprivileged uid/gid, with resource-limited cgroup membership, `NO_NEW_PRIVS`, the host envelope's seccomp deny-set, and close-on-exec marking above stderr. Each kept command gets its own cgroup in its session, `ral-exec/session-<n>/exec-<k>`, which only that command may kill: it is killed with its members on a setup or launch failure and under a cancellation, removed when empty, and otherwise adopted by the session (§11.1); the session's end kills and removes it. A cleanup that fails is reported as §11.1 says: the command's failure when the command otherwise succeeded, keeping its own failure as context; an exit or a stop is unchanged, and the failure is reported at the next ready boundary. A pipeline stage cut because its reader ended (§7.6) otherwise succeeded, so its failed cleanup is its failure; a stage the pipeline itself stopped is a stop. A cgroup already gone counts as killed and removed. Detached commands share the `detached` leaf and one command's allowance (§11.5); preparing, failing or abandoning a launch never tears down that shared membership. This needs Linux 5.11; any setup failure refuses launch. The guest sets Yama `ptrace_scope` to 3, so no command can attach to or open the memory of another; sharing a uid, any command may still signal another command and read its other `/proc` entries (`environ`, `fd/*`). `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with loopback up: local IP works within the command, IP egress and outside abstract Unix sockets are out of reach, and pathname Unix sockets remain reachable through the shared filesystem and can relay for it. The evaluator still checks ral-owned filesystem operations and direct command admission. The admitted utility's own file operations and internal execs, as well as its descendants', have no per-grant filesystem or executable-path projection: the jail replaces bubblewrap and Landlock. Guest-visible topology, read-only mounts and Unix ownership/modes remain the filesystem perimeter; the host-side `NetPolicy` remains the destination gate for guest egress. The protocol version covers confinement and frames; every attach refuses a mismatch, including media without the guest deny-set.
 
 **Windows.** A launch whose filesystem region holds every path (exarch's `dangerous` with an exclusion from `--extend`, or a restrict file that only excludes) is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive; the in-process guard still judges. A Windows sandbox cannot have access taken away beneath a folder it is granted, so an allowance holding an exclusion is carved at each launch: it is granted as its entries as they exist then, less entries excluded by position or identity, down to each exclusion, and each directory on the way is granted only the listing of its own names. The entries and listed directories are pinned and stamped through the handles carving examined. An entry made in a carved directory during a run is unreadable to that run, the excluded name included; nothing can be created or renamed into a carved directory; a link among its entries is not granted or followed; and its entries' names and listed metadata are visible. A launch is refused whose exclusion lies on or around an allowance, the program it runs included, since nothing can be carved there. Every exclusion is then checked at each launch against the sandbox's own access, and the launch is refused, naming the object, if anything beneath the exclusion is open to it: an entry granted to every sandbox (`ALL APPLICATION PACKAGES`), or a hard link to a granted file. ral uses a projection-specific AppContainer token, filesystem capability SIDs, and a Job Object. AppContainer is deny-by-default: a child confined only to obtain ``net: `offline`` does not automatically retain ordinary access to the user’s working tree. Windows has no path-based executable filter, so an admitted program may execute another visible program internally. Network and UNC grant paths are unsupported. The read floor is `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, which AppContainer already reads. A host's ambient `ALL APPLICATION PACKAGES` grants may reach beyond the floor: the kernel is then wider than ral's own check, never narrower, and only a less-privileged AppContainer could close it. Filesystem capability entries are attached to NTFS objects; same-volume renames and hard links can therefore preserve or omit authority differently from a purely path-based rule. An AppContainer reaches the GPU through Direct3D with no capability to withhold, so ``gpu: `withheld`` is not enforced there: the launch proceeds with the GPU in reach, and the grant exarch shows its agent says so (§12.5).
 

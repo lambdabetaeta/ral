@@ -1,8 +1,8 @@
 ---
 generated_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-verified_at_commit: f63e5fdd
+verified_at_commit: 90d55e6f
 verified_at_date: 2026-12-12
-anchors: [StartFailure, StartFailure::settle, Connection, PendingDrains::start, SINK_BUFFER_CAP, Drains::join_under, Prepared::start, Launch::born, Launch::spawn_detached, EnvelopedLaunch::spawn_detached, ProgramLaunch, TerminalHold, drained, Started::collect, spawn_child, Placement::NewSession, process::deadline, WorkerRegistry, Stamp, Owner, builtin_workers, WorkerRow, spawn_detached, Command, Survivor, Capture, decode_utf8_strict, CapturedBytes::peek]
+anchors: [StartFailure, StartFailure::settle, Connection, PendingDrains::start, SINK_BUFFER_CAP, Drains::join_under, Prepared::start, Launch::born, Launch::spawn_detached, EnvelopedLaunch::spawn_detached, ProgramLaunch, TerminalHold, drained, Started::collect, spawn_child, Placement::NewSession, process::deadline, WorkerRegistry, Stamp, Owner, builtin_workers, WorkerRow, spawn_detached, Command, Survivor, Capture, decode_utf8_strict, CapturedBytes::peek, Drains::hand_off, Domain::adopt, enclosing, LaunchFailure::DetachInDomain, DETACHED_CGROUP]
 ---
 
 # Output capture and detachment
@@ -68,8 +68,8 @@ A captured stream is a `Sink::Buffer` fed by a *pump* — see [[map/core/io-proc
   ([[decisions/261109_a-drain-owns-its-reader|a-drain-owns-its-reader]]).
 - The pump is joined *after* the child is waited, and after the kill: the
   collector, every external's one waiter, files the child's end, and its
-  settlement then finishes the guest jail, joins the pump handles under the
-  scope, and only then reads the ending (`drained`,
+  settlement then disposes of a guest command's domain, joins the pump
+  handles under the scope, and only then reads the ending (`drained`,
   `core/src/shell/exec/pipeline/collect.rs`, [[map/core/runtime|runtime]]). A
   foreground command returns only once every byte the child wrote has been
   copied and the pipe has closed.
@@ -80,7 +80,7 @@ A captured stream is a `Sink::Buffer` fed by a *pump* — see [[map/core/io-proc
   registered. A handoff or confinement refusal can follow exec and output:
   `Launch::born` kills an envelope's named payload group and the fresh group
   its applied step leads, and no other, before reaping its child; it then
-  restores retained terminal state and releases the jail. A joined child's descendants
+  restores retained terminal state and kills a guest command's domain. A joined child's descendants
   remain its enclosing owner's responsibility, so drain settlement cannot
   block that owner's launch rollback. The failed-start join has an empty kill
   callback; it never addresses a numeric group ID after reap.
@@ -96,6 +96,17 @@ A captured stream is a `Sink::Buffer` fed by a *pump* — see [[map/core/io-proc
 - The release condition is *EOF, not exit*. A pipe closes when its last writer's
   descriptor closes — so a child that has itself exited but left a grandchild
   holding the inherited write end keeps the pump blocked.
+- **In a synod guest the release is the exit, when a remnant holds the pipe.**
+  A command's processes live in its domain. If the domain is still populated
+  when the command's own process ends, with no cause in force, the session
+  adopts it and its drains are handed off (`Drains::hand_off`): each delivers
+  exactly what its pipe holds (`FIONREAD`), every byte the exited process
+  wrote, then discards to EOF holding no sink. The capture is exact, nothing
+  waits, and a remnant writing to the inherited stream sees no `EPIPE`; its
+  later output is discarded, and the report says which streams it held
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+  An interior pipeline edge is not cut: its reader waits for the remnant to
+  close it, or for the run's cancellation.
 
 ## A never-closing pipe stalls the foreground to the wall
 
@@ -119,7 +130,8 @@ A captured stream is a `Sink::Buffer` fed by a *pump* — see [[map/core/io-proc
   at status 124 rather than `killed by signal 15`.
 - This is correct, not a defect: an inline command that never closes its pipe is
   genuinely work the run cannot finish, so the run bounds it and tears down its
-  tree. The cancel→drain→collect path is the same one pipelines reap by
+  tree. In a synod guest only a command whose own process never exits stalls
+  so; a daemon that outlives its command is adopted instead (above). The cancel→drain→collect path is the same one pipelines reap by
   ([[internals/pipeline-execution|pipeline-execution]]).
 
 ## `spawn` moves the work off the run
@@ -316,8 +328,14 @@ of the child's pgid. It is a first-class value with type
 - In a guest, all survivors join **one shared `ral-exec/detached` leaf**,
   limited as one command is, and runs as the one guest uid, `GUEST_ID`. A launch holds
   no teardown authority over that leaf, even if preparation or exec fails.
-  Engine teardown reaches only its kept commands; machine halt reaches both
-  ([[map/core/io-process|io-process]]).
+  A session's end reaches only its own commands and their remnants; machine
+  halt reaches both ([[map/core/io-process|io-process]]).
+- **Only the session's own shell detaches.** A ral running inside a guest
+  command's domain, below `ral-exec/` but outside `detached`, refuses `detach`
+  before preparing anything (`LaunchFailure::DetachInDomain`, read from
+  `/proc/self/cgroup` by `enclosing`): the domain ends with its command or its
+  session, so nothing started there could outlive it. A program that
+  daemonises there is adopted by the session instead.
 - A detached row has no place in a resident fold even if one wanted the
   ledger's uniformity, because that fold demands `cancel()` and every answer is
   wrong — a no-op lies about the edge, a `kill` re-asserts the ownership the

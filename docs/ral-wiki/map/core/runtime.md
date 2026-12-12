@@ -1,6 +1,6 @@
 ---
-generated_at_commit: f9ac94f8
-generated_at_date: 2026-11-12
+generated_at_commit: 90d55e6f
+generated_at_date: 2026-12-12
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 
@@ -113,16 +113,19 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     judged program by its real path, the shown spelling as `argv[0]`
     ([[internals/exec-judgment|exec-judgment]]).
   - **The argv-shape step is one refused set read at two moments.**
-    `check_argv` maps each argument's head (`Value::heads`) through
+    `check_argv` maps each argument's head (`ValClos::heads`) through
     `RefusedArg::of_head` (`core/src/ty/exec_arg.rs`) and carries the shape's own `remedy`; the
-    checker maps the argument's *type* through `RefusedArg::of_ty` before the
-    run, so this is the backstop for what a type variable hid from it
+    checker maps the argument's *type* head (`Unifier::inspect_ty_head`)
+    through the same `of_head` before the run, so this is the backstop for what a type variable hid from it
     ([[invariants/exec-argv-is-words|exec-argv-is-words]],
     [[decisions/260812_exec-boundary-gated-statically|exec-boundary-gated-statically]]).
   - `command/detach.rs` receives a description, a program name and an argv
     slice from the first-class native `detach`, whose type is
     `String → String → [String] → F [pid: Int, desc: String]`. It checks
-    `ShellVerb::Detach` permission and then uses the same command lookup,
+    `ShellVerb::Detach` permission, refuses inside a guest command domain
+    (`process::domain::enclosing`, `LaunchFailure::DetachInDomain`: that
+    domain ends with its command or session, so nothing started there could
+    outlive it), and then uses the same command lookup,
     admission and preparation (`Ownership::Surrendered`) up to
     the one act that differs, `Prepared::detach`, private to that file:
     the child is born by
@@ -159,7 +162,7 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     The direct tenant handoff belongs to `Placement::land`, not collection;
     `lend` requires a `LeaderGroup` borrowed from the unreaped fresh leader.
     Refusal kills the group while its leader pins the ID, kills/reaps the child,
-    restores state, and releases the jail; the caller then settles the
+    restores state, and abandons the guest command domain; the caller then settles the
     `StartFailure` drains with no later numeric-ID kill before returning the
     refusal. There is no parking: the reaper answers any stop with `SIGCONT`
     ([[internals/pipeline-execution|pipeline-execution]],
@@ -253,8 +256,9 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     channel as `Event::Ended(ix, _)`. `file_external_end` reaps the watch,
     after the stage has left `stages`, so no later `KillStage` can name a
     reaped pid, and releases the held-open edge, leaving an `ExternalEnd
-    { drain: Drain, settlement: Settlement }` to the fold: `Drain` is the jail
-    and the pumps, which wait on the group kill; `Settlement` is what the
+    { drain: Drain, settlement: Settlement }` to the fold: `Drain` is the guest
+    command domain, disposed of first, and the pumps, which wait on the group
+    kill or, at adoption, are handed off; `Settlement` is what the
     ending reads. `file_thread_end` joins before releasing the held edge;
     `collect/tests.rs` checks that repeated pipelines return with no live
     stage tickets. These tickets outlive the stage's child shell, so they
@@ -321,9 +325,15 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     kills whenever it is dropped with a stage still unobserved. `fold` opens
     with `vacate`, which hears out every queued report and returns the loan
     before any pump is joined, then settles each external through
-    `StageEnd::settle` and `Settlement::observe`, where `with_teardown` folds
-    the jail's checked `finish` into the ending, save a stop or escalation the
-    collector sent, whose teardown is dropped: the one place `&mut Shell`
+    `StageEnd::settle` and `Settlement::observe`. There `drained` disposes of
+    the stage's domain (`disposed`): under a cause in force (sent, the
+    scope's, or the collector's `teardown`, which `Window` carries to a stage
+    filed before it) it is finished; with none an empty one is released and a
+    populated one adopted by the session, its pumps handed off
+    ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+    `amend` folds the cleanup into the ending: a failure displaces success or
+    the program's error, kept as context, and beside a stop or an exit goes to
+    the session's notices: the one place `&mut Shell`
     reaches an external's settlement (audit synthesis, exit-hint lookup,
     sandbox-denial augmentation). The verdicts join by `stronger` over
     `Break::rank`, an escape outranking an error and ties going to the earlier
@@ -359,19 +369,23 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
   ([[decisions/260617_sandbox-external-children|sandbox-external-children]]).
   Inside a *guest*, preparation takes neither projection branch:
   `jail::guest()` marks every spawn as already confined by the spawn
-  jail: the one unprivileged `GUEST_ID`, a per-exec cgroup, the envelope's
+  jail: the one unprivileged `GUEST_ID`, a per-command domain of the
+  engine's session (`Confinement::apply_guest_jail` renders, in ral's
+  quoting, the command line it is named by), the envelope's
   seccomp deny-set, and close-on-exec marking of every descriptor above
   stderr.
   An offline command also gets a fresh network namespace with loopback up;
   IP and outside abstract Unix sockets are out of reach, while pathname
   Unix sockets remain reachable through the filesystem.
-  `process/jail.rs` ([[map/core/io-process|io-process]]) carries the plan,
-  and `jail/linux.rs` enforces it before the pgid and detach hooks, since bwrap
-  needs the user namespaces the guest boot disables; the in-process guards
-  apply unchanged, and the collector's external stage tracks the per-exec `JailCgroup`, so
-  cancel and settle kill the whole tree through `cgroup.kill` (a
-  `setsid`'d grandchild cannot leave its cgroup) while the grace phase
-  stays group-addressed (`docs/SPEC.md` §12.11).
+  `process/jail.rs` and `process/domain.rs`
+  ([[map/core/io-process|io-process]]) admit it, and `jail/linux.rs` enters
+  it before the pgid and detach hooks, since bwrap needs the user namespaces
+  the guest boot disables; the in-process guards apply unchanged, and the
+  collector's external stage owns the `Domain`, so a teardown kills the whole
+  tree through `cgroup.kill` (a `setsid`'d grandchild cannot leave its
+  cgroup), live and filed stages alike (`kill_live`), and a reader-gone cut
+  its own stage's (`StageHandle::cut`), while the grace phase stays
+  group-addressed (`docs/SPEC.md` §12.11).
 `core/src/marshal.rs` and `marshal/` (crate root, not `shell/exec/`)
 encode and read a parent's `Image` and spawn grant as `Marshalled`. Every
 helper session, in process or in a VM, starts through `Shell::child_of` over

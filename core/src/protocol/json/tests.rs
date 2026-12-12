@@ -701,6 +701,7 @@ fn probes_round_trip_every_available_arm_and_preserve_portable_subjects() {
         Probe::Bindings,
         Probe::PathEntries("a/b".into()),
         Probe::Grants,
+        Probe::Remnants,
     ];
     #[cfg(feature = "test-util")]
     probes.extend([Probe::WorkerCount, Probe::GrantDepth]);

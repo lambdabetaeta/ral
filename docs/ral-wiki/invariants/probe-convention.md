@@ -19,8 +19,8 @@ silence.
 
 `/resources` is a **fold over the registered probes**, not a bespoke report.
 It has two halves, split by who may legally read what: the agent assembles
-its own rows on its attend thread (the shell's worker registry and bindings,
-its inbox, model projection, record log, and disk) and emits them as one
+its own rows on its attend thread (the shell's worker registry, the guest
+session's remnants and the bindings, its inbox, model projection, record log, and disk) and emits them as one
 `Transient::Resources` —
 raw rows beside the rendered card — and the frontend appends the rows for the
 accumulators *it* owns (scrollbacks, views, the bus) at render time. Neither

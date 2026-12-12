@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f63e5fdd
+generated_at_commit: 90d55e6f
 generated_at_date: 2026-12-12
 covers_paths: [core/src/io/, core/src/io.rs, core/src/process/, core/src/process.rs]
 ---
@@ -21,7 +21,7 @@ The child keeps the process handle, and the spawning thread releases the thread 
 
 `io/frame.rs` owns length-prefixed JSON framing for protocol channels;
 marshalled parents have no inner frame ([[map/core/transport|transport]]).
-Process syscall-site declarations live in `process/site.rs`, beside the launch, wait and jail operations they name.
+Process syscall-site declarations live in `process/site.rs`, beside the launch, wait, jail and domain operations they name.
 
 `io/state.rs` holds `Io`, the per-`Shell` streams (stdin / stdout / stderr),
 where `stdout` is wherever the running computation writes — a capture buffer,
@@ -88,7 +88,11 @@ duplicate ([[internals/pipeline-execution|pipeline execution]]).
   use one binding and `Launch::dup_stdout_to_stderr` on Unix and Windows.
   `Drains::join_under` waits explicitly, including when the caller settles
   `Prepared::start`'s `StartFailure` after any pipeline rollback and join;
-  dropping drains stays non-blocking and detaches them.
+  dropping drains stays non-blocking and detaches them. On Linux each drain
+  polls its reader beside an eventfd: `Drains::hand_off`, the settlement of a
+  guest command adopted or left unkilled, cuts every drain, which delivers what its pipe holds
+  (`FIONREAD`), lets go of its sink and discards to EOF; it returns the
+  streams a remnant still held, once every drain delivered, never at EOF.
   See [[decisions/261109_a-drain-owns-its-reader|a-drain-owns-its-reader]].
 - `poll.rs` — `poll_slice`, the one sliced fd wait (Unix): wait for readiness
   for at most `POLL_SLICE`, `EINTR` retried against the slice's own deadline.
@@ -361,10 +365,10 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   ([[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]):
   `spawn`, which hands back a `Spawned<Group>` (the child, its `Group`
   ([[invariants/a-child-lands-once|a-child-lands-once]]), its opaque
-  `TerminalHold` and any jail cgroup),
+  `TerminalHold` and any guest command domain),
   and the `cfg(unix)` `spawn_detached`, a double-fork whose grandchild is reparented
   to init — its pid comes back but nothing else does, so there is no handle,
-  no wait, and no `JailCgroup` comes back — shared membership never owns one (below). Unix
+  no wait, and no `Domain` comes back — shared membership never owns one (below). Unix
   lowers to `std::process::Command`: its `ChildSetup` (stderr merge, payload
   capture, limits, guest-jail entry) becomes one `pre_exec` hook, in one order,
   ahead of the pgid/fd discipline, and the command is dropped right after the
@@ -380,12 +384,12 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   `born` is the one kept-birth body for every platform, over a per-platform
   `create`: it hears the launcher, a kept envelope's payload group first, and
   lands on the child's `LeaderGroup` and a clone of the payload's handle,
-  retaining the applied step, child, request and jail throughout. The child is
+  retaining the applied step, child, request and domain throughout. The child is
   held in an `Unlanded` until it lands: dropped otherwise, it kills the
   payload's handle, then the child's fresh group through
   `ChildHandle::leader_group` while the unreaped child pins it, then kills/reaps
   the child. `born` then drops the request to restore captured state and
-  releases the jail. `Ownership` (`Kept`, `Surrendered`, the second
+  abandons the domain, as a fork that never happened does. `Ownership` (`Kept`, `Surrendered`, the second
   `cfg(unix)`) is the launch's lifetime intent, read by the envelope, the
   warrant, the guest jail and the command and pipeline launches. A Unix launch
   holds at most one `Launcher` (name, report, and on Linux the diagnostics file
@@ -410,98 +414,76 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   `ReaderGone < Interrupted < Cancelled < TimedOut < Terminated < Aborted`
   order — is narrated in
   [[internals/cancellation|cancellation]].
-- `jail.rs` — the *guest spawn jail*'s decision layer. Every command runs as
-  the one unprivileged uid/gid `guest_abi::layout::GUEST_ID`, so tools and
-  their caches under `HOME` (`/tmp/home`) agree on ownership; `ral-guest`
-  sets Yama's `ptrace_scope` to 3, so none attaches to another or opens its
-  memory, though any may signal another or read its `environ`
+- `domain.rs`, `domain/linux.rs` — guest command lifetime domains
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+  A `Session` is the engine's `ral-exec/session-<n>`, made by init and opened
+  once by the Linux x86-64/aarch64 `--guest-engine <session>` role, named by
+  `guest_abi::layout::ENGINE_FLAG` (`domain::install`, requiring one absolute
+  path and euid 0; read by `domain::session()`). It holds the directory's
+  descriptor, an in-memory leaf counter, the ledger of `Remnant`s and the
+  `News` queue. `Session::admit(command)` makes `exec-<k>` by `mkdirat` on that
+  descriptor and returns the `Domain`, holding the leaf's descriptor and the
+  command line as typed, beside an `Admission`, the leaf's `cgroup.procs`,
+  spent by the child's pre-exec write. Every later step goes through held
+  descriptors, never a path: `kill` writes `cgroup.kill`; `populated` reads
+  `cgroup.events`; `finish(grace)` kills, and kills again on every populated
+  reading, until `populated 0` or the grace ends (`POLLPRI` only wakes the
+  wait; the read is the check), then releases; `release` is one checked
+  `unlinkat`, `ENOENT` counting as removed. A kill, observation or grace that
+  fails leaves the leaf in the ledger as *unkilled*; a failed removal does not.
+  `adopt(held)` prunes emptied remnants, finishes a leaf with no processes
+  left (exited tasks may keep it populated a moment),
+  and otherwise queues an `Adoption` (at most three pids with `comm`, the
+  total, the streams still held) and keeps the leaf; an unreadable population
+  is still adopted. `abandon` is a failed birth's rollback: a finish within
+  `TEARDOWN_GRACE` whose failure is queued as `News::Failed`, as
+  `queue_failure` queues one an exit or a stop outranked. `take_news` empties
+  the queue for the ready boundary; `remnants` reads each remnant's
+  `pids.current` into `RemnantRow`s, skipping empty ones, and never prunes.
+  `Drop` only requests the kill. A failure is a `DomainFailure`:
+  `Os { domain, step, cause }` over `DomainStep` (create, open, kill, observe,
+  remove), or `Outlived { domain, grace_ms, pids }`. `enclosing` reads
+  `/proc/self/cgroup` and names the domain this ral runs in, below `ral-exec/`
+  and outside `detached`, for `detach`'s refusal. Off Linux `Domain` and
+  `Session` are uninhabited enums with the same methods, so an
+  `Option<Domain>` is `None` by type and callers carry no `cfg`.
+- `jail.rs` — the *guest spawn jail*: uid, network, seccomp and budgets.
+  Every command runs as the one unprivileged uid/gid
+  `guest_abi::layout::GUEST_ID`, so tools and their caches under `HOME`
+  (`/tmp/home`) agree on ownership; `ral-guest` sets Yama's `ptrace_scope` to
+  3, so none attaches to another or opens its memory, though any may signal
+  another or read its `environ`
   ([[internals/capability-enforcement#Guest jail|guest jail]]).
-  `GuestJail::plan` mints each exec a bounded `Seq` for a distinct cgroup
-  leaf (`engine-<pid>/exec-<seq>`) under `JailLimits` (memory / pids / CPU),
-  with no syscall in the plan.
-  There is one `GuestJail` per guest process, installed once by the
-  Linux x86-64/aarch64 `--guest-engine <cgroup-root>` role, named by
-  `guest_abi::layout::ENGINE_FLAG` (`jail::install_guest`, requiring one
-  absolute root and euid 0; the root is
-  `guest_abi::layout::EXEC_CGROUP`, which the daemon makes and delegates into
-  at boot; both use `layout::EXEC_CONTROLLERS`. The jail makes
-  `engine-<pid>/exec-<seq>` below it, or the shared `detached` leaf for every
-  survivor, and the daemon removes a dead engine's tree) and read by
-  `jail::guest()`; a wire-seat child engine ([[design/agents|agents]]) is
-  its own process and installs its own, so the
-  sequence number behind each cgroup name is minted
-  **guest-globally**, not per-engine: `linux::next_guest_seq` locks a
-  counter file (`/run/ral/jail.seq`, `O_CREAT`, read-increment-write under
-  an exclusive `flock`, released when the file drops) so every booted
-  engine's jail mints off the one number line and two engines' commands
-  cannot collide on a cgroup name. `Count`
-  stores the issued count: empty at birth, then ten zero-padded ASCII digits;
-  corruption or exhaustion refuses the launch without writing. A fixed-width
-  positional rewrite torn mid-write leaves the old, unissued count or at
-  least the new count; a partial birth is corrupt, so neither reuses an
-  issued sequence. The cgroup
-  path carries the engine's own pid as a grouping label, not a uniqueness
-  guarantee (the sequence file already gives that): `ral-exec/engine-<pid>/
-  exec-<seq>`, so a child engine's teardown stays scoped to its own
-  engine's tree (the daemon kills a dead engine's commands through `engine-<pid>/cgroup.kill`, since they leave its process group) and pid recycling can at worst hand a later engine a dead
-  engine's stale directory name, which its own teardown tolerates.
-  `plan` takes the launch's `process::Ownership`: a `Surrendered` (detached)
-  exec goes to the one `ral-exec/detached` leaf instead, out of every engine's
-  tree. Every jailed exec and the shared survivor pool receive
-  `JailLimits::default()` (6 GiB memory, 1024 pids, 400% CPU). An engine's end
-  spares its survivors as it does on the host; the daemon's halt reaches them. Off a
-  real Linux guest, where `GuestJail` is never actually installed, `plan`
-  falls back to a bounded in-process counter so the module's own tests stay
-  portable; `linux.rs` remains the only place a decision reaches the
-  kernel. `jail/linux.rs` is the thin platform edge that
-  realises a `JailPlan`: the cgroup tree and limit writes; pre-exec cgroup
-  placement, the offline network namespace with loopback up, supplementary-group
-  clear / `setresgid` / `setresuid` / `NO_NEW_PRIVS`, descriptor marking above
-  stderr with `close_range(CLOSE_RANGE_CLOEXEC)`, then the envelope's
-  [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp deny-set]];
-  and the checked teardown: `kill` writes `cgroup.kill`, and `finish` kills,
-  taking `ENOENT` as killed, then removes whatever the kill returned, retrying
-  `EBUSY` for 500 ms and taking `ENOENT` as removed; it reports the kill's
-  failure first, each failure an `Error::io` on `IoSubject::JailCgroup` whose
-  hint states the consequence.
-  `Launch::apply_guest_jail` resolves the programs and opens `cgroup.procs`
-  before the fork (`Entry::prepare`); `Entry::enter_checked`, the last step of the
-  launch's one pre-exec hook, neither allocates nor locks, and any failure
-  refuses launch.
+  `GuestJail` is the engine's session, the shared `detached` leaf's path and
+  `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), built by `jail::guest()`
+  from `domain::session()`. `jail/linux.rs`'s `Entry::prepare` admits by
+  `Ownership`: a kept command gets a domain of the session, its budgets
+  written through `Domain::controls` and the domain abandoned if they fail; a
+  surrendered one opens `ral-exec/detached`, rewrites its budgets
+  idempotently, and owns no domain, so failed preparation, failed spawn and
+  abandoned launch cannot kill existing survivors. A budget that cannot be
+  written refuses the launch rather than run it uncapped. Init delegates the
+  controllers: the cgroup2 root, `ral-exec` and each session enable
+  `layout::EXEC_CONTROLLERS`, so an engine makes no cgroup but its leaves.
+  `Launch::apply_guest_jail` resolves the deny-set and admits before the fork
+  (`Entry::prepare`); `Entry::enter_checked`, the last step of the launch's
+  one pre-exec hook, writes the pid through the `Admission`, isolates an
+  offline network with loopback up, clears supplementary groups, then
+  `setresgid` / `setresuid` / `NO_NEW_PRIVS`, marks descriptors above stderr
+  with `close_range(CLOSE_RANGE_CLOEXEC)`, then installs the envelope's
+  [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp deny-set]]; it
+  neither allocates nor locks, and any failure refuses launch.
   The offline-network test probes user then network namespace creation before
   checking isolation; it skips when unprivileged user namespaces are refused
   or granted without capabilities, as AppArmor can enforce.
   Descriptor marking needs Linux 5.11 and keeps std's error pipe and detach's
   handshake writable until exec; the later pgid and detach hooks run under
-  the deny-set. The tree is
-  built by descent, and the reason is a cgroup2 rule: a controller's files
-  appear in a child only once the parent's `cgroup.subtree_control` enables
-  it, so `memory.max` at the leaf needs an unbroken chain of enabling
-  parents up to the cgroup2 mount itself. `make_delegated` therefore climbs
-  to the first ancestor that already exists — the mount root at the latest,
-  which is exempt from the no-internal-process rule and so may delegate
-  while the daemon and engine still live in it — and enables on the way back
-  down, one level ahead of each mkdir. A parent that will not delegate is
-  refused outright rather than tolerated: a jail whose limits cannot be
-  written must not run the command uncapped instead. `JailPlan` carries
-  `Ownership`: after delegation and before fallible setup, `prepare_cgroup` constructs
-  `Some(JailCgroup)` only for a kept command. Settlement calls
-  `JailCgroup::finish`, whose result `with_teardown` folds into the stage's
-  ending, unless the collector stopped that stage itself
-  ([[internals/pipeline-execution|pipeline-execution]]); `kill` alone
-  is the live teardown's, its failure left to `finish` to report. Dropping an
-  unfinished one, on a setup, wiring or spawn failure or an
-  unwind, kills and removes it unchecked. `Launch` and an external
-  stage carry that option uniformly (`None` off a real guest).
-  Shared detached membership never constructs a teardown guard: failed
-  preparation, failed spawn and abandoned launch cannot kill existing survivors
-  or remove their leaf. The shared limits are rewritten idempotently without
-  delegating controllers below `detached`; there are no per-survivor cgroups
-  to reclaim. The jail itself is process-global (a `OnceLock` in `jail.rs`),
-  so workers, pipeline stages, and forks share one counter; only a guest
-  engine (`--guest-engine`) installs it, and there it replaces the per-command
-  fs/exec projection for the admitted utility and its descendants, while
-  preserving offline network isolation and seccomp
+  the deny-set. `Launch` and an external stage carry an `Option<Domain>`
+  uniformly; settlement disposes of it and `amend` folds a failure into the
+  stage's ending ([[internals/pipeline-execution|pipeline-execution]]). Only a
+  guest engine installs the session, and there the jail replaces the
+  per-command fs/exec projection for the admitted utility and its
+  descendants, while preserving offline network isolation and seccomp
   ([[internals/capability-enforcement#Guest jail|guest jail boundary]],
   [[map/core/runtime|runtime]], `docs/SPEC.md` §12.11).
 

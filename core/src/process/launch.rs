@@ -42,7 +42,7 @@ pub(crate) struct Launch {
     cmd: std::process::Command,
     pub(super) setup: ChildSetup,
     /// Owned until a spawn hands it on.
-    jail: Option<crate::process::jail::JailCgroup>,
+    domain: Option<crate::process::domain::Domain>,
     launcher: Option<Launcher>,
     evidence: Option<setup::Evidence>,
 }
@@ -231,11 +231,11 @@ impl From<crate::process::Cancellation> for Unstarted {
     }
 }
 
-/// A child created, its jail, and `H`, what is left to hear of it.
+/// A child created, its domain, and `H`, what is left to hear of it.
 type Created<H> = Result<
     (
         crate::process::ChildHandle,
-        Option<crate::process::jail::JailCgroup>,
+        Option<crate::process::domain::Domain>,
         H,
     ),
     Unstarted,
@@ -246,8 +246,8 @@ pub(crate) struct Spawned<G> {
     pub(crate) child: crate::process::ChildHandle,
     pub(crate) group: G,
     pub(crate) terminal: crate::process::TerminalHold,
-    /// The guest jail's cgroup, whatever `apply_guest_jail` staged.
-    pub(crate) jail: Option<crate::process::jail::JailCgroup>,
+    /// The guest command domain, whatever `apply_guest_jail` staged.
+    pub(crate) domain: Option<crate::process::domain::Domain>,
 }
 
 #[cfg(windows)]
@@ -407,7 +407,7 @@ impl Launch {
         Self {
             cmd,
             setup: ChildSetup::default(),
-            jail: None,
+            domain: None,
             launcher: None,
             evidence: None,
         }
@@ -492,34 +492,39 @@ impl Launch {
         self.setup.stderr_to_stdout = true;
     }
 
-    /// Prepare the cgroup and confinement without installing child actions.
+    /// Admit `command`, the line as typed, to the cgroup `ownership` picks
+    /// and prepare confinement, without installing child actions.
     ///
     /// # Errors
-    /// Seccomp compilation or any cgroup setup error.
+    /// Seccomp compilation, admission, or a budget's write.
     #[cfg(seccomp)]
     pub(crate) fn apply_guest_jail(
         &mut self,
-        plan: &crate::process::jail::JailPlan,
+        jail: crate::process::jail::GuestJail,
+        ownership: Ownership,
+        net: Option<crate::authority::policy::Net>,
+        command: String,
     ) -> Result<(), Error> {
-        let (cgroup, entry) = crate::process::jail::linux::Entry::prepare(plan)?;
-        self.jail = cgroup;
+        let (domain, entry) =
+            crate::process::jail::linux::Entry::prepare(jail, ownership, net, command)?;
+        self.domain = domain;
         self.setup.guest_jail = Some(entry);
         Ok(())
     }
 
-    /// The command with its setup installed, and its jail cgroup, for a test
+    /// The command with its setup installed, and its domain, for a test
     /// that probes the child after that setup.
     #[cfg(all(test, seccomp))]
     pub(super) fn installed(
         self,
     ) -> (
         std::process::Command,
-        Option<crate::process::jail::JailCgroup>,
+        Option<crate::process::domain::Domain>,
     ) {
         let Self {
             mut cmd,
             setup,
-            jail,
+            domain,
             ..
         } = self;
         let mut evidence = setup::Evidence::new().expect("test setup evidence");
@@ -532,31 +537,42 @@ impl Launch {
                 Ok(())
             });
         }
-        (cmd, jail)
+        (cmd, domain)
     }
 
-    /// Fork under `step`: the child, its jail, and what is left to hear of
+    /// Fork under `step`: the child, its domain, and what is left to hear of
     /// it, the launcher's first word where one runs in the program's place.
+    /// A child not created abandons the domain.
     fn create(
         self,
         step: &crate::process::group::Step,
         scope: &crate::process::Scope,
     ) -> Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
-        scope.poll()?;
         let Self {
             mut cmd,
             setup,
-            jail,
+            domain,
             launcher,
             evidence,
         } = self;
-        let mut evidence = evidence
-            .map_or_else(setup::Evidence::new, Ok)
-            .map_err(|e| prepare_io(PrepareStep::ReadinessMark, PrepareSubject::Child, &e))?;
-        setup.install(&mut cmd, &mut evidence);
-        let child = fork(cmd, launcher.as_ref(), evidence, |cmd, evidence| {
-            crate::process::group::spawn_with_evidence(cmd, step, evidence)
-        })?;
+        let forked = scope.poll().map_err(Unstarted::from).and_then(|()| {
+            let mut evidence = evidence
+                .map_or_else(setup::Evidence::new, Ok)
+                .map_err(|e| prepare_io(PrepareStep::ReadinessMark, PrepareSubject::Child, &e))?;
+            setup.install(&mut cmd, &mut evidence);
+            fork(cmd, launcher.as_ref(), evidence, |cmd, evidence| {
+                crate::process::group::spawn_with_evidence(cmd, step, evidence)
+            })
+        });
+        let child = match forked {
+            Ok(child) => child,
+            Err(why) => {
+                if let Some(domain) = domain {
+                    domain.abandon();
+                }
+                return Err(why);
+            }
+        };
         let hear = move |unlanded: &mut Unlanded<'_>| {
             let Some(launcher) = launcher else {
                 return Ok(());
@@ -571,7 +587,7 @@ impl Launch {
             drop(testimony);
             Ok(())
         };
-        Ok((crate::process::ChildHandle::from_std(child), jail, hear))
+        Ok((crate::process::ChildHandle::from_std(child), domain, hear))
     }
 
     /// Spawn *detached* by double fork: the survivor is this process's
@@ -596,13 +612,13 @@ impl Launch {
         let Self {
             mut cmd,
             setup,
-            jail,
+            domain,
             launcher,
             evidence,
         } = self;
         assert!(
-            jail.is_none(),
-            "a detached launch must not own a kept jail cgroup: its drop would kill the survivor"
+            domain.is_none(),
+            "a detached launch must not own a domain: its drop would kill the survivor"
         );
         let mut evidence = evidence
             .map_or_else(setup::Evidence::new, Ok)
@@ -803,7 +819,7 @@ impl Launch {
     /// group the child leads and on a clone of the payload's.
     ///
     /// A failed birth tears its child down, and only then drops `request`,
-    /// restoring what it saved, and after it the jail.
+    /// restoring what it saved, and after it abandons the domain.
     fn born<R, G>(
         self,
         step: &crate::process::group::Step,
@@ -815,7 +831,7 @@ impl Launch {
             Option<GroupHandle>,
         ) -> Result<(G, crate::process::TerminalHold), (R, Unstarted)>,
     ) -> Result<Spawned<G>, Unstarted> {
-        let (mut child, jail, hear) = self.create(step, scope)?;
+        let (mut child, domain, hear) = self.create(step, scope)?;
         let mut unlanded = Unlanded {
             child: &mut child,
             led: step.leads(),
@@ -836,13 +852,15 @@ impl Launch {
                     child,
                     group,
                     terminal,
-                    jail,
+                    domain,
                 })
             }
             Err((request, why)) => {
                 drop(unlanded);
                 drop(request);
-                drop(jail);
+                if let Some(domain) = domain {
+                    domain.abandon();
+                }
                 Err(why)
             }
         }
@@ -1215,7 +1233,7 @@ impl Launch {
     }
 
     /// Create the child under `step`. Windows has no launcher to hear and
-    /// no jail.
+    /// no domain.
     fn create(
         mut self,
         step: &crate::process::group::Step,

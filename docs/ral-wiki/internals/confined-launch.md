@@ -1,8 +1,8 @@
 ---
 generated_at_commit: f63e5fdd
-verified_at_commit: f63e5fdd
+verified_at_commit: 90d55e6f
 verified_at_date: 2026-12-12
-anchors: [sandboxed_command, Command::prepare, ChildSetup::install, Entry::prepare, Entry::enter_checked, EnvelopeStreams::capture, serve_warrant, Warrant, Slot, Handoff, EnvelopeStdio, Landlocked, Envelope, unavailable, Unstarted, fork, Launcher, Launcher::heard, Launch::born, EnvelopedLaunch, ProgramLaunch, vanished, Testimony, Testimony::group, Witness, Witness::hand_over_group, Ownership, group_signalling, Confined, supervise, SessionSandbox, ensure_frozen_grant, ensure_unreachable, fs_capability_name, lock_inheritance]
+anchors: [sandboxed_command, Command::prepare, ChildSetup::install, Entry::prepare, Entry::enter_checked, EnvelopeStreams::capture, serve_warrant, Warrant, Slot, Handoff, EnvelopeStdio, Landlocked, Envelope, unavailable, Unstarted, fork, Launcher, Launcher::heard, Launch::born, EnvelopedLaunch, ProgramLaunch, vanished, Testimony, Testimony::group, Witness, Witness::hand_over_group, Ownership, group_signalling, Confined, supervise, SessionSandbox, ensure_frozen_grant, ensure_unreachable, fs_capability_name, lock_inheritance, Session::admit, Admission]
 ---
 
 # Launching a confined command
@@ -29,9 +29,12 @@ run's scope; the build waits on nothing a stop must end.
   handoff's `pre_exec` hook. The launch's own child steps are data, its
   `ChildSetup`: the spawn installs them as one hook after the handoff's, in one
   order whatever order they were configured in (`ChildSetup::install`). A guest
-  jail instead creates its cgroup and opens its `cgroup.procs`
-  (`Entry::prepare`), and enters it as that hook's last step
-  (`Entry::enter_checked`).
+  jail instead admits the command to a fresh domain of its session, or a
+  `detach` to the shared `detached` leaf, writes the budgets and opens the
+  leaf's `cgroup.procs` as an `Admission` (`Entry::prepare`,
+  `Session::admit`), and enters it as that hook's last step
+  (`Entry::enter_checked`), writing the child's pid before the uid drop and
+  seccomp.
   The linker glob is a bounded walk of a handful of library directories and polls
   nothing; the bwrap host probe runs its bwrap children once per process and
   caches the answer. The spawn forks, then waits for the first word.

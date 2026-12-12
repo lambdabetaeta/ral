@@ -12,11 +12,11 @@ order is that of `CollectState::cancel_all` (`core/src/shell/exec/pipeline/colle
    ending at once under `Aborted`;
 3. unless the cause is `Aborted`, a live thread stage in a shielded cleanup is
    waited for up to the cleanup grace;
-4. every address is killed, the group or the pid, and each live stage's guest
-   jail cgroup (`kill_live`);
-5. only then the drain of the remaining events and, in settlement, the jail
-   finished, its failure kept for the stage's ending, and the pumps joined
-   (`drained`).
+4. every address is killed, the group or the pid, and every stage's guest
+   command domain, live or already filed (`kill_live`);
+5. only then the drain of the remaining events and, in settlement, each
+   domain finished, killed until empty within the grace and removed, its
+   failure kept for the stage's ending, and the pumps joined (`drained`).
 
 - **Why the kill is first.** A descendant that outlives its stage holds a
   pump's pipe open, and no join returns while it does. Filing a stage's end
@@ -27,9 +27,17 @@ order is that of `CollectState::cancel_all` (`core/src/shell/exec/pipeline/colle
   does perform is `ThreadStage::drop`'s: each thread stage never observed is
   cancelled and joined, a slice at a time, sharing the strike the collector has
   already made, so the join waits on a stage whose children are dead.
-- **The jail dies with the group.** A member that `setsid()`'d leaves the group
-  but not its cgroup, so the cgroup is killed beside the group and finished
-  before the pump join.
+- **The domain dies with the group.** A member that `setsid()`'d leaves the
+  group but not its cgroup, so the domain is killed beside the group and
+  finished before the pump join; if the finish fails, the pumps are handed
+  off, not joined. A filed stage's domain is killed too, so a
+  teardown a sibling began still reaches it (`Window.teardown`). A dropped
+  collector's domains only request their kill; the session's end removes
+  them.
+- **Adoption is no teardown.** Settlement with no cause in force kills
+  nothing: a populated domain is adopted by the session and its pumps are
+  handed off, each delivering what its pipe holds and joining no EOF
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 - **A stop names an owner only when the scope struck it.** The verdict a
   teardown leaves, where no stage halted, takes the owner of the cause in force
   on the collector's scope only when that cause equals the teardown's; a

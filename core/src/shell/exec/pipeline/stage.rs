@@ -9,7 +9,7 @@ use super::thread::ThreadStage;
 use crate::io::child::Drains;
 #[cfg(test)]
 use crate::process::Scope;
-use crate::process::jail::JailCgroup;
+use crate::process::domain::Domain;
 use crate::process::{CancelCause, GroupHandle, WaitOutcome, Watch};
 use crate::shell::runtime::Prov;
 use std::sync::Arc;
@@ -42,10 +42,11 @@ pub(super) struct ExternalEnd {
     pub(super) settlement: Settlement,
 }
 
-/// What a filed external still holds: finished first, joined second.
+/// What a filed external still holds: its domain, disposed of first, then
+/// its drains, joined or, at adoption, handed off.
 pub(super) struct Drain {
-    /// Transient guest-jail cgroup, `None` outside a real Linux guest.
-    pub(super) jail: Option<JailCgroup>,
+    /// The guest command domain, `None` outside a real Linux guest.
+    pub(super) domain: Option<Domain>,
     pub(super) drains: Drains,
 }
 
@@ -80,11 +81,15 @@ impl StageHandle {
         }
     }
 
-    /// A reader-gone cancel, which an external can only hear as the kill.
+    /// A reader-gone cancel, which an external can only hear as the kill:
+    /// its process's, and its domain's, which settlement then finishes.
     pub(super) fn cut(&mut self) {
         self.cancel(CancelCause::ReaderGone);
         if let StageKind::External(e) = &self.kind {
             e.watch.kill();
+            if let Some(domain) = &e.end.drain.domain {
+                let _ = domain.kill();
+            }
         }
     }
 
@@ -113,9 +118,9 @@ impl StageHandle {
         }
     }
 
-    pub(super) fn jail(&self) -> Option<&JailCgroup> {
+    pub(super) fn domain(&self) -> Option<&Domain> {
         match &self.kind {
-            StageKind::External(e) => e.end.drain.jail.as_ref(),
+            StageKind::External(e) => e.end.drain.domain.as_ref(),
             StageKind::Thread(_) => None,
         }
     }
@@ -173,7 +178,7 @@ impl StageHandle {
                 payload: None,
                 end: ExternalEnd {
                     drain: Drain {
-                        jail: None,
+                        domain: None,
                         drains: Drains::default(),
                     },
                     settlement: Settlement {
@@ -205,7 +210,7 @@ impl StageHandle {
                 payload: None,
                 end: ExternalEnd {
                     drain: Drain {
-                        jail: None,
+                        domain: None,
                         drains: Drains::default(),
                     },
                     settlement: Settlement {

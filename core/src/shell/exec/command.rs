@@ -466,7 +466,13 @@ impl Command<Result<Admitted, Error>> {
             launch.launch_mut().limit_resources()?;
         }
         #[cfg(seccomp)]
-        confinement.apply_guest_jail(launch.launch_mut(), ownership, shell.context.grants.net())?;
+        confinement.apply_guest_jail(
+            launch.launch_mut(),
+            ownership,
+            shell.context.grants.net(),
+            &shown,
+            &args,
+        )?;
         Ok(Prepared {
             launch,
             confinement,

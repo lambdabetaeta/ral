@@ -1,7 +1,7 @@
 ---
-verified_at_commit: f63e5fdd
+verified_at_commit: 90d55e6f
 verified_at_date: 2026-12-12
-anchors: [Cancellation, Scope::poll, Break::stopped, Escape::Stopped, Shell::poll, Shell::scope, Shell::shield, Mooring::home, Scope::shielded, ScopeId, POLL_SLICE, final_poll, End, Stop, ExitCode, FailureCode, Break::cancelled, CollectState::recv, CollectState::cancel_all, ESCALATION, forward_ambient, Ambient, ControlSender::forward_signals, ControlSender::hear, ControlSender::aim, interrupt_epoch, Scope, ScopeNode, CancelCause, DurableRoot, request_interrupt, request_root_cancel, INTERRUPTS, REQUESTED_ROOT, Mooring, run_under, Chrome, Scrollback::last_is_error, Shell::join_session, Shell::cancel_handle, Disposition, install, RootCause, Control::End, grace_signal, signals_of, gesture_signal, GESTURES, gesture, TerminalHold, TerminalHold::hear, TerminalHold::reclaim, KeyAttribution, WaitOutcome::death, WaitOutcome::cancelled_by, ending, KILL_EXIT_CODE, Signal::of_status, Started::collect, CollectState::settle_lone, Group, GroupHandle, drain_job, JailCgroup::kill, Membership::owes, GroupHandle::interrupt, escalation_pending, Cradle, Brood, BroodGuard, Frame::Gather, exit_brood, AgentHandle::stop, AgentMailbox, AgentAddress, Lease, Nursery, Joined, Host, JobId, dispatch_to_report, Scopes::open, Fatal, Transport::bind, Fatal::unbind, Machine, settle, resume, unwind, Frame::Acquire, Frame::Cleanup]
+anchors: [Cancellation, Scope::poll, Break::stopped, Escape::Stopped, Shell::poll, Shell::scope, Shell::shield, Mooring::home, Scope::shielded, ScopeId, POLL_SLICE, final_poll, End, Stop, ExitCode, FailureCode, Break::cancelled, CollectState::recv, CollectState::cancel_all, ESCALATION, forward_ambient, Ambient, ControlSender::forward_signals, ControlSender::hear, ControlSender::aim, interrupt_epoch, Scope, ScopeNode, CancelCause, DurableRoot, request_interrupt, request_root_cancel, INTERRUPTS, REQUESTED_ROOT, Mooring, run_under, Chrome, Scrollback::last_is_error, Shell::join_session, Shell::cancel_handle, Disposition, install, RootCause, Control::End, grace_signal, signals_of, gesture_signal, GESTURES, gesture, TerminalHold, TerminalHold::hear, TerminalHold::reclaim, KeyAttribution, WaitOutcome::death, WaitOutcome::cancelled_by, ending, KILL_EXIT_CODE, Signal::of_status, Started::collect, CollectState::settle_lone, Group, GroupHandle, drain_job, Domain::kill, Membership::owes, GroupHandle::interrupt, escalation_pending, Cradle, Brood, BroodGuard, Frame::Gather, exit_brood, AgentHandle::stop, AgentMailbox, AgentAddress, Lease, Nursery, Joined, Host, JobId, dispatch_to_report, Scopes::open, Fatal, Transport::bind, Fatal::unbind, Machine, settle, resume, unwind, Frame::Acquire, Frame::Cleanup]
 ---
 
 # Cancellation
@@ -682,8 +682,10 @@ child's exit included, and every blocked call ral makes retries it:
 `poll_slice` against its slice's deadline; a sliced read or write after
 readiness by ending its slice unlanded (`io/source.rs`, `io/sink.rs`); std's
 `read_exact`, `write_all` and `io::copy`; `retry_on_intr` around `reap`'s
-`waitpid`, the jail's `flock` on its sequence file and a lent terminal's
-restoring `tcsetpgrp` and `tcsetattr(Drain)`; exarch's
+`waitpid` and a lent terminal's
+restoring `tcsetpgrp` and `tcsetattr(Drain)`; a Linux drain's poll for its
+cut; a guest command domain's `cgroup.events` wait, which takes `EINTR` as a
+wake and re-reads; exarch's
 `Scanned::read`, since grep-searcher does not retry; the minimal REPL
 reader, which relies on `EINTR` to hear a SIGINT at all. What is left cannot
 see one: `waitid` and `waitpid` with `WNOHANG`, a write to cgroupfs or a

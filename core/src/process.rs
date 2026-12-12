@@ -9,6 +9,7 @@
 pub mod cancel;
 pub(crate) mod child;
 pub mod deadline;
+pub(crate) mod domain;
 mod fatal;
 #[cfg(unix)]
 mod fork;

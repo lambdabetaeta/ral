@@ -1,188 +1,103 @@
-//! The jail's Linux edge: cgroups, network isolation, identity and seccomp.
+//! The jail's Linux edge: budgets, network isolation, identity and seccomp.
 
-use super::{Count, JailCgroup, JailPlan, Seq, exhausted};
-#[cfg(seccomp)]
+use super::{GuestJail, JailLimits};
 use crate::authority::{policy::Net, sandbox::Programs};
-use crate::error::Error;
 use crate::fact::{
-    CgroupLimitFile, IoOperation, IoSubject, JailFailure, JailFailureCreate, JailFailureDelegate,
-    JailFailureLimit, JailFailureMembership, LaunchFailure, MembershipStep, OsFailure,
-    SequenceFailure,
+    CgroupLimitFile, JailFailure, JailFailureLimit, JailFailureMembership, LaunchFailure,
+    MembershipStep, OsFailure,
 };
 use crate::process::Ownership;
+use crate::process::domain::{Admission, Domain, cgroup_dir, cgroup_name, write_control};
+use crate::process::launch::refused;
 use crate::process::site::Silent;
 use crate::site::site;
-use guest_abi::layout::EXEC_CONTROLLERS;
-#[cfg(seccomp)]
 use guest_abi::layout::GUEST_ID;
 use std::io;
-use std::mem::ManuallyDrop;
-use std::os::fd::OwnedFd;
-#[cfg(seccomp)]
-use std::os::fd::{AsRawFd, RawFd};
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
-#[cfg(seccomp)]
 #[allow(clippy::cast_possible_wrap, reason = "ASCII fits c_char")]
 const LO: [libc::c_char; 2] = [b'l' as libc::c_char, b'o' as libc::c_char];
-#[cfg(seccomp)]
 #[allow(clippy::cast_possible_truncation, reason = "IFF_UP is 1")]
 const IFF_UP: libc::c_short = libc::IFF_UP as libc::c_short;
-#[cfg(seccomp)]
 #[allow(
     clippy::cast_possible_truncation,
     reason = "0x8914 fits the ioctl request type"
 )]
 const SIOCSIFFLAGS: libc::Ioctl = libc::SIOCSIFFLAGS as libc::Ioctl;
 
-/// `EEXIST` is the ordinary case: the jail root outlives any one exec, and a
-/// sibling exec may have raced this one.
-fn mkdir_if_missing(path: &Path) -> io::Result<()> {
-    match site!(Silent::JailCgroupMake, std::fs::create_dir(path)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Read-increment-write the guest-global jail sequence counter under an
-/// exclusive `flock` on the file itself, so every booted engine's
-/// [`super::GuestJail`] mints off the one number line and two never collide
-/// on a cgroup name. `O_CREAT` makes the file's first open its
-/// birth; the lock is released when `file` drops at the end of this call.
-///
-/// # Errors
-/// Returns the kernel's error for the parent directory's creation, or the
-/// file's open, lock, read, or write.
-pub(crate) fn next_guest_seq(path: &Path) -> Result<Seq, SequenceFailure> {
-    use std::io::Read;
-    use std::os::unix::fs::FileExt;
-
-    if let Some(dir) = crate::path::spelled_parent(path) {
-        mkdir_if_missing(dir)
-            .map_err(|e| SequenceFailure::CreateParent(Box::new(crate::io::failure(&e))))?;
-    }
-    let mut file = site!(
-        Silent::JailSeqFile,
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true) => open(path)
-    )
-    .map_err(|e| SequenceFailure::Open(Box::new(crate::io::failure(&e))))?;
-    rustix::io::retry_on_intr(|| {
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-    })
-    .map_err(|e| SequenceFailure::Lock(OsFailure::from(&io::Error::from(e))))?;
-    let mut contents = Vec::new();
-    file.read_to_end(&mut contents)
-        .map_err(|e| SequenceFailure::Read(Box::new(crate::io::failure(&e))))?;
-    let count = Count::decode(&contents).ok_or(SequenceFailure::Malformed(contents))?;
-    let (seq, next) = count.take().ok_or_else(exhausted)?;
-    file.write_all_at(&next.encode(), 0)
-        .map_err(|e| SequenceFailure::Write(Box::new(crate::io::failure(&e))))?;
-    Ok(seq)
-}
-
-fn write_control(cgroup: &Path, file: &str, value: &str) -> io::Result<()> {
-    site!(
-        Silent::JailCgroupWrite,
-        std::fs::write(cgroup.join(file), value)
-    )
-}
-
-fn write_cpu_max(cgroup: &Path, quota_pct: u32) -> io::Result<()> {
+/// Write the budgets into the cgroup `dir`, named `cgroup`: a command that
+/// cannot be given its limits is refused rather than run uncapped.
+fn budget(dir: BorrowedFd<'_>, cgroup: &str, limits: JailLimits) -> Result<(), JailFailure> {
     const PERIOD_US: u64 = 100_000;
-    let quota_us = PERIOD_US * u64::from(quota_pct) / 100;
-    write_control(cgroup, "cpu.max", &format!("{quota_us} {PERIOD_US}"))
-}
-
-/// Create `cgroup` and every ancestor it lacks, delegating [`EXEC_CONTROLLERS`] into
-/// each parent before making the child beneath it.
-///
-/// A controller's files appear in a child only once the parent's
-/// `cgroup.subtree_control` enables it, so the chain from the cgroup2 mount
-/// down to the leaf must be unbroken: a directory made under a parent that has
-/// not delegated yet is a directory with no `memory.max` to write.  Hence the
-/// descent — the recursion climbs to the first ancestor that already exists,
-/// the mount root at the latest, and enables on the way back down.
-///
-/// # Errors
-/// Returns the kernel's error for any mkdir, and refuses outright when a parent
-/// will not delegate: a jail that cannot be given its limits must not run the
-/// command uncapped instead.
-fn make_delegated(cgroup: &Path) -> Result<(), JailFailure> {
-    if site!(Silent::JailCgroupProbe, cgroup => exists()) {
-        return Ok(());
-    }
-    let parent = crate::path::spelled_parent(cgroup)
-        .ok_or_else(|| JailFailure::NoParent(crate::path::shown(cgroup)))?;
-    make_delegated(parent)?;
-    write_control(parent, "cgroup.subtree_control", EXEC_CONTROLLERS).map_err(|e| {
-        JailFailure::Delegate(JailFailureDelegate {
-            parent: crate::path::shown(parent),
-            cause: Box::new(crate::io::failure(&e)),
-        })
-    })?;
-    mkdir_if_missing(cgroup).map_err(|e| {
-        JailFailure::Create(JailFailureCreate {
-            cgroup: crate::path::shown(cgroup),
-            cause: Box::new(crate::io::failure(&e)),
+    let quota_us = PERIOD_US * u64::from(limits.cpu_quota_pct) / 100;
+    [
+        (
+            CgroupLimitFile::MemoryMax,
+            "memory.max",
+            limits.memory_max.to_string(),
+        ),
+        (
+            CgroupLimitFile::PidsMax,
+            "pids.max",
+            limits.pids_max.to_string(),
+        ),
+        (
+            CgroupLimitFile::CpuMax,
+            "cpu.max",
+            format!("{quota_us} {PERIOD_US}"),
+        ),
+    ]
+    .into_iter()
+    .try_for_each(|(file, name, value)| {
+        write_control(dir, name, &value).map_err(|e| {
+            JailFailure::Limit(JailFailureLimit {
+                cgroup: cgroup.to_owned(),
+                file,
+                cause: Box::new(crate::io::failure(&e)),
+            })
         })
     })
 }
 
-/// Prepare membership and limits, opening `cgroup.procs` before pre-exec.
-/// Only kept execs acquire teardown authority, before any fallible setup.
-///
-/// # Errors
-/// Returns the kernel's error for any mkdir/write/open along the way.
-pub(super) fn prepare_cgroup(
-    plan: &JailPlan,
-) -> Result<(Option<JailCgroup>, OwnedFd), JailFailure> {
-    make_delegated(&plan.cgroup)?;
-    let cgroup = match plan.ownership {
-        Ownership::Kept => Some(JailCgroup {
-            path: plan.cgroup.clone(),
-        }),
-        Ownership::Surrendered => None,
-    };
-    let limit = |file, e: io::Error| {
-        JailFailure::Limit(JailFailureLimit {
-            cgroup: crate::path::shown(&plan.cgroup),
-            file,
-            cause: Box::new(crate::io::failure(&e)),
-        })
-    };
-    write_control(
-        &plan.cgroup,
-        "memory.max",
-        &plan.limits.memory_max.to_string(),
-    )
-    .map_err(|e| limit(CgroupLimitFile::MemoryMax, e))?;
-    write_control(&plan.cgroup, "pids.max", &plan.limits.pids_max.to_string())
-        .map_err(|e| limit(CgroupLimitFile::PidsMax, e))?;
-    write_cpu_max(&plan.cgroup, plan.limits.cpu_quota_pct)
-        .map_err(|e| limit(CgroupLimitFile::CpuMax, e))?;
-    let procs = site!(
-        Silent::JailCgroupProcs,
-        std::fs::OpenOptions::new().write(true) => open(plan.cgroup.join("cgroup.procs"))
-    )
-    .map_err(|e| {
-        JailFailure::Membership(JailFailureMembership {
-            cgroup: crate::path::shown(&plan.cgroup),
-            step: MembershipStep::OpenProcs,
-            cause: OsFailure::from(&e),
-        })
-    })?;
-    Ok((cgroup, OwnedFd::from(procs)))
+/// Admit `command` to the cgroup `ownership` picks, with its budgets: the
+/// named admission a child joins by. Only a kept command gets a domain,
+/// abandoned if its budgets fail.
+fn admit(
+    jail: GuestJail,
+    ownership: Ownership,
+    command: String,
+) -> Result<(Option<Domain>, Admission, String), LaunchFailure> {
+    match ownership {
+        Ownership::Kept => {
+            let (domain, admission) = jail.session.admit(command).map_err(LaunchFailure::Domain)?;
+            let cgroup = domain.name();
+            match budget(domain.controls(), &cgroup, jail.limits) {
+                Ok(()) => Ok((Some(domain), admission, cgroup)),
+                Err(failure) => {
+                    domain.abandon();
+                    Err(LaunchFailure::Jail(failure))
+                }
+            }
+        }
+        Ownership::Surrendered => {
+            let cgroup = cgroup_name(jail.detached);
+            let membership = |e: io::Error| {
+                LaunchFailure::Jail(JailFailure::Membership(JailFailureMembership {
+                    cgroup: cgroup.clone(),
+                    step: MembershipStep::OpenProcs,
+                    cause: OsFailure::from(&e),
+                }))
+            };
+            let dir = cgroup_dir(jail.detached).map_err(membership)?;
+            budget(dir.as_fd(), &cgroup, jail.limits).map_err(LaunchFailure::Jail)?;
+            let admission = Admission::of(dir.as_fd()).map_err(membership)?;
+            Ok((None, admission, cgroup))
+        }
+    }
 }
 
 /// Format and write a pid without allocating: this runs in the pre-exec
 /// closure, where allocation is forbidden.
-#[cfg(seccomp)]
 fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
     let mut buf = [0u8; 12];
     let mut n = pid;
@@ -220,31 +135,33 @@ fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 }
 
 /// Everything needed to enter a jail, prepared before fork.
-#[cfg(seccomp)]
 pub(in crate::process) struct Entry {
     net: Option<Net>,
-    cgroup_procs: OwnedFd,
+    admission: Admission,
     deny: &'static Programs,
+    /// The cgroup's name, for a membership step's failure.
     cgroup: String,
 }
 
-#[cfg(seccomp)]
 impl Entry {
+    /// The kept command's domain, if any, and its entry.
     pub(in crate::process) fn prepare(
-        plan: &JailPlan,
-    ) -> Result<(Option<JailCgroup>, Self), crate::error::Error> {
+        jail: GuestJail,
+        ownership: Ownership,
+        net: Option<Net>,
+        command: String,
+    ) -> Result<(Option<Domain>, Self), crate::error::Error> {
         let deny = crate::authority::sandbox::Filter::ENVELOPE
             .programs()
-            .map_err(|e| super::refused(LaunchFailure::Filter(e.into())))?;
-        let (cgroup, cgroup_procs) =
-            prepare_cgroup(plan).map_err(|e| super::refused(LaunchFailure::Jail(e)))?;
+            .map_err(|e| refused(LaunchFailure::Filter(e.into())))?;
+        let (domain, admission, cgroup) = admit(jail, ownership, command).map_err(refused)?;
         Ok((
-            cgroup,
+            domain,
             Self {
-                net: plan.net,
-                cgroup_procs,
+                net,
+                admission,
                 deny,
-                cgroup: crate::path::shown(&plan.cgroup),
+                cgroup,
             },
         ))
     }
@@ -300,7 +217,7 @@ impl Entry {
     fn enter_steps(&self) -> Result<(), (MembershipStep, io::Error)> {
         // SAFETY: each syscall uses live owned descriptors or stack data.
         unsafe {
-            write_pid(self.cgroup_procs.as_raw_fd(), libc::getpid())
+            write_pid(self.admission.as_fd().as_raw_fd(), libc::getpid())
                 .map_err(|e| (MembershipStep::WritePid, e))?;
             match self.net {
                 Some(Net::Offline) => isolate_network()?,
@@ -326,7 +243,6 @@ impl Entry {
     }
 }
 
-#[cfg(seccomp)]
 fn isolate_network() -> Result<(), (MembershipStep, io::Error)> {
     // SAFETY: all storage is on the stack; the socket belongs to this call.
     unsafe {
@@ -350,7 +266,6 @@ fn isolate_network() -> Result<(), (MembershipStep, io::Error)> {
     }
 }
 
-#[cfg(seccomp)]
 fn mark_descriptors() -> io::Result<()> {
     // SAFETY: close_range marks descriptors without accessing userspace memory.
     let result = unsafe {
@@ -371,104 +286,15 @@ fn mark_descriptors() -> io::Result<()> {
     }
 }
 
-fn subject(cgroup: &Path) -> IoSubject {
-    IoSubject::JailCgroup(crate::text::quote_native(cgroup.as_os_str()))
-}
-
-/// `ENOENT` is success: the cgroup is already gone.
-pub(super) fn kill(cgroup: &Path) -> Result<(), Error> {
-    match write_control(cgroup, "cgroup.kill", "1") {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(Error::io(IoOperation::Write, subject(cgroup), &e)
-                .with_hint("commands left in it may still be running"))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// How long `rmdir` may keep answering `EBUSY`: `cgroup.kill` returns before
-/// its members die.
-const REMOVAL_GRACE: Duration = Duration::from_millis(500);
-
-/// `ENOENT` is success: the cgroup is already gone.
-pub(super) fn remove(cgroup: &Path) -> Result<(), Error> {
-    let deadline = Instant::now() + REMOVAL_GRACE;
-    let removing = |e: &io::Error| Error::io(IoOperation::RemoveDirectory, subject(cgroup), e);
-    loop {
-        match site!(Silent::JailCgroupRemove, std::fs::remove_dir(cgroup)) {
-            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
-                if Instant::now() >= deadline {
-                    return Err(removing(&e).with_hint(format!(
-                        "it still held processes {} ms after `cgroup.kill`",
-                        REMOVAL_GRACE.as_millis()
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            result => return result.map_err(|e| removing(&e)),
-        }
-    }
-}
-
-/// The `ManuallyDrop` keeps `Drop` from tearing down a second time.  The
-/// removal is attempted even after a failed kill, whose error comes first.
-pub(super) fn finish(cgroup: JailCgroup) -> Result<(), Error> {
-    let path = std::mem::take(&mut ManuallyDrop::new(cgroup).path);
-    let (killed, removed) = (kill(&path), remove(&path));
-    killed.and(removed)
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_sequence_file_keeps_its_width_and_refuses_corruption() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("seq");
-        std::fs::write(&path, b"0000000009").unwrap();
-        assert_eq!(next_guest_seq(&path).unwrap(), Seq::new(9).unwrap());
-        assert_eq!(next_guest_seq(&path).unwrap(), Seq::new(10).unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), b"0000000011");
-        std::fs::write(&path, b"abc").unwrap();
-        let error = next_guest_seq(&path).unwrap_err();
-        assert_eq!(error, SequenceFailure::Malformed(b"abc".to_vec()));
-        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
-        std::fs::write(&path, Count(u32::MAX).encode()).unwrap();
-        assert_eq!(
-            next_guest_seq(&path).unwrap_err(),
-            SequenceFailure::Exhausted
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), Count(u32::MAX).encode());
-    }
-
-    #[test]
-    fn removal_takes_a_missing_cgroup_as_removed_and_reports_any_other_refusal() {
-        let root = tempfile::tempdir().unwrap();
-        remove(&root.path().join("gone")).unwrap();
-        std::fs::write(root.path().join("cgroup.kill"), "1").unwrap();
-        let error = remove(root.path()).unwrap_err();
-        assert!(
-            error.describe().starts_with(&format!(
-                "could not remove jail cgroup {}: ",
-                crate::text::quote_native(root.path().as_os_str())
-            )),
-            "{}",
-            error.describe()
-        );
-        assert!(
-            error.hints().is_empty(),
-            "only EBUSY blames live members: {:?}",
-            error.hints()
-        );
-    }
-
-    #[cfg(seccomp)]
     mod confinement {
         use super::*;
         use crate::authority::sandbox::in_child;
+        use std::os::fd::OwnedFd;
         use std::os::unix::process::CommandExt;
 
         fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -580,40 +406,29 @@ mod tests {
         }
 
         /// Opt in with an empty cgroup2 directory delegated memory, pids and
-        /// cpu to this root process. No guest-global jail or counter is used.
+        /// cpu to this root process. It stands in for `ral-exec`: the test
+        /// makes a session and its `detached` beneath it, as init does.
         #[test]
         fn failed_and_abandoned_launches_spare_shared_members_but_clean_kept_jails() {
-            use crate::process::jail::JailLimits;
+            use crate::process::domain::tests::Delegated;
             use std::io::{Read, Write};
-            use std::path::PathBuf;
             use std::process::{Command, Stdio};
 
-            let Some(root) = std::env::var_os("RAL_TEST_CGROUP_ROOT").map(PathBuf::from) else {
-                eprintln!(
-                    "skipping delegated cgroup regression: set RAL_TEST_CGROUP_ROOT to an empty \
-                     delegated cgroup2 directory and run as root"
-                );
+            let Some(tree) = Delegated::open("jail") else {
                 return;
             };
-            // SAFETY: geteuid has no preconditions.
-            assert_eq!(
-                unsafe { libc::geteuid() },
-                0,
-                "the guest jail requires root"
-            );
-            let path = root.join(format!("ral-jail-test-{}", std::process::id()));
             let unstopped = crate::process::DurableRoot::default().child();
-            std::fs::create_dir(&path).unwrap();
-            let _tree = JailCgroup::at(path.clone());
-            let mut shared = JailPlan {
-                ownership: Ownership::Surrendered,
-                seq: Seq::new(0).unwrap(),
-                net: None,
-                cgroup: path.join("detached"),
-                limits: JailLimits::default(),
+            let detached = tree.detached();
+            let mut jail = tree.jail(JailLimits::default());
+            let zero_cpu = |cgroup: String| {
+                LaunchFailure::Jail(JailFailure::Limit(JailFailureLimit {
+                    cgroup,
+                    file: CgroupLimitFile::CpuMax,
+                    cause: Box::new(crate::io::failure(&io::Error::from_raw_os_error(
+                        libc::EINVAL,
+                    ))),
+                }))
             };
-            drop(prepare_cgroup(&shared).unwrap());
-            let _shared_cleanup = JailCgroup::at(shared.cgroup.clone());
 
             struct Member(std::process::Child);
             impl Drop for Member {
@@ -629,11 +444,7 @@ mod tests {
                     .spawn()
                     .unwrap(),
             );
-            std::fs::write(
-                shared.cgroup.join("cgroup.procs"),
-                member.0.id().to_string(),
-            )
-            .unwrap();
+            std::fs::write(detached.join("cgroup.procs"), member.0.id().to_string()).unwrap();
             let mut round_trip = || {
                 member
                     .0
@@ -653,22 +464,25 @@ mod tests {
                 assert_eq!(&reply, b"alive\n");
             };
 
-            shared.limits.cpu_quota_pct = 0;
+            jail.limits.cpu_quota_pct = 0;
             assert_eq!(
-                prepare_cgroup(&shared).err().unwrap(),
-                JailFailure::Limit(JailFailureLimit {
-                    cgroup: crate::path::shown(&shared.cgroup),
-                    file: CgroupLimitFile::CpuMax,
-                    cause: Box::new(crate::io::failure(&io::Error::from_raw_os_error(
-                        libc::EINVAL
-                    ))),
-                }),
+                admit(jail, Ownership::Surrendered, "test".into())
+                    .err()
+                    .unwrap(),
+                zero_cpu(cgroup_name(jail.detached)),
                 "zero CPU quota must fail after earlier setup succeeds"
             );
             round_trip();
-            shared.limits = JailLimits::default();
+            jail.limits = JailLimits::default();
             let mut failed = crate::process::Launch::new("/nonexistent/ral-jail-test");
-            failed.apply_guest_jail(&shared).unwrap();
+            failed
+                .apply_guest_jail(
+                    jail,
+                    Ownership::Surrendered,
+                    None,
+                    "/nonexistent/ral-jail-test".into(),
+                )
+                .unwrap();
             let Err(crate::process::Unstarted::Program(e)) = failed.spawn_detached(&unstopped)
             else {
                 panic!("a program that does not exist is not born");
@@ -676,62 +490,159 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::NotFound);
             round_trip();
             let mut abandoned = crate::process::Launch::new("/bin/true");
-            abandoned.apply_guest_jail(&shared).unwrap();
+            abandoned
+                .apply_guest_jail(jail, Ownership::Surrendered, None, "/bin/true".into())
+                .unwrap();
             drop(abandoned);
             round_trip();
             assert!(
-                shared.cgroup.is_dir(),
+                detached.is_dir(),
                 "shared membership must not remove the leaf"
             );
 
-            let mut kept = JailPlan {
-                ownership: Ownership::Kept,
-                cgroup: path.join("exec-kept"),
-                ..shared
-            };
-            kept.limits.cpu_quota_pct = 0;
+            // Leaves are numbered from 0 within the session.
+            jail.limits.cpu_quota_pct = 0;
             assert_eq!(
-                prepare_cgroup(&kept).err().unwrap(),
-                JailFailure::Limit(JailFailureLimit {
-                    cgroup: crate::path::shown(&kept.cgroup),
-                    file: CgroupLimitFile::CpuMax,
-                    cause: Box::new(crate::io::failure(&io::Error::from_raw_os_error(
-                        libc::EINVAL
-                    ))),
-                })
+                admit(jail, Ownership::Kept, "test".into()).err().unwrap(),
+                zero_cpu(cgroup_name(&crate::path::shown(tree.leaf(0))))
             );
             assert!(
-                !kept.cgroup.exists(),
+                !tree.leaf(0).exists(),
                 "failed kept preparation must remove its leaf"
             );
-            kept.limits = JailLimits::default();
+            jail.limits = JailLimits::default();
             let mut failed = crate::process::Launch::new("/nonexistent/ral-jail-test");
-            failed.apply_guest_jail(&kept).unwrap();
+            failed
+                .apply_guest_jail(
+                    jail,
+                    Ownership::Kept,
+                    None,
+                    "/nonexistent/ral-jail-test".into(),
+                )
+                .unwrap();
             let Err(crate::process::Unstarted::Program(e)) = failed.spawn_leader(&unstopped) else {
                 panic!("a program that does not exist is not born");
             };
             assert_eq!(e.kind(), io::ErrorKind::NotFound);
             assert!(
-                !kept.cgroup.exists(),
+                !tree.leaf(1).exists(),
                 "failed kept spawn must remove its leaf"
             );
             let mut abandoned = crate::process::Launch::new("/bin/true");
-            abandoned.apply_guest_jail(&kept).unwrap();
-            std::fs::write(kept.cgroup.join("cgroup.procs"), member.0.id().to_string()).unwrap();
+            abandoned
+                .apply_guest_jail(jail, Ownership::Kept, None, "/bin/true".into())
+                .unwrap();
+            std::fs::write(tree.leaf(2).join("cgroup.procs"), member.0.id().to_string()).unwrap();
             drop(abandoned);
             assert!(
-                !kept.cgroup.exists(),
-                "abandoned kept launch must remove its leaf"
+                !member.0.wait().unwrap().success(),
+                "a dropped kept launch must kill its member"
+            );
+        }
+
+        /// Acceptance 7: a child that cannot join its domain runs nothing,
+        /// and its leaf goes. A leaf distributing a domain controller admits
+        /// no process (`EBUSY`).
+        #[test]
+        fn a_child_that_cannot_join_its_domain_runs_nothing_and_leaves_no_leaf() {
+            use crate::process::domain::tests::{Delegated, control, ended};
+            use crate::process::{Launch, StdioSpec};
+
+            let Some(tree) = Delegated::open("write-pid") else {
+                return;
+            };
+            let (mut ours, theirs) = control();
+            let mut launch = Launch::new("/bin/sh");
+            launch
+                .args(["-c", "echo ran >&0"])
+                .stdin(StdioSpec::from_owned(theirs));
+            launch
+                .apply_guest_jail(
+                    tree.jail(JailLimits::default()),
+                    Ownership::Kept,
+                    None,
+                    "never runs".into(),
+                )
+                .unwrap();
+            std::fs::write(tree.leaf(0).join("cgroup.subtree_control"), "+memory").unwrap();
+            let Err(why) = launch.spawn_leader(&crate::process::DurableRoot::default().child())
+            else {
+                panic!("a child that cannot join its domain is not born");
+            };
+            assert!(
+                matches!(
+                    crate::test_helper::refusal(why),
+                    LaunchFailure::Jail(JailFailure::Membership(JailFailureMembership {
+                        step: MembershipStep::WritePid,
+                        ..
+                    }))
+                ),
+                "the refusal names the failed join"
+            );
+            assert!(!tree.leaf(0).exists(), "the failed birth removes its leaf");
+            assert_eq!(ended(&mut ours), "", "nothing ran");
+        }
+
+        /// Acceptance 10: a top-level `detach` survivor joins `detached`,
+        /// beside the session, and outlives the session's end, which kills
+        /// the session's kept commands.
+        #[test]
+        fn a_detached_survivor_outlives_its_sessions_end() {
+            use crate::process::domain::tests::{Delegated, control, ended, pid, populated};
+            use crate::process::group::Survivor;
+            use crate::process::{Launch, StdioSpec};
+
+            let Some(tree) = Delegated::open("detach") else {
+                return;
+            };
+            let jail = tree.jail(JailLimits::default());
+            let scope = crate::process::DurableRoot::default().child();
+            let waiter = |stdin: std::os::fd::OwnedFd, ownership: Ownership, command: &str| {
+                let mut launch = Launch::new("/usr/bin/timeout");
+                launch
+                    .args(["60", "/bin/sh", "-c", "echo $PPID >&0; exec cat >/dev/null"])
+                    .stdin(StdioSpec::from_owned(stdin))
+                    .stdout(StdioSpec::Null)
+                    .stderr(StdioSpec::Null);
+                launch
+                    .apply_guest_jail(jail, ownership, None, command.into())
+                    .unwrap();
+                launch
+            };
+            let (mut kept_ours, kept_theirs) = control();
+            let mut kept = waiter(kept_theirs, Ownership::Kept, "kept")
+                .spawn_leader(&scope)
+                .unwrap_or_else(|why| panic!("spawn the kept command: {why:?}"));
+            assert_eq!(pid(&mut kept_ours), kept.child.id());
+            let (mut survivor_ours, survivor_theirs) = control();
+            let Survivor::Named(survivor) =
+                waiter(survivor_theirs, Ownership::Surrendered, "survivor")
+                    .spawn_detached(&scope)
+                    .unwrap_or_else(|why| panic!("detach the survivor: {why:?}"))
+            else {
+                panic!("the survivor's pid is named");
+            };
+            assert_eq!(pid(&mut survivor_ours), survivor);
+
+            tree.end();
+            ended(&mut kept_ours);
+            assert!(!kept.child.reap().unwrap().success());
+            assert!(
+                populated(&tree.detached()),
+                "the survivor outlives its session"
             );
             assert!(
-                !member.0.wait().unwrap().success(),
-                "kept teardown must kill its member"
+                std::fs::read_to_string(tree.detached().join("cgroup.procs"))
+                    .unwrap()
+                    .lines()
+                    .any(|line| line == survivor.to_string())
             );
+            drop(tree);
+            ended(&mut survivor_ours);
         }
 
         #[test]
         fn the_whole_jail_drops_identity_and_installs_the_deny_set() {
-            use crate::process::jail::JailLimits;
             // SAFETY: geteuid has no preconditions.
             if unsafe { libc::geteuid() } != 0 {
                 eprintln!("skipping whole guest jail: it requires euid 0");
@@ -753,18 +664,22 @@ mod tests {
                 );
                 return;
             }
+            // A plain directory stands in for `detached`, with the files the
+            // jail writes.
             let root = tempfile::tempdir().unwrap();
-            std::fs::write(root.path().join("cgroup.procs"), b"").unwrap();
-            let plan = JailPlan {
-                ownership: Ownership::Kept,
-                seq: Seq::new(0).unwrap(),
-                net: None,
-                cgroup: root.path().to_owned(),
+            for file in ["cgroup.procs", "memory.max", "pids.max", "cpu.max"] {
+                std::fs::write(root.path().join(file), b"").unwrap();
+            }
+            let jail = GuestJail {
+                session: crate::process::domain::Session::stand_in(root.path()),
+                detached: crate::path::shown(root.path()).leak(),
                 limits: JailLimits::default(),
             };
             let mut launch = crate::process::Launch::new("/bin/true");
-            launch.apply_guest_jail(&plan).unwrap();
-            let (mut cmd, _jail) = launch.installed();
+            launch
+                .apply_guest_jail(jail, Ownership::Surrendered, None, "/bin/true".into())
+                .unwrap();
+            let (mut cmd, _domain) = launch.installed();
             // SAFETY: the probe only makes raw syscalls after the installed setup.
             unsafe {
                 cmd.pre_exec(move || {

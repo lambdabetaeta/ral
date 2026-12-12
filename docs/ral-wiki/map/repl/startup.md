@@ -63,9 +63,10 @@ dispositions. Then, per role:
   Linux, bwrap) and, on Windows, sweeps what a crashed prior session left
   registered; the bundled tool only `authority::sandbox::pin`s, as a re-exec child that
   reaches no ledger.
-  - **Guest engine** (`--guest-engine <cgroup-root>`, Linux x86-64/aarch64):
-    validates one absolute root and euid 0, installs the
-    [[map/core/io-process|spawn jail]], then serves `carrier::run_engine`.
+  - **Guest engine** (`--guest-engine <session>`, Linux x86-64/aarch64):
+    validates one absolute session path and euid 0, opens the session init
+    made for it (`process::domain::install`), from which the
+    [[map/core/io-process|spawn jail]] is built, then serves `carrier::run_engine`.
     A refusal is rendered by `terminal::cmd_error` and exits 126.
   - **Engine** (Unix) — then hands the process to
     `ral_core::engine::run_engine(installers)`, pinned exactly as the shell

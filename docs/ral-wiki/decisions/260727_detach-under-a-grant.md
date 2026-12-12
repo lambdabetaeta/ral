@@ -1,7 +1,17 @@
 ---
 status: active
+amended_by: [261212_a-commands-remnants-belong-to-its-session]
 generated_at_commit: 1da6d2f91f3bffd25a41d4a75c0a662055955dd1
 ---
+
+> **Amended 2026-12-12 — no `detach` inside a guest command domain.** A ral
+> running inside a guest command's domain, below `ral-exec/` but outside
+> `detached`, refuses `detach` before preparing anything
+> (`LaunchFailure::DetachInDomain`): the domain ends with its command or its
+> session, so nothing started there could outlive it. Top-level `detach` is
+> unchanged. A program that daemonises inside a command is adopted by the
+> session instead
+> ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 
 # A survivor is confined by the frame that bore it
 

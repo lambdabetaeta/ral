@@ -1,6 +1,6 @@
 ---
 status: active
-amended_by: [261124_windows-runs-openvmm, 261125_hot-shared-folders]
+amended_by: [261124_windows-runs-openvmm, 261125_hot-shared-folders, 261212_a-commands-remnants-belong-to-its-session]
 ---
 
 # The boot contract has a version, and the build is where skew is caught
@@ -189,4 +189,13 @@ guest argv agreement still ship together.
 > - `command_line` writes no folder.
 >
 > Packaging refuses media built at contract 4, so both the amd64 and the
+> arm64 media must be rebuilt.
+
+> **Amended 2026-12-12.** See
+> [[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]].
+> `CONTRACT` is 6. The guest layout gains `CGROUP_MOUNT`, `EXEC_TREE`,
+> `DETACHED_CGROUP` and `session_cgroup`, and an engine's one argument is its
+> session's directory rather than the `ral-exec` root.
+>
+> Packaging refuses media built at contract 5, so both the amd64 and the
 > arm64 media must be rebuilt.

@@ -14,7 +14,7 @@ use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
 use ral_core::carrier::Severed;
-use ral_core::protocol::probe::WorkerState;
+use ral_core::protocol::probe::{RemnantRow, WorkerState};
 
 /// Compose the agent's rows into the `/resources` card: a heading over one
 /// [`rows_mark`] matrix. The frontend appends its own section at render time.
@@ -69,12 +69,35 @@ fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>)
     }
 }
 
+/// Each remnant's command and `pids.current` (threads count), a kill's
+/// survivors marked.
+fn remnants_note(remnants: &[RemnantRow]) -> String {
+    if remnants.is_empty() {
+        return "processes a guest command left running; the session kills them when it ends"
+            .into();
+    }
+    let listed: Vec<String> = remnants
+        .iter()
+        .map(|remnant| {
+            let noun = if remnant.tasks == 1 { "task" } else { "tasks" };
+            let unkilled = if remnant.unkilled {
+                ", survived ral's kill"
+            } else {
+                ""
+            };
+            format!("`{}`: {} {noun}{unkilled}", remnant.command, remnant.tasks)
+        })
+        .collect();
+    format!("{}; killed when the session ends", listed.join("; "))
+}
+
 impl Agent {
     /// Assemble this agent's half of the fold — one [`ProbeRow`] per
     /// accumulator this attend thread may legally read: the shell's worker
-    /// registry and bindings, the mailbox, the event log, the log-dir and
-    /// scratch footprint (walked here at invocation, not on a timer), and
-    /// the helper idle limit. Nothing mutated, no idle clock renewed.
+    /// registry, the guest session's remnants and the bindings, the mailbox,
+    /// the event log, the log-dir and scratch footprint (walked here at
+    /// invocation, not on a timer), and the helper idle limit. Nothing
+    /// mutated, no idle clock renewed.
     ///
     /// # Errors
     /// The engine's severance.
@@ -114,6 +137,17 @@ impl Agent {
             None,
             Policy::Reap,
             nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
+        ));
+
+        let remnants = self
+            .engine()
+            .read(ral_core::fact::ProbeSubject::Remnants, |t| t.remnants())?;
+        rows.push(ProbeRow::new(
+            "remnants",
+            remnants.len() as u64,
+            None,
+            Policy::Unbounded,
+            Some(remnants_note(&remnants)),
         ));
 
         for (source, depth) in self.mailbox.source_depths() {

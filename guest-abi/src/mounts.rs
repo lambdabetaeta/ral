@@ -156,7 +156,8 @@ fn mark_flaw(text: &str) -> Option<String> {
     }
 }
 
-/// What an unmount does to detached commands, which may hold the folder.
+/// What an unmount does to the commands under `ral-exec` — detached ones and
+/// sessions' remnants — which may hold the folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Survivors {
     /// Leave them running; if they hold the folder, the reply is `Busy`.

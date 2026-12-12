@@ -1,21 +1,19 @@
 use std::convert::Infallible;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use guest_abi::layout;
+use guest_abi::layout::EXEC_CGROUP;
 use rustix::process::{Pid, Signal};
 use rustix::system::{RebootCommand, reboot};
 
-use super::fleet::{Engines, live};
+use super::fleet::{Engine, Engines, end, live};
+use crate::cgroup::Cgroup;
 use crate::engine::{self, ENGINE_CGROUP};
-use crate::maintenance;
+use crate::maintenance::{self, PULSE};
 use crate::reap::{self, Waking};
 
 const GRACE: Duration = Duration::from_secs(5);
-const PULSE: Duration = Duration::from_millis(50);
-const SETTLE: Duration = Duration::from_millis(500);
 
 /// Reap until the root exits or a stop signal arrives; [`reap::failure`] names fatal stops.
 pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
@@ -26,7 +24,7 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
             return Ok(reap::failure()
                 .unwrap_or_else(|| "the host asked for this machine to stop".to_string()));
         }
-        // Drain under the spawn lock; tear cgroups down only after releasing it.
+        // Drain under the spawn lock; end sessions only after releasing it.
         let mut dead = Vec::new();
         let mut fleet = live(engines);
         loop {
@@ -44,9 +42,9 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
             if pid == root {
                 return Ok(engine::epitaph(death));
             }
-            if fleet.forget(pid) {
+            if let Some(session) = fleet.forget(pid) {
                 eprintln!("ral-guest: engine pid {} {death}", pid.as_raw_nonzero());
-                dead.push(pid);
+                dead.push((pid, session));
             } else {
                 eprintln!(
                     "ral-guest: reaped orphan pid {}, which {death}",
@@ -55,43 +53,16 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
             }
         }
         drop(fleet);
-        for pid in dead {
-            let tree =
-                Path::new(layout::EXEC_CGROUP).join(format!("engine-{}", pid.as_raw_nonzero()));
-            kill_cgroup(&tree);
-            remove_cgroup(&tree, Instant::now() + SETTLE);
+        for (pid, session) in dead {
+            end(pid, session);
         }
     }
 }
 
-/// An absent cgroup means the engine never ran a command.
-fn kill_cgroup(path: &Path) {
-    match std::fs::write(path.join("cgroup.kill"), "1") {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => eprintln!(
-            "ral-guest: could not kill the commands under {}: {err}",
-            path.display()
-        ),
-        _ => {}
-    }
-}
-
-/// Remove deepest first, retrying busy cgroups until `deadline`.
-fn remove_cgroup(path: &Path, deadline: Instant) {
-    for child in std::fs::read_dir(path).into_iter().flatten().flatten() {
-        if child.file_type().is_ok_and(|kind| kind.is_dir()) {
-            remove_cgroup(&child.path(), deadline);
-        }
-    }
-    loop {
-        match std::fs::remove_dir(path) {
-            Err(err) if err.raw_os_error() == Some(libc::EBUSY) && Instant::now() < deadline => {
-                std::thread::sleep(PULSE);
-            }
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                return eprintln!("ral-guest: could not remove {}: {err}", path.display());
-            }
-            _ => return,
-        }
+/// An unreadable or unkillable cgroup is reported; the power-off follows regardless.
+fn kill(cgroup: &str) {
+    if let Err(why) = Cgroup::open(cgroup).and_then(|cgroup| cgroup.kill()) {
+        eprintln!("ral-guest: {why}");
     }
 }
 
@@ -106,8 +77,8 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     // Reaped leaders cannot exit again; their process groups still need the sweep.
     let mut pending: Vec<Pid> = all
         .iter()
-        .filter(|(_, pidfd)| pidfd_send_signal(pidfd.as_fd(), 0, 0).is_ok())
-        .map(|&(engine, _)| engine)
+        .filter(|(_, pidfd, _)| pidfd_send_signal(pidfd.as_fd(), 0, 0).is_ok())
+        .map(|&(engine, ..)| engine)
         .collect();
     let deadline = Instant::now() + GRACE;
     while !pending.is_empty() && Instant::now() < deadline {
@@ -119,8 +90,8 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
         }
     }
     signal_engine_groups(&all, Signal::KILL);
-    kill_cgroup(Path::new(layout::EXEC_CGROUP));
-    kill_cgroup(Path::new(ENGINE_CGROUP));
+    kill(EXEC_CGROUP);
+    kill(ENGINE_CGROUP);
     // Flush the shared folders before their shares disappear with the machine.
     rustix::fs::sync();
     reboot(RebootCommand::PowerOff)
@@ -130,8 +101,8 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
 
 /// Each group is named by its original leader's pidfd, so a reused number reaches no stranger.
 /// `ESRCH` means the group is already empty.
-fn signal_engine_groups(engines: &[(Pid, OwnedFd)], signal: Signal) {
-    for (engine, pidfd) in engines {
+fn signal_engine_groups(engines: &[Engine], signal: Signal) {
+    for (engine, pidfd, _) in engines {
         match pidfd_send_signal(
             pidfd.as_fd(),
             signal.as_raw(),

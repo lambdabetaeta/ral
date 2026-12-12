@@ -79,7 +79,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         )
     })?;
 
-    let root = engine::spawn(&boot, &control)?;
+    let (fleet, root) = Fleet::new(|session| engine::spawn(&boot, &control, session))?;
     // Close the parent's copy so it cannot keep the wire alive past the engine's death.
     drop(control);
     eprintln!(
@@ -88,8 +88,8 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         boot.port
     );
 
-    // The root is pushed before the accept thread exists, so it is first.
-    let engines: Engines = Arc::new(Mutex::new(Fleet::new(root)?));
+    // The root is enlisted before the accept thread exists, so it is first.
+    let engines: Engines = Arc::new(Mutex::new(fleet));
     std::thread::Builder::new()
         .name("ral-engine-factory".into())
         .spawn({

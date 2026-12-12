@@ -44,6 +44,9 @@ pub enum Probe {
     /// The session's grant stack as data: each layer's value, never a
     /// position or an identity.
     Grants,
+    /// The guest session's adopted commands still running: none outside a
+    /// guest engine.
+    Remnants,
     #[cfg(feature = "test-util")]
     WorkerCount,
     /// How many layers the shell's stack holds, the ambient root included:
@@ -69,6 +72,7 @@ pub(crate) enum RawProbe {
     Bindings,
     PathEntries(String),
     Grants,
+    Remnants,
     #[cfg(feature = "test-util")]
     WorkerCount,
     #[cfg(feature = "test-util")]
@@ -92,6 +96,7 @@ impl RawProbe {
             Self::Bindings => Probe::Bindings,
             Self::PathEntries(value) => Probe::PathEntries(value.into()),
             Self::Grants => Probe::Grants,
+            Self::Remnants => Probe::Remnants,
             #[cfg(feature = "test-util")]
             Self::WorkerCount => Probe::WorkerCount,
             #[cfg(feature = "test-util")]
@@ -119,6 +124,7 @@ impl RawProbe {
                 super::json::path_text(value).map_err(|e| e.payload("PathEntries"))?,
             ),
             Probe::Grants => Self::Grants,
+            Probe::Remnants => Self::Remnants,
             #[cfg(feature = "test-util")]
             Probe::WorkerCount => Self::WorkerCount,
             #[cfg(feature = "test-util")]
@@ -150,6 +156,7 @@ impl Probe {
                 ProbeSubject::PathEntries(crate::text::quote_native(value.as_os_str()))
             }
             Self::Grants => ProbeSubject::Grants,
+            Self::Remnants => ProbeSubject::Remnants,
             #[cfg(feature = "test-util")]
             Self::WorkerCount => ProbeSubject::WorkerCount,
             #[cfg(feature = "test-util")]
@@ -251,6 +258,22 @@ impl WorkerRow {
         ValClos::from(FOValue::Map { entries })
     }
 }
+
+/// One adopted command's remnants: data, never a capability to end them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemnantRow {
+    pub command: String,
+    /// `pids.current` at the probe: threads count.
+    pub tasks: u64,
+    /// A kill that left it populated within the grace.
+    pub unkilled: bool,
+}
+
+record!(RemnantRow {
+    command: "command",
+    tasks: "tasks",
+    unkilled: "unkilled",
+});
 
 /// One binding in scope, rendered.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,29 +7,35 @@
 
 use super::super::command::{self, Started};
 use super::stage::{Drain, ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
-use crate::fact::AuditIo;
+use crate::fact::{AuditIo, DomainFailure, LaunchFailure};
+use crate::io::child::Drains;
 use crate::ir::ValClos;
-use crate::process::jail::JailCgroup;
+use crate::process::domain::{Domain, Session};
 use crate::process::{
-    CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TerminalHold,
-    WaitOutcome, Watch,
+    CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
+    TerminalHold, WaitOutcome, Watch,
 };
-use crate::shell::runtime::{
-    AuditFragment, Break, End, Error, Mooring, Settled, Shell, Stop, UNREPORTED,
-};
+use crate::shell::runtime::{AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// What a settlement reads of its collector: the window start for the
-/// sandbox-denial reader, the scope, and the group it owns, if any.
+/// sandbox-denial reader, the scope, the group it owns, if any, and the
+/// teardown it began, which a stage filed before it still falls under.
 #[derive(Clone, Copy)]
 struct Window<'a> {
     started: Instant,
     scope: &'a Scope,
     owned: Option<&'a GroupHandle>,
+    teardown: Option<CancelCause>,
 }
+
+/// ral's cleanup of a command's domain: a failure comes with the session
+/// whose notices hear it, and the command line it names there, for when the
+/// command's ending outranks it.
+type Cleanup = Result<(), (DomainFailure, &'static Session, String)>;
 
 /// What an external's ending reads once its process and pumps are done.
 pub(super) struct Settlement {
@@ -62,32 +68,30 @@ impl Settlement {
 
     /// The shell-touching finish the reaper's posting closure, holding no
     /// `&Shell`, could not give an external's raw outcome: the run's one
-    /// ending with its jail's `teardown`.  A death by what this collector
-    /// `sent` is its own doing: a cut succeeds, and a stop is consumed as a
-    /// thread's is.
+    /// ending, amended by its domain's `cleanup`.  A death by what this
+    /// collector `sent` is its own doing: a cut succeeds, and a stop is
+    /// consumed as a thread's is.
     fn observe(
         self,
         outcome: WaitOutcome,
         cause: Option<CancelCause>,
-        teardown: Result<(), Error>,
+        cleanup: Cleanup,
         sent: Option<CancelCause>,
         window: Window<'_>,
         shell: &Shell,
     ) -> StageObservation {
-        let frame = self.frame.as_deref();
         let settled = match outcome.cancelled_by(cause) {
             Some(CancelCause::ReaderGone) if sent == Some(CancelCause::ReaderGone) => {
-                with_teardown(Ok(()), teardown, frame)
+                amend(Ok(()), cleanup)
             }
-            // A stop, which no teardown failure outranks.
-            Some(cause) if sent == Some(cause) => Ok(()),
-            _ => with_teardown(
-                self.ending(outcome, cause, window)
-                    .map_err(|broke| claimed(broke, frame)),
-                teardown,
-                frame,
-            ),
-        };
+            // The stop outranks the cleanup failure, then is consumed.
+            Some(cause) if sent == Some(cause) => {
+                outranked(cleanup);
+                Ok(())
+            }
+            _ => amend(self.ending(outcome, cause, window), cleanup),
+        }
+        .map_err(|broke| claimed(broke, self.frame.as_deref()));
         let fragment = self
             .frame
             .and_then(|frame| {
@@ -128,9 +132,17 @@ impl StageEnd {
             Self::Thread { obs, .. } => obs,
             Self::External { end, outcome, sent } => {
                 let ExternalEnd { drain, settlement } = end;
-                let (cause, teardown) = drained(drain, sent, window);
-                settlement.observe(outcome, cause, teardown, sent, window, shell)
+                let (cause, cleanup) = drained(drain, sent, window);
+                settlement.observe(outcome, cause, cleanup, sent, window, shell)
             }
+        }
+    }
+
+    /// A filed external's domain, which a teardown still kills.
+    fn domain(&self) -> Option<&Domain> {
+        match self {
+            Self::External { end, .. } => end.drain.domain.as_ref(),
+            Self::Thread { .. } => None,
         }
     }
 }
@@ -143,43 +155,115 @@ fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
     }
 }
 
-/// By law 5, ral's cleanup failure never outranks an exit or a stop.
-pub(super) fn with_teardown(
-    settled: Settled<()>,
-    teardown: Result<(), Error>,
-    frame: Option<&StageFrame>,
-) -> Settled<()> {
-    let Err(failure) = teardown else {
-        return settled;
+/// ral's cleanup failure displaces `Ok`, or the program's own error, which
+/// it keeps as context.  By law 5 it never displaces an exit or a stop, so
+/// it reaches the session's notices instead.
+fn amend(ending: Settled<()>, cleanup: Cleanup) -> Settled<()> {
+    let Err((failure, session, command)) = cleanup else {
+        return ending;
     };
-    match settled {
-        Ok(()) => Err(claimed(failure.into(), frame)),
-        Err(Break::Error(error)) => Err(error
-            .with_hint(failure.describe())
-            .with_hints(failure.hints().iter().cloned())
+    let failed = |failure| crate::process::launch::refused(LaunchFailure::Domain(failure));
+    match ending {
+        Ok(()) => Err(failed(failure).into()),
+        Err(Break::Error(program)) => Err(failed(failure)
+            .with_context(&program)
+            .with_hints(program.hints().iter().cloned())
             .into()),
-        halted @ Err(Break::Escape(_)) => halted,
+        halted @ Err(Break::Escape(_)) => {
+            session.queue_failure(command, failure);
+            halted
+        }
     }
 }
 
-/// Finish a filed external's jail, join its pumps under `scope`, and read
-/// the cause it ended under, beside the jail's teardown.  The jail goes
-/// first, its finish killing a straggler that holds a pump's pipe; a cause
-/// ending the join kills an `owned` group once; a cut for a dead write
-/// detaches the pumps.  The cause is the one `sent` or the one in force once
-/// the pumps are done, whichever is stronger: a reader-gone stop this
-/// collector did not send attributes nothing.
-fn drained(
-    Drain { jail, drains }: Drain,
-    sent: Option<CancelCause>,
-    Window { scope, owned, .. }: Window<'_>,
-) -> (Option<CancelCause>, Result<(), Error>) {
-    let teardown = jail.map_or(Ok(()), JailCgroup::finish);
-    if sent != Some(CancelCause::ReaderGone) {
-        drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
+/// A cleanup failure under a stop this collector sent and consumes reaches
+/// the session's notices.
+fn outranked(cleanup: Cleanup) {
+    if let Err((failure, session, command)) = cleanup {
+        session.queue_failure(command, failure);
     }
+}
+
+/// Dispose of a filed external's domain, settle its pumps, and read the
+/// cause it ended under, beside the domain's cleanup.  A cause in force
+/// (`sent`, the scope's, or the collector's `teardown`) kills the domain
+/// before the join, which a straggler holding a pump's pipe would stall;
+/// with none, an empty domain is released and a populated one adopted, its
+/// pumps handed off.  A cause ending the join kills an `owned` group once; a
+/// cut for a dead write detaches the pumps.  The cause returned is the
+/// stronger of `sent` and the one in force once the pumps are done: a
+/// reader-gone stop this collector did not send attributes nothing.
+fn drained(
+    Drain { domain, drains }: Drain,
+    sent: Option<CancelCause>,
+    Window {
+        scope,
+        owned,
+        teardown,
+        ..
+    }: Window<'_>,
+) -> (Option<CancelCause>, Cleanup) {
+    let join = |drains: Drains| {
+        if sent != Some(CancelCause::ReaderGone) {
+            drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
+        }
+    };
+    let in_force = sent.is_some() || teardown.is_some() || scope.cause().is_some();
+    let cleanup = if let Some(domain) = domain {
+        let (session, command) = (domain.session(), domain.command().to_owned());
+        disposed(domain, in_force, drains, join).map_err(|failure| (failure, session, command))
+    } else {
+        join(drains);
+        Ok(())
+    };
     let cause = sent.max(scope.cause().filter(|c| *c != CancelCause::ReaderGone));
-    (cause, teardown)
+    (cause, cleanup)
+}
+
+/// A domain's disposition, then its pumps' settlement.  One whose finish
+/// failed, or whose population cannot be read, has its pumps handed off:
+/// nothing waits on it, and the session's end kills it.
+#[cfg(target_os = "linux")]
+fn disposed(
+    domain: Domain,
+    in_force: bool,
+    drains: Drains,
+    join: impl FnOnce(Drains),
+) -> Result<(), DomainFailure> {
+    if in_force {
+        return match domain.finish(TEARDOWN_GRACE) {
+            Ok(()) => {
+                join(drains);
+                Ok(())
+            }
+            Err(failure) => {
+                drop(drains.hand_off());
+                Err(failure)
+            }
+        };
+    }
+    match domain.populated() {
+        Ok(false) => {
+            let released = domain.release();
+            join(drains);
+            released
+        }
+        observed => {
+            let adopted = domain.adopt(drains.hand_off());
+            observed.and(adopted)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::needless_pass_by_value, reason = "uninhabited: no body runs")]
+fn disposed(
+    domain: Domain,
+    _: bool,
+    _: Drains,
+    _: impl FnOnce(Drains),
+) -> Result<(), DomainFailure> {
+    match domain {}
 }
 
 /// One thing a teardown signals or kills: a whole process group, or a lone
@@ -661,15 +745,18 @@ impl CollectState {
             .chain(envelopes)
     }
 
-    /// Every live address, plus each live stage's jail for a member that
-    /// `setsid()`'d out of the group.
+    /// Every live address, plus every stage's domain, live or filed: a
+    /// member that `setsid()`'d out of the group, or a filed stage's
+    /// remnant, dies with the teardown.
     fn kill_live(&self) {
         for address in self.addresses(true) {
             address.kill();
         }
-        for jail in self.stages.iter().flatten().filter_map(StageHandle::jail) {
-            // `finish` kills again and reports.
-            let _ = jail.kill();
+        let live = self.stages.iter().flatten().filter_map(StageHandle::domain);
+        let filed = self.observed.iter().flatten().filter_map(StageEnd::domain);
+        for domain in live.chain(filed) {
+            // Settlement, under the teardown, finishes it: kills again and reports.
+            let _ = domain.kill();
         }
     }
 
@@ -776,9 +863,9 @@ impl CollectState {
 
     /// Settle the one external a lone collector observed, as a command ends:
     /// the terminal back the instant its tenant is dead, hearing the key it
-    /// died of, as no anchor reported one; then its jail and pumps, after
+    /// died of, as no anchor reported one; then its domain and pumps, after
     /// which no kill addresses its group and the handle goes; then its own
-    /// ending, whose stop is the run's.
+    /// ending, whose stop is the run's, amended by the domain's cleanup.
     pub(super) fn settle_lone(mut self) -> Settled<()> {
         let Some(Some(StageEnd::External { end, outcome, sent })) = self.observed.pop() else {
             // Re-raised, as a panicked stage is.
@@ -786,13 +873,9 @@ impl CollectState {
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
         let ExternalEnd { drain, settlement } = end;
-        let (cause, teardown) = drained(drain, sent, self.window());
+        let (cause, cleanup) = drained(drain, sent, self.window());
         drop(self.owned.take());
-        with_teardown(
-            settlement.ending(outcome, cause, self.window()),
-            teardown,
-            None,
-        )
+        amend(settlement.ending(outcome, cause, self.window()), cleanup)
     }
 
     fn window(&self) -> Window<'_> {
@@ -800,6 +883,7 @@ impl CollectState {
             started: self.started,
             scope: &self.scope,
             owned: self.owned.as_ref(),
+            teardown: self.teardown,
         }
     }
 }
@@ -814,7 +898,7 @@ impl Started {
             spawned:
                 Spawned {
                     child,
-                    jail,
+                    domain,
                     terminal,
                     ..
                 },
@@ -828,7 +912,7 @@ impl Started {
             watch: slot.watch(child),
             payload,
             end: ExternalEnd {
-                drain: Drain { jail, drains },
+                drain: Drain { domain, drains },
                 settlement: Settlement {
                     name: shown,
                     frame: None,
@@ -839,7 +923,7 @@ impl Started {
     }
 
     /// Collect the child with its launch's opaque terminal responsibility.
-    /// The terminal returns before jail settlement and pump joins.
+    /// The terminal returns before domain disposition and pump settlement.
     pub(crate) fn collect(self, since: Instant, shell: &Shell) -> Settled<()> {
         let mut collect = CollectState::lone(self, since, shell);
         collect.drive();

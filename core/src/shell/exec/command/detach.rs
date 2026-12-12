@@ -3,7 +3,7 @@
 use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
-use crate::fact::Receipt;
+use crate::fact::{DetachedPidFailure, LaunchFailure, Reason, Receipt};
 use crate::ir::{CommandName, ValClos};
 use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell};
@@ -19,6 +19,11 @@ pub(in crate::shell) fn detach(
     shell: &mut Shell,
 ) -> Settled<ValClos> {
     shell.check(Flag::Shell(ShellVerb::Detach), "detach")?;
+    // The kernel would contain it anyway; refusing keeps the message honest.
+    if let Some(domain) = crate::process::domain::enclosing() {
+        let refusal = Reason::Launch(Box::new(LaunchFailure::DetachInDomain(domain)));
+        return Err(Error::new(refusal).with_context("detach").into());
+    }
     let command = Command::from_name(&CommandName::of(program), &shell.context)
         .lookup(&shell.context.grants, shell.baseline())
         .admit(mooring, shell)?;
@@ -54,8 +59,8 @@ impl Prepared {
             .map_err(|why| program.unstarted(why, &confinement))?;
         match survivor {
             Survivor::Named(pid) => Ok(pid),
-            Survivor::Unnamed(cause) => Err(Error::new(crate::fact::Reason::Launch(Box::new(
-                crate::fact::LaunchFailure::DetachedPid(crate::fact::DetachedPidFailure {
+            Survivor::Unnamed(cause) => Err(Error::new(Reason::Launch(Box::new(
+                LaunchFailure::DetachedPid(DetachedPidFailure {
                     program: program.shown,
                     cause,
                 }),

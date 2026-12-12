@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3b3d46e2
-generated_at_date: 2026-12-01
+generated_at_commit: 90d55e6f
+generated_at_date: 2026-12-12
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, synod/, vm-image/]
 ---
 
@@ -47,8 +47,8 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   agreement. `boot::Net` validates routing once and preserves it through
   private fields. Changes to boot, layout, framing, `mounts`, the factory
   port or the mounts port bump `boot::CONTRACT` beside its writer and reader.
-- The boot line names no folder (`CONTRACT` 5). `mounts` carries the host's
-  folder requests to PID 1 on `ports::MOUNTS`: `Request::{Mount, Unmount,
+- The boot line names no folder; `CONTRACT` 6 adds session cgroups to the
+  layout. `mounts` carries the host's folder requests to PID 1 on `ports::MOUNTS`: `Request::{Mount, Unmount,
   Vacated}` and `Reply::{Done, Busy, Failed, InDoubt}`, over the checked
   `Tag`, `FolderName` and `Mark`. The engine path defaults because it belongs
   to the image.
@@ -78,7 +78,8 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   command/environment and hands each engine its stream unread on fd 3.
   Each engine joins `ENGINE_CGROUP` (`/sys/fs/cgroup/ral-engine`, beside
   `ral-exec`) first thing in `pre_exec`, through a `cgroup.procs` descriptor
-  opened before the fork; a failed join fails the spawn.
+  opened before the fork; a failed join fails the spawn. Its one argument is
+  its session's path, `layout::session_cgroup(n)`.
 - `mount.rs::work` makes propagation private, the root-only `/run/ral` and
   its stage, and a tmpfs alias at `/run/ral/work` bound onto `/work` and
   remounted `RDONLY | NOSUID | NODEV`. `/work` holds only the folders'
@@ -92,7 +93,8 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   `EBUSY`: `Busy` only when every holder found is a detached command (in
   `ral-exec`), its text only the list of those commands; a holder outside
   it, such as an engine, gives `Failed`, naming it. `maintenance.rs` freezes
-  `ral-engine` and stops `ral-exec`'s survivors, each wait bounded.
+  `ral-engine` and empties all of `ral-exec`, sessions' commands and their
+  remnants included, each wait bounded.
   `FROZEN_BUDGET` (10 s) is checked once, after the frozen `syncfs` and
   before `umount2`; that flush, the unmount and the holder scan may overrun
   it. Only the host's `REQUEST_PATIENCE` (60 s) ends the window, by ending
@@ -107,15 +109,33 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   have no per-grant fs/exec projection; VM mounts/topology and Unix modes remain
   the file perimeter, and host `NetPolicy` remains the destination gate
   ([[internals/capability-enforcement#Guest jail|guest jail boundary]]).
+- `cgroup.rs::Cgroup` is init's one kill-and-observe helper, a cgroup held by
+  its directory's descriptor and named by its path: `make` creates one with
+  `EXEC_CONTROLLERS` delegated below it, `kill` writes `cgroup.kill`, `settle`
+  waits a pulse at a time for a `cgroup.events` line, `empty` kills again on
+  every populated reading until `populated 0`, `finish` empties, then removes
+  every cgroup below it deepest first and itself, and `members` lists the
+  processes at any depth. `mount.rs::cgroups` delegates the controllers at the
+  cgroup2 root and in `ral-exec`, and makes `ral-exec/detached`.
 - `init/fleet.rs` owns admission and the host-CID-only engine factory;
   binding precedes the root spawn. `exarch::vm`'s machine factory dials this listener to
-  create one engine per helper. `Fleet` opens each engine's pidfd at admission,
-  under the lock that serialises reaping, so the engine is still unreaped; an
-  engine whose pidfd cannot be opened is killed and refused. `init/halt.rs`
-  owns reaping, deepest-first engine cgroup cleanup and TERM/grace/KILL
-  shutdown with `cgroup.kill`; TERM and KILL reach each engine's group through
-  its pidfd with `PIDFD_SIGNAL_PROCESS_GROUP`, and liveness is a signal 0 on it.
-  Engine cleanup spares the shared `ral-exec/detached` survivor leaf. Halt
+  create one engine per helper. Each engine gets a *session*,
+  `ral-exec/session-<n>`, numbered from the fleet's counter and never reused:
+  `Fleet` makes it before the spawn, ends it on any failure after, and keeps
+  it beside the engine's pid and pidfd (`Engine`)
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+  `Fleet` opens each engine's pidfd at admission, under the lock that
+  serialises reaping, so the engine is still unreaped; an engine whose pidfd
+  cannot be opened is killed and refused. `init/halt.rs` owns reaping and
+  TERM/grace/KILL shutdown with `cgroup.kill`; TERM and KILL reach each
+  engine's group through its pidfd with `PIDFD_SIGNAL_PROCESS_GROUP`, and
+  liveness is a signal 0 on it. `attend` reaps an engine and takes its session
+  from the fleet under the lock (`Fleet::forget`); a record keyed by an
+  unreaped pid cannot name a later process. After the lock, `fleet::end`
+  finishes the held session within `SESSION_GRACE` (2 s), its commands'
+  remnants included, and reports to the console by the session's path; a
+  failure names the remaining pids and leaves the directory to halt. A
+  session's end spares the shared `ral-exec/detached` survivor leaf. Halt
   closes the fleet, thaws `ral-engine` (a freeze is written only while the
   fleet is open, under its lock), then kills the whole `ral-exec` tree,
   including that leaf, and `ral-engine`.
@@ -279,8 +299,8 @@ window plumbing, folder accounting and narration are
 
 - `src/lib.rs` defines `PRODUCT` (`synod::product()`): `exarch::app::SYNOD`
   (`providers.ral`), `StrictOffice`, `RootfsFlavor::Office`, live pages on,
-  diff review and mid-session model switching off, `RuntimeMode::Vm` by
-  default, no profiles, and ChatGPT sign-in. Its network policy is
+  diff review and mid-session model switching off, always in a machine
+  (`Runtimes::Fixed(RuntimeMode::Vm)`: the window does not ask), no profiles, and ChatGPT sign-in. Its network policy is
   `net_policy::load()` in a machine and `NetPolicy::offline()` on the host.
 - `src/grant.rs` owns the office `TOOLBOX` (bare names, so image additions
   never widen the grant), `vm_ceiling` (guest `/work` and scratch, the

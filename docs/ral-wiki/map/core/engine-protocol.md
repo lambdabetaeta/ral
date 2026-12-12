@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 723d5391e6080f7f299325283f9c0bf84e43e886
-generated_at_date: 2026-11-24
+generated_at_commit: 90d55e6f
+generated_at_date: 2026-12-12
 covers_paths: [core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/engine.rs, core/src/engine/, core/src/shell/run/report.rs, core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs]
 ---
 
@@ -41,9 +41,9 @@ marshalled parent, so core holds no spawn machinery for it.** The why is
   in a root's env. `Engine::run` runs one dispatch under the view
   `Scopes::open` hands it; `Scopes` keeps the node, its one writer;
   `Engine::probe` (`engine/probe.rs`) answers one `Probe`.
-- `--guest-engine <cgroup-root>`: the Linux x86-64/aarch64 process role
-  names `guest_abi::layout::ENGINE_FLAG` and installs the jail before
-  `carrier::run_engine`; `Engine::boot` performs no
+- `--guest-engine <session>`: the Linux x86-64/aarch64 process role
+  names `guest_abi::layout::ENGINE_FLAG` and opens the session cgroup init
+  made for it (`process::domain::install`) before `carrier::run_engine`; `Engine::boot` performs no
   process-global jail setup. `PROTOCOL_VERSION` versions the whole engine
   contract, frames and command confinement, and every attach refuses a
   mismatch. Version 31 requires the guest deny-set, including on development
@@ -66,7 +66,7 @@ marshalled parent, so core holds no spawn machinery for it.** The why is
 
 The frame algebra. Everything on it is a wire type; nothing here carries.
 
-- `PROTOCOL_VERSION` (currently 51): checked at `Attach`; a mismatch refuses.
+- `PROTOCOL_VERSION` (currently 52): checked at `Attach`; a mismatch refuses.
   The contract includes `Start`'s `parent` record field and parent-decode facts.
   An engine's ceiling rides `Root.config` as a grant value, decoded where it
   lands; guest media must be rebuilt with `just vm::boot`.
@@ -175,11 +175,13 @@ The probe vocabulary, typed once for both ends.
 - `Probe` — the payload of `Frame::Probe`: `BindingCount`,
   `LeasedBindingCount`, `LargestBindingBytes`, `EnvVar(String)`, `Cwd`,
   `Home`, `BuiltinNames`, `PathBytes(PathBuf)`, `Workers`, `SessionEnded`,
-  `CompletionNames`, `Bindings`, `PathEntries(PathBuf)`, `Grants`;
+  `CompletionNames`, `Bindings`, `PathEntries(PathBuf)`, `Grants`,
+  `Remnants`;
   `WorkerCount` exists only under `test-util`. Each variant states what it
   takes, so a payload its probe does not take is not representable.
 - The rows the answers come in, rendered engine-side, each a `record!`:
-  `WorkerRow`, `BindingRow`/`HandleRow`, `CompletionNames`, `PathEntry`.
+  `WorkerRow`, `BindingRow`/`HandleRow`, `CompletionNames`, `PathEntry`,
+  `RemnantRow`.
   `WorkerState::Ready(Done)` holds the shared worker ending;
   `WorkerState::unclaimed` is `Running | Ready(_)`. A missing row also means
   claimed, so an announcing host requires a present unclaimed row.
@@ -190,6 +192,11 @@ The probe vocabulary, typed once for both ends.
   `withholds-gpu`, whether the engine's host holds a withheld GPU. Plain ral
   data, not the opaque codec `Root.grants` and a marshalled parent ride
   ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+  `Probe::Remnants` answers the guest session's adopted commands still
+  running, one `RemnantRow` each (`command`, `tasks` = `pids.current`,
+  `unkilled`), and none outside a guest engine: data, never a capability to
+  end them
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 
 ## `core/src/protocol/channel.rs`
 
@@ -247,7 +254,7 @@ The two interpretations of the algebra, and what they share.
   probe doors, one per `Probe`: `cwd`, `home`, `env_var`, `builtin_names`,
   `path_bytes`, `binding_count`, `leased_binding_count`, `largest_binding_bytes`,
   `workers`, `session_ended`, `completion_names`, `bindings`,
-  `path_entries`, each decoding through `Datum` and severing the transport
+  `path_entries`, `remnants`, each decoding through `Datum` and severing the transport
   `Faulted` on an answer outside its shape (`read`). It has no explicit
   session-ending verb; acknowledged detach belongs to `WireTransport::end`.
 - `forbid_reentry` / `Dispatching` — the carrier-uniform reentrancy law: a
@@ -361,7 +368,8 @@ Core's own test engines, booted as every engine is (`BARE`, `boot`, `eval`).
 ## `core/src/engine/probe.rs`
 
 The engine's answers: `Engine::probe` reads one `Probe` off the shell
-(`answer`), rendering rows engine-side — never a live handle.
+(`answer`), rendering rows engine-side — never a live handle; `Remnants`
+reads `process::domain::session()`'s ledger (`Session::remnants`).
 `probe/fs.rs` — `entries` and `bytes` (behind `Probe::PathEntries` and
 `Probe::PathBytes`): read-only metadata walks of the engine's own filesystem,
 under its cwd, judged for reading under the live grant; `bytes` sizes a

@@ -238,7 +238,10 @@ gets the parent's live sink
 each settled source run:
 
 1. `sweep_retention`, always;
-2. large-binding notices to stderr, always;
+2. large-binding notices to stderr, always, then the guest session's news
+   (`process::domain::session`, `Session::take_news`, rendered by
+   `shell/run/news.rs`): what commands left running, and cleanup failures their
+   endings outranked;
 3. only with a surface sink: reap notices and `BindingLedger::prune`, each as
    a `` `notice `` surface event. Without a sink both ledgers wait.
 

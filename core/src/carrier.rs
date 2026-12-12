@@ -25,7 +25,9 @@ use crate::process::{
     Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, ScopeNode, interrupt_epoch,
 };
 use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
-use crate::protocol::probe::{BindingRow, CompletionNames, Grants, PathEntry, Probe, WorkerRow};
+use crate::protocol::probe::{
+    BindingRow, CompletionNames, Grants, PathEntry, Probe, RemnantRow, WorkerRow,
+};
 use crate::protocol::{Control, DispatchId, EnquiryId, Event, Frame, Report, Run, WireError};
 use crate::shell::runtime::{DeferredSink, no_desk};
 use crate::sync::LockExt as _;
@@ -392,6 +394,15 @@ pub trait Transport: Send + Sync {
     /// As [`Self::cwd`].
     fn bindings(&self) -> Result<Vec<BindingRow>, ProbeError> {
         read(self, &Probe::Bindings)
+    }
+
+    /// The guest session's adopted commands still running, by `pids.current`:
+    /// none outside a guest engine.
+    ///
+    /// # Errors
+    /// As [`Self::cwd`].
+    fn remnants(&self) -> Result<Vec<RemnantRow>, ProbeError> {
+        read(self, &Probe::Remnants)
     }
 
     /// The entries of `dir` in the engine's own filesystem, resolved against

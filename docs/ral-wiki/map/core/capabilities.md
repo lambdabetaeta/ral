@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f63e5fdd
+generated_at_commit: 90d55e6f
 generated_at_date: 2026-12-12
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
@@ -645,14 +645,15 @@ memory on Linux and refused on macOS.
 records the policy and its limits.
 
 Inside a *guest*, `ral-guest` starts the engine as
-`--guest-engine <cgroup-root>`, named by `guest_abi::layout::ENGINE_FLAG`.
-The daemon and jail share `layout::EXEC_CONTROLLERS`. The role installs the
+`--guest-engine <session>`, named by `guest_abi::layout::ENGINE_FLAG`, its
+argument the session cgroup init made for it. The role opens that session,
+from which `jail::guest()` builds the
 [[map/core/io-process|spawn jail]], so `Command::prepare`
 (`shell/exec/command.rs`) uses it for every command: the one unprivileged
-`GUEST_ID` and a per-exec cgroup, the envelope's seccomp deny-set, and
+`GUEST_ID` and a per-command domain of the session, the envelope's seccomp deny-set, and
 close-on-exec marking above stderr. The daemon disables the user namespaces bwrap needs.
 `GrantStack::net`, the stack's one veto, carries any layer's to both the host projection
-and `JailPlan`: an offline guest command gets a fresh network namespace with
+and the guest jail (`Confinement::apply_guest_jail`): an offline guest command gets a fresh network namespace with
 loopback up. IP egress and outside abstract Unix sockets are out of reach;
 the guest jail installs no Landlock domain, so pathname socket reachability
 is determined by its shared filesystem.

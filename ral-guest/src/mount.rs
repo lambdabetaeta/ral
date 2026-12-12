@@ -8,8 +8,11 @@ use rustix::mount::{
     MountFlags, MountPropagationFlags, mount, mount_bind, mount_change, mount_remount,
 };
 
+use crate::cgroup::Cgroup;
 use crate::engine::ENGINE_CGROUP;
-use guest_abi::layout::{EXEC_CGROUP, EXEC_CONTROLLERS, GUEST_ID, HOME, SCRATCH, WORK};
+use guest_abi::layout::{
+    CGROUP_MOUNT, DETACHED_CGROUP, EXEC_CGROUP, GUEST_ID, HOME, SCRATCH, WORK,
+};
 
 /// Root-only: it holds the stage and `/work`'s writable alias.
 pub(crate) const PRIVATE: &str = "/run/ral";
@@ -132,7 +135,7 @@ pub(crate) fn plan() -> Vec<Mount> {
         // nsdelegate lets the engine hand a command a subtree without handing it the root.
         Mount {
             source: "cgroup2".into(),
-            target: "/sys/fs/cgroup",
+            target: CGROUP_MOUNT,
             fstype: "cgroup2",
             flags: kernel,
             data: Options::Fixed(c"nsdelegate"),
@@ -171,15 +174,14 @@ pub(crate) fn work() -> Result<(), String> {
         .map_err(|err| format!("could not make {WORK} read-only, nosuid and nodev: {err}"))
 }
 
-/// Delegate the controllers the engine requires; failure refuses uncapped execution.
+/// Delegate the controllers every command requires; failure refuses uncapped execution.
 /// Engines live beside commands, so maintenance can freeze them alone.
+/// Init makes each session below `ral-exec`; engines make no cgroup of their own.
 pub(crate) fn cgroups() -> Result<(), String> {
-    std::fs::write("/sys/fs/cgroup/cgroup.subtree_control", EXEC_CONTROLLERS).map_err(|err| {
-        format!(
-            "could not delegate {EXEC_CONTROLLERS} from the cgroup2 root to {EXEC_CGROUP}: {err}"
-        )
-    })?;
+    Cgroup::open(CGROUP_MOUNT)?.delegate()?;
     ensure_dir(EXEC_CGROUP)?;
+    Cgroup::open(EXEC_CGROUP)?.delegate()?;
+    ensure_dir(DETACHED_CGROUP)?;
     ensure_dir(ENGINE_CGROUP)
 }
 

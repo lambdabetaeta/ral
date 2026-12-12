@@ -1,7 +1,7 @@
 ---
-verified_at_commit: f63e5fdd
+verified_at_commit: 90d55e6f
 verified_at_date: 2026-12-12
-against: [design/exec, design/residency, internals/pipeline-execution, internals/linux-envelope]
+against: [design/exec, design/residency, internals/pipeline-execution, internals/linux-envelope, internals/capability-enforcement]
 ---
 
 # Process lifetime domains
@@ -146,8 +146,8 @@ one part, not the completeness of discovery or closure of membership.
 
 ## What ral currently provides
 
-**Signalling is identity-safe; the implementations do not yet share a
-descendant-containment contract.** At the verified revision:
+**Signalling is identity-safe; only the guest meets all four obligations for
+its commands.** At the verified revision:
 
 - No number signals anything. An individual Unix child is signalled through
   its `Watch`, which retains its unreaped identity. A group is signalled
@@ -162,16 +162,25 @@ descendant-containment contract.** At the verified revision:
   kept confined launch therefore requires Linux 6.9; there is no numeric
   fallback. The pidfd addresses the group and contains nothing
   ([[internals/linux-envelope|Linux envelope]]).
-- Guest commands acquire cgroups before exec and drop to the one guest uid.
-  Settlement finishes each `JailCgroup`: `cgroup.kill`, a cgroup already gone
-  counting as killed, then removal, tried even after a failed kill and retried
-  on `EBUSY` for 500 ms. It reports a failure, the kill's first, on the stage's
-  ending, unless the collector stopped that stage itself; the destructor left
-  for unwinds is an unchecked request. The guest init holds a
-  pidfd on each engine from its admission, while the engine is unreaped, and
-  sends the halt's TERM and KILL to each engine's group through it. It still
-  cleans a dead engine's cgroups by a pid-named path
-  (`ral-guest/src/init/halt.rs`), which a newly admitted engine can reuse.
+- A guest command is admitted before exec to its *domain*, a cgroup leaf of
+  its engine's session, reached only through held descriptors
+  ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+  - **Containment.** Payloads run as one unprivileged uid with
+    `NO_NEW_PRIVS` under a root-owned cgroupfs, so admission is closed to
+    migration once the child's pre-exec has written its pid.
+  - **Completion.** A domain read at `populated 0` therefore stays empty.
+    A kill under a cause in force writes `cgroup.kill` again on every populated
+    reading until `populated 0` or the grace ends, and only then removes the
+    leaf, by one checked `unlinkat`; a domain still populated is reported and
+    kept.
+  - **Ownership.** With no cause in force a populated domain is adopted: the
+    session's ledger takes its descriptor, never its processes, so no pid is
+    read and written as root.
+  - **Owner-failure cleanup** is init's. It makes each session before its
+    engine's spawn and holds it by descriptor until after the reap, then
+    kills, observes and removes it; a reused pid reaches no other engine's
+    commands. Init also holds a pidfd on each engine from its admission and
+    sends the halt's TERM and KILL to each engine's group through it.
 - Windows assigns suspended children to Jobs before resuming. A Job that
   cannot be armed with `KILL_ON_JOB_CLOSE` refuses the launch before the child
   exists, and a Job lives as long as its last handle. Completion still relies
@@ -179,9 +188,10 @@ descendant-containment contract.** At the verified revision:
 - Native Unix groups do not retain a descendant which leaves them.
 
 The relevant code is
-`core/src/process/{group.rs,group/pidfd.rs,reaper/unix.rs,report.rs,jail.rs}`,
-`process/group/windows.rs`, `process/jail/linux.rs`,
-`shell/exec/pipeline/{collect,stage}.rs` and `ral-guest/src/init/{fleet,halt}.rs`.
+`core/src/process/{group.rs,group/pidfd.rs,reaper/unix.rs,report.rs,jail.rs,domain.rs}`,
+`process/group/windows.rs`, `process/{jail,domain}/linux.rs`,
+`shell/exec/pipeline/{collect,stage}.rs`, `ral-guest/src/cgroup.rs` and
+`ral-guest/src/init/{fleet,halt}.rs`.
 See [[internals/pipeline-execution|pipeline execution]] and
 [[design/residency|residency]] for the existing ownership and settlement rules.
 

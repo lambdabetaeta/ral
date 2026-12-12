@@ -8,6 +8,7 @@ use crate::data::datum::Datum;
 use crate::fact::FailureCode as _;
 use crate::handle::Handle;
 use crate::ir::{ValClos, View};
+use crate::process::domain::{self, Session};
 use crate::protocol::probe::{BindingRow, CompletionNames, Grants, HandleRow, HandleStatus, Probe};
 use crate::shell::runtime::Shell;
 
@@ -53,6 +54,9 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::Bindings => binding_rows(shell).encode(),
         Probe::PathEntries(dir) => fs::entries(shell, dir).encode(),
         Probe::Grants => Grants::of(&shell.context.grants).encode(),
+        Probe::Remnants => domain::session()
+            .map_or_else(Vec::new, Session::remnants)
+            .encode(),
         #[cfg(feature = "test-util")]
         Probe::WorkerCount => shell.worker_count().encode(),
         #[cfg(feature = "test-util")]

@@ -143,10 +143,11 @@ pub enum ProbeSubject {
     Bindings,
     PathEntries(String),
     Grants,
+    Remnants,
     WorkerCount,
     GrantDepth,
 }
-variant!(ProbeSubject { BindingCount: "binding-count", LeasedBindingCount: "leased-binding-count", LargestBindingBytes: "largest-binding-bytes", EnvVar(String): "env-var", Cwd: "cwd", Home: "home", BuiltinNames: "builtin-names", PathBytes(String): "path-bytes", Workers: "workers", SessionEnded: "session-ended", CompletionNames: "completion-names", Bindings: "bindings", PathEntries(String): "path-entries", Grants: "grants", WorkerCount: "worker-count", GrantDepth: "grant-depth" });
+variant!(ProbeSubject { BindingCount: "binding-count", LeasedBindingCount: "leased-binding-count", LargestBindingBytes: "largest-binding-bytes", EnvVar(String): "env-var", Cwd: "cwd", Home: "home", BuiltinNames: "builtin-names", PathBytes(String): "path-bytes", Workers: "workers", SessionEnded: "session-ended", CompletionNames: "completion-names", Bindings: "bindings", PathEntries(String): "path-entries", Grants: "grants", Remnants: "remnants", WorkerCount: "worker-count", GrantDepth: "grant-depth" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeFailure {
@@ -406,6 +407,7 @@ impl ProbeSubject {
             Self::Bindings => "bindings".to_owned(),
             Self::PathEntries(value) => format!("path entries: {value}"),
             Self::Grants => "grants".to_owned(),
+            Self::Remnants => "remnants".to_owned(),
             Self::WorkerCount => "worker count".to_owned(),
             Self::GrantDepth => "grant depth".to_owned(),
         }

@@ -31,7 +31,7 @@ pub fn serve(
         #[cfg(seccomp)]
         Invocation::GuestEngine(args) => {
             authority::sandbox::boot();
-            if let Err(error) = crate::process::jail::install_guest(args) {
+            if let Err(error) = crate::process::domain::install(args) {
                 terminal::cmd_error("ral", &error);
                 return Some(126);
             }
