@@ -13,14 +13,16 @@
 use super::redirect::with_redirects;
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
 use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
-use crate::authority::sandbox::{Confinement, Image, Ownership, ProgramLaunch};
+use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Redirects, ValClos, View};
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
 use crate::process::launch::nul_free;
-use crate::process::{CancelCause, Group, Placement, Scope, Spawned, Unstarted, WaitOutcome};
+use crate::process::{
+    CancelCause, Group, Ownership, Placement, Scope, Spawned, Unstarted, WaitOutcome,
+};
 use crate::shell::runtime::{Break, CommandOrigin, Context, Mooring, Settled, Shell};
 use crate::source::Span;
 use crate::ty::RefusedArg;

@@ -34,6 +34,7 @@ use crate::fact::{BinaryRole, LaunchFailure, PinCause, PinFailure, Reason};
 use crate::fact::{ParcelRole, ParcelStep};
 
 use crate::path::{CwdPath, RealPath};
+use crate::process::Ownership;
 #[cfg(target_os = "linux")]
 use crate::process::launch::EnvelopedLaunch;
 #[cfg(unix)]
@@ -48,24 +49,6 @@ use std::process::Command;
 
 pub(super) fn refused(cause: LaunchFailure) -> Error {
     Error::new(Reason::Launch(Box::new(cause)))
-}
-
-/// Whether the session keeps owning what it launches.  Read by the Linux
-/// backend, which decides two ties between the session and the envelope:
-/// death (bwrap's `--die-with-parent`) and address (`--info-fd`, naming the
-/// payload's own session — see `linux::InfoFd`); and by the guest jail, whose
-/// cgroup for a survivor is not its engine's, so the engine's end spares it.
-/// `Surrendered` — the `detach` verb, whose child is meant to survive us —
-/// drops both: the survivor must not be killed by our death, and there is no
-/// session left here to address once we stop watching it.  No hole: the
-/// confinement holds for the survivor's whole life, frozen as the frame that
-/// birthed it left it.  macOS `execve`s the target in place and Windows has no
-/// `detach`, so neither has an envelope to tie to a parent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ownership {
-    Kept,
-    #[cfg(unix)]
-    Surrendered,
 }
 
 /// The selected confinement mechanism. A guest jail replaces, rather than
@@ -193,7 +176,8 @@ impl Confinement {
 
     /// The PIDs to look for in the kernel's sandbox-denial log, or `None`
     /// when nothing confines `spawned`: the child's, or behind an envelope
-    /// the payload's host PIDs. Taken at spawn, while the processes live.
+    /// the host PIDs beneath it, read from the envelope's own, which its
+    /// being ral's unreaped child keeps. Taken at spawn, while they live.
     pub(crate) fn denial_pids(
         &self,
         spawned: &crate::process::Spawned<crate::process::Group>,
@@ -202,8 +186,8 @@ impl Confinement {
             return None;
         }
         #[cfg(target_os = "linux")]
-        if let Some(payload) = spawned.group.enveloped() {
-            return Some(super::payload_pids(payload));
+        if spawned.group.enveloped().is_some() {
+            return Some(super::payload_pids(spawned.child.id()));
         }
         Some(HashSet::from([spawned.child.id()]))
     }
@@ -369,7 +353,8 @@ pub(super) fn issue(
 }
 
 /// Linux: the payload is always the trampoline, launched under this host's
-/// pinned bwrap.
+/// pinned bwrap. A kept launch's payload group is signalled through a pidfd
+/// alone, so a kernel that cannot is refused; there is no numeric fallback.
 #[cfg(target_os = "linux")]
 fn linux_sandboxed_command(
     projection: &SandboxProjection,
@@ -378,6 +363,9 @@ fn linux_sandboxed_command(
     ownership: Ownership,
     cwd: &CwdPath,
 ) -> Result<EnvelopedLaunch, Error> {
+    if ownership == Ownership::Kept {
+        crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
+    }
     let bwrap = super::linux::envelope().map_err(|e| refused(LaunchFailure::Unavailable(e)))?;
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let env = Envelope::probe(bwrap, own);
@@ -409,28 +397,36 @@ pub(super) fn enveloped(
         env.host.landlock,
         &mut handoff,
     )?;
-    let warrant = Warrant::new(WarrantConfinement(confinement), image, args);
+    let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
     let (slots, report) = issue(&warrant, &mut handoff)?;
-    let (cmd, info, stdio, evidence) =
+    let (cmd, stdio, evidence) =
         super::linux::bwrap_command(env, shown, handoff, slots, &rendered, chdir, ownership)?;
-    Ok(bwrapped(cmd, info, stdio, report).with_setup_evidence(evidence))
+    Ok(bwrapped(cmd, stdio, report, ownership).with_setup_evidence(evidence))
 }
 
-/// bwrap's `cmd` as a launch, with the payload's `--info-fd` peer and the
-/// trampoline's report.
+/// The refusal of a kept confined launch on a kernel whose pidfds cannot
+/// signal a process group.
+#[cfg(target_os = "linux")]
+pub(super) fn kernel_floor(why: crate::fact::KernelFeatureFailure) -> Error {
+    refused(LaunchFailure::Unavailable(
+        crate::fact::UnavailableFailure::Kernel(why),
+    ))
+}
+
+/// bwrap's `cmd` as a launch, with the trampoline's report.
 #[cfg(target_os = "linux")]
 pub(super) fn bwrapped(
     cmd: Command,
-    info: Option<super::linux::InfoFd>,
     stdio: crate::process::launch::EnvelopeStdio,
     report: Report,
+    ownership: Ownership,
 ) -> EnvelopedLaunch {
     EnvelopedLaunch::new(
         cmd,
         stdio,
         // A host package rather than part of ral, so it may simply be absent.
         crate::fact::LauncherRole::Bwrap,
-        info.map(|fd| Box::new(move || fd.payload_pgid()) as _),
+        ownership,
         report,
     )
 }

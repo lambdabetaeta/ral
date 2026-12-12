@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3b3d46e2
-generated_at_date: 2026-12-01
+generated_at_commit: f63e5fdd
+generated_at_date: 2026-12-12
 covers_paths: [core/src/io/, core/src/io.rs, core/src/process/, core/src/process.rs]
 ---
 
@@ -34,8 +34,8 @@ arbitrarily deep, thread or process alike — and the stage scope whose causes
 the group's owner delivers, so the member's own teardown opens only with a
 cause that scope does not hold.
 It decides pgid *placement* (a top-level standalone external may lead its own
-group so a watchdog cancel can `kill(-pgid, …)` the whole subtree; anything
-inside a stage joins that stage's pgid) and says whether a child's reader is
+group so a watchdog cancel can signal the whole subtree through that group's
+handle; anything inside a stage joins that stage's pgid) and says whether a child's reader is
 the caller or the next stage — never who may foreground. `shell/exec/pipeline/launch.rs`'s
 `stage_stdin` resolves a stage thread's stdin against its route — the upstream
 edge, or (`ByteIn::Parent`) a duplicate of the parent's own `shell.io.stdin`
@@ -185,7 +185,8 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
 - `reaper.rs` — the process-wide child watch, the one door onto a wait:
   `ChildHandle::into_watch` is how every spawned child reaches it,
   `spawn_detached`'s intermediate included, `reaper::watch` being private to
-  `process`. `Watch::kill` is `signal(KILL)`. A `SIGCHLD` handler on Unix
+  `process`. `Watch::kill` is `signal(KILL)`; `Watch::leader_group` lends the
+  group signal the unreaped child pins. A `SIGCHLD` handler on Unix
   (`reaper/unix.rs`), without `SA_RESTART`, whose whole body is a write to a
   self-pipe, and a thread that per wake
   asks each watched pid two `waitid` questions — a stop, consumed and
@@ -254,25 +255,55 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   door from it to the reaper, where a Linux child's `Testimony` amends the
   reaped outcome before any subscriber sees it
   ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
+  On Windows `ChildHandle::group` and the `Watch`'s `group` hand out the Job a
+  leader's spawn registered, which the watch holds past its wait.
   Every Unix child wait goes through the
   reaper's `waitid`, the one funnel
   ([[decisions/260720_total-wait-status|total-wait-status]], superseded on
   the pid side).
-- `group.rs` — `Pgid`, `Placement` and the process-private `Step`; Unix
-  `spawn_with_pgid` (`group/unix.rs`) applies the step and returns only the
-  child, while Windows prepares and registers its Job without building `Group`.
-  `launch/landing.rs` derives the direct landing once, from the request.
-  The two facts of who signals a group are `Membership` (a joined pipeline group and its stage
-  scope) and `Group` (`Owns(Pgid)`, signalled and killed whole;
-  `Enveloped(Pgid)` (Linux only), a confining envelope's payload's, killed whole apart from
-  every group ral addresses; `Joins(Membership)`; or `Shares`, ral's own,
-  whose children go by pid; who may signal is fixed in
-  [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). A pgid is signalled directly by `kill(-pgid, …)`,
-  never waited on. On Windows (`group/windows.rs`) a group is a Job Object
-  and `break_pipeline_group` is the grace an owned group's teardown sends —
-  the collector's `Address::signal` for a group — before escalating to
-  `kill_pipeline_group`;
-  a pid gets the kill alone.
+- `group.rs` — `Pgid`, a label (placement, diagnostics, attribution) that
+  signals nothing; the two group capabilities; `Placement` and the
+  process-private `Step`. Unix `spawn_with_pgid` (`group/unix.rs`) applies the
+  step and returns only the child, while Windows prepares and registers its Job
+  without building `Group`. `launch/landing.rs` derives the direct landing
+  once, from the request.
+  - `LeaderGroup<'a>` is a group signal borrowed from its leader's unreaped
+    pin, minted by `Watch::leader_group` and `ChildHandle::leader_group` (on
+    Windows, a label alone); its `signal` is
+    the one `kill(-pgid)` ral sends to a group it launched.
+  - `GroupHandle` owns its witness, shared by cloning: a leader's
+    `Arc<Watch>` (`led_by`), a payload's pidfd (`payload`, Linux) or a Windows
+    Job (`job`). `signal` (Unix) and `interrupt` (Windows) reach every member;
+    `kill` is idempotent; an emptied group's `ESRCH` is ignored
+    ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+  - Who signals a group is `Group` (`Owns`, signalled and killed through a
+    handle its collector mints from the leader's watch; `Enveloped(GroupHandle)`
+    (Linux only), a confining envelope's payload's, killed whole apart from
+    every group ral addresses; `Joins(Membership)`; or `Shares`, ral's own,
+    whose children go by pid) and `Membership`, a joined group and its stage
+    scope, whose `Joined` is the label on Unix and the `GroupHandle` on
+    Windows; who may signal is fixed in
+    [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]].
+    A group is never waited on.
+  - `group/pidfd.rs` (Linux) — `PayloadGroup`, a pidfd on a payload group's
+    original leader, admitted by `received` only if the flagged signal 0
+    succeeds, and signalled through `pidfd_send_signal` with
+    `PIDFD_SIGNAL_PROCESS_GROUP` (a raw syscall, rustix's wrapper taking no
+    flags); `group_signalling`, the once-per-process probe whose
+    `KernelFeatureFailure::GroupPidfd` refuses a kept confined launch before
+    Linux 6.9; `own_group`, the trampoline's `pidfd_open(getpgrp())`.
+  - `group/windows.rs` — a group is a `JobGroup`: the Job Object, its
+    completion port, the leader's label and process handle, and the members'
+    pids and handles, closed by the last `GroupHandle`'s drop, whose
+    `KILL_ON_JOB_CLOSE` kills any member left. `prepare_group` arms that limit
+    on a fresh job or refuses with `PrepareStep::JobKillOnClose` before the
+    child exists; `register_prepared_group` returns the leader's handle or
+    records a joiner's process handle; `set_active_process_limit` holds a lock
+    of its own across its read-modify-write. `JobGroup::interrupt` is the grace
+    an owned group's teardown sends (Ctrl-Break to the leader and each held
+    member), before `kill` (`TerminateJobObject`); `try_reap` reads the
+    leader's exit once the completion port reports the job empty. A pid gets
+    the kill alone.
 - `terminal.rs` — private implementation modules with deliberate re-exports
   through `process`. Lease, permit, `PreparedTerminalLoan` and `TerminalHold`
   are crate-visible opaque resources, neither `Clone` nor `Copy`. Callers
@@ -282,9 +313,9 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
     `Source::offered` is the io-facing interpretation, replacing only a
     withheld `Source::Terminal` with `Empty`, never a pipe or file.
   - `terminal/loan.rs` — infallible `PreparedTerminalLoan::capture` before
-    spawn; `lend(&Leader)` after birth returns an opaque hold, or the intact
-    preparation with its OS error. Only a certified fresh group leader in
-    ral's session can receive a loan. Linux `guard` is process-scoped:
+    spawn; `lend(LeaderGroup)` after birth returns an opaque hold, or the
+    intact preparation with its OS error. Only a fresh group leader in ral's
+    session, borrowed from its unreaped pin, can receive a loan. Linux `guard` is process-scoped:
     an envelope retains restoration responsibility without a handoff.
     `TerminalHold` exposes only empty `Default`, `hear`, `pressed` and
     consuming `reclaim`; its representation and `TerminalLoan` are private.
@@ -317,7 +348,12 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   ([[design/two-enforcers|two-enforcers]]).
 - `report.rs`: a confined launch's report socket: the `Record`s the trampoline
   writes (`Witness`), and the parent's `Testimony`, which reads the first word
-  under the start's scope and amends a Linux child's ending
+  under the start's scope and amends a Linux child's ending. On Linux a kept
+  launch's trampoline first sends `GROUP` with its group's pidfd
+  (`Witness::hand_over_group`) and awaits the parent's `ACK`;
+  `Testimony::group` receives every tag with `recvmsg(MSG_CMSG_CLOEXEC)` and
+  admits exactly one descriptor on that tag (`GroupHandshakeFailure` names
+  each refusal), and `Testimony::acknowledge` answers
   ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]],
   [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `launch.rs` — the owned launch value and its platform interpreters, and the
@@ -342,27 +378,33 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   `ChildHandle` raw process wrapper
   ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
   `born` is the one kept-birth body for every platform, over a per-platform
-  `create`: it names an envelope's payload group, hears the launcher, and
-  lands, retaining the applied step, child, request and jail throughout. The
-  child is held in an `Unlanded` until it lands: dropped otherwise, it kills
-  the payload's group and the child's fresh group while the unreaped child
-  pins the one it leads, then kills/reaps the child. `born` then drops the
-  request to restore captured state and releases the jail. `born_direct`
-  (`launch/landing.rs`) is the birth with no payload to name. A Unix launch holds at most one `Launcher` (name, report, and on Linux
-  the diagnostics file); `Launcher::heard` reads its first word for kept and
-  detached births alike. `fork` releases child-only descriptors and maps
+  `create`: it hears the launcher, a kept envelope's payload group first, and
+  lands on the child's `LeaderGroup` and a clone of the payload's handle,
+  retaining the applied step, child, request and jail throughout. The child is
+  held in an `Unlanded` until it lands: dropped otherwise, it kills the
+  payload's handle, then the child's fresh group through
+  `ChildHandle::leader_group` while the unreaped child pins it, then kills/reaps
+  the child. `born` then drops the request to restore captured state and
+  releases the jail. `Ownership` (`Kept`, `Surrendered`, the second
+  `cfg(unix)`) is the launch's lifetime intent, read by the envelope, the
+  warrant, the guest jail and the command and pipeline launches. A Unix launch
+  holds at most one `Launcher` (name, report, and on Linux the diagnostics file
+  and whether its trampoline hands over a group); `Launcher::heard` reads the
+  group, answers it, then reads the first word, for kept and detached births
+  alike. `fork` releases child-only descriptors and maps
   `SpawnError`, reading an exec failure as the launcher's where there is one,
   never a payload report's errno.
   The shell joins already-started drains before reporting a failure.
-  - `launch/landing.rs` — `Placement::land` builds every direct `Group` once.
-    `spawn_leader` returns `Spawned<Leader>` with an empty terminal hold;
-    `Leader` certifies fresh-group birth in ral's session, not liveness.
-    Its constructor is private to these two completions.
+  - `launch/landing.rs` — `Placement::land` builds every direct `Group` once,
+    lending a tenant's terminal to the `LeaderGroup` it receives.
+    `spawn_leader` returns `Spawned<()>` with an empty terminal hold: a fresh
+    leader in ral's session, whose unreaped child its caller keeps.
   - `launch/envelope.rs` (Linux only) — `EnvelopedLaunch` owns its inner
     `Launch`, whose `Launcher` it fixes with the mandatory `Report` and
-    diagnostics file, and the naming of its payload's group. Its spawn calls
-    `born` with `Step::NewLeader` and lands on `Group::Enveloped` with a
-    restoration-only tenant hold. Direct Unix trampoline launches fix their
+    diagnostics file, and its `Ownership`. `spawn` asserts a kept launch, calls
+    `born` with `Step::NewLeader` and lands on `Group::Enveloped` with the
+    handed-over payload handle and a restoration-only tenant hold;
+    `spawn_detached` asserts a surrendered one. Direct Unix trampoline launches fix their
     `Launcher` in `Launch::trampolined`; configuration cannot add one.
   The whole stop-work flow — the
   `ReaderGone < Interrupted < Cancelled < TimedOut < Terminated < Aborted`
@@ -403,7 +445,7 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   exec-<seq>`, so a child engine's teardown stays scoped to its own
   engine's tree (the daemon kills a dead engine's commands through `engine-<pid>/cgroup.kill`, since they leave its process group) and pid recycling can at worst hand a later engine a dead
   engine's stale directory name, which its own teardown tolerates.
-  `plan` takes the launch's `authority::sandbox::Ownership`: a `Surrendered` (detached)
+  `plan` takes the launch's `process::Ownership`: a `Surrendered` (detached)
   exec goes to the one `ral-exec/detached` leaf instead, out of every engine's
   tree. Every jailed exec and the shared survivor pool receive
   `JailLimits::default()` (6 GiB memory, 1024 pids, 400% CPU). An engine's end
@@ -417,7 +459,11 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   clear / `setresgid` / `setresuid` / `NO_NEW_PRIVS`, descriptor marking above
   stderr with `close_range(CLOSE_RANGE_CLOEXEC)`, then the envelope's
   [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp deny-set]];
-  kill-whole via `cgroup.kill`, and `EBUSY`-polled removal.
+  and the checked teardown: `kill` writes `cgroup.kill`, and `finish` kills,
+  taking `ENOENT` as killed, then removes whatever the kill returned, retrying
+  `EBUSY` for 500 ms and taking `ENOENT` as removed; it reports the kill's
+  failure first, each failure an `Error::io` on `IoSubject::JailCgroup` whose
+  hint states the consequence.
   `Launch::apply_guest_jail` resolves the programs and opens `cgroup.procs`
   before the fork (`Entry::prepare`); `Entry::enter_checked`, the last step of the
   launch's one pre-exec hook, neither allocates nor locks, and any failure
@@ -439,9 +485,13 @@ rendering belong to [[map/exarch/io-surface|io-surface]].
   refused outright rather than tolerated: a jail whose limits cannot be
   written must not run the command uncapped instead. `JailPlan` carries
   `Ownership`: after delegation and before fallible setup, `prepare_cgroup` constructs
-  `Some(JailCgroup)` only for a kept command. Dropping it kills whatever is left
-  (`cgroup.kill`) and removes its leaf, so a setup, wiring or spawn failure,
-  pipeline rollback or settled child finishes it once. `Launch` and an external
+  `Some(JailCgroup)` only for a kept command. Settlement calls
+  `JailCgroup::finish`, whose result `with_teardown` folds into the stage's
+  ending, unless the collector stopped that stage itself
+  ([[internals/pipeline-execution|pipeline-execution]]); `kill` alone
+  is the live teardown's, its failure left to `finish` to report. Dropping an
+  unfinished one, on a setup, wiring or spawn failure or an
+  unwind, kills and removes it unchecked. `Launch` and an external
   stage carry that option uniformly (`None` off a real guest).
   Shared detached membership never constructs a teardown guard: failed
   preparation, failed spawn and abandoned launch cannot kill existing survivors

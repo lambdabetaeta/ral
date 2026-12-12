@@ -11,11 +11,11 @@
 use crate::environ::ChildEnv;
 use crate::error::Error;
 use crate::fact::{
-    LaunchFailure, LauncherFailure, PayloadGroupFailure, PrepareCause, PrepareFailure, PrepareStep,
-    PrepareSubject, Reason,
+    LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject, Reason,
 };
 #[cfg(unix)]
-use crate::fact::{LauncherRole, OsFailure};
+use crate::fact::{LauncherFailure, LauncherRole, OsFailure};
+use crate::process::{GroupHandle, LeaderGroup};
 #[cfg(unix)]
 pub(crate) mod setup;
 #[cfg(unix)]
@@ -56,40 +56,53 @@ struct Launcher {
     /// An envelope's own stderr, which is not the payload's.
     #[cfg(target_os = "linux")]
     diagnostics: Option<std::fs::File>,
+    /// A kept envelope's: its trampoline hands its payload's group over
+    /// before it starts the program.
+    #[cfg(target_os = "linux")]
+    hands_over: bool,
 }
 
 #[cfg(unix)]
 impl Launcher {
     /// The first word, once the fork has left the child the writer's only
-    /// copies. `piped` reads the stderr a launcher shares with its program.
+    /// copies. A group handed over lands in `payload` before the trampoline
+    /// is told to go on, so every later failure kills it. `piped` reads the
+    /// stderr a launcher shares with its program.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(unused_variables, reason = "only a Linux envelope hands a group over")
+    )]
     fn heard(
         self,
         scope: &crate::process::Scope,
-        piped: impl FnOnce() -> Option<String>,
+        payload: &mut Option<GroupHandle>,
+        mut piped: impl FnMut() -> Option<String>,
     ) -> Result<crate::process::report::Testimony, Unstarted> {
         let Self {
             role,
             report,
             #[cfg(target_os = "linux")]
             diagnostics,
+            #[cfg(target_os = "linux")]
+            hands_over,
         } = self;
-        let mut testimony = report.forked();
-        testimony.first(scope, || {
+        let mut gone = || {
             #[cfg(target_os = "linux")]
             if let Some(file) = &diagnostics {
                 return vanished(role, envelope::file_said(file));
             }
             vanished(role, piped())
-        })?;
+        };
+        let mut testimony = report.forked();
+        #[cfg(target_os = "linux")]
+        if hands_over {
+            *payload = Some(GroupHandle::payload(testimony.group(scope, &mut gone)?));
+            testimony.acknowledge(scope)?;
+        }
+        testimony.first(scope, gone)?;
         Ok(testimony)
     }
 }
-
-/// Asked once after the fork for an envelope's payload group, answering only
-/// once that group exists or the envelope is gone: `Ok(None)` is an envelope
-/// that died before reporting.
-type PayloadPgid =
-    Box<dyn FnOnce() -> Result<Option<crate::process::Pgid>, PayloadGroupFailure> + Send>;
 
 /// The child's steps between fork and exec, prepared in the parent. The
 /// order they are configured in is irrelevant: [`ChildSetup::install`] fixes
@@ -168,11 +181,12 @@ impl ChildSetup {
 mod envelope;
 #[cfg(target_os = "linux")]
 use envelope::EnvelopeStreams;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use envelope::StandIn;
 #[cfg(target_os = "linux")]
 pub(crate) use envelope::{EnvelopeStdio, EnvelopedLaunch};
 
 mod landing;
-pub(crate) use landing::Leader;
 
 /// A confined launch's token, described: the projection its spawn stamps and
 /// mints into an `AppContainer` token, and the image that token must load.
@@ -180,6 +194,18 @@ pub(crate) use landing::Leader;
 pub(crate) struct Confined {
     pub(crate) projection: crate::authority::sandbox::SandboxProjection,
     pub(crate) image: Option<crate::path::RealPath>,
+}
+
+/// Lifetime intent: whether the session keeps owning, and so tears down, what
+/// it launches. `Surrendered` is `detach`'s child, meant to outlive the
+/// session. The Linux envelope ties only a kept payload's death to the session
+/// and hands only its group over; the guest jail places a survivor outside its
+/// engine's cgroup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Kept,
+    #[cfg(unix)]
+    Surrendered,
 }
 
 /// Why a launch returned no child: the program's own failure to become a
@@ -404,6 +430,8 @@ impl Launch {
                 report,
                 #[cfg(target_os = "linux")]
                 diagnostics: None,
+                #[cfg(target_os = "linux")]
+                hands_over: false,
             }),
             ..Self::from_command(cmd)
         }
@@ -511,9 +539,9 @@ impl Launch {
     /// it, the launcher's first word where one runs in the program's place.
     fn create(
         self,
-        step: crate::process::group::Step,
+        step: &crate::process::group::Step,
         scope: &crate::process::Scope,
-    ) -> Created<impl FnOnce(&mut crate::process::ChildHandle) -> Result<(), Unstarted>> {
+    ) -> Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
         scope.poll()?;
         let Self {
             mut cmd,
@@ -529,14 +557,16 @@ impl Launch {
         let child = fork(cmd, launcher.as_ref(), evidence, |cmd, evidence| {
             crate::process::group::spawn_with_evidence(cmd, step, evidence)
         })?;
-        let hear = move |child: &mut crate::process::ChildHandle| {
+        let hear = move |unlanded: &mut Unlanded<'_>| {
             let Some(launcher) = launcher else {
                 return Ok(());
             };
-            let testimony = launcher.heard(scope, || child.stderr_said())?;
+            let testimony = launcher.heard(scope, &mut unlanded.payload, || {
+                unlanded.child.stderr_said()
+            })?;
             // Kept for the reaper, which amends the child's end by it.
             #[cfg(target_os = "linux")]
-            child.testify(testimony);
+            unlanded.child.testify(testimony);
             #[cfg(not(target_os = "linux"))]
             drop(testimony);
             Ok(())
@@ -585,7 +615,7 @@ impl Launch {
             crate::process::group::spawn_detached_with_evidence,
         )?;
         if let Some(launcher) = launcher {
-            launcher.heard(scope, || None)?;
+            launcher.heard(scope, &mut None, || None)?;
         }
         Ok(survivor)
     }
@@ -729,78 +759,74 @@ pub(crate) fn prepare_io(
 }
 
 /// A child created and not yet landed. Unless it lands, its drop kills every
-/// group named for it, then the child, and reaps it: no exit from a birth
-/// leaves either alive. No group ID is kept for a kill after the reap.
+/// group it holds for the child, then the child, and reaps it: no exit from a
+/// birth leaves either alive. The child, unreaped until then, pins the group
+/// it leads.
 struct Unlanded<'a> {
     child: &'a mut crate::process::ChildHandle,
-    /// An envelope's payload group, once named. Nothing pins it.
-    payload: Option<crate::process::Pgid>,
-    /// The fresh group the child leads and, unreaped, pins.
-    led: Option<crate::process::Pgid>,
+    /// Whether the child leads a fresh group.
+    led: bool,
+    /// A kept envelope's payload group, once handed over.
+    payload: Option<GroupHandle>,
 }
 
 impl Unlanded<'_> {
-    /// Ask an envelope for its payload's group, and hold the answer.
-    fn name(&mut self, payload: Option<PayloadPgid>) -> Result<(), Unstarted> {
-        self.payload = payload
-            .map_or(Ok(None), |ask| ask())
-            .map_err(|e| refused(LaunchFailure::Launcher(LauncherFailure::PayloadGroup(e))))?;
-        Ok(())
-    }
-
     /// Landed: the child and its groups are their collector's from here.
+    /// Only this clone of the payload's handle goes; `land` took another.
     fn landed(self) {
-        std::mem::forget(self);
+        let mut landed = std::mem::ManuallyDrop::new(self);
+        landed.payload = None;
     }
 }
 
 impl Drop for Unlanded<'_> {
     fn drop(&mut self) {
-        let groups = [self.payload, self.led];
-        for group in groups.into_iter().flatten() {
-            group.kill();
+        if let Some(payload) = &self.payload {
+            payload.kill();
+        }
+        if self.led {
+            #[cfg(unix)]
+            self.child.leader_group().kill();
+            #[cfg(windows)]
+            if let Some(job) = self.child.group() {
+                job.kill();
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.reap();
-        #[cfg(windows)]
-        for group in groups.into_iter().flatten() {
-            crate::process::release_win_group(group.as_raw());
-        }
     }
 }
 
 impl Launch {
-    /// One birth for every landing: create the child under `step`, name its
-    /// envelope's `payload` group before anything is heard, hear its
-    /// launcher, then `land` on the child's own pgid and the payload's.
+    /// One birth for every landing: create the child under `step`, hear its
+    /// launcher, a kept envelope's payload group first, then `land` on the
+    /// group the child leads and on a clone of the payload's.
     ///
     /// A failed birth tears its child down, and only then drops `request`,
     /// restoring what it saved, and after it the jail.
     fn born<R, G>(
         self,
-        step: crate::process::group::Step,
+        step: &crate::process::group::Step,
         request: R,
         scope: &crate::process::Scope,
-        payload: Option<PayloadPgid>,
         land: impl FnOnce(
             R,
-            crate::process::Pgid,
-            Option<crate::process::Pgid>,
+            LeaderGroup<'_>,
+            Option<GroupHandle>,
         ) -> Result<(G, crate::process::TerminalHold), (R, Unstarted)>,
     ) -> Result<Spawned<G>, Unstarted> {
         let (mut child, jail, hear) = self.create(step, scope)?;
-        let own = crate::process::Pgid::from_raw(
-            i32::try_from(child.id()).expect("a child pid fits in i32"),
-        )
-        .expect("a child pid is positive");
         let mut unlanded = Unlanded {
             child: &mut child,
+            led: step.leads(),
             payload: None,
-            led: step.leads().then_some(own),
         };
-        let heard = unlanded.name(payload).and_then(|()| hear(unlanded.child));
-        let landed = match heard {
-            Ok(()) => land(request, own, unlanded.payload),
+        let landed = match hear(&mut unlanded) {
+            Ok(()) => land(
+                request,
+                unlanded.child.leader_group(),
+                unlanded.payload.clone(),
+            ),
             Err(why) => Err((request, why)),
         };
         match landed {
@@ -831,6 +857,10 @@ mod terminal_tests;
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod regression_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod identity_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -1022,34 +1052,26 @@ mod tests {
             if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec(_)))));
     }
 
-    /// A synthetic envelope report isolates placement from backend support;
-    /// actual envelope mode restoration is a separate PTY regression.
+    /// A stand-in envelope isolates placement from backend support; actual
+    /// envelope mode restoration is a separate PTY regression.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_envelope_leads_its_own_group_even_when_asked_to_inherit_or_join() {
         for placement in [Placement::Inherit, nobody()] {
-            let (reader, writer) = crate::process::cloexec_socketpair().expect("socketpair");
-            let witness = crate::process::report::Witness::new(
-                writer.try_clone().expect("clone report writer").into(),
-            )
-            .expect("a report is a socket");
-            drop(witness.started());
-            let mut launch = Launch::new("/bin/sh");
-            launch.args(["-c", "exit 0"]);
-            let launch = super::EnvelopedLaunch::synthetic(
-                launch.cmd,
-                crate::fact::LauncherRole::Bwrap,
-                None,
-                crate::process::report::Report::new(reader, writer.into()),
+            let dir = tempfile::tempdir().expect("the stand-in's directory");
+            let launch = super::EnvelopedLaunch::stand_in(
+                super::StandIn::Starts,
+                std::process::Stdio::null(),
+                dir.path(),
             );
             let mut spawned = launch.spawn(placement, &unstopped()).unwrap();
-            let pid = spawned.child.id();
+            let pid = Pgid::of_child(spawned.child.id()).as_pid();
+            // The envelope is unreaped, so its pid is still its own.
+            let led = rustix::process::getpgid(Some(pid));
             let status = spawned.child.reap().expect("reap envelope");
             assert!(status.success(), "{status:?}");
-            assert_eq!(
-                spawned.group.owned().map(crate::process::Pgid::as_raw),
-                Some(i32::try_from(pid).unwrap())
-            );
+            assert_eq!(led, Ok(pid), "the envelope leads its own group");
+            assert!(matches!(spawned.group, crate::process::Group::Enveloped(_)));
         }
     }
 
@@ -1196,9 +1218,9 @@ impl Launch {
     /// no jail.
     fn create(
         mut self,
-        step: crate::process::group::Step,
+        step: &crate::process::group::Step,
         scope: &crate::process::Scope,
-    ) -> Created<impl FnOnce(&mut crate::process::ChildHandle) -> Result<(), Unstarted>> {
+    ) -> Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
         scope.poll()?;
         let caps = self
             .confined
@@ -1213,7 +1235,7 @@ impl Launch {
             .transpose()?;
         scope.poll()?;
         let child = windows::spawn(&mut self, step, caps.as_ref())?;
-        Ok((child, None, |_: &mut crate::process::ChildHandle| Ok(())))
+        Ok((child, None, |_: &mut Unlanded<'_>| Ok(())))
     }
 }
 
@@ -1313,9 +1335,9 @@ mod windows {
         OsFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject,
         StandardStream,
     };
-    use crate::process::ChildHandle;
     use crate::process::group::Step;
     use crate::process::outcome::KILL_EXIT_CODE;
+    use crate::process::{ChildHandle, GroupHandle};
     use std::ffi::{OsStr, OsString};
     use std::io;
     use std::os::windows::ffi::OsStrExt;
@@ -1343,32 +1365,29 @@ mod windows {
 
     pub(super) fn spawn(
         launch: &mut Launch,
-        step: Step,
+        step: &Step,
         caps: Option<&SecurityCapabilitiesAttr>,
     ) -> Result<ChildHandle, Unstarted> {
         reject_batch(&launch.program)?;
         let prepared = crate::process::group::prepare_group(step)
             .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
-        match launched(launch, step, &prepared, caps) {
-            Ok(child) => {
-                crate::process::group::register_prepared_group(prepared, &child);
-                Ok(child)
-            }
-            Err(err) => {
-                crate::process::group::close_prepared_group(prepared);
-                Err(err)
-            }
-        }
+        let created = launched(launch, step, &prepared, caps)?;
+        let group = crate::process::group::register_prepared_group(
+            prepared,
+            created.pid,
+            created.process.as_raw_handle() as HANDLE,
+        );
+        Ok(created.into_child(group))
     }
 
     /// The child, born suspended where a Job Object must hold it first: its
     /// group's, or one made for it alone to carry a grant's process budget.
     fn launched(
         launch: &mut Launch,
-        step: Step,
+        step: &Step,
         prepared: &crate::process::group::PreparedGroup,
         caps: Option<&SecurityCapabilitiesAttr>,
-    ) -> Result<ChildHandle, Unstarted> {
+    ) -> Result<Created, Unstarted> {
         let grouped = crate::process::group::prepared_job(prepared);
         let own = (launch.process_cap && grouped.is_none())
             .then(own_job)
@@ -1389,7 +1408,7 @@ mod windows {
         }
         // An own job outlives this handle: it ends with its last member.
         drop(own);
-        Ok(created.into_child())
+        Ok(created)
     }
 
     fn budget_error(cause: BudgetSetFailure) -> Error {
@@ -1455,10 +1474,12 @@ mod windows {
             Ok(())
         }
 
-        fn into_child(self) -> ChildHandle {
+        /// The child, holding `group`, the Job it leads, if any.
+        fn into_child(self, group: Option<GroupHandle>) -> ChildHandle {
             ChildHandle::from_windows_raw(RawChild::new(
                 self.process,
                 self.pid,
+                group,
                 #[cfg(test)]
                 self.stdout,
                 #[cfg(test)]
@@ -1469,7 +1490,7 @@ mod windows {
 
     fn spawn_inner(
         launch: &mut Launch,
-        step: Step,
+        step: &Step,
         suspended: bool,
         caps: Option<&SecurityCapabilitiesAttr>,
     ) -> Result<Created, Unstarted> {
@@ -1943,6 +1964,8 @@ mod windows {
     pub(crate) struct RawChild {
         process: OwnedHandle,
         pid: u32,
+        /// The Job this child leads, registered before it was wrapped.
+        group: Option<GroupHandle>,
         #[cfg(test)]
         stdout: Option<std::fs::File>,
         #[cfg(test)]
@@ -1953,12 +1976,14 @@ mod windows {
         pub(crate) fn new(
             process: OwnedHandle,
             pid: u32,
+            group: Option<GroupHandle>,
             #[cfg(test)] stdout: Option<std::fs::File>,
             #[cfg(test)] stderr: Option<std::fs::File>,
         ) -> Self {
             Self {
                 process,
                 pid,
+                group,
                 #[cfg(test)]
                 stdout,
                 #[cfg(test)]
@@ -1968,6 +1993,10 @@ mod windows {
 
         pub(crate) fn id(&self) -> u32 {
             self.pid
+        }
+
+        pub(crate) fn group(&self) -> Option<GroupHandle> {
+            self.group.clone()
         }
 
         pub(crate) fn raw_process_handle(&self) -> HANDLE {

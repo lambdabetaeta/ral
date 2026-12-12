@@ -14,7 +14,7 @@ impl Step {
     ///
     /// # Errors
     /// Returns `Err` if `setpgid` / `setsid` fails; `Inherit` makes no syscall.
-    fn apply(self) -> std::io::Result<()> {
+    fn apply(&self) -> std::io::Result<()> {
         // `setsid` returns the new sid and `setpgid` 0; both fail with `-1`.
         let rc = unsafe {
             match self {
@@ -45,7 +45,7 @@ pub(in crate::process) enum SpawnError {
 #[cfg(test)]
 fn spawn_with_pgid(
     cmd: &mut std::process::Command,
-    step: Step,
+    step: &Step,
 ) -> Result<std::process::Child, SpawnError> {
     let mut evidence =
         crate::process::launch::setup::Evidence::new().map_err(SpawnError::Prepare)?;
@@ -69,7 +69,7 @@ fn spawn_with_pgid(
 /// anything before it does: the fork, the placement, or any hook.
 pub(in crate::process) fn spawn_with_evidence(
     cmd: &mut std::process::Command,
-    step: Step,
+    step: &Step,
     evidence: &mut crate::process::launch::setup::Evidence,
 ) -> Result<std::process::Child, SpawnError> {
     spawn_with_pgid_after(cmd, step, evidence, || Ok(()))
@@ -85,7 +85,7 @@ pub(in crate::process) fn spawn_with_evidence(
 /// As [`spawn_with_evidence`]; `after` failing is [`SpawnError::Prepare`].
 fn spawn_with_pgid_after<F>(
     cmd: &mut std::process::Command,
-    step: Step,
+    step: &Step,
     evidence: &mut crate::process::launch::setup::Evidence,
     after: F,
 ) -> Result<std::process::Child, SpawnError>
@@ -118,11 +118,12 @@ where
         PrepareStep::ReadinessMark,
         PrepareSubject::Child,
     ));
+    let placed = step.clone();
     // SAFETY: async-signal-safe throughout; the closure owns `mark`, so the
     // fd it writes is open for as long as `cmd` lives.
     unsafe {
         cmd.pre_exec(move || {
-            group.run(step.apply())?;
+            group.run(placed.apply())?;
             reset_child_signals();
             after()?;
             let byte = 0u8;
@@ -228,7 +229,7 @@ pub(in crate::process) fn spawn_detached_with_evidence(
         PrepareStep::DetachedHandshake,
         PrepareSubject::Child,
     ));
-    let intermediate = spawn_with_pgid_after(cmd, Step::NewSession, evidence, move || {
+    let intermediate = spawn_with_pgid_after(cmd, &Step::NewSession, evidence, move || {
         // SAFETY: a spawn's hook, async-signal-safe throughout: fork,
         // write, _exit, setsid, fcntl.
         if let crate::process::Forked::Parent(pid) = fork.run(unsafe { crate::process::fork() })? {
@@ -330,7 +331,7 @@ mod tests {
         let nobody = Pgid::from_raw(i32::MAX).expect("positive");
         let err = spawn_with_pgid(
             &mut std::process::Command::new("/bin/sh"),
-            Step::Join(nobody),
+            &Step::Join(nobody),
         )
         .expect_err("a group nobody leads cannot be joined");
         assert!(
@@ -344,7 +345,7 @@ mod tests {
     fn a_missing_program_is_the_program_s_failure() {
         let err = spawn_with_pgid(
             &mut std::process::Command::new("ral-no-such-program-exists"),
-            Step::NewLeader,
+            &Step::NewLeader,
         )
         .expect_err("a program that does not exist cannot be born");
         assert!(
@@ -361,10 +362,10 @@ mod tests {
             cmd.arg("30");
             cmd
         };
-        let mut lead = spawn_with_pgid(&mut sleeper(), Step::NewLeader).expect("leader");
+        let mut lead = spawn_with_pgid(&mut sleeper(), &Step::NewLeader).expect("leader");
         let group = Pgid::from_raw(lead.id().cast_signed()).expect("a pid is positive");
-        let mut member = spawn_with_pgid(&mut sleeper(), Step::Join(group)).expect("member");
-        let mut inheriting = spawn_with_pgid(&mut sleeper(), Step::Inherit).expect("inherit");
+        let mut member = spawn_with_pgid(&mut sleeper(), &Step::Join(group)).expect("member");
+        let mut inheriting = spawn_with_pgid(&mut sleeper(), &Step::Inherit).expect("inherit");
         assert_eq!(unsafe { libc::getpgid(group.as_raw()) }, group.as_raw());
         assert_eq!(
             unsafe { libc::getpgid(member.id().cast_signed()) },

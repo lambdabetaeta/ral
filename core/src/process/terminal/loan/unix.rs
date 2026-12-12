@@ -6,7 +6,7 @@ use nix::sys::signal::{SigSet, SigmaskHow};
 use rustix::process::Pid;
 use rustix::termios::{OptionalActions, Termios};
 
-use crate::process::Pgid;
+use crate::process::{LeaderGroup, Signal};
 
 #[derive(Debug)]
 pub(super) struct Saved {
@@ -24,10 +24,10 @@ impl Saved {
     }
 }
 
-pub(super) fn hand_over(leader: Pgid) -> io::Result<()> {
-    rustix::termios::tcsetpgrp(rustix::stdio::stdin(), leader.as_pid())?;
+pub(super) fn hand_over(leader: LeaderGroup<'_>) -> io::Result<()> {
+    rustix::termios::tcsetpgrp(rustix::stdio::stdin(), leader.label().as_pid())?;
     // A pre-handoff tty access can stop descendants as well as the leader.
-    leader.signal_group(crate::process::Signal::new(libc::SIGCONT));
+    leader.signal(Signal::new(libc::SIGCONT));
     Ok(())
 }
 

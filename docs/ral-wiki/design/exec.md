@@ -259,9 +259,9 @@ stopped with `SIGTTIN`.
   of the request. A requested tenant then keeps captured state for restoration,
   without handing foreground to the envelope or attributing its keys.
   Direct tenants lower to `Step::NewLeader`. `PreparedTerminalLoan::lend`
-  accepts only `&Leader`, a certificate minted from that fresh child's pid
-  in ral's own session. `Launch::spawn_leader` gives the pipeline anchor the
-  same certificate; its unreaped child must still pin the ID.
+  accepts only a `LeaderGroup`, borrowed from the fresh child that leads the
+  group in ral's own session while that child is unreaped: the direct
+  tenant's, or the pipeline anchor's.
 - **A pipeline selects input at its handoff boundary.** It captures before
   spawning its anchor and lends only after the anchor reports readiness.
   Success selects readable input; no permit or refusal selects withheld input,
@@ -305,8 +305,8 @@ and `ending`
   built launch is dropped, and Linux's bwrap host probe, which waits on bwrap
   children once per process. Every step that can be stopped runs in `start`,
   through the direct or enveloped spawn, under the run's scope. On Unix the spawn reads the
-  scope once before the fork and then waits for the trampoline's first word
-  under it; on Windows it reads the scope before the confinement, which
+  scope once before the fork and then waits under it for the trampoline's
+  first word, preceded on Linux by a kept launch's group; on Windows it reads the scope before the confinement, which
   stamps ACLs, and again before `CreateProcessW`. A launch is spent by its
   spawn, which takes it by value: a second spawn would read the envelope's
   exit as the program's. So `start` is the one place a launch is stopped or
@@ -333,7 +333,8 @@ and `ending`
   - All externals of a pipeline share one process group, led by an anchor
     process that ral re-execs; ral itself is not a member. A foreground
     pipeline lends the terminal to that group.
-  - A Linux stage under an envelope leads its own group.
+  - A Linux stage under an envelope leads its own group, which ral holds by
+    the pidfd the stage's trampoline handed over.
 - **A captured command.** `let x = cmd` binds what `cmd` writes. The bind rule
   inserts `capture M to d. decode d` at `F^w Unit`, the one coercion
   ([[design/capture|capture]],
@@ -380,7 +381,10 @@ where the kernel can render one.
   `ral --warrant` trampoline. It enters Landlock and seccomp, then runs as a
   *supervisor*: it spawns the program as its child, waits, and reports the
   exact wait status, since bwrap alone would fold a signal death into exit
-  `128 + n` ([[internals/linux-envelope|linux-envelope]],
+  `128 + n`. For a launch ral keeps, it first hands ral a pidfd on its process
+  group and starts nothing until ral holds it, so ral signals that group by
+  identity, never by number; this needs Linux 6.9
+  ([[internals/linux-envelope|linux-envelope]],
   [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]],
   [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]]).
 - **Both Unix backends testify.** The trampoline writes a few records on a
@@ -516,7 +520,10 @@ force** (`WaitOutcome::cancelled_by`, `core/src/process/outcome.rs`;
 [[decisions/260706_signals-are-causes|signals-are-causes]]).
 
 - A cause reaches a child as a cause-directed teardown, sent to its group
-  when the child leads one and to its pid otherwise; which signal opens it,
+  when the child leads one and to its pid otherwise, each through a capability
+  that holds the identity it names, never through a number
+  ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]);
+  which signal opens it,
   and the grace before the kill, is
   [[internals/cancellation#External children: teardown by cause|cancellation]]'s.
 - **A death by any other signal is the program's own** `signaled s`, a

@@ -15,7 +15,8 @@ order is that of `CollectState::cancel_all` (`core/src/shell/exec/pipeline/colle
 4. every address is killed, the group or the pid, and each live stage's guest
    jail cgroup (`kill_live`);
 5. only then the drain of the remaining events and, in settlement, the jail
-   finished and the pumps joined (`drained`).
+   finished, its failure kept for the stage's ending, and the pumps joined
+   (`drained`).
 
 - **Why the kill is first.** A descendant that outlives its stage holds a
   pump's pipe open, and no join returns while it does. Filing a stage's end
@@ -34,8 +35,9 @@ order is that of `CollectState::cancel_all` (`core/src/shell/exec/pipeline/colle
   on the collector's scope only when that cause equals the teardown's; a
   teardown the stages themselves began, by an `exit` or a panic, has none
   (`CollectState::fold`).
-- **Windows.** The group is one owned `Job`: `Job::drain` waits for it to empty
-  and kills it once under a cause, and its `Drop` releases it.
+- **Windows.** The group is a Job held by its handles: `drain_job` waits for it
+  to empty and kills it once under a cause, and the last handle's drop closes
+  it, `KILL_ON_JOB_CLOSE` killing any member left.
 
 The terminal is returned before the pumps are joined
 ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).

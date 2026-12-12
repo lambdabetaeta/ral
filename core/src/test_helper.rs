@@ -255,3 +255,23 @@ pub fn core_runtime() -> crate::Runtime {
         .runtime(crate::io::terminal::TerminalState::default())
         .expect("a test host resolves its baseline")
 }
+
+/// What a test standing in for a trampoline refuses with.
+#[cfg(all(test, unix))]
+pub(crate) const REFUSAL: crate::fact::LaunchFailure =
+    crate::fact::LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic);
+
+/// The launch failure `why` refuses with.
+///
+/// # Panics
+/// If `why` is no refusal, or a refusal for other than a launch failure.
+#[cfg(all(test, unix))]
+pub(crate) fn refusal(why: crate::process::Unstarted) -> crate::fact::LaunchFailure {
+    match why {
+        crate::process::Unstarted::Refused(error) => match error.reason {
+            crate::fact::Reason::Launch(failure) => *failure,
+            other => panic!("refused for {other:?}, not a launch failure"),
+        },
+        other => panic!("{other:?}, not a refusal"),
+    }
+}

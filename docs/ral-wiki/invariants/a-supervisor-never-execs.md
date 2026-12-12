@@ -13,7 +13,10 @@ of the supervisor and of the `SIGSEGV` example below.
   a signal sent to the payload's whole group and can still report. A signal
   that was inherited as ignored (`SIG_IGN`) is kept ignored: the program
   inherits the user's choice, not ral's. A caught disposition resets to the
-  default at the program's `execve`.
+  default at the program's `execve`. A kept launch's supervisor then hands
+  ral its group and waits for the answer before it spawns anything, so it
+  outlives any grace signal sent once ral holds that group
+  ([[invariants/a-launchs-report-is-the-trampolines-alone|the `group` record]]).
 - **The program dies with its supervisor.** The spawned program's pre-exec, and
   the forked tool child, each set `PR_SET_PDEATHSIG(SIGKILL)` and then check
   `getppid` against the supervisor's pid (`die_with`): a supervisor already
@@ -23,10 +26,10 @@ of the supervisor and of the `SIGSEGV` example below.
   `unstarted`, which is the file's `execve` alone
   ([[invariants/a-launchs-report-is-the-trampolines-alone|the report's records]]).
 - **The supervisor itself sets no death signal.** Its life is tied to ral's by
-  the envelope: a launch the session keeps passes bwrap `--die-with-parent`
-  (with `--info-fd`), so the envelope, and the supervisor inside it, ends when
-  ral does. A surrendered (`detach`) launch carries neither, deliberately: the
-  survivor must outlive ral. The supervisor outlives every signal sent to the
+  the envelope: a launch the session keeps passes bwrap `--die-with-parent`,
+  so the envelope, and the supervisor inside it, ends when ral does. A
+  surrendered (`detach`) launch does not, deliberately: the survivor must
+  outlive ral. The supervisor outlives every signal sent to the
   payload's group but `SIGKILL`.
 - **`SIGPIPE` is ignored before the supervisor writes**, so a vanished reader
   (a detached launch whose parent is gone) is a failed write, never a death.

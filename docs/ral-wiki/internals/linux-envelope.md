@@ -1,8 +1,8 @@
 ---
-generated_at_commit: 40af72fb
-verified_at_commit: 933726fc
-verified_at_date: 2026-12-09
-anchors: [Binds, render_objects, bwrap_argv, bwrap_command, Slot, HostEnvelope, render_dev, GpuNodes, cgroup_tree, Baseline, Pinned, pin_envelope, InfoFd, Layer, Shown, Deny::read, EnvelopedLaunch, EnvelopedLaunch::spawn, Launch::born, ProgramLaunch, Placement, PreparedTerminalLoan::guard, TerminalHold]
+generated_at_commit: f63e5fdd
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
+anchors: [Binds, render_objects, bwrap_argv, bwrap_command, Slot, HostEnvelope, render_dev, GpuNodes, cgroup_tree, Baseline, Pinned, pin_envelope, PayloadGroup, group_signalling, own_group, Witness::hand_over_group, Testimony::group, GroupHandle, Layer, Shown, Deny::read, EnvelopedLaunch, EnvelopedLaunch::spawn, Launch::born, ProgramLaunch, Placement, PreparedTerminalLoan::guard, TerminalHold]
 ---
 
 # The Linux envelope
@@ -43,39 +43,49 @@ the filesystem**
   refused before bwrap runs, since no mask can be entered.
 - **The payload's group.** bwrap never execs the payload in place: a monitor
   clones a process that calls `setsid` (`--new-session`) and then, as the
-  pid namespace's init, forks the payload, or without one becomes it. So a
-  `Kept` launch reads that process's pid back over `--info-fd` (`InfoFd`, a
-  socketpair), and its group is the one every signal ladder targets. No
-  same-uid process can reopen a socketpair through `/proc` to forge a
-  `child-pid`. Nothing addresses the monitor.
-- **The group is named only once it exists.** bwrap writes `child-pid`
-  before that `setsid`, when a signal to the group would be lost. The
-  payload holds a second copy of the writer, which bwrap does not name, until its
-  handoff sweep, so the read ends only once the group exists or the
-  envelope has died, and `EnvelopedLaunch::spawn` returns no sooner. An empty record
-  means bwrap died before reporting; an unreadable or malformed one makes
-  the spawn kill and reap the envelope, then return an error.
+  pid namespace's init, forks the payload, or without one becomes it. That
+  process leads the group every signal ladder targets. Nothing addresses the
+  monitor.
+- **The group is handed over by identity, never by number.** Its leader is not
+  ral's child, so ral cannot keep its number from being reused. A kept
+  launch's trampoline, once confined and swept and with its signal handlers
+  installed, opens a pidfd on its own group's leader (`own_group`, whose number
+  its own membership pins meanwhile), sends it on the report's `group` record
+  (`Witness::hand_over_group`), and starts nothing until ral answers `ACK`.
+  The parent admits the descriptor only if it can signal a group
+  (`Testimony::group`, `PayloadGroup::received`) and holds it as a
+  `GroupHandle` before it answers. Every later signal to the group is
+  `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`
+  ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+- **A kept launch needs Linux 6.9.** Before it renders anything,
+  `linux_sandboxed_command` asks once per process whether the kernel takes
+  the flag (`group_signalling`, a flagged signal 0 on a pidfd on ral itself),
+  and refuses every kept confined launch where it does not; there is no
+  numeric fallback. A `detach` launch performs no handover and needs no flag.
 - **A deny line names a host pid.** The seccomp record carries the denied
   process's host pid, which no process inside the namespace can name. So a
-  confined start claims the chain beneath the payload's group leader (init,
-  supervisor, program), read from the host's `/proc/<pid>/task/*/children`
-  once the trampoline has said `started` (`payload_pids`). A program dead
-  within microseconds of its start, and every descendant born later, go
-  unclaimed
+  confined start claims the processes beneath the envelope, ral's unreaped
+  child (init, supervisor, program; without a pid namespace, the supervisor
+  and program), read from the host's `/proc/<pid>/task/*/children` once the
+  trampoline has said `started` (`payload_pids`). The monitor, which no
+  deny-set confines, is not claimed. A program dead within microseconds of its
+  start, and every descendant born later, go unclaimed
   ([[internals/an-external-end-to-end#Whose deny lines a failure owns|an-external-end-to-end]]).
-- **A failed birth kills the group it named.** `Launch::born` asks for the
-  payload's group before it hears the report. A refusal, a vanished envelope
-  or a stop after that kills the payload's group, then the monitor's, and
-  only then reaps the monitor. Without a pid namespace the monitor's death
-  reaches the supervisor and its program alone; the group kill reaches what
-  the program forked
-  ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+- **A failed birth kills the group it holds.** `Launch::born` holds the
+  payload's handle from the handover on. A refusal, a vanished envelope or a
+  stop after that kills the payload's group, then the monitor's, and only then
+  reaps the monitor. Without a pid namespace the monitor's death reaches the
+  supervisor and its program alone; the group kill reaches what the program
+  forked. A failure before the handover leaves no program to kill: the
+  trampoline starts nothing unacknowledged.
 - **The envelope is a launch type, not a placement flag.** `EnvelopedLaunch`
-  owns its inner launch and the naming of its payload's group; the inner
-  launch holds the report and the diagnostics file under bwrap's name. Its
+  owns its inner launch and its `Ownership`; the inner launch holds the report
+  and the diagnostics file under bwrap's name. A kept envelope is spawned and
+  hands over its group; a surrendered one is spawned detached and hands over
+  nothing, and each spawn asserts which it is. Its
   spawn calls `Launch::born` with `Step::NewLeader`, whatever placement was
   requested, and lands on `Group::Enveloped`, the payload's separate-session
-  group. `Confinement::denial_pids` claims denial pids from that group. No loan
+  group. `Confinement::denial_pids` claims the pids beneath the envelope. No loan
   targets an envelope. A requested `Tenant` keeps readable terminal stdin and
   consumes its pre-spawn capture through `PreparedTerminalLoan::guard`: an
   opaque `TerminalHold` restores modes on settlement or drop without key

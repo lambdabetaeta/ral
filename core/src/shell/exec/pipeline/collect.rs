@@ -9,10 +9,14 @@ use super::super::command::{self, Started};
 use super::stage::{Drain, ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::AuditIo;
 use crate::ir::ValClos;
+use crate::process::jail::JailCgroup;
 use crate::process::{
-    CancelCause, Group, POLL_SLICE, Pgid, Scope, ScopeId, Spawned, TerminalHold, WaitOutcome, Watch,
+    CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TerminalHold,
+    WaitOutcome, Watch,
 };
-use crate::shell::runtime::{AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED};
+use crate::shell::runtime::{
+    AuditFragment, Break, End, Error, Mooring, Settled, Shell, Stop, UNREPORTED,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -24,7 +28,7 @@ use std::time::{Duration, Instant};
 struct Window<'a> {
     started: Instant,
     scope: &'a Scope,
-    owned: Option<Pgid>,
+    owned: Option<&'a GroupHandle>,
 }
 
 /// What an external's ending reads once its process and pumps are done.
@@ -58,24 +62,31 @@ impl Settlement {
 
     /// The shell-touching finish the reaper's posting closure, holding no
     /// `&Shell`, could not give an external's raw outcome: the run's one
-    /// ending, less a death by what this collector `sent`, whose stop is its
-    /// own doing, consumed as a thread's is.
+    /// ending with its jail's `teardown`.  A death by what this collector
+    /// `sent` is its own doing: a cut succeeds, and a stop is consumed as a
+    /// thread's is.
     fn observe(
         self,
         outcome: WaitOutcome,
         cause: Option<CancelCause>,
+        teardown: Result<(), Error>,
         sent: Option<CancelCause>,
         window: Window<'_>,
         shell: &Shell,
     ) -> StageObservation {
+        let frame = self.frame.as_deref();
         let settled = match outcome.cancelled_by(cause) {
+            Some(CancelCause::ReaderGone) if sent == Some(CancelCause::ReaderGone) => {
+                with_teardown(Ok(()), teardown, frame)
+            }
+            // A stop, which no teardown failure outranks.
             Some(cause) if sent == Some(cause) => Ok(()),
-            _ => self
-                .ending(outcome, cause, window)
-                .map_err(|broke| match &self.frame {
-                    Some(frame) => broke.claimed_by(|| frame.prov.clone()),
-                    None => broke,
-                }),
+            _ => with_teardown(
+                self.ending(outcome, cause, window)
+                    .map_err(|broke| claimed(broke, frame)),
+                teardown,
+                frame,
+            ),
         };
         let fragment = self
             .frame
@@ -117,36 +128,64 @@ impl StageEnd {
             Self::Thread { obs, .. } => obs,
             Self::External { end, outcome, sent } => {
                 let ExternalEnd { drain, settlement } = end;
-                let cause = drained(drain, sent, window);
-                settlement.observe(outcome, cause, sent, window, shell)
+                let (cause, teardown) = drained(drain, sent, window);
+                settlement.observe(outcome, cause, teardown, sent, window, shell)
             }
         }
     }
 }
 
+/// `broke`, claimed by the stage's frame where it has one.
+fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
+    match frame {
+        Some(frame) => broke.claimed_by(|| frame.prov.clone()),
+        None => broke,
+    }
+}
+
+/// By law 5, ral's cleanup failure never outranks an exit or a stop.
+pub(super) fn with_teardown(
+    settled: Settled<()>,
+    teardown: Result<(), Error>,
+    frame: Option<&StageFrame>,
+) -> Settled<()> {
+    let Err(failure) = teardown else {
+        return settled;
+    };
+    match settled {
+        Ok(()) => Err(claimed(failure.into(), frame)),
+        Err(Break::Error(error)) => Err(error
+            .with_hint(failure.describe())
+            .with_hints(failure.hints().iter().cloned())
+            .into()),
+        halted @ Err(Break::Escape(_)) => halted,
+    }
+}
+
 /// Finish a filed external's jail, join its pumps under `scope`, and read
-/// the cause it ended under.  The jail goes first, its finish killing a
-/// straggler that holds a pump's pipe; a cause ending the join kills an
-/// `owned` group once; a cut for a dead write detaches the pumps.  The cause
-/// is the one `sent` or the one in force once the pumps are done, whichever
-/// is stronger: a reader-gone stop this collector did not send attributes
-/// nothing.
+/// the cause it ended under, beside the jail's teardown.  The jail goes
+/// first, its finish killing a straggler that holds a pump's pipe; a cause
+/// ending the join kills an `owned` group once; a cut for a dead write
+/// detaches the pumps.  The cause is the one `sent` or the one in force once
+/// the pumps are done, whichever is stronger: a reader-gone stop this
+/// collector did not send attributes nothing.
 fn drained(
     Drain { jail, drains }: Drain,
     sent: Option<CancelCause>,
     Window { scope, owned, .. }: Window<'_>,
-) -> Option<CancelCause> {
-    drop(jail);
+) -> (Option<CancelCause>, Result<(), Error>) {
+    let teardown = jail.map_or(Ok(()), JailCgroup::finish);
     if sent != Some(CancelCause::ReaderGone) {
-        drains.join_under(scope, || owned.into_iter().for_each(Pgid::kill));
+        drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
     }
-    sent.max(scope.cause().filter(|c| *c != CancelCause::ReaderGone))
+    let cause = sent.max(scope.cause().filter(|c| *c != CancelCause::ReaderGone));
+    (cause, teardown)
 }
 
 /// One thing a teardown signals or kills: a whole process group, or a lone
 /// external by pid.
 enum Address<'a> {
-    Group(Pgid),
+    Group(&'a GroupHandle),
     Pid(&'a Watch),
 }
 
@@ -155,9 +194,9 @@ impl Address<'_> {
     #[cfg(unix)]
     fn signal(&self, signal: crate::process::Signal) {
         match self {
-            Self::Group(pgid) => {
-                pgid.signal_group(signal);
-                pgid.signal_group(crate::process::Signal::new(libc::SIGCONT));
+            Self::Group(group) => {
+                group.signal(signal);
+                group.signal(crate::process::Signal::new(libc::SIGCONT));
             }
             Self::Pid(watch) => watch.signal(signal),
         }
@@ -168,14 +207,14 @@ impl Address<'_> {
     #[cfg(windows)]
     fn signal(&self, _: crate::process::Signal) {
         match self {
-            Self::Group(pgid) => crate::process::break_pipeline_group(*pgid),
+            Self::Group(group) => group.interrupt(),
             Self::Pid(watch) => watch.kill(),
         }
     }
 
     fn kill(&self) {
         match self {
-            Self::Group(pgid) => pgid.kill(),
+            Self::Group(group) => group.kill(),
             Self::Pid(watch) => watch.kill(),
         }
     }
@@ -221,7 +260,7 @@ impl Slot {
 
     /// Hand `child` to the reaper, whose posting closure files this stage's own
     /// [`Event::Ended`]: no dedicated waiter thread anywhere.  Shared, so a
-    /// group's pin may hold the zombie past the stage's own end.
+    /// handle on the group it leads may hold the zombie past the stage's own end.
     pub(super) fn watch(&self, child: crate::process::ChildHandle) -> Arc<Watch> {
         let ix = self.ix;
         Arc::new(child.into_watch(self.tx.clone(), move |o| Event::Ended(ix, o)))
@@ -332,15 +371,13 @@ pub(super) struct CollectState {
     observed: Vec<Option<StageEnd>>,
     /// Window start for the sandbox-denial reader.
     started: Instant,
-    /// An owned pgid is signalled and killed whole; a joined one is its
-    /// owner's, and ral's own is never signalled whole, so in either this
-    /// collector addresses its own externals by pid.
+    /// Where the collector's externals landed, and so which causes it owes.
     group: Group,
-    /// The process whose pid is a lone leader's group id, held, alive and
-    /// then a zombie past its stage's end, until this collector's last kill
-    /// of the group.  A pipeline's anchor pins its own group; an envelope's
-    /// payload group, nothing once its monitor has ended.
-    pin: Option<Arc<Watch>>,
+    /// The group it signals and kills whole: a lone leader's, an envelope's
+    /// payload's, or the pipeline anchor's.  Without one, a joined group is
+    /// its owner's and ral's own is never signalled whole, so this collector
+    /// addresses its own externals by pid.
+    owned: Option<GroupHandle>,
     /// Terminal restoration responsibility and, for a tenant, the one ear
     /// that strikes reported keys on the run's node.
     terminal: TerminalHold,
@@ -358,6 +395,7 @@ impl CollectState {
     pub(super) fn new(
         rx: Receiver<Event>,
         group: Group,
+        owned: Option<GroupHandle>,
         terminal: TerminalHold,
         scope: Scope,
         cleanup_grace: Duration,
@@ -368,7 +406,7 @@ impl CollectState {
             observed: Vec::new(),
             started,
             group,
-            pin: None,
+            owned,
             terminal,
             rx,
             scope,
@@ -383,24 +421,29 @@ impl CollectState {
     pub(super) fn lone(mut started: Started, since: Instant, shell: &Shell) -> Self {
         let terminal = std::mem::take(&mut started.spawned.terminal);
         let group = started.spawned.group.clone();
-        // A lone leader's zombie pins its group through settlement. An
-        // envelope's payload, not its monitor, leads the addressed group.
-        let leads = group
-            .owned()
-            .is_some_and(|owned| owned.as_raw() == started.spawned.child.id().cast_signed());
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
-        let stage = started.register(&slot, group.owned());
-        let pin = leads.then(|| Arc::clone(&stage.watch));
+        // Its payload, if any, is the group this collector owns.
+        let stage = started.register(&slot, None);
+        // A lone leader's zombie pins its group through settlement.
+        let owned = match &group {
+            #[cfg(unix)]
+            Group::Owns => Some(GroupHandle::led_by(Arc::clone(&stage.watch))),
+            #[cfg(windows)]
+            Group::Owns => stage.watch.group(),
+            #[cfg(target_os = "linux")]
+            Group::Enveloped(payload) => Some(payload.clone()),
+            Group::Joins(_) | Group::Shares => None,
+        };
         let mut state = Self::new(
             rx,
             group,
+            owned,
             terminal,
             shell.scope.clone(),
             Duration::ZERO,
             since,
         );
-        state.pin = pin;
         state.push(StageHandle::new(StageKind::External(stage), None, slot));
         state
     }
@@ -433,20 +476,15 @@ impl CollectState {
     #[cfg(test)]
     pub(super) fn for_step_test() -> (Self, Sender<Event>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let anchor = Scope::clone(&crate::process::DurableRoot::default().child());
         let state = Self {
             stages: Vec::new(),
             observed: Vec::new(),
             started: Instant::now(),
-            // Never `Owns`: a forced end would `kill(-pgid)` a pgid nobody owns.
-            group: Group::Joins(crate::process::Membership::new(
-                Pgid::from_raw(1).expect("1 is positive"),
-                anchor.clone(),
-            )),
-            pin: None,
+            group: Group::Shares,
+            owned: None,
             terminal: TerminalHold::default(),
             rx,
-            scope: anchor,
+            scope: Scope::clone(&crate::process::DurableRoot::default().child()),
             cleanup_grace: Duration::ZERO,
             teardown: None,
         };
@@ -603,9 +641,8 @@ impl CollectState {
     /// `own: false` leaves the collector's own out: the kernel, a joined
     /// group's owner, or the tty to ral's own group, delivers it.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
-        let owned = self.group.owned();
-        let group = owned.filter(|_| own).map(Address::Group);
-        let pids = (own && owned.is_none()).then(|| {
+        let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
+        let pids = (own && self.owned.is_none()).then(|| {
             self.stages
                 .iter()
                 .flatten()
@@ -631,7 +668,8 @@ impl CollectState {
             address.kill();
         }
         for jail in self.stages.iter().flatten().filter_map(StageHandle::jail) {
-            jail.kill();
+            // `finish` kills again and reports.
+            let _ = jail.kill();
         }
     }
 
@@ -667,7 +705,7 @@ impl CollectState {
     /// force, as `recv` would mint it, else as an `exit` in a stage would.
     pub(super) fn roll_back(&mut self) {
         // Even the first failed start may leave a descendant in our group.
-        // The anchor still pins its ID, whether any stage registered or not.
+        // The owned handle pins it, whether any stage registered or not.
         self.cancel_all(self.scope.cause().unwrap_or(CancelCause::Cancelled));
     }
 
@@ -738,9 +776,9 @@ impl CollectState {
 
     /// Settle the one external a lone collector observed, as a command ends:
     /// the terminal back the instant its tenant is dead, hearing the key it
-    /// died of, as no anchor reported one; then its pumps, after which no
-    /// kill addresses its group and the pin goes; then its own ending, whose
-    /// stop is the run's.
+    /// died of, as no anchor reported one; then its jail and pumps, after
+    /// which no kill addresses its group and the handle goes; then its own
+    /// ending, whose stop is the run's.
     pub(super) fn settle_lone(mut self) -> Settled<()> {
         let Some(Some(StageEnd::External { end, outcome, sent })) = self.observed.pop() else {
             // Re-raised, as a panicked stage is.
@@ -748,33 +786,37 @@ impl CollectState {
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
         let ExternalEnd { drain, settlement } = end;
-        let cause = drained(drain, sent, self.window());
-        drop(self.pin.take());
-        settlement.ending(outcome, cause, self.window())
+        let (cause, teardown) = drained(drain, sent, self.window());
+        drop(self.owned.take());
+        with_teardown(
+            settlement.ending(outcome, cause, self.window()),
+            teardown,
+            None,
+        )
     }
 
     fn window(&self) -> Window<'_> {
         Window {
             started: self.started,
             scope: &self.scope,
-            owned: self.group.owned(),
+            owned: self.owned.as_ref(),
         }
     }
 }
 
 impl Started {
     /// Register any external, lone or pipelined, with the same reaper.
-    /// Address an envelope separately only if its payload is outside the
-    /// collector's owned group; otherwise a cancellation would signal it twice.
-    pub(super) fn register(self, slot: &Slot, collector_owned: Option<Pgid>) -> LiveExternal {
+    /// `payload` is the group the stage alone addresses: an envelope's
+    /// payload outside the collector's owned group.
+    pub(super) fn register(self, slot: &Slot, payload: Option<GroupHandle>) -> LiveExternal {
         let Self {
             shown,
             spawned:
                 Spawned {
                     child,
-                    group,
                     jail,
                     terminal,
+                    ..
                 },
             denial_pids,
             drains,
@@ -784,9 +826,7 @@ impl Started {
         drop(terminal);
         LiveExternal {
             watch: slot.watch(child),
-            payload: group
-                .enveloped()
-                .filter(|payload| Some(*payload) != collector_owned),
+            payload,
             end: ExternalEnd {
                 drain: Drain { jail, drains },
                 settlement: Settlement {
@@ -801,17 +841,11 @@ impl Started {
     /// Collect the child with its launch's opaque terminal responsibility.
     /// The terminal returns before jail settlement and pump joins.
     pub(crate) fn collect(self, since: Instant, shell: &Shell) -> Settled<()> {
-        // Declared first, so an unwind kills before it releases.
-        #[cfg(windows)]
-        let job = match self.spawned.group {
-            Group::Owns(leader) => Some(super::group::Job::owning(leader)),
-            Group::Joins(_) | Group::Shares => None,
-        };
         let mut collect = CollectState::lone(self, since, shell);
         collect.drive();
         #[cfg(windows)]
-        if let Some(job) = job {
-            job.drain(&shell.scope);
+        if let Some(job) = &collect.owned {
+            super::group::drain_job(job, &shell.scope);
         }
         collect.settle_lone()
     }
@@ -908,3 +942,7 @@ impl Drop for CollectState {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod teardown_tests;

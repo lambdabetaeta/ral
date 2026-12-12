@@ -76,6 +76,13 @@ pub(in crate::process) enum Silent {
     /// so it raises no card: exec-time jail teardown, not model I/O.
     #[cfg(target_os = "linux")]
     JailCgroupRemove,
+    /// `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`, which rustix's
+    /// wrapper cannot pass: a group signalled by its original leader's pidfd,
+    /// and the signal-0 probes that admit such a pidfd and ask whether the
+    /// kernel takes the flag.  It raises no card: it signals ral's own
+    /// launches, not an object a model named.
+    #[cfg(target_os = "linux")]
+    GroupPidfdSignal,
 }
 
 impl Site for Silent {}

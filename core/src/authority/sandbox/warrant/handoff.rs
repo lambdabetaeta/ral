@@ -432,9 +432,8 @@ fn lift(fd: BorrowedFd<'_>) -> io::Result<(OwnedFd, Slot)> {
 /// the warrant role must open nothing before this.
 ///
 /// # Errors
-/// A kernel that cannot sweep: the program would hold the payload's copy
-/// of the `--info-fd` writer, and with it the parent's spawn, for its whole
-/// life.
+/// A kernel that cannot sweep: the program would inherit descriptors never
+/// lent to it.
 #[cfg(target_os = "linux")]
 pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
     let at = libc::c_uint::try_from(keep.fd()).expect("a slot is positive");
@@ -673,7 +672,7 @@ mod tests {
             cmd,
             stdio,
             crate::fact::LauncherRole::Bwrap,
-            None,
+            crate::process::Ownership::Kept,
             Report::new(reader, writer.into()),
         )
         .with_setup_evidence(evidence);
@@ -696,50 +695,64 @@ mod tests {
         assert!(why.describe().contains("os error 9"), "{why}");
     }
 
+    /// Run in a helper that leads its own group, which its stand-in
+    /// trampoline hands over as the payload's.
     #[cfg(target_os = "linux")]
     #[test]
     fn envelope_capture_uses_final_redirections_before_low_nofile() {
-        use crate::process::StdioSpec;
-        use crate::process::launch::EnvelopedLaunch;
-        use crate::process::report::{Report, Witness};
-        let mut handoff = Handoff::default();
-        let (stdio, [_, output, error]) = handoff.streams().expect("reserve stream slots");
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            &format!(
-                "test \"$(ulimit -n)\" = 64 && test ! -p /proc/self/fd/0 && test ! -p /proc/self/fd/1 || exit 1; \
-             printf OUT > /proc/self/fd/{output}; printf ERR > /proc/self/fd/{error}"
-            ),
-        ]);
-        let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-        handoff.install(&mut cmd, &mut evidence);
-        let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
-        let witness = Witness::new(writer.try_clone().expect("clone report writer").into())
-            .expect("a report is a socket");
-        drop(witness.started());
-        let mut launch = EnvelopedLaunch::new(
-            cmd,
-            stdio,
-            crate::fact::LauncherRole::Bwrap,
-            None,
-            Report::new(reader, writer.into()),
-        )
-        .with_setup_evidence(evidence);
-        launch.launch_mut().stdin(StdioSpec::Null);
-        // Installation must merge and fill the high slots before lowering
-        // the descriptor limit.
-        launch
-            .launch_mut()
-            .limit_session(crate::process::ChildLimits {
-                open_files: Some(64),
-                ..Default::default()
-            });
-        launch.launch_mut().dup_stdout_to_stderr();
-        let output = launch.output().expect("spawn the envelope stand-in");
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(output.stdout, b"OUTERR");
-        assert!(output.stderr.is_empty(), "{output:?}");
+        crate::isolated!(
+            envelope_capture_uses_final_redirections_before_low_nofile,
+            || {
+                use crate::process::StdioSpec;
+                use crate::process::launch::EnvelopedLaunch;
+                use crate::process::report::{Report, Witness};
+                let mut handoff = Handoff::default();
+                let (stdio, [_, output, error]) = handoff.streams().expect("reserve stream slots");
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args([
+                "-c",
+                &format!(
+                    "test \"$(ulimit -n)\" = 64 && test ! -p /proc/self/fd/0 && test ! -p /proc/self/fd/1 || exit 1; \
+                 printf OUT > /proc/self/fd/{output}; printf ERR > /proc/self/fd/{error}"
+                ),
+            ]);
+                let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
+                handoff.install(&mut cmd, &mut evidence);
+                let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
+                let mut witness =
+                    Witness::new(writer.try_clone().expect("clone report writer").into())
+                        .expect("a report is a socket");
+                let trampoline = std::thread::spawn(move || {
+                    witness
+                        .hand_over_group()
+                        .expect("the launch acknowledges the group");
+                    drop(witness.started());
+                });
+                let mut launch = EnvelopedLaunch::new(
+                    cmd,
+                    stdio,
+                    crate::fact::LauncherRole::Bwrap,
+                    crate::process::Ownership::Kept,
+                    Report::new(reader, writer.into()),
+                )
+                .with_setup_evidence(evidence);
+                launch.launch_mut().stdin(StdioSpec::Null);
+                // Installation must merge and fill the high slots before lowering
+                // the descriptor limit.
+                launch
+                    .launch_mut()
+                    .limit_session(crate::process::ChildLimits {
+                        open_files: Some(64),
+                        ..Default::default()
+                    });
+                launch.launch_mut().dup_stdout_to_stderr();
+                let output = launch.output().expect("spawn the envelope stand-in");
+                trampoline.join().expect("the stand-in trampoline");
+                assert!(output.status.success(), "{output:?}");
+                assert_eq!(output.stdout, b"OUTERR");
+                assert!(output.stderr.is_empty(), "{output:?}");
+            }
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -764,7 +777,7 @@ mod tests {
             cmd,
             stdio,
             crate::fact::LauncherRole::Bwrap,
-            None,
+            crate::process::Ownership::Kept,
             Report::new(reader, kept),
         )
         .with_setup_evidence(evidence);

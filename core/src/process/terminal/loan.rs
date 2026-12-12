@@ -5,7 +5,7 @@ use std::io;
 use super::keys::KeyAttribution;
 use super::lease::TerminalPermit;
 use crate::process::cancel::{CancelCause, ScopeNode};
-use crate::process::{Leader, Signal};
+use crate::process::{LeaderGroup, Signal};
 
 #[cfg(unix)]
 #[path = "loan/unix.rs"]
@@ -30,8 +30,8 @@ impl PreparedTerminalLoan {
     }
 
     /// Refusal retains state until any mode-changing child is torn down.
-    pub(crate) fn lend(self, leader: &Leader) -> Result<TerminalHold, (Self, io::Error)> {
-        match sys::hand_over(leader.pgid()) {
+    pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalHold, (Self, io::Error)> {
+        match sys::hand_over(leader) {
             Ok(()) => Ok(self.into_lent()),
             Err(error) => Err((self, error)),
         }

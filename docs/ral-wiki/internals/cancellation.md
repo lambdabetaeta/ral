@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 9290eb03
-verified_at_date: 2026-11-13
-anchors: [Cancellation, Scope::poll, Break::stopped, Escape::Stopped, Shell::poll, Shell::scope, Shell::shield, Mooring::home, Scope::shielded, ScopeId, POLL_SLICE, final_poll, End, Stop, ExitCode, FailureCode, Break::cancelled, CollectState::recv, CollectState::cancel_all, ESCALATION, forward_ambient, Ambient, ControlSender::forward_signals, ControlSender::hear, ControlSender::aim, interrupt_epoch, Scope, ScopeNode, CancelCause, DurableRoot, request_interrupt, request_root_cancel, INTERRUPTS, REQUESTED_ROOT, Mooring, run_under, Chrome, Scrollback::last_is_error, Shell::join_session, Shell::cancel_handle, Disposition, install, RootCause, Control::End, grace_signal, signals_of, gesture_signal, GESTURES, gesture, TerminalHold, TerminalHold::hear, TerminalHold::reclaim, KeyAttribution, WaitOutcome::death, WaitOutcome::cancelled_by, ending, KILL_EXIT_CODE, Signal::of_status, Started::collect, CollectState::settle_lone, Group, Job::drain, JailCgroup::kill, Membership::owes, break_pipeline_group, escalation_pending, Cradle, Brood, BroodGuard, Frame::Gather, exit_brood, AgentHandle::stop, AgentMailbox, AgentAddress, Lease, Nursery, Joined, Host, JobId, dispatch_to_report, Scopes::open, Fatal, Transport::bind, Fatal::unbind, Machine, settle, resume, unwind, Frame::Acquire, Frame::Cleanup]
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
+anchors: [Cancellation, Scope::poll, Break::stopped, Escape::Stopped, Shell::poll, Shell::scope, Shell::shield, Mooring::home, Scope::shielded, ScopeId, POLL_SLICE, final_poll, End, Stop, ExitCode, FailureCode, Break::cancelled, CollectState::recv, CollectState::cancel_all, ESCALATION, forward_ambient, Ambient, ControlSender::forward_signals, ControlSender::hear, ControlSender::aim, interrupt_epoch, Scope, ScopeNode, CancelCause, DurableRoot, request_interrupt, request_root_cancel, INTERRUPTS, REQUESTED_ROOT, Mooring, run_under, Chrome, Scrollback::last_is_error, Shell::join_session, Shell::cancel_handle, Disposition, install, RootCause, Control::End, grace_signal, signals_of, gesture_signal, GESTURES, gesture, TerminalHold, TerminalHold::hear, TerminalHold::reclaim, KeyAttribution, WaitOutcome::death, WaitOutcome::cancelled_by, ending, KILL_EXIT_CODE, Signal::of_status, Started::collect, CollectState::settle_lone, Group, GroupHandle, drain_job, JailCgroup::kill, Membership::owes, GroupHandle::interrupt, escalation_pending, Cradle, Brood, BroodGuard, Frame::Gather, exit_brood, AgentHandle::stop, AgentMailbox, AgentAddress, Lease, Nursery, Joined, Host, JobId, dispatch_to_report, Scopes::open, Fatal, Transport::bind, Fatal::unbind, Machine, settle, resume, unwind, Frame::Acquire, Frame::Cleanup]
 ---
 
 # Cancellation
@@ -173,7 +173,7 @@ discipline ([[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]]):
   **A pipeline mints one node per thread stage**, under the current scope,
   which its collector alone writes; `CollectState::drop` writes `Terminated` on
   every live thread stage in one sweep, then kills whatever it still holds
-  unobserved: the owned pgid, or each live external by pid (see
+  unobserved: the owned group, or each live external by pid (see
   [[internals/pipeline-execution|pipeline-execution]]).
 
 ## The ambient causes
@@ -435,8 +435,8 @@ every external's one teardown:
   disposition, and an abort has no grace to offer.
 - **On Windows** every graceful cause opens with Ctrl-Break, named by the
   `STATUS_CONTROL_C_EXIT` it leaves, and only an owned console group takes it
-  (`break_pipeline_group`: one `CTRL_BREAK_EVENT` per pid on the job's member
-  list — every stage is spawned `CREATE_NEW_PROCESS_GROUP`, so each is its
+  (`GroupHandle::interrupt`: one `CTRL_BREAK_EVENT` per held pid on the job's
+  member list — every stage is spawned `CREATE_NEW_PROCESS_GROUP`, so each is its
   own console-group root, and a nested member is on the outermost owner's
   list); a pid is killed at once in the grace's place, the Windows `Watch` having no signal, and
   an `Inherit` child sits in ral's own console group, where no event reaches

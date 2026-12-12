@@ -9,18 +9,36 @@ write them.
 
 - **It is a socketpair, never a pipe.** A same-uid process can reopen a pipe's
   writer through `/proc/<pid>/fd` and forge a record; it cannot reopen a socket.
-  The trampoline checks that its descriptor *is* a socket before it speaks
-  (`Witness::new`).
-- **The records are `refused(message)`, `unstarted(errno)`, `started` and
-  `ended(status)`**, a tag byte and its payload, each composed whole and sent by
-  one `write_all`, each at most once and in that order. `refused` carries a
-  message cut to `u16::MAX` bytes and its length, so the reader reads exactly
-  what the record states; the trampoline is the only writer, so nothing can
-  interleave with it. A cut or unknown record is an error, never an end.
+  A socket also carries descriptors and an answer. The trampoline checks that
+  its descriptor *is* a socket before it speaks (`Witness::new`).
+- **The records are `refused(message)`, `unstarted(errno)`, `group`, `started`
+  and `ended(status)`**, a tag byte and its payload, each composed whole and sent
+  in one write, each at most once. `group` precedes `started`; `refused` or
+  `unstarted` takes the place of `started`; `ended` follows it. `refused`
+  carries a message cut to `u16::MAX` bytes and its length, so the reader reads
+  exactly what the record states; the trampoline is the only writer, so nothing
+  can interleave with it. A cut or unknown record is an error, never an end.
   - `refused`: the warrant could not be received or its confinement entered, or
     ral's own step failed before the program began; nothing ran.
   - `unstarted`: the program's own `execve` failed.
+  - `group` (Linux, a launch ral keeps): the payload's process group, a pidfd
+    riding the tag as `SCM_RIGHTS`
+    ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
   - `started` and `ended` (Linux): the program runs, and the program ended so.
+- **The group is handed over before anything starts, and the parent answers.**
+  A kept launch's warrant says `kept`; its trampoline sends `group` once its
+  signal handlers are installed (`Witness::hand_over_group`), closes its own
+  pidfd, and waits for the parent's one `ACK` byte on the same socket. On EOF,
+  or any other byte, it starts nothing and refuses (`Unacknowledged`). The
+  parent holds the group (`Testimony::group`) before it answers
+  (`Testimony::acknowledge`), so every later failure kills it. A `surrendered`
+  (`detach`) launch sends no `group` and awaits no answer.
+- **Only `group` carries a descriptor, and exactly one.** `Testimony` receives
+  every tag with `recvmsg(MSG_CMSG_CLOEXEC)` and room for two descriptors, and
+  owns each as soon as it is parsed, so every refusal closes it. It refuses a
+  `group` with none or with two, a truncated control message, a descriptor on
+  any other record, a descriptor that cannot signal a group, a `started` where
+  `group` was awaited, and a `group` where none was (`GroupHandshakeFailure`).
 - **`unstarted` is the program's own `execve` and nothing else.** On Linux
   the trampoline's child says whether it began (`die_with` for a file; signal
   defaults, mask and `die_with` for a bundled tool) on a close-on-exec pipe
@@ -31,9 +49,9 @@ write them.
   `io::Error` with no errno) is `refused` too. So a failure of ral's own never
   reads as `not-runnable`, nor as the program having `exited 126`.
 - **The trampoline's end is typed by what it may still say.** `Witness` can say
-  `refused` or `unstarted`; `started` consumes it and yields `Running`, whose
-  `ended` is the only way to write `ended` (Linux), so a record out of order
-  cannot be written.
+  `refused` or `unstarted`, and hand over its group; `started` consumes it and
+  yields `Running`, whose `ended` is the only way to write `ended` (Linux), so
+  no record can follow the end.
 - **The writer is lent by number and closed by the parent at the fork.** The
   parent's copy of the writer (`Report::new`, kept by `Handoff::keep`) stays
   open past the spawn because the one `pre_exec` of `Handoff::install` clears
@@ -59,7 +77,8 @@ write them.
 
 **Why.** The report is the one channel on which a confined, possibly hostile
 child is believed about itself: a forged `started` hides a refusal, a forged
-`ended` rewrites the program's status. Authority over the channel is therefore
+`ended` rewrites the program's status, and a forged `group` would aim ral's
+signals elsewhere. Authority over the channel is therefore
 structural: the kind of file, the descriptor's inheritance and the parent's
 copy are each fixed once, rather than checked at the reading.
 

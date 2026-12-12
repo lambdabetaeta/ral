@@ -174,6 +174,7 @@ fn owning_pipeline(
     let collect = CollectState::new(
         rx,
         group.group(),
+        group.owned(),
         TerminalHold::default(),
         shell.scope.clone(),
         mooring.cleanup_grace,
@@ -388,6 +389,7 @@ fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
     let mut collect = CollectState::new(
         rx,
         joiner.group(),
+        joiner.owned(),
         TerminalHold::default(),
         Scope::clone(&DurableRoot::default().child()),
         Duration::ZERO,
@@ -1347,17 +1349,17 @@ fn lone_shell(scope: &Scope) -> Shell {
     shell
 }
 
-/// Retain the child pin while adapting a certified leader for collection.
-fn owned(spawned: Spawned<crate::process::Leader>) -> Spawned<Group> {
+/// A leader's birth, collected as the group it owns.
+fn owned(spawned: Spawned<()>) -> Spawned<Group> {
     let Spawned {
         child,
-        group,
         terminal,
         jail,
+        ..
     } = spawned;
     Spawned {
         child,
-        group: Group::Owns(group.pgid()),
+        group: Group::Owns,
         terminal,
         jail,
     }
@@ -1432,30 +1434,40 @@ fn unconfined(spawned: Spawned<Group>, name: &str, drains: Drains) -> Started {
     }
 }
 
-/// Lone and pipeline registration differ only in whether the collector
-/// already owns the payload's group. Never address that group twice.
+/// A lone envelope's payload is the group its collector owns, so a teardown
+/// addresses that group once and the envelope not at all.
 #[cfg(target_os = "linux")]
 #[test]
-fn shared_registration_addresses_only_a_payload_outside_the_collectors_group() {
-    for owns_payload in [false, true] {
-        let mut launch = crate::process::Launch::new("/bin/sh");
-        launch.args(["-c", "exit 0"]);
-        let mut child = spawned(launch);
-        let payload = child.group.owned().unwrap();
-        // This child stands in for the payload; the addressing relation,
-        // not confinement itself, is the witness here.
-        child.group = Group::Enveloped(payload);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let stage = unconfined(child, "true", Drains::default())
-            .register(&Slot { ix: 0, tx }, owns_payload.then_some(payload));
-        let ended = rx.recv().expect("the shared registration reports the exit");
-        Arc::into_inner(stage.watch)
-            .expect("the stage owns its only watch")
-            .reap()
-            .expect("reap the reported child");
-        assert!(matches!(ended, Event::Ended(0, WaitOutcome::Exited(0))));
-        assert_eq!(stage.payload, (!owns_payload).then_some(payload));
-    }
+fn a_lone_envelopes_payload_is_addressed_once() {
+    // A leader stands in for the payload; the addressing, not confinement
+    // itself, is the witness here.
+    let mut payload = crate::process::Launch::new("/bin/sh");
+    payload.args(["-c", "exec sleep 30"]);
+    let payload = Arc::new(
+        spawned(payload)
+            .child
+            .into_watch(std::sync::mpsc::channel().0, std::convert::identity),
+    );
+    let mut envelope = crate::process::Launch::new("/bin/sh");
+    envelope.args(["-c", "exit 0"]);
+    let mut envelope = spawned(envelope);
+    envelope.group = Group::Enveloped(GroupHandle::led_by(Arc::clone(&payload)));
+
+    let shell = lone_shell(&DurableRoot::default().child());
+    let mut lone = CollectState::lone(
+        unconfined(envelope, "envelope", Drains::default()),
+        Instant::now(),
+        &shell,
+    );
+    let addresses: Vec<_> = lone.addresses(true).collect();
+    assert!(
+        matches!(addresses[..], [Address::Group(_)]),
+        "{} addresses",
+        addresses.len()
+    );
+    payload.kill();
+    lone.drive();
+    assert!(lone.settle_lone().is_ok());
 }
 
 #[cfg(unix)]
@@ -1628,7 +1640,7 @@ fn interrupt_tears_down_external_subprocess_tree() {
         jail,
     } = spawned(cmd);
     assert!(
-        matches!(group, crate::process::Group::Owns(_)),
+        matches!(group, crate::process::Group::Owns),
         "spawn_leader yields a group the child owns"
     );
 
@@ -1699,11 +1711,8 @@ fn wait_revives_an_ownerless_sigstopped_child() {
     let mut cmd = crate::process::Launch::new("/bin/sleep");
     cmd.arg("0.2");
     let lone = spawned(cmd);
-    let crate::process::Group::Owns(pgid) = lone.group else {
-        panic!("spawn_leader yields a tracked pgid");
-    };
-    rustix::process::kill_process(pgid.as_pid(), rustix::process::Signal::STOP)
-        .expect("SIGSTOP the sleep");
+    let pid = rustix::process::Pid::from_raw(lone.child.id().cast_signed()).expect("a live pid");
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).expect("SIGSTOP the sleep");
 
     let scope = DurableRoot::default().child();
     let shell = lone_shell(&scope);
@@ -1738,18 +1747,16 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
         // Its own group stands in for the pipeline's it joined.
         let Spawned {
             child,
-            group,
             terminal,
             jail,
+            ..
         } = spawned(cmd);
-        let crate::process::Group::Owns(pgid) = group else {
-            panic!("spawn_leader yields a group the child owns");
-        };
+        let label = crate::process::Pgid::from_raw(child.id().cast_signed()).expect("a pid");
         let stage = DurableRoot::default().child();
         let own = stage.child();
         let lone = Spawned {
             child,
-            group: crate::process::Group::Joins(Membership::new(pgid, Scope::clone(&stage))),
+            group: crate::process::Group::Joins(Membership::new(label, Scope::clone(&stage))),
             terminal,
             jail,
         };
@@ -2039,6 +2046,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let mut collect = CollectState::new(
                 rx,
                 group.group(),
+                group.owned(),
                 assumed_terminal(&frame),
                 shell.scope.clone(),
                 Duration::ZERO,
@@ -2118,10 +2126,10 @@ fn a_pid_no_event_reaches_is_killed_without_a_grace() {
     );
 }
 
-/// A lone external's group is released with its job once it is empty.
+/// A lone external leading its own Job settles once the Job has drained.
 #[cfg(windows)]
 #[test]
-fn a_lone_externals_windows_job_is_released() {
+fn a_lone_externals_windows_job_is_drained() {
     let shell = crate::test_helper::core_shell();
     let cmd =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"))
@@ -2130,13 +2138,12 @@ fn a_lone_externals_windows_job_is_released() {
     let mut launch = crate::process::Launch::new(cmd);
     launch.args(["/c", "exit 0"]);
     let lone = owned(launch.spawn_leader(&shell.scope).expect("spawn cmd.exe"));
-    let crate::process::Group::Owns(leader) = lone.group else {
-        panic!("spawn_leader registers a group");
-    };
-    assert!(crate::process::group::is_known_group(leader.as_raw()));
+    assert!(
+        lone.child.group().is_some(),
+        "a leader's spawn registers its Job"
+    );
 
     let settled = unconfined(lone, "cmd", Drains::default()).collect(Instant::now(), &shell);
 
     assert!(settled.is_ok(), "{settled:?}");
-    assert!(!crate::process::group::is_known_group(leader.as_raw()));
 }

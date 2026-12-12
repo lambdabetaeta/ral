@@ -1220,7 +1220,8 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     });
     let image = Image::from(admitted(sh));
     let args = ["-c".into(), "echo RAN".into()];
-    let warrant = Warrant::new(Confinement(promise), &image, &args);
+    // Run in this test's own group: nothing here may hand that group over.
+    let warrant = Warrant::new(Confinement(promise), Ownership::Surrendered, &image, &args);
     let mut handoff = Handoff::default();
     let (slots, report) =
         crate::authority::sandbox::launch::issue(&warrant, &mut handoff).expect("issues");

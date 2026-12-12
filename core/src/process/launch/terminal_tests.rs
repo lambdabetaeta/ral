@@ -1,11 +1,11 @@
 //! Real bwrap settlement, not a synthetic Envelope or a guard-only stand-in.
 
 use crate::authority::sandbox::{
-    Confinement, ExecProjection, FsProjection, Image, Ownership, SandboxProjection,
+    Confinement, ExecProjection, FsProjection, Image, SandboxProjection,
 };
 use crate::process::{
-    CancelCause, DurableRoot, Group, Placement, PreparedTerminalLoan, Signal, Spawned, StdioSpec,
-    TerminalAccess, TerminalLease,
+    CancelCause, DurableRoot, Group, Ownership, Placement, PreparedTerminalLoan, Signal, Spawned,
+    StdioSpec, TerminalAccess, TerminalLease,
 };
 use crate::shell::runtime::{Break, Escape, Stop};
 use crate::test_helper::terminal::{self, Mode, PrivatePty};
@@ -19,8 +19,8 @@ struct Pending(Option<Spawned<Group>>);
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut spawned) = self.0.take() {
-            if let Some(group) = spawned.group.owned() {
-                group.kill();
+            if let Some(payload) = spawned.group.enveloped() {
+                payload.kill();
             }
             let _ = spawned.child.kill();
             let _ = spawned.child.reap();

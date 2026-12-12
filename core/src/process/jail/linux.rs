@@ -1,23 +1,27 @@
 //! The jail's Linux edge: cgroups, network isolation, identity and seccomp.
 
 use super::{Count, JailCgroup, JailPlan, Seq, exhausted};
-use crate::authority::sandbox::Ownership;
 #[cfg(seccomp)]
 use crate::authority::{policy::Net, sandbox::Programs};
+use crate::error::Error;
 use crate::fact::{
-    CgroupLimitFile, JailFailure, JailFailureCreate, JailFailureDelegate, JailFailureLimit,
-    JailFailureMembership, LaunchFailure, MembershipStep, OsFailure, SequenceFailure,
+    CgroupLimitFile, IoOperation, IoSubject, JailFailure, JailFailureCreate, JailFailureDelegate,
+    JailFailureLimit, JailFailureMembership, LaunchFailure, MembershipStep, OsFailure,
+    SequenceFailure,
 };
+use crate::process::Ownership;
 use crate::process::site::Silent;
 use crate::site::site;
 use guest_abi::layout::EXEC_CONTROLLERS;
 #[cfg(seccomp)]
 use guest_abi::layout::GUEST_ID;
 use std::io;
+use std::mem::ManuallyDrop;
 use std::os::fd::OwnedFd;
 #[cfg(seccomp)]
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[cfg(seccomp)]
 #[allow(clippy::cast_possible_wrap, reason = "ASCII fits c_char")]
@@ -367,27 +371,52 @@ fn mark_descriptors() -> io::Result<()> {
     }
 }
 
-/// Best-effort, the same stance as `Pgid::signal_group`: a write that fails
-/// leaves nothing further to try, and the kernel already did what it would.
-pub(crate) fn kill(cgroup: &JailCgroup) {
-    let _ = write_control(&cgroup.path, "cgroup.kill", "1");
+fn subject(cgroup: &Path) -> IoSubject {
+    IoSubject::JailCgroup(crate::text::quote_native(cgroup.as_os_str()))
 }
 
-/// `cgroup.kill` returns before its members die, so `rmdir` can lose the race
-/// with `EBUSY`: poll briefly, then abandon.  A leftover directory is inert.
-pub(crate) fn remove(cgroup: &JailCgroup) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+/// `ENOENT` is success: the cgroup is already gone.
+pub(super) fn kill(cgroup: &Path) -> Result<(), Error> {
+    match write_control(cgroup, "cgroup.kill", "1") {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(Error::io(IoOperation::Write, subject(cgroup), &e)
+                .with_hint("commands left in it may still be running"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How long `rmdir` may keep answering `EBUSY`: `cgroup.kill` returns before
+/// its members die.
+const REMOVAL_GRACE: Duration = Duration::from_millis(500);
+
+/// `ENOENT` is success: the cgroup is already gone.
+pub(super) fn remove(cgroup: &Path) -> Result<(), Error> {
+    let deadline = Instant::now() + REMOVAL_GRACE;
+    let removing = |e: &io::Error| Error::io(IoOperation::RemoveDirectory, subject(cgroup), e);
     loop {
-        match site!(Silent::JailCgroupRemove, std::fs::remove_dir(&cgroup.path)) {
-            Err(e)
-                if e.raw_os_error() == Some(libc::EBUSY)
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+        match site!(Silent::JailCgroupRemove, std::fs::remove_dir(cgroup)) {
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                if Instant::now() >= deadline {
+                    return Err(removing(&e).with_hint(format!(
+                        "it still held processes {} ms after `cgroup.kill`",
+                        REMOVAL_GRACE.as_millis()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            _ => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => return result.map_err(|e| removing(&e)),
         }
     }
+}
+
+/// The `ManuallyDrop` keeps `Drop` from tearing down a second time.  The
+/// removal is attempted even after a failed kill, whose error comes first.
+pub(super) fn finish(cgroup: JailCgroup) -> Result<(), Error> {
+    let path = std::mem::take(&mut ManuallyDrop::new(cgroup).path);
+    let (killed, removed) = (kill(&path), remove(&path));
+    killed.and(removed)
 }
 
 #[cfg(test)]
@@ -413,6 +442,27 @@ mod tests {
             SequenceFailure::Exhausted
         );
         assert_eq!(std::fs::read(&path).unwrap(), Count(u32::MAX).encode());
+    }
+
+    #[test]
+    fn removal_takes_a_missing_cgroup_as_removed_and_reports_any_other_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        remove(&root.path().join("gone")).unwrap();
+        std::fs::write(root.path().join("cgroup.kill"), "1").unwrap();
+        let error = remove(root.path()).unwrap_err();
+        assert!(
+            error.describe().starts_with(&format!(
+                "could not remove jail cgroup {}: ",
+                crate::text::quote_native(root.path().as_os_str())
+            )),
+            "{}",
+            error.describe()
+        );
+        assert!(
+            error.hints().is_empty(),
+            "only EBUSY blames live members: {:?}",
+            error.hints()
+        );
     }
 
     #[cfg(seccomp)]

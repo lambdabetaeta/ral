@@ -3,18 +3,18 @@
 //! the pid namespace can name, so the chain is read from the host's `/proc`
 //! while it runs.
 
-use crate::process::Pgid;
 use crate::site::{Silent, site};
 use std::collections::HashSet;
 
-/// The host pids at and beneath the payload group's `leader` that live now:
-/// the pid namespace's init, the supervisor and its program (with no
-/// namespace, the leader is the supervisor), and whatever each has forked.
-/// A process already gone adds nothing.
-pub(crate) fn pids(leader: Pgid) -> HashSet<u32> {
-    let leader = leader.as_raw().cast_unsigned();
-    let mut seen = HashSet::from([leader]);
-    let mut frontier = vec![leader];
+/// The host pids beneath `envelope`, bwrap's monitor and ral's unreaped
+/// child, that live now: its descendants are exactly the envelope's
+/// processes, the pid namespace's init, the supervisor and its program (with
+/// no namespace, the supervisor is the monitor's child), and whatever each
+/// has forked. The monitor, which no deny-set confines, is not among them. A
+/// process already gone adds nothing.
+pub(crate) fn pids(envelope: u32) -> HashSet<u32> {
+    let mut seen = HashSet::new();
+    let mut frontier = vec![envelope];
     while let Some(pid) = frontier.pop() {
         for child in children(pid) {
             if seen.insert(child) {

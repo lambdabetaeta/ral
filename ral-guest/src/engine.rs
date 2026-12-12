@@ -86,7 +86,7 @@ pub(crate) fn control_plane(port: u32) -> Result<OwnedFd, String> {
     }
 }
 
-/// Each engine leads its own session; kill(-pid) reaches its descendants without signaling PID 1.
+/// Each engine leads its own session, so a signal to its group reaches its descendants and not PID 1.
 /// It joins [`ENGINE_CGROUP`] before exec, so a frozen cgroup stops it there.
 pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd) -> Result<Pid, String> {
     let socket = connection.as_raw_fd();

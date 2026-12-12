@@ -23,6 +23,7 @@ use windows_sys::Win32::System::Threading::{
     WT_EXECUTEONLYONCE, WaitForSingleObject,
 };
 
+use crate::process::GroupHandle;
 use crate::process::outcome::{KILL_EXIT_CODE, WaitOutcome};
 use crate::sync::LockExt as _;
 
@@ -47,9 +48,11 @@ unsafe extern "system" fn wait_callback<E: Send + 'static>(
     let _ = ctx.tx.send((ctx.f)(outcome));
 }
 
-/// Deliver `pid`'s exit to `tx`, shaped by `f`, exactly once.
+/// Deliver `pid`'s exit to `tx`, shaped by `f`, exactly once. `group` is the
+/// one `pid` leads, if any.
 pub(crate) fn watch<E: Send + 'static>(
     pid: u32,
+    group: Option<GroupHandle>,
     tx: Sender<E>,
     f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
 ) -> Watch {
@@ -90,6 +93,7 @@ pub(crate) fn watch<E: Send + 'static>(
     Watch {
         handle,
         wait_handle: Mutex::new(Some(wait_handle)),
+        group,
     }
 }
 
@@ -100,6 +104,9 @@ pub(crate) fn watch<E: Send + 'static>(
 pub(crate) struct Watch {
     handle: HANDLE,
     wait_handle: Mutex<Option<HANDLE>>,
+    /// Held past the wait in `drop`, so this handle never closes the Job
+    /// before its leader has exited.
+    group: Option<GroupHandle>,
 }
 
 // SAFETY: `HANDLE` is an opaque kernel object reference; Windows itself
@@ -113,6 +120,11 @@ impl Watch {
     /// Windows has this.
     pub(crate) fn kill(&self) {
         unsafe { TerminateProcess(self.handle, KILL_EXIT_CODE as u32) };
+    }
+
+    /// The group this child leads, if any.
+    pub(crate) fn group(&self) -> Option<GroupHandle> {
+        self.group.clone()
     }
 
     /// Block for the child's exit, unregister the callback, and discard the

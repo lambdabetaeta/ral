@@ -109,8 +109,12 @@ One PID 1 assembles and supervises the guest without an exec between stages.
   ([[internals/capability-enforcement#Guest jail|guest jail boundary]]).
 - `init/fleet.rs` owns admission and the host-CID-only engine factory;
   binding precedes the root spawn. `exarch::vm`'s machine factory dials this listener to
-  create one engine per helper. `init/halt.rs` owns reaping, deepest-first
-  engine cgroup cleanup and TERM/grace/KILL shutdown with `cgroup.kill`.
+  create one engine per helper. `Fleet` opens each engine's pidfd at admission,
+  under the lock that serialises reaping, so the engine is still unreaped; an
+  engine whose pidfd cannot be opened is killed and refused. `init/halt.rs`
+  owns reaping, deepest-first engine cgroup cleanup and TERM/grace/KILL
+  shutdown with `cgroup.kill`; TERM and KILL reach each engine's group through
+  its pidfd with `PIDFD_SIGNAL_PROCESS_GROUP`, and liveness is a signal 0 on it.
   Engine cleanup spares the shared `ral-exec/detached` survivor leaf. Halt
   closes the fleet, thaws `ral-engine` (a freeze is written only while the
   fleet is open, under its lock), then kills the whole `ral-exec` tree,

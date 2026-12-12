@@ -1,10 +1,11 @@
 use std::convert::Infallible;
 use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use guest_abi::layout;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal};
 use rustix::system::{RebootCommand, reboot};
 
 use super::fleet::{Engines, live};
@@ -101,14 +102,12 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     if let Err(why) = maintenance::thaw() {
         eprintln!("ral-guest: {why}");
     }
-    for &engine in &all {
-        let _ = kill_process_group(engine, Signal::TERM);
-    }
+    signal_engine_groups(&all, Signal::TERM);
     // Reaped leaders cannot exit again; their process groups still need the sweep.
     let mut pending: Vec<Pid> = all
         .iter()
-        .copied()
-        .filter(|&engine| rustix::process::test_kill_process(engine).is_ok())
+        .filter(|(_, pidfd)| pidfd_send_signal(pidfd.as_fd(), 0, 0).is_ok())
+        .map(|&(engine, _)| engine)
         .collect();
     let deadline = Instant::now() + GRACE;
     while !pending.is_empty() && Instant::now() < deadline {
@@ -119,9 +118,7 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
             Ok(Waking::Childless) | Err(_) => break,
         }
     }
-    for &engine in &all {
-        let _ = kill_process_group(engine, Signal::KILL);
-    }
+    signal_engine_groups(&all, Signal::KILL);
     kill_cgroup(Path::new(layout::EXEC_CGROUP));
     kill_cgroup(Path::new(ENGINE_CGROUP));
     // Flush the shared folders before their shares disappear with the machine.
@@ -129,4 +126,46 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     reboot(RebootCommand::PowerOff)
         .map_err(|err| format!("could not power the machine off: {err}"))?;
     Err("the kernel accepted the power-off and the machine is still running".to_string())
+}
+
+/// Each group is named by its original leader's pidfd, so a reused number reaches no stranger.
+/// `ESRCH` means the group is already empty.
+fn signal_engine_groups(engines: &[(Pid, OwnedFd)], signal: Signal) {
+    for (engine, pidfd) in engines {
+        match pidfd_send_signal(
+            pidfd.as_fd(),
+            signal.as_raw(),
+            libc::PIDFD_SIGNAL_PROCESS_GROUP,
+        ) {
+            Err(err) if err.raw_os_error() != Some(libc::ESRCH) => eprintln!(
+                "ral-guest: could not send {signal:?} to the process group of engine pid {}, so \
+                 its commands may outlive the shutdown until the cgroup kill: {err}",
+                engine.as_raw_nonzero()
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// rustix's `pidfd_send_signal` takes no flags.
+fn pidfd_send_signal(
+    pidfd: BorrowedFd<'_>,
+    signal: libc::c_int,
+    flags: libc::c_uint,
+) -> io::Result<()> {
+    // SAFETY: `pidfd` is open for the call; a null `siginfo_t` asks for the kernel's default.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            flags,
+        )
+    };
+    if sent == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }

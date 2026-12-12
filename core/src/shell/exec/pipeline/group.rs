@@ -10,27 +10,21 @@
 //! Windows a group a pipeline or a lone external owns is a `Job`.
 
 use super::collect::Event;
-#[cfg(windows)]
-use crate::process::Pgid;
+use crate::process::group::Joined;
 use crate::process::{
-    Group, Leader, Membership, PreparedTerminalLoan, Scope, Spawned, TerminalHold, TerminalInput,
-    Unstarted,
+    Group, GroupHandle, Membership, PreparedTerminalLoan, Scope, Spawned, TerminalHold,
+    TerminalInput, Unstarted,
 };
 use crate::shell::runtime::{Break, Error, Settled};
+#[cfg(unix)]
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-/// Pgid lifecycle for one pipeline.  It drops after every stage handle has
-/// gone, `PipeNode`'s field order guaranteeing it.
+/// Group lifecycle for one pipeline.
 pub(super) enum PipelineGroup {
-    /// Its own, led by its anchor, whose process pins the pgid until this
-    /// drops: alive, then a zombie once ended, through every kill the fold
-    /// makes.  Field order is teardown order: the job outlives the anchor.
-    Owns {
-        anchor: AnchorProcess,
-        #[cfg(windows)]
-        #[expect(dead_code, reason = "held for its drop alone")]
-        job: Job,
-    },
+    /// Its own, led by its anchor, which every handle on the group keeps
+    /// unreaped: alive, then a zombie once ended.
+    Owns(AnchorProcess),
     /// An enclosing stage's, which a pipeline launched inside its thread
     /// joins rather than owning one.
     Joins(Membership),
@@ -47,7 +41,7 @@ impl PipelineGroup {
         let anchor = AnchorProcess::spawn(tx)?;
         let (terminal, input) = match prepared {
             None => (TerminalHold::default(), TerminalInput::Withheld),
-            Some(prepared) => match prepared.lend(&anchor.leader) {
+            Some(prepared) => match prepared.lend(anchor.child.leader_group()) {
                 Ok(terminal) => (terminal, TerminalInput::Readable),
                 Err((prepared, error)) => {
                     crate::dbg_trace!("pipeline terminal handoff", "{error}");
@@ -59,12 +53,7 @@ impl PipelineGroup {
                 }
             },
         };
-        let group = Self::Owns {
-            #[cfg(windows)]
-            job: Job::owning(anchor.leader.pgid()),
-            anchor,
-        };
-        Ok((group, terminal, input))
+        Ok((Self::Owns(anchor), terminal, input))
     }
 
     pub(super) const fn joining(membership: Membership) -> Self {
@@ -76,72 +65,56 @@ impl PipelineGroup {
     /// answers to the outermost owner's stage scope.
     pub(super) fn membership(&self, stage: &Scope) -> Membership {
         match self {
-            Self::Owns { anchor, .. } => Membership::new(anchor.leader.pgid(), stage.clone()),
+            Self::Owns(anchor) => Membership::new(anchor.joined(), stage.clone()),
             Self::Joins(membership) => membership.clone(),
         }
     }
 
     pub(super) fn group(&self) -> Group {
         match self {
-            Self::Owns { anchor, .. } => Group::Owns(anchor.leader.pgid()),
+            Self::Owns(_) => Group::Owns,
             Self::Joins(membership) => Group::Joins(membership.clone()),
+        }
+    }
+
+    /// The group its collector signals and kills whole, an owner's alone.
+    pub(super) fn owned(&self) -> Option<GroupHandle> {
+        match self {
+            Self::Owns(anchor) => Some(anchor.group()),
+            Self::Joins(_) => None,
         }
     }
 
     /// End the anchor, after which every report it made is on the channel.
     pub(super) fn end_anchor(&mut self) {
-        if let Self::Owns { anchor, .. } = self {
+        if let Self::Owns(anchor) = self {
             anchor.end();
         }
     }
 }
 
-/// The Job Object and `GROUPS` entry of a Windows group, owned: dropping it
-/// releases both, killing whatever member is left.
+/// Wait for every member to leave `job`, its leader's descendants included,
+/// a slice at a time, killing the job once under a cause in force on `scope`.
 #[cfg(windows)]
-pub(super) struct Job(Pgid);
-
-#[cfg(windows)]
-impl Job {
-    /// The job of `group`, which its leader's spawn registered.
-    pub(super) const fn owning(group: Pgid) -> Self {
-        Self(group)
-    }
-
-    /// Wait for every member to leave the job, its leader's descendants
-    /// included, a slice at a time, killing the job once under a cause in
-    /// force on `scope`.
-    pub(super) fn drain(&self, scope: &Scope) {
-        let mut kill = Some(|| self.0.kill());
-        while matches!(
-            crate::process::try_reap_leader(self.0),
-            crate::process::ReapStatus::Running
-        ) {
-            if scope.is_cancelled()
-                && let Some(kill) = kill.take()
-            {
-                kill();
-            }
-            std::thread::sleep(crate::process::POLL_SLICE);
+pub(super) fn drain_job(job: &GroupHandle, scope: &Scope) {
+    let mut kill = Some(|| job.kill());
+    while matches!(job.try_reap(), crate::process::ReapStatus::Running) {
+        if scope.is_cancelled()
+            && let Some(kill) = kill.take()
+        {
+            kill();
         }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Job {
-    fn drop(&mut self) {
-        crate::process::release_win_group(self.0.as_raw());
+        std::thread::sleep(crate::process::POLL_SLICE);
     }
 }
 
 pub(super) struct AnchorProcess {
-    /// The anchor, then its zombie once ended, reaped as this drops.
+    /// The anchor, then its zombie once ended, reaped as the last handle on
+    /// its group drops.
     #[cfg(unix)]
-    #[expect(dead_code, reason = "held for its drop alone")]
-    child: crate::process::Watch,
+    child: Arc<crate::process::Watch>,
     #[cfg(windows)]
     child: crate::process::ChildHandle,
-    leader: Leader,
     /// The anchor reads this to EOF; closing it is how `end` ends it.
     release: Option<os_pipe::PipeWriter>,
     /// Blocks reading the anchor's stdout — one byte per swallowed signal —
@@ -197,7 +170,7 @@ impl AnchorProcess {
         // ral's own process, so no stop ends its birth: each stage's start
         // sees one.
         let unstoppable = crate::process::DurableRoot::default().child();
-        let Spawned { child, group, .. } =
+        let Spawned { child, .. } =
             cmd.spawn_leader(&unstoppable)
                 .map_err(|unstarted| match unstarted {
                     Unstarted::Program(e) => Break::from(crate::process::launch::prepare_io(
@@ -249,15 +222,37 @@ impl AnchorProcess {
                         &e,
                     )
                 })?;
-            (child.into_watch(tx, anchor_death), reporter)
+            (Arc::new(child.into_watch(tx, anchor_death)), reporter)
         };
         Ok(Self {
             child,
-            leader: group,
             release: Some(release),
             #[cfg(unix)]
             reporter: Some(reporter),
         })
+    }
+
+    /// What a stage joins the anchor's group by.
+    #[cfg(unix)]
+    fn joined(&self) -> Joined {
+        self.child.leader_group().label()
+    }
+
+    #[cfg(windows)]
+    fn joined(&self) -> Joined {
+        self.group()
+    }
+
+    #[cfg(unix)]
+    fn group(&self) -> GroupHandle {
+        GroupHandle::led_by(Arc::clone(&self.child))
+    }
+
+    #[cfg(windows)]
+    fn group(&self) -> GroupHandle {
+        self.child
+            .group()
+            .expect("a leader's spawn registers its Job")
     }
 
     /// The reader leaves only on EOF, the anchor's own exit closing the write
@@ -301,12 +296,10 @@ fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use crate::process::CancelCause;
-    use crate::process::DurableRoot;
+    use crate::process::{CancelCause, DurableRoot};
 
     /// An owning group whose channel nobody reads — enough for every test
     /// that only wants a real pgid.
@@ -316,8 +309,14 @@ mod tests {
             .0
     }
 
+    fn anchor(group: &PipelineGroup) -> &AnchorProcess {
+        match group {
+            PipelineGroup::Owns(anchor) => anchor,
+            PipelineGroup::Joins(_) => panic!("an owning group"),
+        }
+    }
+
     /// Anchor readiness settles the loan before any stage exists.
-    #[cfg(unix)]
     #[test]
     fn a_refused_anchor_handoff_selects_withheld_before_stage_launch() {
         use crate::io::Source;
@@ -369,62 +368,49 @@ mod tests {
     #[test]
     fn a_nested_stage_answers_to_the_outermost_owners_stage() {
         let owner = prepared();
-        let leader = owner.group().owned().expect("owning group");
+        let leader = anchor(&owner).joined();
         let outer = DurableRoot::default().child();
         let membership = owner.membership(&outer);
-        assert_eq!(membership.group(), leader);
+        assert_eq!(*membership.group(), leader);
 
         let joiner = PipelineGroup::joining(membership);
         let inner = DurableRoot::default().child();
         let nested = joiner.membership(&inner);
-        assert_eq!(nested.group(), leader);
-        #[cfg(unix)]
-        {
-            outer.cancel(CancelCause::Interrupted);
-            assert!(
-                !nested.owes(CancelCause::Interrupted),
-                "a nested stage's membership must read the outer stage's scope"
-            );
-            inner.cancel(CancelCause::TimedOut);
-            assert!(
-                nested.owes(CancelCause::TimedOut),
-                "the inner scope must not stand in for the outer one"
-            );
-        }
+        assert_eq!(*nested.group(), leader);
+        outer.cancel(CancelCause::Interrupted);
+        assert!(
+            !nested.owes(CancelCause::Interrupted),
+            "a nested stage's membership must read the outer stage's scope"
+        );
+        inner.cancel(CancelCause::TimedOut);
+        assert!(
+            nested.owes(CancelCause::TimedOut),
+            "the inner scope must not stand in for the outer one"
+        );
     }
 
-    /// An ended anchor's zombie pins the pgid through every kill the fold
-    /// makes; the group's drop reaps it.
-    #[cfg(unix)]
+    /// An ended anchor's zombie pins its group while any handle on the group
+    /// lives, the group's own drop included; the last to go reaps it.
     #[test]
-    fn an_ended_anchor_pins_its_group_until_the_group_drops() {
+    fn an_ended_anchor_pins_its_group_until_its_last_handle_drops() {
         let mut group = prepared();
-        let leader = group.group().owned().expect("owning group").as_raw();
+        let leader = anchor(&group).joined().as_raw();
+        let handle = group.owned().expect("owning group");
         group.end_anchor();
+        drop(group);
         assert_eq!(
             unsafe { libc::kill(leader, 0) },
             0,
-            "the ended anchor must still be a zombie"
+            "a handle on the group must keep the ended anchor a zombie"
         );
-        drop(group);
+        drop(handle);
         assert_ne!(
             unsafe { libc::kill(leader, 0) },
             0,
-            "the group's drop must reap its anchor"
+            "the last handle's drop must reap the anchor"
         );
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_completed_group_releases_its_windows_job() {
-        let group = prepared();
-        let leader = group.group().owned().expect("owning group").as_raw();
-        assert!(crate::process::group::is_known_group(leader));
-        drop(group);
-        assert!(!crate::process::group::is_known_group(leader));
-    }
-
-    #[cfg(unix)]
     fn heard_within_2s(rx: &std::sync::mpsc::Receiver<Event>) -> Option<i32> {
         match rx.recv_timeout(std::time::Duration::from_secs(2)) {
             Ok(Event::Heard(signal)) => Some(signal.number()),
@@ -434,17 +420,13 @@ mod tests {
 
     /// A signal the group swallows comes back raw as `Heard`, key or not; two
     /// in a row prove the anchor survived the first.
-    #[cfg(unix)]
     #[test]
     fn a_signalled_anchor_reports_the_signal_and_lives_on() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (group, _, _) = PipelineGroup::prepare(tx, None).expect("anchor spawns");
+        let handle = group.owned().expect("owning group");
         for signal in [libc::SIGINT, libc::SIGTERM] {
-            group
-                .group()
-                .owned()
-                .expect("owning group")
-                .signal_group(crate::process::Signal::new(signal));
+            handle.signal(crate::process::Signal::new(signal));
             match heard_within_2s(&rx) {
                 Some(n) if n == signal => {}
                 Some(n) => panic!("signal {signal} heard as {n}"),

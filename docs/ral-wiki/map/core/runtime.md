@@ -89,7 +89,7 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
   `PipeNode::finish` rolls back and joins before settling those drains, even
   when no stage registered. `start` spawns through `ProgramLaunch::spawn` and
   takes `Confinement::denial_pids` of the result: a confined direct child's
-  pid, or `payload_pids` of a Linux envelope's `Group::Enveloped`. `Started`
+  pid, or `payload_pids` beneath a Linux envelope. `Started`
   owns the resulting
   `Spawned<Group>`, its `denial_pids` and the
   running `Drains` until `collect` or `register` (`pipeline/collect.rs`)
@@ -131,8 +131,8 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     pgid is never observed here and nothing can signal, await, or reap it.
     What replaces the handle is a first-order `{pid, desc}` receipt. The
     birthing frame's projection is rendered into the launch exactly as for a
-    child we keep, only with `authority::sandbox::Ownership::Surrendered` dropping the
-    parent-death tie, so the survivor's authority is frozen as that frame
+    child we keep, only with `process::Ownership::Surrendered` dropping the
+    parent-death tie and the group handover, so the survivor's authority is frozen as that frame
     left it and no later frame can widen it — it cannot name the process at
     all ([[map/core/capabilities|capabilities]]). All three of its standard
     descriptors are `/dev/null`. The program is resolved as `^program`
@@ -157,7 +157,7 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     `EnvelopedLaunch::spawn` enforces `Step::NewLeader`; an eligible envelope retains
     readable stdin and a restoration-only hold, even in a script.
     The direct tenant handoff belongs to `Placement::land`, not collection;
-    `lend(&Leader)` requires the fresh-group birth certificate.
+    `lend` requires a `LeaderGroup` borrowed from the unreaped fresh leader.
     Refusal kills the group while its leader pins the ID, kills/reaps the child,
     restores state, and releases the jail; the caller then settles the
     `StartFailure` drains with no later numeric-ID kill before returning the
@@ -194,9 +194,10 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
   every stage onto the collector, rolls a part-way failed launch back, and
   `join`s (`drive`, `end_anchor`, then `fold`). No frame is pushed, so an
   unwinding panic tears the group down through the collector's `Drop`
-  ([[map/core/evaluator|evaluator]]). `PipeNode`'s field order is its teardown
-  order: the collector drops before the group, so its kill still reaches a pgid
-  the anchor pins ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]).
+  ([[map/core/evaluator|evaluator]]). The collector's own handle on the group
+  holds the anchor's watch, so its kill reaches the group the anchor pins
+  whichever of `PipeNode`'s fields drops first
+  ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]).
   A standalone external takes the same collector: `Started::collect` builds
   `CollectState::lone`, registers through the same `Started::register` as a
   pipeline stage, and settles it with `settle_lone`; both live beside
@@ -258,7 +259,7 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     `collect/tests.rs` checks that repeated pipelines return with no live
     stage tickets. These tickets outlive the stage's child shell, so they
     measure stage teardown without counting unrelated process-wide threads.
-  - `group.rs` — `PipelineGroup` is `Owns { anchor, .. }` or `Joins(Membership)`.
+  - `group.rs` — `PipelineGroup` is `Owns(AnchorProcess)` or `Joins(Membership)`.
     `prepare` spawns the pgid anchor (`--ral-pipeline-anchor`, ignoring
     `SIGTSTP`/`SIGTTIN`/`SIGTTOU` and immune to termination signals) on every
     platform before any stage exists. On Unix it waits for a zero readiness
@@ -274,12 +275,14 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     on its own account; `joining` is the no-anchor shape a nested pipeline in a
     stage thread gets, and `membership` is what a thread stage's `Seat`
     carries: an owner's leader paired with the stage's scope, or a joiner's
-    own. `AnchorProcess::end` closes the release pipe and joins the report
-    reader; dropping the anchor reaps it. The group's verbs are lifecycle only —
-    `prepare`/`joining`, `group`, `membership`, `end_anchor`,
-    `Drop`: signalling and killing belong to the collector, which holds the
-    live stages ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
-    On Windows an owned group also holds a `Job`.
+    own. `owned` mints an owner's `GroupHandle` over the anchor's
+    `Arc<Watch>` (on Windows, its Job). `AnchorProcess::end` closes the release
+    pipe and joins the report reader; the last holder of the anchor's watch
+    reaps it. The group's verbs are lifecycle only — `prepare`/`joining`,
+    `group`, `owned`, `membership`, `end_anchor`: signalling and killing belong
+    to the collector, which holds the live stages and the owned handle
+    ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
+    On Windows `drain_job` waits a lone command's owned Job empty.
   - `thread.rs` — `launch_thread_stage` parents a stage node under the current
     scope, including an acquisition or release shield; worker nodes instead
     follow their cradle's owner ([[map/core/shell-state|shell state]]).
@@ -298,7 +301,9 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     whose `Returned` has arrived, and `Drop` cancels and joins one never
     observed, a slice at a time.
   - `collect.rs` — `CollectState` owns the stage handles from the first one
-    launched and an `mpsc` channel every producer feeds: the reaper, a stage
+    launched, the group handle it signals and kills whole (`owned`, minted by
+    `lone` or handed in by `PipeNode::run`), and an `mpsc` channel every
+    producer feeds: the reaper, a stage
     thread's own report, the sentinel, the anchor's witness and its watch. `recv`
     first sweeps the edges (`sweep_edges`), then reads the current scope between
     slices and mints `Event::Cancelled` itself. The events are `Ended`,
@@ -316,7 +321,9 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
     kills whenever it is dropped with a stage still unobserved. `fold` opens
     with `vacate`, which hears out every queued report and returns the loan
     before any pump is joined, then settles each external through
-    `StageEnd::settle` and `Settlement::observe`: the one place `&mut Shell`
+    `StageEnd::settle` and `Settlement::observe`, where `with_teardown` folds
+    the jail's checked `finish` into the ending, save a stop or escalation the
+    collector sent, whose teardown is dropped: the one place `&mut Shell`
     reaches an external's settlement (audit synthesis, exit-hint lookup,
     sandbox-denial augmentation). The verdicts join by `stronger` over
     `Break::rank`, an escape outranking an error and ties going to the earlier
@@ -364,7 +371,7 @@ closures, so the mutual recursion is irreducible, though `shell::exec` names no
   apply unchanged, and the collector's external stage tracks the per-exec `JailCgroup`, so
   cancel and settle kill the whole tree through `cgroup.kill` (a
   `setsid`'d grandchild cannot leave its cgroup) while the grace phase
-  stays pgid-addressed (`docs/SPEC.md` §12.11).
+  stays group-addressed (`docs/SPEC.md` §12.11).
 `core/src/marshal.rs` and `marshal/` (crate root, not `shell/exec/`)
 encode and read a parent's `Image` and spawn grant as `Marshalled`. Every
 helper session, in process or in a VM, starts through `Shell::child_of` over

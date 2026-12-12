@@ -149,8 +149,10 @@ mod linux {
         let exe = std::env::current_exe().unwrap();
         let argc = args.len().to_string();
         let fields = [
-            b"ral-warrant/5".as_slice(),
+            b"ral-warrant/6".as_slice(),
             b"unconfined",
+            // Kept would hand over the test runner's own group.
+            b"surrendered",
             b"file",
             exe.as_os_str().as_bytes(),
             b"probe",

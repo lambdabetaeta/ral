@@ -2,11 +2,10 @@
 
 use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
-use crate::authority::sandbox::Ownership;
 use crate::error::Error;
 use crate::fact::Receipt;
 use crate::ir::{CommandName, ValClos};
-use crate::process::{Scope, StdioSpec, group::Survivor};
+use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell};
 
 /// `detach <desc> <program> <args>`: resolve `program` as `^program` would,

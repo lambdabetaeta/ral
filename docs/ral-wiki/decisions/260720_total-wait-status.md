@@ -14,6 +14,11 @@ status: active
 > only positive identifiers, and `Pgid::signal_group` still sends by
 > `kill(-pgid, …)` with no wait behind it.
 
+> Amended 2026-12-12: `Pgid::signal_group` is deleted. A `Pgid` is a label,
+> still positive-only; a group is signalled only through a capability that
+> holds its identity
+> ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+
 **Unix wait results remain typed without ceasing to be total: rustix's
 transparent `WaitStatus` carries every kernel status, while one retrying funnel
 makes `EINTR` unobservable to lifecycle code.**

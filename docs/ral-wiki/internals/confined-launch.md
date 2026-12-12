@@ -1,8 +1,8 @@
 ---
-generated_at_commit: 40af72fb
-verified_at_commit: 40af72fb
-verified_at_date: 2026-11-09
-anchors: [sandboxed_command, Command::prepare, ChildSetup::install, Entry::prepare, Entry::enter, EnvelopeStreams::capture, serve_warrant, Warrant, Slot, Handoff, EnvelopeStdio, Landlocked, Envelope, unavailable, Unstarted, fork, Launcher, Launcher::heard, Launch::born, EnvelopedLaunch, ProgramLaunch, vanished, Testimony, Witness, Confined, supervise, SessionSandbox, ensure_frozen_grant, ensure_unreachable, fs_capability_name, lock_inheritance]
+generated_at_commit: f63e5fdd
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
+anchors: [sandboxed_command, Command::prepare, ChildSetup::install, Entry::prepare, Entry::enter_checked, EnvelopeStreams::capture, serve_warrant, Warrant, Slot, Handoff, EnvelopeStdio, Landlocked, Envelope, unavailable, Unstarted, fork, Launcher, Launcher::heard, Launch::born, EnvelopedLaunch, ProgramLaunch, vanished, Testimony, Testimony::group, Witness, Witness::hand_over_group, Ownership, group_signalling, Confined, supervise, SessionSandbox, ensure_frozen_grant, ensure_unreachable, fs_capability_name, lock_inheritance]
 ---
 
 # Launching a confined command
@@ -30,7 +30,8 @@ run's scope; the build waits on nothing a stop must end.
   `ChildSetup`: the spawn installs them as one hook after the handoff's, in one
   order whatever order they were configured in (`ChildSetup::install`). A guest
   jail instead creates its cgroup and opens its `cgroup.procs`
-  (`Entry::prepare`), and enters it as that hook's last step (`Entry::enter`).
+  (`Entry::prepare`), and enters it as that hook's last step
+  (`Entry::enter_checked`).
   The linker glob is a bounded walk of a handful of library directories and polls
   nothing; the bwrap host probe runs its bwrap children once per process and
   caches the answer. The spawn forks, then waits for the first word.
@@ -91,9 +92,8 @@ socket, on which the trampoline says what became of the program
   `bwrap_argv` is pure in descriptor numbers and returns only bwrap's
   options, which bwrap reads from `--args`. The trampoline is ral's own pin.
 - **Every descriptor a launch hands down crosses at the number it was lent
-  at** (`Slot`, from 98 up): bwrap's `--args`, the warrant, `--info-fd` and
-  the payload's copy of its writer, the Landlock ruleset, ral's pin, the
-  seccomp programs and the mount handles. A `Handoff` lifts each to a free
+  at** (`Slot`, from 98 up): bwrap's `--args`, the warrant, the Landlock
+  ruleset, ral's pin, the seccomp programs and the mount handles. A `Handoff` lifts each to a free
   number in the parent, and its hook clears close-on-exec. Stream slots
   are reserved there too, before any spawn: later `dup2`s target only these
   reservations, never `std`'s exec-error pipe or `detach`'s handshake. Each number is
@@ -101,8 +101,7 @@ socket, on which the trampoline says what became of the program
   the warrant's in argv. The report socket's writer crosses at its own slot, which the parent holds open
   until the fork ([[internals/an-external-end-to-end|an-external-end-to-end]]).
   Once confined, the child closes every descriptor above stderr but the
-  report's and marks that one close-on-exec, so the program inherits none, and a
-  `Kept` launch's read of `--info-fd` ends: the payload's group exists.
+  report's and marks that one close-on-exec, so the program inherits none.
 - **Payload pipe lifetime belongs to the payload, not its envelope.**
   `EnvelopeStreams::capture` saves the resolved standard descriptors in the
   reserved slots after stdio setup and the stderr merge, and before the
@@ -138,7 +137,13 @@ handed down), and the warrant carries the `Image` verbatim.
 
 - **The records** and what each may say are
   [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]'s;
-  `started` and `ended` are Linux's.
+  `group`, `started` and `ended` are Linux's.
+- **The warrant says whether ral keeps the launch.** On Linux its `Ownership`
+  field, `kept` or `surrendered`, follows the confinement (`ral-warrant/6`). A
+  kept launch's trampoline, confined and with its signal handlers installed,
+  hands ral a pidfd on its group and starts nothing until ral acknowledges it
+  ([[internals/linux-envelope|linux-envelope]]); a `detach` launch's hands over
+  nothing.
 - **On macOS the trampoline becomes the program**: a host file is `execve`d in
   place, and the report's close-on-exec writer closing is the start; a bundled
   tool runs here, after the report is dropped. The program keeps the child's
@@ -273,6 +278,11 @@ the refusal says the sandbox is why** (`sandbox::unavailable`).
 - **A host without bwrap is refused at build.** `linux::envelope()` reports the
   pin boot did not find, and `linux_sandboxed_command` refuses with it. Other
   causes show only at spawn.
+- **A kept launch on a kernel older than 6.9 is refused at build.** Its pidfds
+  cannot signal a process group, and ral signals a payload's group no other way
+  (`group_signalling`, refused as `KernelFeatureFailure::GroupPidfd`, whose
+  advice also names a seccomp filter around ral as a cause). Only `detach`
+  launches run confined there.
 - **A launcher that fails to exec is the envelope's failure, never the
   target's.** `prepare`'s probe has already found the target on `PATH`, so a
   spawn error of a confined launch's launcher, `ENOENT` included, is `Refused`
@@ -291,8 +301,8 @@ the refusal says the sandbox is why** (`sandbox::unavailable`).
   `Launcher`: the name blamed when it cannot start, the report believed about
   the program, and on Linux the envelope's diagnostics file.
   `Launch::trampolined` fixes macOS's at construction; Linux's
-  `EnvelopedLaunch` fixes its own under the envelope's name and keeps the
-  naming of the payload's group. `Launcher::heard` is the one reading of a
+  `EnvelopedLaunch` fixes its own under the envelope's name, with whether its
+  trampoline hands a group over. `Launcher::heard` is the one reading of a
   first word, for `Launch::born` and `spawn_detached` alike. Windows keeps
   its token's `Confined` on a direct launch. `Confinement::launch` returns
   `ProgramLaunch`, whose `spawn` and `spawn_detached` are the one dispatch.

@@ -267,7 +267,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{Membership, Pgid, TerminalAccess, TerminalLease};
+    use crate::process::{TerminalAccess, TerminalLease};
 
     #[test]
     fn a_stage_moorings_owner_reaches_no_lease() {
@@ -310,7 +310,9 @@ mod tests {
             "shell::runtime::state::host::tests::group_owner_gates_the_session_lease_and_preserves_stages",
             || {
                 let mut shell = crate::test_helper::core_shell();
-                let group = Pgid::from_raw(1).expect("positive group");
+                // A Windows membership holds a live Job; the label stands in here.
+                #[cfg(unix)]
+                let group = crate::process::Pgid::from_raw(1).expect("positive group");
                 for has_lease in [false, true] {
                     shell.session.terminal_lease = TerminalLease::mint_at_startup(has_lease);
                     for interactive in [false, true] {
@@ -348,12 +350,17 @@ mod tests {
                                 );
                                 // A stage wins even when every session-side fact would
                                 // otherwise permit capture; it returns no session permit.
-                                shell.session.stage =
-                                    Some(Membership::new(group, shell.scope.clone()));
-                                assert!(matches!(
-                                    shell.group_owner(&mooring),
-                                    GroupOwner::Stage(m) if m.group() == group
-                                ));
+                                #[cfg(unix)]
+                                {
+                                    shell.session.stage = Some(crate::process::Membership::new(
+                                        group,
+                                        shell.scope.clone(),
+                                    ));
+                                    assert!(matches!(
+                                        shell.group_owner(&mooring),
+                                        GroupOwner::Stage(m) if *m.group() == group
+                                    ));
+                                }
                             }
                         }
                     }

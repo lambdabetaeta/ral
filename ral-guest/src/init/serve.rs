@@ -89,7 +89,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
     );
 
     // The root is pushed before the accept thread exists, so it is first.
-    let engines: Engines = Arc::new(Mutex::new(Fleet::new(root)));
+    let engines: Engines = Arc::new(Mutex::new(Fleet::new(root)?));
     std::thread::Builder::new()
         .name("ral-engine-factory".into())
         .spawn({

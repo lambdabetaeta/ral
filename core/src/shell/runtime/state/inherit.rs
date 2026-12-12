@@ -269,6 +269,8 @@ mod tests {
     /// A worker's isolation is its birth's, whatever its parent's place: it
     /// joins no group and is not interactive, so its externals lead sessions
     /// of their own.  A stage and an aside keep the parent's interactivity.
+    /// Unix alone: a Windows membership holds a live Job, not a label.
+    #[cfg(unix)]
     #[test]
     fn a_worker_is_born_isolated_and_a_stage_joins_its_group() {
         let mut parent = crate::test_helper::core_shell();

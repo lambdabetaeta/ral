@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 30a5ec5f
-generated_at_date: 2026-12-09
+generated_at_commit: f63e5fdd
+generated_at_date: 2026-12-12
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
 
@@ -802,8 +802,9 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   report cannot carry one: a failure to enter the confinement is a `refused`
   record, a program that cannot start an `unstarted(errno)`
   ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]).
-  The encoding is NUL-terminated fields behind a `ral-warrant/5` magic: a
-  `file` is its real path, then its `argv[0]` spelling, then its argc and argv (the
+  The encoding is NUL-terminated fields behind a `ral-warrant/6` magic: the
+  confinement, then on Linux the ownership (`kept` or `surrendered`), then the
+  image: a `file` is its real path, then its `argv[0]` spelling, then its argc and argv (the
   interpreter, read by the parent, stays the parent's); a `tool`
   its name, then its argc and argv; canonical (decode re-encodes and compares) and at
   most 8 MiB. It rides a descriptor, only its number in argv: a sealed
@@ -811,10 +812,7 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   socketpair whose writer closes before the child exists; the child
   refuses an unsealed memfd or a non-socket. Every descriptor a launch
   hands down crosses at the number a `Handoff` (`warrant/handoff.rs`) lifted it
-  to, from 98 up (`Slot`): bwrap's `--args`, the warrant, `--info-fd` (a socketpair,
-  which unlike a pipe cannot be reopened through `/proc`) and the
-  payload's copy of its writer, whose sweep ends the parent's read once
-  the payload's group exists, the Landlock ruleset, ral's pin, the
+  to, from 98 up (`Slot`): bwrap's `--args`, the warrant, the Landlock ruleset, ral's pin, the
   trampoline bwrap execs, the seccomp programs (sealed memfds) and one
   mount handle per bind. The handoff's one `pre_exec` only clears
   close-on-exec: nothing is `dup2`'d, so no descriptor it still uses
@@ -876,9 +874,13 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   before `/proc` and `/dev`, `Over` after. `--chdir` carries
   the context's absolute `CwdPath` bytes, while every rendered
   name refuses a position that is not Unicode rather than go lossy into
-  bwrap's argv. A malformed or unreadable `InfoFd` record makes
-  `EnvelopedLaunch::spawn` kill and reap the envelope before returning its error;
-  an empty record means bwrap died before reporting its payload. Windows builds the
+  bwrap's argv. A kept launch's trampoline, once confined, hands its payload's
+  group to the parent as a pidfd on the report and starts nothing until the
+  parent acknowledges it (`Confined::run`, `Witness::hand_over_group`;
+  [[internals/linux-envelope|linux-envelope]]); a refused handover makes
+  `EnvelopedLaunch::spawn` kill and reap the envelope before returning its error.
+  `linux_sandboxed_command` refuses a kept launch first where the kernel cannot
+  signal a group through a pidfd (`kernel_floor`, Linux 6.9). Windows builds the
   target's `Launch` directly with a `Confined` describing its token, and
   every `Launch::spawn` runs `windows::session::confine`, which stamps and returns its
   projection's AppContainer LowBox `SECURITY_CAPABILITIES` for `CreateProcessW`, so the parent's own
@@ -889,12 +891,14 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   restricts only that child; unrelated dependency spawns remain outside ral's
   mutex and may still inherit temporarily exposed handles. A bundled tool there
   is a plain `ral --ral-bundled-tool <tool>` carrying no warrant, and
-  `serve_warrant` refuses `--warrant` outright. The launcher also takes an
-  `Ownership` (`Kept` / `Surrendered`, the second variant `cfg(unix)` since only there does the verb that makes the
-  distinction exist): it reaches the Linux backend alone, which decides the
-  two ties between the session and the envelope — death (`--die-with-parent`)
-  and address (`--info-fd`) — so a `detach`ed survivor keeps the birthing
-  frame's projection, namespaces included, for life while dropping both
+  `serve_warrant` refuses `--warrant` outright. The launcher also takes a
+  `process::Ownership` (`Kept` / `Surrendered`, the second variant `cfg(unix)`
+  since only there does the verb that makes the distinction exist): of the
+  sandbox, only the Linux backend reads it, deciding the two ties between the
+  session and the envelope — death (`bwrap_argv`'s `--die-with-parent`) and
+  address (the warrant's ownership, on which the trampoline hands its group
+  over) — so a `detach`ed survivor keeps the birthing frame's projection,
+  namespaces included, for life while dropping both
   ([[map/core/runtime|runtime]]). The grant body itself evaluates
   locally, external children being confined per-command
   ([[decisions/260617_sandbox-external-children|sandbox-external-children]]).
@@ -917,8 +921,8 @@ and the VM wall. The seccomp deny-set and offline namespace bind descendants.
   Unix, and io_uring is refused with `EPERM`; `When` holds alternatives of
   conjunctions, checked at compile time; `Programs` retains compiled BPF and
   installs it without allocating or locking; `linux.rs::seccomp_programs`
-  serialises per launch); `InfoFd`, the
-  payload's pid read back for a `Kept` launch; `linux/host.rs`, `HostEnvelope`,
+  serialises per launch); `linux/payload.rs`, the host pids beneath an
+  envelope that a deny claim reads; `linux/host.rs`, `HostEnvelope`,
   the probed host facts the render is pure in; `linux/gpu.rs`, `GpuNodes`, the
   GPU's device nodes and sysfs found at each launch and bound by name), and
   `windows.rs` (Job Objects capping the child tree at 512 processes, plus the

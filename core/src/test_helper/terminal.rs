@@ -233,6 +233,19 @@ impl Checkpoint {
         Ok(())
     }
 
+    /// Await the end: every holder of the other endpoint is gone. A marker
+    /// said instead is an error.
+    pub(crate) fn ended(&mut self) -> io::Result<()> {
+        let mut marker = [0];
+        match self.socket.read(&mut marker)? {
+            0 => Ok(()),
+            _ => Err(io::Error::other(format!(
+                "expected the end, received checkpoint {:?}",
+                marker[0]
+            ))),
+        }
+    }
+
     /// Give a child the full-duplex endpoint as (for example) stdout. It may
     /// write readiness to fd 1 and read release from fd 1, leaving stdin a PTY
     /// and stderr available for a captured-drain regression.

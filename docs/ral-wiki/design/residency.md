@@ -73,6 +73,13 @@ Leases are the downward pressure on the residents that carry one — a binding,
 a parked sub-agent drifts toward reclamation unless renewed; a worker carries
 none, and its owner's end is its bound.
 
+**A process's capability carries its identity, and a number is no
+capability.** A kept external is reached only through its collector's `Watch`
+or group handle, each holding the witness of what it names
+([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+A `detach`ed process leaves at grade 2 with no capability at all: its
+receipt's pid is a label, and its launch hands the session no group to hold.
+
 ## Two traversal disciplines, one order
 
 - **Interactive work discovers its lifetime.** A human cannot know at

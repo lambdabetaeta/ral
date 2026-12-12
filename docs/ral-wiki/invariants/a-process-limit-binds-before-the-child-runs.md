@@ -16,12 +16,13 @@ one gate, `has_active_capabilities`, by `Launch::limit_resources`
   cannot be measured refuses the launch at build.
 - **Linux sets no process budget.** `limit_resources` there turns core dumps
   off and nothing else; the process budget is the other platforms'.
-- **Windows applies it in the suspended job assignment, under the groups
-  lock.** The limit is set on the Job Object (a pipeline member's, or one made
+- **Windows applies it in the suspended job assignment, under a lock of its
+  own.** The limit is set on the Job Object (a pipeline member's, or one made
   for the child alone) before the child, created suspended, enters it and is
-  resumed, by `set_active_process_limit`, which holds `GROUPS` across its
-  read-modify-write of the job's one `LimitFlags` word. A write outside the
-  lock could strip `KILL_ON_JOB_CLOSE` off a group's job.
+  resumed, by `set_active_process_limit`, which holds a process-wide lock
+  across its read-modify-write of the job's one `LimitFlags` word, since
+  joiners cap their group's job concurrently. A write outside the lock could
+  strip `KILL_ON_JOB_CLOSE` off a group's job.
 - **A budget that cannot be set refuses the launch** (`unbudgeted`, an `Error`
   of `unavailable`'s wording: "this command would run with no process budget"):
   on macOS at build, on Windows at the spawn, as `Unstarted::Refused`. The

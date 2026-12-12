@@ -1,8 +1,8 @@
 ---
-generated_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
-verified_at_commit: 64b60eafa2eec1a958ff29d8671376d79856dc3a
-verified_at_date: 2026-11-10
-anchors: [StartFailure, StartFailure::settle, Command::prepare, Prepared::start, Prepared::run, Prepared::detach, Started::register, Started::collect, ChildSetup::install, Program::unstarted, ending, exit_error, Started, denial_pids, payload_pids, Unstarted, Spawned, Group, Placement, Placement::land, Placement::command, TerminalAccess::reach, TerminalHold, PreparedTerminalLoan::lend, Unlanded, Drains::join_under, SpawnError, spawn_with_pgid_after, attributed, fork, Launcher, Launch::born, Leader, EnvelopedLaunch, ProgramLaunch, prepare_io, vanished, Confined, Testimony, Witness, Record, Program::exec_error, offer_path_as_text, interpreter_of, interpreter_hint, supervise, into_watch]
+generated_at_commit: f63e5fdd
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
+anchors: [StartFailure, StartFailure::settle, Command::prepare, Prepared::start, Prepared::run, Prepared::detach, Started::register, Started::collect, ChildSetup::install, Program::unstarted, ending, exit_error, Started, denial_pids, payload_pids, Unstarted, Spawned, Group, Placement, Placement::land, Placement::command, TerminalAccess::reach, TerminalHold, PreparedTerminalLoan::lend, Unlanded, Drains::join_under, SpawnError, spawn_with_pgid_after, attributed, fork, Launcher, Launch::born, LeaderGroup, GroupHandle, EnvelopedLaunch, ProgramLaunch, prepare_io, vanished, Confined, Testimony, Witness, Record, Program::exec_error, offer_path_as_text, interpreter_of, interpreter_hint, supervise, into_watch]
 ---
 
 # An external, end to end
@@ -55,8 +55,8 @@ an `errno`.** Direct and enveloped spawns return the same failure type.
 
 Which of the three cases a failure is, and so whom it blames, is
 [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]].
-`Stopped` arises from `Launch::born`'s poll, `dacl::cancelled` and
-`Testimony::first`.
+`Stopped` arises from `Launch::born`'s poll, `dacl::cancelled`,
+`Testimony::group` and `Testimony::first`.
 
 - **`Program` is read as the program's.** `Program::exec_error` turns it into the same
   process failure the probe reports, with the interpreter hint where it
@@ -74,13 +74,14 @@ Which of the three cases a failure is, and so whom it blames, is
   A payload report's `Program(errno)` is heard afterwards and is never
   rewritten as a launcher refusal.
 - **A discarded child is killed and reaped** (`Unlanded`). A refusal after the
-  fork, such as an unnameable payload group or a refused report, leaves no
-  running child behind. `born` holds the created child in an `Unlanded`, names
-  an envelope's payload group into it before it hears anything, and retains
-  the applied `Step` and request until landing completes. Unless the child
-  lands, the guard's drop kills the payload's group, then the child's own
-  fresh group when `Step::leads()`, before reaping the child, whose unreaped
-  pid pins the group it leads: no exit from a birth skips it. `born` then
+  fork, such as a refused group handover or a refused report, leaves no
+  running child behind. `born` holds the created child in an `Unlanded`, which
+  takes a kept envelope's payload group as soon as its trampoline hands it
+  over, before ral answers, and retains the applied `Step` and request until
+  landing completes. Unless the child lands, the guard's drop kills the
+  payload's group, then the child's own fresh group when `Step::leads()`,
+  through the child's unreaped pin, before reaping the child: no exit from a
+  birth skips it. `born` then
   drops the request, restoring captured state, and releases the jail. `detach` leaves its survivor: it is never
   killed.
 - **A refused terminal handoff may follow effects.** `Launch::spawn` lends a
@@ -136,6 +137,10 @@ the first word before it believes the program started.**
 The records, the socket's discipline and why they hold are
 [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]].
 
+- **The group comes first, on Linux, for a launch ral keeps.**
+  `Launcher::heard` waits for the `group` record (`Testimony::group`), holds the
+  payload's handle in the `Unlanded`, and only then answers `ACK`
+  (`Testimony::acknowledge`), after which the trampoline may start the program.
 - **The first word.** `Testimony::first` returns once the program runs. On
   macOS the trampoline `execve`s in place, so its close-on-exec writer closing
   is the start, and EOF before a record says so. On Linux the trampoline
@@ -169,12 +174,13 @@ its `denial_pids` the moment the spawn returns, and `ending` hands `exit_error` 
   process lived.
   - A direct child (macOS, which `execve`s in place; the guest jail) claims
     its own pid, which is the program's.
-  - An enveloped child (Linux) claims the chain beneath its payload's group
-    leader: the namespace's init, the supervisor, the program. bwrap's
-    monitor is confined by nothing, and no process inside the namespace can
-    name the program's host pid, so `payload_pids` reads the chain from the
-    host's `/proc/<pid>/task/*/children` right after the trampoline has said
-    `started`, the one moment the program is known to run.
+  - An enveloped child (Linux) claims the processes beneath the envelope,
+    its unreaped child: the namespace's init, the supervisor, the program.
+    bwrap's monitor is confined by nothing and is not claimed, and no process
+    inside the namespace can name the program's host pid, so `payload_pids`
+    reads the chain from the host's `/proc/<pid>/task/*/children` right after
+    the trampoline has said `started`, the one moment the program is known to
+    run.
 - **What a claim misses.** A process gone before its claim was read (a program
   that dies within microseconds of starting) or born after it (every later
   descendant, such as `sh -c 'cat x'`'s `cat`) is not claimed, and its line is
@@ -200,12 +206,12 @@ stdin before `Source::offered` interprets it. `Placement::land` derives every
 ordinary direct `Group` from that request, after the platform has applied its
 `Step`; platform code builds no group. Linux's `EnvelopedLaunch::spawn` calls
 `born` with `Step::NewLeader` and lands on `Group::Enveloped`, the payload's
-group; `Confinement::denial_pids` reads `payload_pids` from it. An eligible
-envelope's `Tenant` keeps readable
+group's handle; `Confinement::denial_pids` reads `payload_pids` beneath the
+envelope. An eligible envelope's `Tenant` keeps readable
 stdin and a restoration-only hold, without handoff or key attribution.
-Otherwise the direct tenant's landing mints a `Leader` and lends to `&Leader`.
-The certificate proves fresh-group birth in ral's session, not liveness;
-`spawn_leader` returns the same certificate to the anchor beside its child pin.
+Otherwise the direct tenant's landing lends to the `LeaderGroup` it borrows
+from the unreaped child, which no number can stand in for; `spawn_leader`
+spawns the anchor as a bare leader, whose watch lends and mints its group.
 `Spawned<G>` varies only its group field. `Spawned.terminal` carries the opaque
 hold to collection, which reclaims it before jail settlement and pump joins.
 Nothing downstream recomputes the landing ([[invariants/a-child-lands-once|a-child-lands-once]]);

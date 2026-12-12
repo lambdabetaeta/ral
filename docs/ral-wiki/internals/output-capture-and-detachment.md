@@ -1,7 +1,7 @@
 ---
 generated_at_commit: becc34179cf764c11ef623c65e88f8f3d1006b57
-verified_at_commit: 3b3d46e2
-verified_at_date: 2026-12-01
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
 anchors: [StartFailure, StartFailure::settle, Connection, PendingDrains::start, SINK_BUFFER_CAP, Drains::join_under, Prepared::start, Launch::born, Launch::spawn_detached, EnvelopedLaunch::spawn_detached, ProgramLaunch, TerminalHold, drained, Started::collect, spawn_child, Placement::NewSession, process::deadline, WorkerRegistry, Stamp, Owner, builtin_workers, WorkerRow, spawn_detached, Command, Survivor, Capture, decode_utf8_strict, CapturedBytes::peek]
 ---
 
@@ -287,7 +287,8 @@ of the child's pgid. It is a first-class value with type
   still alive is to probe what it serves.
 - **A report failure surrenders too.** Direct trampoline and enveloped
   launches hear the first word after detached birth. A refusal or stop returns
-  an error without killing the survivor; an envelope asks for no payload pgid.
+  an error without killing the survivor; a surrendered trampoline hands over
+  no group, and none is awaited.
   Launcher attribution applies only to the fork's own exec error, not to the
   payload's later `unstarted(errno)`.
 - **A successful spawn means the grandchild exec'd.** A later failure to reap
@@ -305,7 +306,8 @@ of the child's pgid. It is a first-class value with type
   asks for, drops only the two ties between the
   session and the envelope — death (`--die-with-parent`, which against a double
   fork would kill the survivor moments after birth or never fire at all) and
-  address (`--info-fd`, there being no session left to address it). The
+  address (the warrant's `surrendered`, so the trampoline hands over no group,
+  there being no session left to address it). The
   namespaces stay: the envelope's init outlives the session, so the daemon
   runs confined until it exits, its `getpid()` namespace-local and its process
   invisible from inside any later grant. Nothing later can widen what it may

@@ -103,7 +103,23 @@ impl ChildHandle {
         }
     }
 
+    /// The group this child leads, if any.
     #[cfg(windows)]
+    pub(crate) fn group(&self) -> Option<crate::process::GroupHandle> {
+        match &self.repr {
+            ChildRepr::Std(_) => None,
+            ChildRepr::RawWindows(child) => child.group(),
+        }
+    }
+
+    /// The group this child leads, where it leads one. Every reap takes the
+    /// handle mutably or whole, so the borrow keeps the pid this child's; on
+    /// Windows it is a label alone.
+    pub(crate) fn leader_group(&self) -> crate::process::LeaderGroup<'_> {
+        crate::process::LeaderGroup::pinned(crate::process::Pgid::of_child(self.id()), self)
+    }
+
+    #[cfg(all(windows, test))]
     pub(crate) fn raw_process_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
         match &self.repr {
             ChildRepr::Std(child) => {
@@ -142,7 +158,10 @@ impl ChildHandle {
             let testimony = self.testimony;
             move |outcome| f(testimony.map_or(outcome, |testimony| testimony.amend(outcome)))
         };
+        #[cfg(unix)]
         let watch = watch(pid, tx, f);
+        #[cfg(windows)]
+        let watch = watch(pid, self.group(), tx, f);
         // Dropping a `std::process::Child` neither kills nor reaps on Unix,
         // and on Windows only closes std's own handle — the watch opened its
         // own while registering.

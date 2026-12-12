@@ -27,8 +27,8 @@ use std::sync::{Mutex, OnceLock};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSignal, sigaction};
 use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus};
 
-use crate::process::cloexec_pipe;
 use crate::process::outcome::{Signal, WaitOutcome};
+use crate::process::{LeaderGroup, Pgid, cloexec_pipe};
 use crate::sync::LockExt as _;
 
 struct Entry {
@@ -224,6 +224,12 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    /// The group this child leads, if any: the watch reaps only in `reap` and
+    /// drop, so while it is borrowed the number names no stranger's group.
+    pub(crate) fn leader_group(&self) -> LeaderGroup<'_> {
+        LeaderGroup::pinned(Pgid::of_child(self.pid), self)
+    }
+
     /// Signal the watched child — the only sanctioned way to, since a bare
     /// pid held outside a `Watch` is racy against reuse.
     pub(crate) fn signal(&self, sig: Signal) {

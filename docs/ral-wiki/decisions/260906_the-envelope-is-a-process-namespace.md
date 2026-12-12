@@ -13,6 +13,16 @@ generated_at_commit: 39934600
 > that process has called `setsid`; the launch reads it no sooner
 > ([[internals/linux-envelope|linux-envelope]]).
 
+> Amended 2026-12-12: no launch passes `--info-fd` or reads `child-pid`, and
+> no number signals the payload's group. A kept payload's trampoline opens a
+> pidfd on its own group's leader and hands it over before the program
+> starts; every ladder signals the group through it with
+> `PIDFD_SIGNAL_PROCESS_GROUP`, so a kept confined launch needs Linux 6.9 and
+> is refused below it
+> ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]],
+> [[internals/linux-envelope|linux-envelope]]). `Ownership` decides death
+> (`--die-with-parent`) and whether the trampoline hands the group over.
+
 **A grant's envelope confines process identity and lifetime, not only the
 filesystem and network — on every projection, wherever the host can build the
 namespace, and it says when it cannot.** What `grant` means for `ps`, `kill`,

@@ -34,6 +34,7 @@ pub enum IoOperation {
     Duplicate,
     CreateFile,
     CreateDirectory,
+    RemoveDirectory,
     Chdir,
     StartThread,
 }
@@ -48,9 +49,10 @@ pub enum IoSubject {
     PipelineAnchor,
     Thread(String),
     HostFile(String),
+    JailCgroup(String),
     Unspecified,
 }
-variant!(IoSubject { Path(String): "path", Stream(StandardStream): "stream", Terminal: "terminal", Pipe: "pipe", PipelineAnchor: "pipeline-anchor", Thread(String): "thread", HostFile(String): "host-file", Unspecified: "unspecified" });
+variant!(IoSubject { Path(String): "path", Stream(StandardStream): "stream", Terminal: "terminal", Pipe: "pipe", PipelineAnchor: "pipeline-anchor", Thread(String): "thread", HostFile(String): "host-file", JailCgroup(String): "jail-cgroup", Unspecified: "unspecified" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -383,15 +385,17 @@ record!(PathIoLeafLoop { at: "at" });
 
 impl IoFailure {
     pub fn describe(&self) -> String {
-        let subject = match (&self.operation, &self.subject) {
-            (IoOperation::StartThread, IoSubject::Thread(name)) => format!("{name:?}"),
-            _ => self.subject.describe(),
+        let action = match (&self.operation, &self.subject) {
+            (IoOperation::StartThread, IoSubject::Thread(name)) => format!("start thread {name:?}"),
+            (IoOperation::Write, IoSubject::JailCgroup(path)) => {
+                format!("write cgroup.kill of jail cgroup {path}")
+            }
+            (IoOperation::RemoveDirectory, IoSubject::JailCgroup(path)) => {
+                format!("remove jail cgroup {path}")
+            }
+            (operation, subject) => format!("{} {}", operation.describe(), subject.describe()),
         };
-        format!(
-            "could not {} {subject}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
+        format!("could not {action}: {}", self.cause.describe())
     }
 }
 
@@ -411,6 +415,7 @@ impl IoSubject {
             Self::Pipe => "a pipe".into(),
             Self::PipelineAnchor => "the pipeline anchor".into(),
             Self::Thread(name) => format!("thread {name:?}"),
+            Self::JailCgroup(path) => format!("jail cgroup {path}"),
             Self::Unspecified => "I/O".into(),
         }
     }

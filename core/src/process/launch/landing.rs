@@ -1,48 +1,34 @@
-//! Direct placement and the certificate of a fresh leader in ral's session.
+//! Direct placement: a child lands in the group its placement names.
 
 use super::{Launch, Spawned, Unstarted};
 
 use crate::process::group::Step;
-use crate::process::{Group, Pgid, Placement, Scope, TerminalHold};
-
-/// A child born leading a fresh group in ral's own session. Birth, not
-/// liveness: retain its unreaped child to pin the ID.
-pub(crate) struct Leader(Pgid);
-
-impl Leader {
-    pub(crate) const fn pgid(&self) -> Pgid {
-        self.0
-    }
-}
+use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalHold};
 
 impl Launch {
-    /// A direct birth: no envelope, so no payload to name or to land on.
-    /// `land` receives the pgid the child's own pid makes, its group where
-    /// it leads.
-    pub(super) fn born_direct<R, G>(
-        self,
-        step: Step,
-        request: R,
-        scope: &Scope,
-        land: impl FnOnce(R, Pgid) -> Result<(G, TerminalHold), (R, Unstarted)>,
-    ) -> Result<Spawned<G>, Unstarted> {
-        self.born(step, request, scope, None, |request, child, _| {
-            land(request, child)
-        })
-    }
-
     /// Spawn under the requested placement, hearing any report before lending.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the request retains captured terminal state until the failed child is reaped"
+    )]
     pub(crate) fn spawn(
         self,
         placement: Placement,
         scope: &Scope,
     ) -> Result<Spawned<Group>, Unstarted> {
-        self.born_direct(placement.step(), placement, scope, Placement::land)
+        self.born(
+            &placement.step(),
+            placement,
+            scope,
+            |placement, leader, _| placement.land(leader),
+        )
     }
 
-    pub(crate) fn spawn_leader(self, scope: &Scope) -> Result<Spawned<Leader>, Unstarted> {
-        self.born_direct(Step::NewLeader, (), scope, |(), child| {
-            Ok((Leader(child), TerminalHold::default()))
+    /// A child leading a fresh group in ral's own session, which its
+    /// unreaped child pins.
+    pub(crate) fn spawn_leader(self, scope: &Scope) -> Result<Spawned<()>, Unstarted> {
+        self.born(&Step::NewLeader, (), scope, |(), _, _| {
+            Ok(((), TerminalHold::default()))
         })
     }
 }
@@ -52,21 +38,20 @@ impl Placement {
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"
     )]
-    fn land(self, child: Pgid) -> Result<(Group, TerminalHold), (Self, Unstarted)> {
+    fn land(self, leader: LeaderGroup<'_>) -> Result<(Group, TerminalHold), (Self, Unstarted)> {
         let group = match self {
             Self::Inherit => Group::Shares,
-            Self::NewSession => Group::Owns(child),
+            Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
             Self::Tenant(prepared) => {
-                let leader = Leader(child);
-                return match prepared.lend(&leader) {
-                    Ok(terminal) => Ok((Group::Owns(leader.pgid()), terminal)),
+                return match prepared.lend(leader) {
+                    Ok(terminal) => Ok((Group::Owns, terminal)),
                     Err((prepared, error)) => Err((
                         Self::Tenant(prepared),
                         Unstarted::Refused(super::prepare_io(
                             crate::fact::PrepareStep::TerminalHandover,
                             crate::fact::PrepareSubject::Group(
-                                u64::from(child.as_raw().unsigned_abs()).into(),
+                                u64::from(leader.label().as_raw().unsigned_abs()).into(),
                             ),
                             &error,
                         )),
@@ -114,15 +99,27 @@ mod tests {
         (launch, writer)
     }
 
-    /// The child stays pinned through all assertions and group operations.
+    /// The child stays pinned through all assertions; its drop kills the
+    /// group it leads through that pin, then the child, and reaps it.
     struct Pending<G> {
-        spawned: Spawned<G>,
-        owned: Option<Pgid>,
+        spawned: Option<Spawned<G>>,
+        leads: bool,
     }
 
     impl<G> Pending<G> {
+        fn new(spawned: Spawned<G>, leads: bool) -> Self {
+            Self {
+                spawned: Some(spawned),
+                leads,
+            }
+        }
+
+        fn spawned(&mut self) -> &mut Spawned<G> {
+            self.spawned.as_mut().expect("pending until dropped")
+        }
+
         fn ready(&mut self) {
-            let mut stdout = self.spawned.child.take_stdout().unwrap();
+            let mut stdout = self.spawned().child.take_stdout().unwrap();
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
                 let mut byte = [0];
@@ -140,15 +137,21 @@ mod tests {
 
     impl<G> Drop for Pending<G> {
         fn drop(&mut self) {
-            if let Some(group) = self.owned {
-                group.kill();
-            }
-            let _ = self.spawned.child.kill();
-            let _ = self.spawned.child.reap();
+            let Some(Spawned { child, .. }) = self.spawned.take() else {
+                return;
+            };
             #[cfg(windows)]
-            if let Some(group) = self.owned {
-                crate::process::release_win_group(group.as_raw());
+            if let Some(job) = child.group().filter(|_| self.leads) {
+                job.kill();
             }
+            let (tx, _ended) = mpsc::channel();
+            let watch = child.into_watch(tx, std::convert::identity);
+            #[cfg(unix)]
+            if self.leads {
+                watch.leader_group().kill();
+            }
+            watch.kill();
+            let _ = watch.reap();
         }
     }
 
@@ -159,49 +162,42 @@ mod tests {
             || {
                 let scope = DurableRoot::default().child();
                 let (launch, mut leader_release) = launch();
-                let spawned = launch.spawn_leader(&scope).unwrap();
-                let owned = Some(spawned.group.pgid());
-                let mut leader = Pending { spawned, owned };
+                let mut leader = Pending::new(launch.spawn_leader(&scope).unwrap(), true);
                 leader.ready();
-                let pgid = leader.spawned.group.pgid();
+                #[cfg(unix)]
+                let joined = crate::process::Pgid::of_child(leader.spawned().child.id());
+                #[cfg(windows)]
+                let joined = leader
+                    .spawned()
+                    .child
+                    .group()
+                    .expect("a leader holds its Job");
                 for placement in [
                     Placement::Inherit,
                     Placement::NewSession,
-                    Placement::Join(Membership::new(pgid, Scope::clone(&scope))),
+                    Placement::Join(Membership::new(joined, Scope::clone(&scope))),
                 ] {
                     let leads = placement.step().leads();
                     let (launch, mut release) = self::launch();
-                    let spawned = launch.spawn(placement, &scope).unwrap();
-                    let owned = spawned.group.owned();
-                    let mut child = Pending { spawned, owned };
+                    let mut child = Pending::new(launch.spawn(placement, &scope).unwrap(), leads);
                     child.ready();
-                    let pid = i32::try_from(child.spawned.child.id()).unwrap();
-                    assert_eq!(child.spawned.group.owned().is_some(), leads);
-                    let expected = match &child.spawned.group {
-                        Group::Shares => {
-                            #[cfg(unix)]
-                            {
-                                unsafe { libc::getpgrp() }
-                            }
-                            #[cfg(windows)]
-                            {
-                                assert!(!crate::process::group::is_known_group(pid));
-                                pid
-                            }
-                        }
-                        Group::Owns(group) => {
-                            assert_eq!(group.as_raw(), pid);
-                            pid
-                        }
-                        Group::Joins(membership) => {
-                            assert_eq!(membership.group(), pgid);
-                            pgid.as_raw()
-                        }
-                        #[cfg(target_os = "linux")]
-                        Group::Enveloped(_) => panic!("a direct launch cannot land enveloped"),
-                    };
+                    let spawned = child.spawned();
+                    assert_eq!(matches!(spawned.group, Group::Owns), leads);
+                    #[cfg(windows)]
+                    assert_eq!(spawned.child.group().is_some(), leads);
                     #[cfg(unix)]
                     {
+                        let pid = i32::try_from(spawned.child.id()).unwrap();
+                        let expected = match &spawned.group {
+                            Group::Shares => unsafe { libc::getpgrp() },
+                            Group::Owns => pid,
+                            Group::Joins(membership) => {
+                                assert_eq!(*membership.group(), joined);
+                                joined.as_raw()
+                            }
+                            #[cfg(target_os = "linux")]
+                            Group::Enveloped(_) => panic!("a direct launch cannot land enveloped"),
+                        };
                         assert_eq!(unsafe { libc::getpgid(pid) }, expected);
                         let session = unsafe { libc::getsid(pid) };
                         assert_eq!(
@@ -213,10 +209,6 @@ mod tests {
                             }
                         );
                     }
-                    #[cfg(windows)]
-                    if !matches!(child.spawned.group, Group::Shares) {
-                        assert!(crate::process::group::is_known_group(expected));
-                    }
                     release.write_all(b"G").unwrap();
                 }
                 leader_release.write_all(b"G").unwrap();
@@ -225,26 +217,24 @@ mod tests {
     }
 
     #[test]
-    fn spawn_leader_certifies_its_childs_pid_and_actual_group() {
+    fn spawn_leader_heads_a_group_in_ral_s_session() {
         crate::test_helper::subprocess::isolated(
-            "process::launch::landing::tests::spawn_leader_certifies_its_childs_pid_and_actual_group",
+            "process::launch::landing::tests::spawn_leader_heads_a_group_in_ral_s_session",
             || {
                 let scope = DurableRoot::default().child();
                 let (launch, mut release) = launch();
-                let spawned = launch.spawn_leader(&scope).unwrap();
-                let owned = Some(spawned.group.pgid());
-                let mut child = Pending { spawned, owned };
+                let mut child = Pending::new(launch.spawn_leader(&scope).unwrap(), true);
                 child.ready();
-                let pid = i32::try_from(child.spawned.child.id()).unwrap();
-                assert_eq!(child.spawned.group.pgid().as_raw(), pid);
+                let spawned = child.spawned();
                 #[cfg(unix)]
                 {
+                    let pid = i32::try_from(spawned.child.id()).unwrap();
                     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
                     assert_eq!(unsafe { libc::getsid(pid) }, unsafe { libc::getsid(0) });
                 }
                 #[cfg(windows)]
-                assert!(crate::process::group::is_known_group(pid));
-                assert_eq!(child.spawned.terminal.pressed(), None);
+                assert!(spawned.child.group().is_some(), "a leader holds its Job");
+                assert_eq!(spawned.terminal.pressed(), None);
                 release.write_all(b"G").unwrap();
             },
         );

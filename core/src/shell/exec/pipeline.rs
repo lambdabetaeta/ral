@@ -41,10 +41,6 @@ pub(crate) struct StageEval {
 
 /// A multi-stage pipeline from its launch to its join, its stages running in
 /// their own process group.
-///
-/// Field order is teardown order: every kill the collector makes, an unwind's
-/// included, addresses a pgid its group's anchor still pins — a reaped
-/// leader's pid may be reused once its group is empty.
 pub(crate) struct PipeNode {
     collect: CollectState,
     group: PipelineGroup,
@@ -89,6 +85,7 @@ impl PipeNode {
         let collect = CollectState::new(
             rx,
             group.group(),
+            group.owned(),
             terminal,
             shell.scope.clone(),
             mooring.cleanup_grace,
@@ -130,8 +127,7 @@ impl PipeNode {
 
     /// Wait on every stage and fold their observations into one value.  The
     /// anchor ends before the fold, so every key it heard is on the channel
-    /// and struck before the terminal returns; its zombie pins the pgid until
-    /// the group drops, after the fold's last kill.
+    /// and struck before the terminal returns.
     fn join(self, mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
         let Self {
             mut collect,
@@ -233,6 +229,7 @@ mod tests {
                         let collect = CollectState::new(
                             rx,
                             group.group(),
+                            group.owned(),
                             TerminalHold::default(),
                             shell.scope.clone(),
                             mooring.cleanup_grace,
@@ -459,6 +456,7 @@ mod tests {
                 let mut collect = CollectState::new(
                     rx,
                     group.group(),
+                    group.owned(),
                     {
                         let lease =
                             crate::process::TerminalLease::mint_at_startup(true).expect("lease");
@@ -475,10 +473,9 @@ mod tests {
                 let pid = trapper.pid();
                 // As the tty delivers a key: to the whole group, the anchor included.
                 group
-                    .group()
                     .owned()
                     .expect("owning group")
-                    .signal_group(crate::process::Signal::new(libc::SIGINT));
+                    .signal(crate::process::Signal::new(libc::SIGINT));
 
                 let mut node = PipeNode { collect, group };
                 node.collect.roll_back();

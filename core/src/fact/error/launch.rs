@@ -84,8 +84,9 @@ pub enum KernelFeatureFailure {
     LandlockAbsent,
     LandlockProbe(OsFailure),
     CloseRangeAbsent,
+    GroupPidfd(OsFailure),
 }
-variant!(KernelFeatureFailure { LandlockAbsent: "landlock-absent", LandlockProbe(OsFailure): "landlock-probe", CloseRangeAbsent: "close-range-absent" });
+variant!(KernelFeatureFailure { LandlockAbsent: "landlock-absent", LandlockProbe(OsFailure): "landlock-probe", CloseRangeAbsent: "close-range-absent", GroupPidfd(OsFailure): "group-pidfd" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrepareFailure {
@@ -122,6 +123,7 @@ pub enum PrepareStep {
     DetachedSession,
     DetachedHandshake,
     Job,
+    JobKillOnClose,
     AssignJob,
     ResumeThread,
     TerminalHandover,
@@ -177,11 +179,9 @@ variant!(PrepareCause { Io(Box<IoCause>): "io", Invalid(PrepareInvalid): "invali
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrepareInvalid {
     Nul,
-    GroupNoLongerLive(Count),
-    GroupHasNoJob(Count),
     NoCapabilitySid(String),
 }
-variant!(PrepareInvalid { Nul: "nul", GroupNoLongerLive(Count): "group-no-longer-live", GroupHasNoJob(Count): "group-has-no-job", NoCapabilitySid(String): "no-capability-sid" });
+variant!(PrepareInvalid { Nul: "nul", NoCapabilitySid(String): "no-capability-sid" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinFailure {
@@ -255,7 +255,6 @@ pub enum ParcelRole {
     Seccomp,
     BwrapArgs,
     ReportSocket,
-    InfoSocket,
     Trampoline,
     Ruleset,
     Bind(String),
@@ -263,7 +262,7 @@ pub enum ParcelRole {
     EnvelopeNullStreams,
     EnvelopeDiagnostics,
 }
-variant!(ParcelRole { Warrant: "warrant", Seccomp: "seccomp", BwrapArgs: "bwrap-args", ReportSocket: "report-socket", InfoSocket: "info-socket", Trampoline: "trampoline", Ruleset: "ruleset", Bind(String): "bind", PayloadStream(StandardStream): "payload-stream", EnvelopeNullStreams: "envelope-null-streams", EnvelopeDiagnostics: "envelope-diagnostics" });
+variant!(ParcelRole { Warrant: "warrant", Seccomp: "seccomp", BwrapArgs: "bwrap-args", ReportSocket: "report-socket", Trampoline: "trampoline", Ruleset: "ruleset", Bind(String): "bind", PayloadStream(StandardStream): "payload-stream", EnvelopeNullStreams: "envelope-null-streams", EnvelopeDiagnostics: "envelope-diagnostics" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -315,6 +314,7 @@ pub enum WarrantFailure {
     MissingField(WarrantField),
     Utf8(WarrantFailureUtf8),
     Confinement(String),
+    Ownership(String),
     Slot(WarrantFailureSlot),
     SlotCount(WarrantFailureSlotCount),
     DuplicateSlot(i32),
@@ -337,7 +337,7 @@ pub enum WarrantFailure {
     StreamInstall(WarrantFailureStreamInstall),
     DescriptorSweep(DescriptorSweepFailure),
 }
-variant!(WarrantFailure { MissingTerminator: "missing-terminator", Magic: "magic", MissingField(WarrantField): "missing-field", Utf8(WarrantFailureUtf8): "utf8", Confinement(String): "confinement", Slot(WarrantFailureSlot): "slot", SlotCount(WarrantFailureSlotCount): "slot-count", DuplicateSlot(i32): "duplicate-slot", MissingDescriptor(WarrantFailureMissingDescriptor): "missing-descriptor", NotReportSocket(i32): "not-report-socket", UnknownImageKind(String): "unknown-image-kind", InvalidProgram(WarrantFailureInvalidProgram): "invalid-program", UnknownBundledTool(String): "unknown-bundled-tool", ArgumentCountSyntax(String): "argument-count-syntax", ArgumentCount(WarrantFailureArgumentCount): "argument-count", Nul(WarrantField): "nul", Noncanonical: "noncanonical", Size(WarrantFailureSize): "size", Read(Box<IoCause>): "read", SealProbe(OsFailure): "seal-probe", MissingSeals: "missing-seals", Rewind(OsFailure): "rewind", NotSocket: "not-socket", SocketStat(OsFailure): "socket-stat", StreamInstall(WarrantFailureStreamInstall): "stream-install", DescriptorSweep(DescriptorSweepFailure): "descriptor-sweep" });
+variant!(WarrantFailure { MissingTerminator: "missing-terminator", Magic: "magic", MissingField(WarrantField): "missing-field", Utf8(WarrantFailureUtf8): "utf8", Confinement(String): "confinement", Ownership(String): "ownership", Slot(WarrantFailureSlot): "slot", SlotCount(WarrantFailureSlotCount): "slot-count", DuplicateSlot(i32): "duplicate-slot", MissingDescriptor(WarrantFailureMissingDescriptor): "missing-descriptor", NotReportSocket(i32): "not-report-socket", UnknownImageKind(String): "unknown-image-kind", InvalidProgram(WarrantFailureInvalidProgram): "invalid-program", UnknownBundledTool(String): "unknown-bundled-tool", ArgumentCountSyntax(String): "argument-count-syntax", ArgumentCount(WarrantFailureArgumentCount): "argument-count", Nul(WarrantField): "nul", Noncanonical: "noncanonical", Size(WarrantFailureSize): "size", Read(Box<IoCause>): "read", SealProbe(OsFailure): "seal-probe", MissingSeals: "missing-seals", Rewind(OsFailure): "rewind", NotSocket: "not-socket", SocketStat(OsFailure): "socket-stat", StreamInstall(WarrantFailureStreamInstall): "stream-install", DescriptorSweep(DescriptorSweepFailure): "descriptor-sweep" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarrantField {
@@ -346,10 +346,11 @@ pub enum WarrantField {
     Program,
     Argv0,
     ArgumentCount,
+    Ownership,
     Argument(Count),
     BwrapOption(Count),
 }
-variant!(WarrantField { Confinement: "confinement", ImageKind: "image-kind", Program: "program", Argv0: "argv0", ArgumentCount: "argument-count", Argument(Count): "argument", BwrapOption(Count): "bwrap-option" });
+variant!(WarrantField { Confinement: "confinement", Ownership: "ownership", ImageKind: "image-kind", Program: "program", Argv0: "argv0", ArgumentCount: "argument-count", Argument(Count): "argument", BwrapOption(Count): "bwrap-option" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoffField {
@@ -559,7 +560,6 @@ pub enum LauncherFailure {
     ReportEndedBeforeStarted,
     ReportDecode(JsonInputFailure),
     ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge),
-    PayloadGroup(PayloadGroupFailure),
     ChildPipe(LauncherFailureChildPipe),
     ChildFork(LauncherFailureChildFork),
     ChildSetup(LauncherFailureChildSetup),
@@ -567,8 +567,9 @@ pub enum LauncherFailure {
     SpawnBeforeSetup(LauncherFailureSpawnBeforeSetup),
     NonNativeExecError(LauncherFailureNonNativeExecError),
     AnchorReadiness(AnchorReadinessFailure),
+    GroupHandshake(GroupHandshakeFailure),
 }
-variant!(LauncherFailure { Exec(LauncherFailureExec): "exec", DiedBeforeReport(LauncherFailureDiedBeforeReport): "died-before-report", ReportRead(Box<IoCause>): "report-read", ReportUnknownTag(u8): "report-unknown-tag", ReportEndedBeforeStarted: "report-ended-before-started", ReportDecode(JsonInputFailure): "report-decode", ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge): "report-encoding-too-large", PayloadGroup(PayloadGroupFailure): "payload-group", ChildPipe(LauncherFailureChildPipe): "child-pipe", ChildFork(LauncherFailureChildFork): "child-fork", ChildSetup(LauncherFailureChildSetup): "child-setup", ChildDiedBeforeSetup(LaunchImageSubject): "child-died-before-setup", SpawnBeforeSetup(LauncherFailureSpawnBeforeSetup): "spawn-before-setup", NonNativeExecError(LauncherFailureNonNativeExecError): "non-native-exec-error", AnchorReadiness(AnchorReadinessFailure): "anchor-readiness" });
+variant!(LauncherFailure { Exec(LauncherFailureExec): "exec", DiedBeforeReport(LauncherFailureDiedBeforeReport): "died-before-report", ReportRead(Box<IoCause>): "report-read", ReportUnknownTag(u8): "report-unknown-tag", ReportEndedBeforeStarted: "report-ended-before-started", ReportDecode(JsonInputFailure): "report-decode", ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge): "report-encoding-too-large", ChildPipe(LauncherFailureChildPipe): "child-pipe", ChildFork(LauncherFailureChildFork): "child-fork", ChildSetup(LauncherFailureChildSetup): "child-setup", ChildDiedBeforeSetup(LaunchImageSubject): "child-died-before-setup", SpawnBeforeSetup(LauncherFailureSpawnBeforeSetup): "spawn-before-setup", NonNativeExecError(LauncherFailureNonNativeExecError): "non-native-exec-error", AnchorReadiness(AnchorReadinessFailure): "anchor-readiness", GroupHandshake(GroupHandshakeFailure): "group-handshake" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -586,19 +587,28 @@ pub enum LaunchImageSubject {
 variant!(LaunchImageSubject { File(String): "file", Bundled(String): "bundled" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PayloadGroupFailure {
-    Read(Box<IoCause>),
-    Json(JsonInputFailure),
-    InvalidPid(i32),
-}
-variant!(PayloadGroupFailure { Read(Box<IoCause>): "read", Json(JsonInputFailure): "json", InvalidPid(i32): "invalid-pid" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnchorReadinessFailure {
     Read(Box<IoCause>),
     UnexpectedByte(u8),
 }
 variant!(AnchorReadinessFailure { Read(Box<IoCause>): "read", UnexpectedByte(u8): "unexpected-byte" });
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupHandshakeFailure {
+    MissingDescriptor,
+    ExcessDescriptors,
+    Truncated,
+    DescriptorOnRecord(u8),
+    NotAGroup(OsFailure),
+    StartedBeforeGroup,
+    Receive(Box<IoCause>),
+    Acknowledge(Box<IoCause>),
+    Acquire(OsFailure),
+    Send(OsFailure),
+    Unacknowledged,
+    Unawaited,
+}
+variant!(GroupHandshakeFailure { MissingDescriptor: "missing-descriptor", ExcessDescriptors: "excess-descriptors", Truncated: "truncated", DescriptorOnRecord(u8): "descriptor-on-record", NotAGroup(OsFailure): "not-a-group", StartedBeforeGroup: "started-before-group", Receive(Box<IoCause>): "receive", Acknowledge(Box<IoCause>): "acknowledge", Acquire(OsFailure): "acquire", Send(OsFailure): "send", Unacknowledged: "unacknowledged", Unawaited: "unawaited" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetachedPidFailure {
@@ -1271,6 +1281,7 @@ impl KernelFeatureFailure {
             Self::LandlockAbsent => "Landlock is unavailable, so this kernel cannot enforce the grant's limits on which programs may run; ral refuses rather than run them unchecked".into(),
             Self::LandlockProbe(value) => format!("the Landlock version probe failed: {}; this does not establish that Landlock is absent, so ral refuses to launch confined", value.describe()),
             Self::CloseRangeAbsent => "this kernel has no close_range(2) (Linux 5.9); the handoff cannot be swept, so the program would inherit it; refusing to run".into(),
+            Self::GroupPidfd(value) => format!("confined commands need Linux 6.9 or later, whose pidfds can signal a process group (`PIDFD_SIGNAL_PROCESS_GROUP`); this kernel refused it: {}", value.describe()),
         }
     }
 }
@@ -1339,6 +1350,9 @@ impl PrepareFailure {
                 "establish the detached launch's PID handshake".into()
             }
             PrepareStep::Job => "prepare the child's Windows Job Object".into(),
+            PrepareStep::JobKillOnClose => {
+                "set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on the child's Windows Job Object".into()
+            }
             PrepareStep::AssignJob => "place the suspended child in its Windows Job Object".into(),
             PrepareStep::ResumeThread => {
                 "resume the child after assigning its Windows Job Object".into()
@@ -1427,10 +1441,6 @@ impl PrepareInvalid {
         match self {
             Self::Nul => {
                 "it contains a NUL byte, which cannot cross the process-launch boundary".into()
-            }
-            Self::GroupNoLongerLive(group) => format!("pipeline group {group} is no longer live"),
-            Self::GroupHasNoJob(group) => {
-                format!("pipeline group {group} has no Windows Job Object")
             }
             Self::NoCapabilitySid(name) => {
                 format!("Windows returned no capability SID for '{name}'")
@@ -1547,9 +1557,6 @@ impl ParcelFailure {
                         "copy a descriptor for {} to fd 98 or above for the confined child",
                         self.role.describe()
                     ),
-                    ParcelStep::Create if self.role == ParcelRole::InfoSocket => {
-                        format!("open {}", self.role.describe())
-                    }
                     ParcelStep::SetSendBuffer => {
                         format!("set the send buffer for {}", self.role.describe())
                     }
@@ -1574,7 +1581,6 @@ impl ParcelRole {
             Self::Seccomp => "the seccomp filter parcel".into(),
             Self::BwrapArgs => "the bwrap arguments parcel".into(),
             Self::ReportSocket => "the confined launch's report socket".into(),
-            Self::InfoSocket => "bwrap's --info-fd socket".into(),
             Self::Trampoline => "the trampoline program".into(),
             Self::Ruleset => "the Landlock ruleset descriptor".into(),
             Self::Bind(value) => format!("the bind mount at '{value}'"),
@@ -1627,7 +1633,7 @@ impl WarrantFailure {
     pub fn describe(&self) -> String {
         match self {
             Self::MissingTerminator => "the warrant does not end in NUL: it was cut short".into(),
-            Self::Magic => "not a ral-warrant/5 warrant".into(),
+            Self::Magic => "not a ral-warrant/6 warrant".into(),
             Self::MissingField(field) => {
                 format!("the warrant ends before its {}", field.describe())
             }
@@ -1635,6 +1641,9 @@ impl WarrantFailure {
             Self::Confinement(spelling) => format!(
                 "the warrant's confinement {spelling:?} is not unconfined, landlock@<fd>, or landlock+refer@<fd>"
             ),
+            Self::Ownership(spelling) => {
+                format!("the warrant's ownership {spelling:?} is not kept or surrendered")
+            }
             Self::Slot(value) => value.describe(),
             Self::SlotCount(value) => value.describe(),
             Self::DuplicateSlot(fd) => {
@@ -1680,6 +1689,7 @@ impl WarrantField {
     pub fn describe(&self) -> String {
         match self {
             Self::Confinement => "confinement".to_owned(),
+            Self::Ownership => "ownership".to_owned(),
             Self::ImageKind => "image kind".to_owned(),
             Self::Program => "program".to_owned(),
             Self::Argv0 => "argv0".to_owned(),
@@ -1975,7 +1985,6 @@ impl LauncherFailure {
                 cause.describe()
             ),
             Self::ReportEncodingTooLarge(value) => value.describe(),
-            Self::PayloadGroup(value) => value.describe(),
             Self::ChildPipe(value) => value.describe(),
             Self::ChildFork(value) => value.describe(),
             Self::ChildSetup(value) => value.describe(),
@@ -1986,6 +1995,7 @@ impl LauncherFailure {
             Self::SpawnBeforeSetup(value) => value.describe(),
             Self::NonNativeExecError(value) => value.describe(),
             Self::AnchorReadiness(value) => value.describe(),
+            Self::GroupHandshake(value) => value.describe(),
         }
     }
 }
@@ -2009,20 +2019,6 @@ impl LaunchImageSubject {
     }
 }
 
-impl PayloadGroupFailure {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Read(cause) => {
-                format!("cannot read bwrap's --info-fd record: {}", cause.describe())
-            }
-            Self::Json(cause) => format!("malformed bwrap --info-fd record: {}", cause.describe()),
-            Self::InvalidPid(pid) => {
-                format!("bwrap's --info-fd record names invalid child-pid {pid}")
-            }
-        }
-    }
-}
-
 impl AnchorReadinessFailure {
     pub fn describe(&self) -> String {
         match self {
@@ -2034,6 +2030,60 @@ impl AnchorReadinessFailure {
                 format!("the pipeline anchor reported readiness byte {byte}, expected 0")
             }
         }
+    }
+}
+
+impl GroupHandshakeFailure {
+    pub fn describe(&self) -> String {
+        let cause = match self {
+            Self::StartedBeforeGroup => {
+                "the trampoline reported the program's start before handing over the payload's process group".into()
+            }
+            Self::MissingDescriptor => "the trampoline's group record carried no descriptor".into(),
+            Self::ExcessDescriptors => {
+                "the trampoline's group record carried more than one descriptor".into()
+            }
+            Self::Truncated => {
+                "the kernel truncated the descriptors attached to the trampoline's report (MSG_CTRUNC)"
+                    .into()
+            }
+            Self::DescriptorOnRecord(tag) => format!(
+                "a descriptor arrived on the trampoline's report record {tag}, but only the group record carries one"
+            ),
+            Self::NotAGroup(cause) => format!(
+                "the descriptor on the trampoline's group record cannot signal a process group: {}",
+                cause.describe()
+            ),
+            Self::Receive(cause) => format!(
+                "cannot receive the trampoline's group record: {}",
+                cause.describe()
+            ),
+            Self::Acknowledge(cause) => format!(
+                "cannot acknowledge the trampoline's group record: {}",
+                cause.describe()
+            ),
+            Self::Acquire(cause) => format!(
+                "the trampoline cannot open a pidfd on its own process group: {}",
+                cause.describe()
+            ),
+            Self::Send(cause) => format!(
+                "the trampoline cannot send its group record: {}",
+                cause.describe()
+            ),
+            Self::Unawaited => {
+                "the trampoline handed over a process group where ral awaited none: a detached launch's, or a second".into()
+            }
+            Self::Unacknowledged => "ral closed the report socket, or answered with a byte other than its acknowledgement, instead of acknowledging the trampoline's group record".into(),
+        };
+        let consequence = match self {
+            Self::StartedBeforeGroup => {
+                "the program started, but ral holds no pidfd through which to signal its process group by identity rather than by number"
+            }
+            _ => {
+                "the program was not started, because ral starts a confined command it keeps (any but `detach`) only once its trampoline has handed ral a pidfd on the payload's process group, through which ral signals that group by identity rather than by number"
+            }
+        };
+        format!("the group handshake failed: {cause}; {consequence}")
     }
 }
 
@@ -2664,6 +2714,7 @@ impl LaunchFailure {
             Self::Warrant(cause) => cause.advice(),
             Self::Seatbelt(cause) => cause.advice(),
             Self::Dacl(cause) => cause.advice(),
+            Self::Launcher(cause) => cause.advice(),
             Self::BatchImage(_) => vec!["ral will not synthesize a `cmd /c` wrapper: batch-file argument quoting has no safe general encoding (CVE-2024-24576). Invoke cmd.exe explicitly only if you accept that risk, or run the underlying program directly".into()],
             _ => Vec::new(),
         }
@@ -2676,6 +2727,7 @@ impl PrepareFailure {
             PrepareStep::AssignJob => {
                 vec!["Is ral already running in a restrictive Windows Job Object?".into()]
             }
+            PrepareStep::JobKillOnClose => vec!["Without this limit the child's processes could outlive ral, so ral did not create the child.".into()],
             _ => Vec::new(),
         }
     }
@@ -2751,7 +2803,31 @@ impl KernelFeatureFailure {
             Self::LandlockAbsent => {
                 vec!["Is the kernel older than 5.13, or does it have Landlock disabled?".into()]
             }
+            Self::GroupPidfd(_) => vec!["Is the kernel older than 6.9, or does a seccomp filter around ral (a container's, say) refuse `pidfd_send_signal`? Only `detach` launches, which ral does not keep, run confined without it.".into()],
             Self::LandlockProbe(_) | Self::CloseRangeAbsent => Vec::new(),
+        }
+    }
+}
+
+impl LauncherFailure {
+    pub fn advice(&self) -> Vec<String> {
+        match self {
+            Self::GroupHandshake(cause) => cause.advice(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl GroupHandshakeFailure {
+    pub fn advice(&self) -> Vec<String> {
+        match self {
+            Self::MissingDescriptor
+            | Self::ExcessDescriptors
+            | Self::DescriptorOnRecord(_)
+            | Self::StartedBeforeGroup
+            | Self::Unawaited => vec!["Only ral's own trampoline writes the launch report, so this is a fault in ral rather than in your command: please report it.".into()],
+            Self::Truncated => vec!["Has ral reached its open-file limit (`ulimit -n`)? The kernel drops a passed descriptor it cannot install.".into()],
+            _ => Vec::new(),
         }
     }
 }
@@ -2934,14 +3010,6 @@ mod tests {
             (
                 PrepareCause::Invalid(PrepareInvalid::Nul),
                 "it contains a NUL byte, which cannot cross the process-launch boundary",
-            ),
-            (
-                PrepareCause::Invalid(PrepareInvalid::GroupNoLongerLive(42usize.into())),
-                "pipeline group 42 is no longer live",
-            ),
-            (
-                PrepareCause::Invalid(PrepareInvalid::GroupHasNoJob(42usize.into())),
-                "pipeline group 42 has no Windows Job Object",
             ),
             (
                 PrepareCause::Invalid(PrepareInvalid::NoCapabilitySid("files".into())),

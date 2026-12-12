@@ -1,612 +1,135 @@
-//! Windows pipeline-group machinery — counterpart to the `unix` sibling.
+//! Windows process groups — counterpart to the `unix` sibling.
 //!
-//! With no pgid and no `kill(-pgid, …)`, a group here is a Job Object plus a
-//! member-pid list in `win_groups::GROUPS`, keyed by the leader's pid — the
-//! value `Pgid` carries.  Stages spawn `CREATE_NEW_PROCESS_GROUP`, addressable
-//! one at a time by `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` (such a
-//! group suppresses Ctrl-C but always takes Ctrl-Break), and go into the job, so
-//! one `TerminateJobObject` reaches descendants too.  A console group cannot be
-//! joined after spawn: hence a fan-out over the pid list, not one call.
-//!
-//! Releasing a group falls to its one owned `Job`
-//! (`shell::exec::pipeline::group`), a pipeline's or a lone external's;
-//! pipeline stages borrow the pipeline's.
+//! With no pgid and no `kill(-pgid, …)`, a group here is a Job Object and its
+//! member list, held by a [`JobGroup`] that every [`GroupHandle`] shares.
+//! Stages spawn `CREATE_NEW_PROCESS_GROUP`, addressable one at a time by
+//! `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` (such a group suppresses
+//! Ctrl-C but always takes Ctrl-Break), and go into the job, so one
+//! `TerminateJobObject` reaches descendants too.  A console group cannot be
+//! joined after spawn: hence a fan-out over the members, not one call.
 
-use super::{Pgid, Step};
-use windows_sys::Win32::Foundation::HANDLE;
+use std::io;
+use std::os::windows::io::{
+    AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-// ── Pipeline-group state ───────────────────────────────────────────────────
-//
-// `GROUPS` can be a plain `Mutex`: `SetConsoleCtrlHandler` callbacks run on a
-// worker thread, not in async-signal context.
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+use windows_sys::Win32::System::IO::{
+    CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+};
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS,
+    JobObjectAssociateCompletionPortInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess};
 
-mod win_groups {
-    use crate::process::ChildHandle;
-    use crate::process::outcome::KILL_EXIT_CODE;
-    use crate::sync::LockExt as _;
-    use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, FALSE, HANDLE, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
-    };
-    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
-    use windows_sys::Win32::System::IO::{
-        CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
-    };
-    use windows_sys::Win32::System::JobObjects::{
-        CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectAssociateCompletionPortInformation, JobObjectExtendedLimitInformation,
-        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
-    };
-    use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, INFINITE, WaitForSingleObject,
-    };
+use super::{GroupHandle, Pgid, Step};
+use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+use crate::process::outcome::KILL_EXIT_CODE;
+use crate::sync::LockExt as _;
 
-    use super::ReapStatus;
+/// One group's Job Object, owned. Dropping it closes the job's last handle,
+/// and `KILL_ON_JOB_CLOSE` kills every member still alive.
+pub(crate) struct JobGroup {
+    job: OwnedHandle,
+    /// Posts `ACTIVE_PROCESS_ZERO` once the whole job, not merely the
+    /// leader, has drained.
+    port: OwnedHandle,
+    leader: Pgid,
+    /// Outlives the spawner's child, so the exit code stays readable. `None`
+    /// when duplicating it failed: the group's ending is then `Unknown`.
+    leader_process: Option<OwnedHandle>,
+    /// Joined members. A held handle keeps its pid from naming another
+    /// process, so Ctrl-Break by pid reaches only members.
+    members: Mutex<Vec<(u32, OwnedHandle)>>,
+    /// Latched on `ACTIVE_PROCESS_ZERO`.
+    drained: AtomicBool,
+}
 
-    /// Per-group state.  The completion port fires `ACTIVE_PROCESS_ZERO` when the
-    /// *whole job* drains, which is what reap waits on; the duplicated handles
-    /// outlive the spawner's `Child`, so an exit code stays readable after.
-    pub(super) struct GroupState {
-        pub(crate) job: HANDLE,
-        pub(crate) completion_port: HANDLE,
-        pub(crate) leader_handle: HANDLE,
-        pub(crate) member_handles: Vec<HANDLE>,
-        pub(crate) members: Vec<u32>,
-        /// Latched once the job reported `ACTIVE_PROCESS_ZERO`, so a later reap
-        /// answers from here instead of pumping a possibly closed port.
-        pub(crate) all_done: bool,
-    }
-
-    // SAFETY: `HANDLE` is a raw pointer, but never escapes the Mutex, and the
-    // Win32 calls made on these handles are documented as thread-agnostic.
-    unsafe impl Send for GroupState {}
-
-    /// Live groups, keyed by leader pid.  A `Vec`: a handful at most are ever
-    /// live at once, so the linear walk costs nothing.
-    pub(super) static GROUPS: Mutex<Vec<(i32, GroupState)>> = Mutex::new(Vec::new());
-
-    /// `size_of::<T>()` as the `u32` a job-information length argument wants —
-    /// written once rather than as a bare `as` cast at each call.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "called only for Win32 information-class structs: fixed layouts of a few dozen bytes, so size_of is a compile-time constant nowhere near u32::MAX"
-    )]
-    const fn cb<T>() -> u32 {
-        std::mem::size_of::<T>() as u32
-    }
-
-    /// Duplicate a process handle so it outlives `Child::wait` / `Child::drop`;
-    /// [`release`] closes the copy.  Null on failure, which every consumer
-    /// tolerates as "no handle".
-    fn duplicate_process_handle(handle: HANDLE) -> HANDLE {
-        let mut dup: HANDLE = std::ptr::null_mut();
-        unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                handle,
-                GetCurrentProcess(),
-                &raw mut dup,
-                0,
-                FALSE,
-                DUPLICATE_SAME_ACCESS,
-            );
-        }
-        dup
-    }
-
-    fn install_kill_on_close(job: HANDLE) {
-        unsafe {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
-            );
-        }
-    }
-
-    fn associate_completion_port(job: HANDLE) -> std::io::Result<HANDLE> {
-        unsafe {
-            let port = CreateIoCompletionPort(
-                windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE,
-                std::ptr::null_mut(),
-                0,
-                1,
-            );
-            if port.is_null() {
-                return Err(std::io::Error::last_os_error());
-            }
-            let mut assoc: JOBOBJECT_ASSOCIATE_COMPLETION_PORT = std::mem::zeroed();
-            assoc.CompletionKey = job.cast();
-            assoc.CompletionPort = port;
-            let ok = SetInformationJobObject(
-                job,
-                JobObjectAssociateCompletionPortInformation,
-                (&raw const assoc).cast(),
-                cb::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>(),
-            );
-            if ok == 0 {
-                let error = std::io::Error::last_os_error();
-                CloseHandle(port);
-                return Err(error);
-            }
-            Ok(port)
-        }
-    }
-
-    pub(in crate::process) enum PreparedGroup {
-        None,
-        NewLeader {
-            job: HANDLE,
-            completion_port: HANDLE,
-        },
-        Join {
-            leader: super::Pgid,
-            job: HANDLE,
-        },
-    }
-
-    // SAFETY: the raw handles are kernel objects, valid in whichever thread
-    // completes the launch that prepared them.
-    unsafe impl Send for PreparedGroup {}
-
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the Join arm holds the registry guard across `DuplicateHandle` on purpose: see the comment there"
-    )]
-    pub(super) fn prepare(step: super::Step) -> Result<PreparedGroup, crate::fact::PrepareFailure> {
-        use crate::fact::{
-            PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject,
-        };
-        let io = |error: std::io::Error| PrepareFailure {
-            step: PrepareStep::Job,
-            subject: PrepareSubject::Child,
-            cause: PrepareCause::Io(Box::new(crate::io::failure(&error))),
-        };
-        match step {
-            super::Step::Inherit => Ok(PreparedGroup::None),
-            super::Step::NewLeader | super::Step::NewSession => {
-                let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null_mut()) };
-                if job.is_null() {
-                    return Err(io(std::io::Error::last_os_error()));
-                }
-                install_kill_on_close(job);
-                let completion_port = associate_completion_port(job).map_err(|error| {
-                    unsafe {
-                        CloseHandle(job);
-                    }
-                    io(error)
-                })?;
-                Ok(PreparedGroup::NewLeader {
-                    job,
-                    completion_port,
-                })
-            }
-            super::Step::Join(pgid) => {
-                let leader = pgid.as_raw();
-                // `state.job` is the registry's, not ours: the lock is all that
-                // keeps `release` from closing it before the `DuplicateHandle`.
-                let groups = GROUPS.lock_ignore_poison();
-                let Some((_, state)) = groups.iter().find(|(p, _)| *p == leader) else {
-                    return Err(PrepareFailure {
-                        step: PrepareStep::Group,
-                        subject: PrepareSubject::Group(u64::from(leader.unsigned_abs()).into()),
-                        cause: PrepareCause::Invalid(PrepareInvalid::GroupNoLongerLive(
-                            u64::from(leader.unsigned_abs()).into(),
-                        )),
-                    });
-                };
-                if state.job.is_null() {
-                    return Err(PrepareFailure {
-                        step: PrepareStep::Group,
-                        subject: PrepareSubject::Group(u64::from(leader.unsigned_abs()).into()),
-                        cause: PrepareCause::Invalid(PrepareInvalid::GroupHasNoJob(
-                            u64::from(leader.unsigned_abs()).into(),
-                        )),
-                    });
-                }
-                let job = duplicate_process_handle(state.job);
-                if job.is_null() {
-                    return Err(io(std::io::Error::last_os_error()));
-                }
-                Ok(PreparedGroup::Join { leader: pgid, job })
-            }
-        }
-    }
-
-    pub(super) fn prepared_job(prepared: &PreparedGroup) -> Option<HANDLE> {
-        match prepared {
-            PreparedGroup::None => None,
-            PreparedGroup::NewLeader { job, .. } | PreparedGroup::Join { job, .. } => Some(*job),
-        }
-    }
-
-    /// Close a prepared group that never reached a child: a failed or abandoned
-    /// launch.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "by-value is the whole contract: `PreparedGroup`'s fields are `Copy` raw handles, so only taking ownership says the handles are dead on return"
-    )]
-    pub(super) fn close_prepared(prepared: PreparedGroup) {
-        unsafe {
-            match prepared {
-                PreparedGroup::None => {}
-                PreparedGroup::NewLeader {
-                    job,
-                    completion_port,
-                } => {
-                    if !completion_port.is_null() {
-                        CloseHandle(completion_port);
-                    }
-                    if !job.is_null() {
-                        CloseHandle(job);
-                    }
-                }
-                PreparedGroup::Join { job, .. } => {
-                    if !job.is_null() {
-                        CloseHandle(job);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Register a child already assigned to its Job Object: `launch`'s Windows
-    /// arm spawns suspended, assigns, then resumes, so no user code has run yet.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "by-value is the whole contract: the prepared group's handles either move into `GROUPS` or are closed here, so the value must not outlive the call"
-    )]
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the Join arm holds the registry guard across `CloseHandle` on purpose: see the comment there"
-    )]
-    pub(super) fn register(prepared: PreparedGroup, child: &ChildHandle) {
-        let child_pid = child.id();
-        let child_handle = child.raw_process_handle();
-        match prepared {
-            PreparedGroup::None => {}
-            PreparedGroup::NewLeader {
-                job,
-                completion_port,
-            } => {
-                let leader_pid = child_pid.cast_signed();
-                let leader_handle = duplicate_process_handle(child_handle);
-                GROUPS.lock_ignore_poison().push((
-                    leader_pid,
-                    GroupState {
-                        job,
-                        completion_port,
-                        leader_handle,
-                        member_handles: Vec::new(),
-                        members: vec![child_pid],
-                        all_done: false,
-                    },
-                ));
-            }
-            PreparedGroup::Join { leader, job } => {
-                let leader = leader.as_raw();
-                // Lock held across the `CloseHandle` below: this duplicate may be
-                // the handle whose close trips `KILL_ON_JOB_CLOSE`, which must not
-                // interleave with a concurrent `release` of the same job.
-                let mut groups = GROUPS.lock_ignore_poison();
-                if let Some((_, state)) = groups.iter_mut().find(|(p, _)| *p == leader) {
-                    let dup = duplicate_process_handle(child_handle);
-                    if !dup.is_null() {
-                        state.member_handles.push(dup);
-                    }
-                    state.members.push(child_pid);
-                }
-                unsafe {
-                    CloseHandle(job);
-                }
-            }
-        }
-    }
-
-    /// Drop the group entry and close its handles; idempotent.  Closing the last
-    /// handle to a `KILL_ON_JOB_CLOSE` job kills any surviving member, so this
-    /// doubles as the abort-path teardown — no explicit `TerminateJobObject`.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the guard is deliberately held across the CloseHandle teardown: see the comment inside"
-    )]
-    pub(super) fn release(leader: i32) {
-        // Removal and teardown are one step under the lock: no thread may see the
-        // group gone while the job that still owns its members is alive.
-        let mut groups = GROUPS.lock_ignore_poison();
-        if let Some(idx) = groups.iter().position(|(p, _)| *p == leader) {
-            let (_, state) = groups.swap_remove(idx);
+impl JobGroup {
+    /// `CTRL_BREAK_EVENT` to the leader and every member whose pid is held.
+    pub(crate) fn interrupt(&self) {
+        let members = self.members.lock_ignore_poison();
+        let leader = self
+            .leader_process
+            .as_ref()
+            .map(|_| self.leader.as_raw().cast_unsigned());
+        for pid in leader
+            .into_iter()
+            .chain(members.iter().map(|&(pid, _)| pid))
+        {
             unsafe {
-                if !state.completion_port.is_null() {
-                    CloseHandle(state.completion_port);
-                }
-                if !state.job.is_null() {
-                    CloseHandle(state.job);
-                }
-                if !state.leader_handle.is_null() {
-                    CloseHandle(state.leader_handle);
-                }
-                for h in state.member_handles {
-                    if !h.is_null() {
-                        CloseHandle(h);
-                    }
-                }
+                GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
             }
         }
     }
 
-    /// Wait for `ACTIVE_PROCESS_ZERO` — every member gone, not merely the leader
-    /// — or for the timeout, then report the leader's exit code, which Windows
-    /// freezes on the handle after exit.
-    pub(crate) fn wait_job(leader: i32, timeout_ms: u32) -> ReapStatus {
-        let (port, leader_handle, all_done) = {
-            let groups = GROUPS.lock_ignore_poison();
-            match groups.iter().find(|(p, _)| *p == leader) {
-                Some((_, state)) => (state.completion_port, state.leader_handle, state.all_done),
-                None => return ReapStatus::Unknown,
-            }
-        };
-        if !all_done {
-            if port.is_null() {
-                // No completion port — its creation failed at registration — so
-                // the leader handle is all there is to wait on.
-                return wait_leader_only(leader_handle, timeout_ms);
-            }
-            if !drain_completion_port(port, leader, timeout_ms) {
-                return ReapStatus::Running;
-            }
-        }
-        leader_exit_code(leader_handle)
-    }
-
-    /// Pump `port` until `ACTIVE_PROCESS_ZERO` or the deadline; `true` means the
-    /// job is done, and latches `all_done` so later calls short-circuit.
-    fn drain_completion_port(port: HANDLE, leader: i32, timeout_ms: u32) -> bool {
-        fn latch_all_done(leader: i32) {
-            let mut groups = GROUPS.lock_ignore_poison();
-            if let Some((_, state)) = groups.iter_mut().find(|(p, _)| *p == leader) {
-                state.all_done = true;
-            }
-        }
-
-        let deadline = if timeout_ms == INFINITE {
-            None
-        } else {
-            Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.into()))
-        };
-        loop {
-            let remaining = match deadline {
-                Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                    Some(dur) => u32::try_from(dur.as_millis()).unwrap_or(u32::MAX),
-                    None => 0,
-                },
-                None => INFINITE,
-            };
-            let mut bytes: u32 = 0;
-            let mut key: usize = 0;
-            let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
-            let ok = unsafe {
-                GetQueuedCompletionStatus(
-                    port,
-                    &raw mut bytes,
-                    &raw mut key,
-                    &raw mut overlapped,
-                    remaining,
-                )
-            };
-            if ok == 0 {
-                // Timeout and error alike mean "not done yet"; a truly broken port
-                // surfaces on the next call, which falls back to the leader.
-                return false;
-            }
-            if bytes == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
-                latch_all_done(leader);
-                return true;
-            }
-            // Every other JOB_OBJECT_MSG_* is uninteresting here; keep draining.
+    /// Every member dies at once with ral's kill exit code, there being no
+    /// signal number to pass through. Idempotent.
+    pub(crate) fn kill(&self) {
+        unsafe {
+            TerminateJobObject(self.job.as_raw_handle(), KILL_EXIT_CODE.cast_unsigned());
         }
     }
 
-    fn leader_exit_code(leader_handle: HANDLE) -> ReapStatus {
-        if leader_handle.is_null() {
+    /// Non-blocking: the leader's exit code once every member has exited.
+    pub(crate) fn try_reap(&self) -> ReapStatus {
+        if !self.drain_port() {
+            return ReapStatus::Running;
+        }
+        let Some(leader) = &self.leader_process else {
             return ReapStatus::Unknown;
-        }
+        };
         let mut code: u32 = 0;
-        let ok = unsafe { GetExitCodeProcess(leader_handle, &raw mut code) };
-        if ok == 0 {
+        if unsafe { GetExitCodeProcess(leader.as_raw_handle(), &raw mut code) } == 0 {
             return ReapStatus::Unknown;
         }
-        // Only reached once the process is gone, so 259 (`STILL_ACTIVE`) here is
-        // a genuine exit code, not the still-running sentinel.
+        // The leader is gone, so 259 (`STILL_ACTIVE`) is a genuine exit code.
         ReapStatus::Exited(code.cast_signed())
     }
 
-    /// Fallback for a group whose completion port could not be created: the
-    /// leader can exit while later stages still run, so this is strictly weaker.
-    fn wait_leader_only(handle: HANDLE, timeout_ms: u32) -> ReapStatus {
-        if handle.is_null() {
-            return ReapStatus::Unknown;
-        }
-        let r = unsafe { WaitForSingleObject(handle, timeout_ms) };
-        if r == WAIT_TIMEOUT {
-            return ReapStatus::Running;
-        }
-        if r != WAIT_OBJECT_0 {
-            return ReapStatus::Unknown;
-        }
-        leader_exit_code(handle)
+    pub(crate) const fn label(&self) -> Pgid {
+        self.leader
     }
 
-    /// `CTRL_BREAK_EVENT` to every member of one group.  No-op when the group
-    /// is already gone.
-    pub(super) fn break_group(leader: i32) {
-        let groups = GROUPS.lock_ignore_poison();
-        if let Some((_, state)) = groups.iter().find(|(p, _)| *p == leader) {
-            for &pid in &state.members {
-                unsafe {
-                    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
-                }
-            }
-        }
-    }
-
-    /// `TerminateJobObject`: every member dies at once with ral's kill exit
-    /// code, there being no signal number to pass through.  No-op when the group is gone.
-    pub(crate) fn kill_group(leader: i32) {
-        let groups = GROUPS.lock_ignore_poison();
-        if let Some((_, state)) = groups.iter().find(|(p, _)| *p == leader)
-            && !state.job.is_null()
-        {
-            unsafe {
-                TerminateJobObject(state.job, KILL_EXIT_CODE as u32);
-            }
-        }
-    }
-
-    /// A grant's process budget on a job: the child's group's, or one made
-    /// for it alone.  Windows puts a child in no second job unless nested,
-    /// which this file never arranges, so a pipeline member's budget lands on
-    /// the job it already sits in.
-    ///
-    /// Read-modify-write, because one `LimitFlags` word carries every limit the
-    /// job has: assigning it would strip `KILL_ON_JOB_CLOSE` off a group's job
-    /// and leave [`release`] unable to kill the members it still owns.  Under
-    /// `GROUPS`, so no other change to the word interleaves.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the guard is held across the read-modify-write on purpose: see the doc"
-    )]
-    pub(crate) fn set_active_process_limit(job: HANDLE, limit: u32) -> std::io::Result<()> {
-        let _groups = GROUPS.lock_ignore_poison();
-        unsafe {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            let mut returned: u32 = 0;
-            if QueryInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw mut info).cast(),
-                cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
-                &raw mut returned,
-            ) == 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            info.BasicLimitInformation.ActiveProcessLimit = limit;
-            let ok = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
-            );
-            if ok == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// A grant's process cap lands on a job already armed by
-        /// [`install_kill_on_close`], and [`release`] kills surviving members by
-        /// closing the last handle to it — so the cap must leave that arm alone.
-        #[test]
-        fn process_cap_preserves_kill_on_close() {
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null_mut()) };
-            assert!(!job.is_null());
-            install_kill_on_close(job);
-            set_active_process_limit(job, 7).unwrap();
-
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            let mut returned: u32 = 0;
-            let queried = unsafe {
-                QueryInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&raw mut info).cast(),
-                    cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
-                    &raw mut returned,
+    /// Pump the port without waiting; `true` once `ACTIVE_PROCESS_ZERO` has
+    /// been seen.
+    fn drain_port(&self) -> bool {
+        while !self.drained.load(Ordering::Acquire) {
+            let mut message: u32 = 0;
+            let mut key: usize = 0;
+            let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
+            let dequeued = unsafe {
+                GetQueuedCompletionStatus(
+                    self.port.as_raw_handle(),
+                    &raw mut message,
+                    &raw mut key,
+                    &raw mut overlapped,
+                    0,
                 )
             };
-            unsafe {
-                CloseHandle(job);
+            if dequeued == 0 {
+                return false;
             }
-            assert_ne!(queried, 0);
-
-            let flags = info.BasicLimitInformation.LimitFlags;
-            assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
-            assert_ne!(flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 0);
-            assert_eq!(info.BasicLimitInformation.ActiveProcessLimit, 7);
+            if message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
+                self.drained.store(true, Ordering::Release);
+            }
         }
+        true
     }
 }
 
-/// Release the Job Object backing the group led by `leader`: surviving
-/// members die with it.  Idempotent; its one caller is `Job`'s drop.
-pub(crate) fn release_win_group(leader: i32) {
-    win_groups::release(leader);
-}
-
-/// Cap the active-process count of `job`, before the child it holds runs.
-pub(crate) fn set_active_process_limit(
-    job: windows_sys::Win32::Foundation::HANDLE,
-    limit: u32,
-) -> std::io::Result<()> {
-    win_groups::set_active_process_limit(job, limit)
-}
-
-/// True when `leader` names a live group.
-#[cfg(test)]
-pub(crate) fn is_known_group(leader: i32) -> bool {
-    use crate::sync::LockExt as _;
-    let groups = win_groups::GROUPS.lock_ignore_poison();
-    groups.iter().any(|(p, _)| *p == leader)
-}
-
-pub(in crate::process) type PreparedGroup = win_groups::PreparedGroup;
-
-pub(in crate::process) fn prepare_group(
-    step: Step,
-) -> Result<PreparedGroup, crate::fact::PrepareFailure> {
-    win_groups::prepare(step)
-}
-
-pub(in crate::process) fn prepared_job(prepared: &PreparedGroup) -> Option<HANDLE> {
-    win_groups::prepared_job(prepared)
-}
-
-pub(in crate::process) fn close_prepared_group(prepared: PreparedGroup) {
-    win_groups::close_prepared(prepared);
-}
-
-/// Register `child` in its prepared Job and member list.
-pub(in crate::process) fn register_prepared_group(
-    prepared: PreparedGroup,
-    child: &crate::process::ChildHandle,
-) {
-    win_groups::register(prepared, child);
-}
-
-// ── Group wait/signal primitives ────────────────────────────────────────────
-//
-// The Windows analogues of `kill(-pgid, …)` / `waitpid(-pgid, …)`.  Each
-// takes a leader pid (the `Pgid` value) and consults `win_groups::GROUPS`; an
-// unknown leader means "already gone", matching the Unix path's tolerance of
-// `ESRCH`.
-
-/// Reap-poll outcome for a group leader.
+/// Reap-poll outcome for a group.
 pub enum ReapStatus {
-    /// Never registered, or already released.
+    /// Every member has exited, but the leader's exit code is unreadable.
     Unknown,
     /// At least one member is still alive.
     Running,
@@ -614,19 +137,204 @@ pub enum ReapStatus {
     Exited(i32),
 }
 
-/// Non-blocking poll of the whole-job completion: the leader's exit code once
-/// every member has exited; `Unknown` once the group is no longer tracked.
-pub fn try_reap_leader(pgid: Pgid) -> ReapStatus {
-    win_groups::wait_job(pgid.as_raw(), 0)
+/// A launch's group, prepared before its child exists.
+pub(in crate::process) enum PreparedGroup {
+    None,
+    NewLeader {
+        job: OwnedHandle,
+        port: OwnedHandle,
+    },
+    /// The group joined, which keeps its Job open until registration.
+    Join(GroupHandle),
 }
 
-/// `SIGKILL` analogue: terminate every member of the group.  Idempotent.
-pub(crate) fn kill_pipeline_group(pgid: Pgid) {
-    win_groups::kill_group(pgid.as_raw());
+pub(in crate::process) fn prepare_group(step: &Step) -> Result<PreparedGroup, PrepareFailure> {
+    let failure = |step, error: io::Error| PrepareFailure {
+        step,
+        subject: PrepareSubject::Child,
+        cause: PrepareCause::Io(Box::new(crate::io::failure(&error))),
+    };
+    match step {
+        Step::Inherit => Ok(PreparedGroup::None),
+        Step::NewLeader | Step::NewSession => {
+            let job = create_job().map_err(|e| failure(PrepareStep::Job, e))?;
+            install_kill_on_close(job.as_handle())
+                .map_err(|e| failure(PrepareStep::JobKillOnClose, e))?;
+            let port =
+                completion_port(job.as_handle()).map_err(|e| failure(PrepareStep::Job, e))?;
+            Ok(PreparedGroup::NewLeader { job, port })
+        }
+        Step::Join(group) => Ok(PreparedGroup::Join(group.clone())),
+    }
 }
 
-/// `SIGTERM` analogue: `CTRL_BREAK_EVENT` to every member — the grace given
-/// before escalating to [`kill_pipeline_group`].
-pub fn break_pipeline_group(pgid: Pgid) {
-    win_groups::break_group(pgid.as_raw());
+/// The job a prepared child is assigned to.
+pub(in crate::process) fn prepared_job(prepared: &PreparedGroup) -> Option<HANDLE> {
+    match prepared {
+        PreparedGroup::None => None,
+        PreparedGroup::NewLeader { job, .. } => Some(job.as_raw_handle()),
+        PreparedGroup::Join(group) => Some(group.as_job().job.as_raw_handle()),
+    }
+}
+
+/// Register child `pid`, already assigned to its prepared Job: `launch`'s
+/// Windows arm spawns suspended, assigns, then resumes, so no user code has
+/// run yet. `Some` for a new leader.
+pub(in crate::process) fn register_prepared_group(
+    prepared: PreparedGroup,
+    pid: u32,
+    process: HANDLE,
+) -> Option<GroupHandle> {
+    match prepared {
+        PreparedGroup::None => None,
+        PreparedGroup::NewLeader { job, port } => Some(GroupHandle::job(Arc::new(JobGroup {
+            job,
+            port,
+            leader: Pgid::of_child(pid),
+            leader_process: duplicate(process),
+            members: Mutex::new(Vec::new()),
+            drained: AtomicBool::new(false),
+        }))),
+        PreparedGroup::Join(group) => {
+            if let Some(member) = duplicate(process) {
+                group
+                    .as_job()
+                    .members
+                    .lock_ignore_poison()
+                    .push((pid, member));
+            }
+            None
+        }
+    }
+}
+
+/// Cap the active-process count of `job`, before the child it holds runs: the
+/// child's group's job, or one made for it alone.  Windows puts a child in no
+/// second job unless nested, which ral never arranges.
+///
+/// Read-modify-write, because one `LimitFlags` word carries every limit the
+/// job has: assigning it would strip `KILL_ON_JOB_CLOSE`.  Under a lock of
+/// its own, as joiners cap their group's job concurrently.
+pub(crate) fn set_active_process_limit(job: HANDLE, limit: u32) -> io::Result<()> {
+    static LIMIT_WORD: Mutex<()> = Mutex::new(());
+    let _word = LIMIT_WORD.lock_ignore_poison();
+    let mut info = extended_limits(job)?;
+    info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    info.BasicLimitInformation.ActiveProcessLimit = limit;
+    set_information(job, JobObjectExtendedLimitInformation, &info)
+}
+
+fn create_job() -> io::Result<OwnedHandle> {
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh, non-null handle that nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(job) })
+}
+
+/// Set on a fresh job, which nothing else can yet write.
+fn install_kill_on_close(job: BorrowedHandle<'_>) -> io::Result<()> {
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    set_information(
+        job.as_raw_handle(),
+        JobObjectExtendedLimitInformation,
+        &info,
+    )
+}
+
+fn completion_port(job: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+    if port.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh, non-null handle that nothing else owns.
+    let port = unsafe { OwnedHandle::from_raw_handle(port) };
+    let mut assoc: JOBOBJECT_ASSOCIATE_COMPLETION_PORT = unsafe { std::mem::zeroed() };
+    assoc.CompletionKey = job.as_raw_handle();
+    assoc.CompletionPort = port.as_raw_handle();
+    set_information(
+        job.as_raw_handle(),
+        JobObjectAssociateCompletionPortInformation,
+        &assoc,
+    )?;
+    Ok(port)
+}
+
+fn extended_limits(job: HANDLE) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    let queried = unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw mut info).cast(),
+            cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+            std::ptr::null_mut(),
+        )
+    };
+    if queried == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// `SetInformationJobObject` for an information class whose struct is `T`.
+fn set_information<T>(job: HANDLE, class: JOBOBJECTINFOCLASS, info: &T) -> io::Result<()> {
+    let set =
+        unsafe { SetInformationJobObject(job, class, std::ptr::from_ref(info).cast(), cb::<T>()) };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `size_of::<T>()` as the `u32` a job-information length argument wants.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "called only for Win32 information-class structs: fixed layouts of a few dozen bytes"
+)]
+const fn cb<T>() -> u32 {
+    std::mem::size_of::<T>() as u32
+}
+
+/// A process handle of our own, which outlives the spawner's; `None` on
+/// failure, tolerated as no handle.
+fn duplicate(process: HANDLE) -> Option<OwnedHandle> {
+    let mut dup: HANDLE = std::ptr::null_mut();
+    let duplicated = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            process,
+            GetCurrentProcess(),
+            &raw mut dup,
+            0,
+            FALSE,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    // SAFETY: on success `dup` is a fresh handle that nothing else owns.
+    (duplicated != 0).then(|| unsafe { OwnedHandle::from_raw_handle(dup) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grant's process cap lands on a job already armed by
+    /// [`install_kill_on_close`], and a dropped [`JobGroup`] kills surviving
+    /// members by closing the last handle to it — so the cap must leave that
+    /// arm alone.
+    #[test]
+    fn process_cap_preserves_kill_on_close() {
+        let job = create_job().unwrap();
+        install_kill_on_close(job.as_handle()).unwrap();
+        set_active_process_limit(job.as_raw_handle(), 7).unwrap();
+
+        let info = extended_limits(job.as_raw_handle()).unwrap();
+        let flags = info.BasicLimitInformation.LimitFlags;
+        assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        assert_ne!(flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 0);
+        assert_eq!(info.BasicLimitInformation.ActiveProcessLimit, 7);
+    }
 }

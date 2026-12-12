@@ -12,6 +12,7 @@
 //! in-process counter so this module's own tests stay portable; the `linux`
 //! submodule remains the only place a decision reaches the kernel.
 
+use crate::error::Error;
 use crate::fact::{JailFailure, JailFailureSequence, LaunchFailure, SequenceFailure};
 #[cfg(seccomp)]
 use std::ffi::OsString;
@@ -22,7 +23,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::authority::policy::Net;
-use crate::authority::sandbox::Ownership;
+use crate::process::Ownership;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -51,7 +52,7 @@ static GUEST: OnceLock<GuestJail> = OnceLock::new();
 
 /// Why the guest jail made no child of a launch: nothing ran.
 #[cfg(seccomp)]
-pub(crate) fn refused(why: LaunchFailure) -> crate::error::Error {
+pub(crate) fn refused(why: LaunchFailure) -> Error {
     super::launch::refused(why)
 }
 
@@ -138,9 +139,9 @@ fn exhausted() -> SequenceFailure {
     SequenceFailure::Exhausted
 }
 
-/// The transient cgroup a jailed exec was placed in, owned: dropping it kills
-/// whatever is left inside and removes it.  Deliberately free of `cfg`, so
-/// an external stage carries an `Option<JailCgroup>` on every platform —
+/// The transient cgroup a jailed exec was placed in, owned: [`Self::finish`]
+/// kills whatever is left inside and removes it.  Deliberately free of `cfg`,
+/// so an external stage carries an `Option<JailCgroup>` on every platform —
 /// `None` anywhere but a real Linux guest.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct JailCgroup {
@@ -155,22 +156,50 @@ impl JailCgroup {
         Self { path }
     }
 
-    /// Kill everything in this cgroup (`cgroup.kill`), leaving removal to [`Drop`].
+    /// Kill everything in this cgroup (`cgroup.kill`), leaving removal to
+    /// [`Self::finish`]; `ENOENT` is success.
+    ///
+    /// # Errors
+    /// The write's failure, naming the cgroup.
     #[cfg_attr(
         not(target_os = "linux"),
-        allow(clippy::unused_self, reason = "no cgroup exists off Linux")
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "no cgroup exists off Linux"
+        )
     )]
-    pub(crate) fn kill(&self) {
+    pub(crate) fn kill(&self) -> Result<(), Error> {
         #[cfg(target_os = "linux")]
-        linux::kill(self);
+        linux::kill(&self.path)?;
+        Ok(())
+    }
+
+    /// Kill, then remove, retrying `EBUSY` for 500 ms; `ENOENT` is success.
+    ///
+    /// # Errors
+    /// The kill's failure, else the removal's.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "no cgroup exists off Linux"
+        )
+    )]
+    pub(crate) fn finish(self) -> Result<(), Error> {
+        #[cfg(target_os = "linux")]
+        linux::finish(self)?;
+        Ok(())
     }
 }
 
+/// An emergency request for unwinds and failed births; it certifies nothing.
 #[cfg(target_os = "linux")]
 impl Drop for JailCgroup {
     fn drop(&mut self) {
-        linux::kill(self);
-        linux::remove(self);
+        let _ = linux::kill(&self.path);
+        let _ = linux::remove(&self.path);
     }
 }
 

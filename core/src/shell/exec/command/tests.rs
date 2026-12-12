@@ -1376,11 +1376,14 @@ mod foreground {
                             Err(refusal.describe().into_owned())
                         }
                         Err(other) => panic!("expected handoff refusal, got {other:?}"),
-                        Ok(mut started) => {
+                        Ok(started) => {
                             // If handoff refusal breaks, still settle the unexpected child.
-                            started.spawned.group.owned().expect("tenant group").kill();
-                            let _ = started.spawned.child.kill();
-                            let _ = started.spawned.child.reap();
+                            let watch = started
+                                .spawned
+                                .child
+                                .into_watch(mpsc::channel().0, std::convert::identity);
+                            watch.leader_group().kill();
+                            drop(watch);
                             started.drains.join_under(&scope, || {});
                             Ok(())
                         }
@@ -1466,11 +1469,11 @@ mod process {
     #[cfg(unix)]
     mod judged_program {
         use super::{Command, Prepared};
-        use crate::authority::sandbox::Ownership;
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
         use crate::ir::CommandName;
         use crate::ir::ValClos;
+        use crate::process::Ownership;
         use crate::shell::runtime::{Mooring, Shell};
         use std::os::unix::fs::{PermissionsExt, symlink};
         use std::path::{Path, PathBuf};
@@ -1781,13 +1784,12 @@ mod process {
     mod confined_start {
         use super::{Command, Started};
         use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
-        use crate::authority::sandbox::Ownership;
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
         use crate::ir::CommandName;
         use crate::path::FrozenPath;
-        use crate::process::Placement;
+        use crate::process::{Ownership, Placement};
         use crate::shell::runtime::{Break, Error, Mooring, Settled};
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;

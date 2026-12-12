@@ -11,9 +11,12 @@
 //! NUL-terminated fields, with no length anywhere:
 //!
 //! ```text
-//! ral-warrant/5  <confinement>  file  <real>  <argv0>  <argc>  <arg>…
-//! ral-warrant/5  <confinement>  tool  <name>           <argc>  <arg>…
+//! ral-warrant/6  <confinement>  [<ownership>]  file  <real>  <argv0>  <argc>  <arg>…
+//! ral-warrant/6  <confinement>  [<ownership>]  tool  <name>           <argc>  <arg>…
 //! ```
+//!
+//! `<ownership>`, `kept` or `surrendered`, is Linux's alone: a kept payload's
+//! trampoline hands its group to the parent before it starts anything.
 //!
 //! The decoder accepts only what the encoder emits, byte for byte, so the
 //! encoding is canonical and injective.
@@ -33,6 +36,8 @@ use crate::fact::{
     WarrantFailureUtf8, WarrantField,
 };
 use crate::path::{RealPath, shown};
+#[cfg(target_os = "linux")]
+use crate::process::Ownership;
 use handoff::{close_inherited, unwritable};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -40,7 +45,7 @@ use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 
-const MAGIC: &[u8] = b"ral-warrant/5";
+const MAGIC: &[u8] = b"ral-warrant/6";
 /// Under macOS's default socket-buffer ceiling, far above either OS's `ARG_MAX`.
 const CAP: usize = 8 << 20;
 
@@ -123,6 +128,8 @@ impl Confinement {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Warrant<'a> {
     confinement: Confinement,
+    #[cfg(target_os = "linux")]
+    ownership: Ownership,
     image: Cow<'a, Image>,
     args: Vec<Cow<'a, OsStr>>,
 }
@@ -130,6 +137,8 @@ pub(super) struct Warrant<'a> {
 /// The program, once its confinement is entered: the only thing a received
 /// warrant yields, so nothing else can run it.
 pub(super) struct Confined {
+    #[cfg(target_os = "linux")]
+    ownership: Ownership,
     image: Image,
     args: Vec<OsString>,
 }
@@ -137,11 +146,14 @@ pub(super) struct Confined {
 impl<'a> Warrant<'a> {
     pub(super) fn new(
         confinement: Confinement,
+        #[cfg(target_os = "linux")] ownership: Ownership,
         image: &'a Image,
         args: &'a [Cow<'_, str>],
     ) -> Self {
         Self {
             confinement,
+            #[cfg(target_os = "linux")]
+            ownership,
             image: Cow::Borrowed(image),
             args: args
                 .iter()
@@ -173,6 +185,8 @@ impl<'a> Warrant<'a> {
         let argc = self.args.len().to_string();
         let head = [
             (WarrantField::Confinement, confinement.as_bytes()),
+            #[cfg(target_os = "linux")]
+            (WarrantField::Ownership, spelled(self.ownership)),
             (WarrantField::ImageKind, kind),
             (WarrantField::Program, program),
         ]
@@ -206,6 +220,8 @@ impl Warrant<'static> {
     pub(super) fn confine(slots: Slots) -> Result<Confined, LaunchFailure> {
         let Self {
             confinement,
+            #[cfg(target_os = "linux")]
+            ownership,
             image,
             args,
         } = Self::receive(slots.warrant).map_err(LaunchFailure::Warrant)?;
@@ -213,6 +229,8 @@ impl Warrant<'static> {
         slots.install_streams().map_err(LaunchFailure::Warrant)?;
         confinement.enter(slots.report)?;
         Ok(Confined {
+            #[cfg(target_os = "linux")]
+            ownership,
             image: image.into_owned(),
             args: args.into_iter().map(Cow::into_owned).collect(),
         })
@@ -252,6 +270,8 @@ impl Warrant<'static> {
             next(WarrantField::Confinement)?,
             WarrantField::Confinement,
         )?)?;
+        #[cfg(target_os = "linux")]
+        let ownership = owned(next(WarrantField::Ownership)?)?;
         let kind = next(WarrantField::ImageKind)?;
         let program = OsStr::from_bytes(next(WarrantField::Program)?);
         let image = match kind {
@@ -292,6 +312,8 @@ impl Warrant<'static> {
         }
         let warrant = Self {
             confinement,
+            #[cfg(target_os = "linux")]
+            ownership,
             image: Cow::Owned(image),
             args,
         };
@@ -300,6 +322,23 @@ impl Warrant<'static> {
         }
         Ok(warrant)
     }
+}
+
+/// Linux: the ownership field's spelling.
+#[cfg(target_os = "linux")]
+const fn spelled(ownership: Ownership) -> &'static [u8] {
+    match ownership {
+        Ownership::Kept => b"kept",
+        Ownership::Surrendered => b"surrendered",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn owned(field: &[u8]) -> Result<Ownership, WarrantFailure> {
+    [Ownership::Kept, Ownership::Surrendered]
+        .into_iter()
+        .find(|&ownership| spelled(ownership) == field)
+        .ok_or_else(|| WarrantFailure::Ownership(String::from_utf8_lossy(field).into_owned()))
 }
 
 fn text(bytes: &[u8], field: WarrantField) -> Result<&str, WarrantFailure> {
@@ -342,6 +381,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     const NO_CONFINEMENT: &str = "unconfined";
 
+    /// Every field between the confinement and the image kind.
+    #[cfg(target_os = "macos")]
+    const OWNED: &[&[u8]] = &[];
+    #[cfg(target_os = "linux")]
+    const OWNED: &[&[u8]] = &[b"kept"];
+
     fn confinement() -> Confinement {
         Confinement::parse(CONFINEMENT).expect("a valid confinement")
     }
@@ -349,6 +394,8 @@ mod tests {
     fn file(real: &[u8], arg0: &[u8], args: &[&[u8]]) -> Warrant<'static> {
         Warrant {
             confinement: confinement(),
+            #[cfg(target_os = "linux")]
+            ownership: Ownership::Kept,
             image: Cow::Owned(Image::File {
                 real: RealPath::off_the_wire(OsStr::from_bytes(real)).expect("a real path"),
                 arg0: OsStr::from_bytes(arg0).into(),
@@ -370,6 +417,11 @@ mod tests {
         .expect("no field holds a NUL")
     }
 
+    /// A current warrant under `conf`, whose image is spelled by `image`.
+    fn issued(conf: &[u8], image: &[&[u8]]) -> Vec<u8> {
+        framed(&[&[MAGIC, conf], OWNED, image].concat())
+    }
+
     #[test]
     fn a_warrant_round_trips_bytes_that_are_not_utf8_and_arguments_of_any_shape() {
         let warrant = file(
@@ -386,6 +438,8 @@ mod tests {
         for tool in crate::uutils::bundled_tools() {
             let warrant = Warrant {
                 confinement: Confinement::parse(NO_CONFINEMENT).expect("a valid confinement"),
+                #[cfg(target_os = "linux")]
+                ownership: Ownership::Surrendered,
                 image: Cow::Owned(Image::Tool(tool)),
                 args: Vec::new(),
             };
@@ -402,26 +456,25 @@ mod tests {
         let conf = confinement().spell().into_owned();
         let conf = conf.as_bytes();
         let big = vec![b'a'; CAP];
-        let control = framed(&[MAGIC, conf, b"file", b"/bin/sh", b"sh", b"1", b"x"]);
+        let control = issued(conf, &[b"file", b"/bin/sh", b"sh", b"1", b"x"]);
         assert!(Warrant::decode(&control).is_ok(), "the control must decode");
         #[cfg(feature = "coreutils")]
         {
-            let tool = framed(&[MAGIC, conf, b"tool", b"ls", b"0"]);
+            let tool = issued(conf, &[b"tool", b"ls", b"0"]);
             assert!(
                 Warrant::decode(&tool).is_ok(),
                 "the tool control must decode"
             );
         }
         let file = |program: &[u8], argc: &[u8], args: &[&[u8]]| {
-            let head = [MAGIC, conf, b"file", program, b"sh", argc];
-            framed(&[&head[..], args].concat())
+            issued(conf, &[&[b"file", program, b"sh", argc][..], args].concat())
         };
         for (case, bytes) in [
             ("empty", Vec::new()),
             (
                 "another version",
                 framed(&[
-                    b"ral-warrant/4",
+                    b"ral-warrant/5",
                     conf,
                     b"file",
                     b"/bin/sh",
@@ -433,22 +486,19 @@ mod tests {
             ("cut short", control[..control.len() - 1].to_vec()),
             (
                 "an unknown kind",
-                framed(&[MAGIC, conf, b"exec", b"/bin/sh", b"sh", b"1", b"x"]),
+                issued(conf, &[b"exec", b"/bin/sh", b"sh", b"1", b"x"]),
             ),
             ("an empty file program", file(b"", b"1", &[b"x"])),
             ("a relative file program", file(b"./bin/sh", b"1", &[b"x"])),
             ("a slashless file program", file(b"sh", b"1", &[b"x"])),
             ("a doubled separator", file(b"/bin//sh", b"1", &[b"x"])),
             ("a parent step", file(b"/usr/../bin/sh", b"1", &[b"x"])),
-            ("an empty tool", framed(&[MAGIC, conf, b"tool", b"", b"0"])),
+            ("an empty tool", issued(conf, &[b"tool", b"", b"0"])),
             (
                 "an unknown tool",
-                framed(&[MAGIC, conf, b"tool", b"ral-no-such-tool", b"0"]),
+                issued(conf, &[b"tool", b"ral-no-such-tool", b"0"]),
             ),
-            (
-                "a tool path",
-                framed(&[MAGIC, conf, b"tool", b"/bin/ls", b"0"]),
-            ),
+            ("a tool path", issued(conf, &[b"tool", b"/bin/ls", b"0"])),
             (
                 "an argument too many",
                 file(b"/bin/sh", b"1", &[b"x", b"y"]),
@@ -459,18 +509,16 @@ mod tests {
             ("over the cap", file(b"/bin/sh", b"1", &[&big])),
             (
                 "a file without its argv[0]",
-                framed(&[MAGIC, conf, b"file", b"/bin/sh", b"1", b"x"]),
+                issued(conf, &[b"file", b"/bin/sh", b"1", b"x"]),
             ),
             (
                 "a file with the interpreter fields of version 4",
-                framed(&[
-                    MAGIC, conf, b"file", b"/bin/sh", b"sh", b"", b"", b"1", b"x",
-                ]),
+                issued(conf, &[b"file", b"/bin/sh", b"sh", b"", b"", b"1", b"x"]),
             ),
             #[cfg(feature = "coreutils")]
             (
                 "a tool with an argv[0]",
-                framed(&[MAGIC, conf, b"tool", b"ls", b"ls", b"0"]),
+                issued(conf, &[b"tool", b"ls", b"ls", b"0"]),
             ),
         ] {
             assert!(Warrant::decode(&bytes).is_err(), "{case} must be refused");
@@ -496,9 +544,53 @@ mod tests {
             ("101", false),
             ("", false),
         ] {
-            let bytes = framed(&[MAGIC, field.as_bytes(), b"file", b"/bin/sh", b"sh", b"0"]);
+            let bytes = issued(field.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"0"]);
             assert_eq!(Warrant::decode(&bytes).is_ok(), ok, "{field:?}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_ownership_has_two_spellings_and_round_trips() {
+        for ownership in [Ownership::Kept, Ownership::Surrendered] {
+            let warrant = Warrant {
+                ownership,
+                ..file(b"/bin/sh", b"sh", &[])
+            };
+            let decoded = Warrant::decode(&warrant.encode().unwrap()).unwrap();
+            assert_eq!(decoded.ownership, ownership);
+        }
+        let image: [&[u8]; 4] = [b"file", b"/bin/sh", b"sh", b"0"];
+        for (field, ok) in [
+            (&b"kept"[..], true),
+            (b"surrendered", true),
+            (b"Kept", false),
+            (b"kept ", false),
+            (b"detached", false),
+            (b"", false),
+        ] {
+            let bytes = framed(&[&[MAGIC, CONFINEMENT.as_bytes(), field][..], &image].concat());
+            let decoded = Warrant::decode(&bytes);
+            assert_eq!(decoded.is_ok(), ok, "{field:?}");
+            if !ok && !field.is_empty() {
+                assert_eq!(
+                    decoded.err(),
+                    Some(WarrantFailure::Ownership(
+                        String::from_utf8_lossy(field).into_owned()
+                    ))
+                );
+            }
+        }
+        let unowned = framed(&[&[MAGIC, CONFINEMENT.as_bytes()][..], &image].concat());
+        assert!(
+            Warrant::decode(&unowned).is_err(),
+            "a warrant without its ownership is refused"
+        );
+        let cut = framed(&[MAGIC, CONFINEMENT.as_bytes()]);
+        assert!(
+            Warrant::decode(&cut).is_err(),
+            "a warrant cut before its ownership"
+        );
     }
 
     #[test]
@@ -511,17 +603,9 @@ mod tests {
     #[test]
     fn warrant_validation_keeps_field_subjects_and_canonical_counts() {
         let conf = confinement().spell().into_owned();
-        let bytes = framed(&[
-            MAGIC,
-            conf.as_bytes(),
-            b"file",
-            b"/bin/sh",
-            b"sh",
-            b"+1",
-            b"x",
-        ]);
+        let bytes = issued(conf.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"+1", b"x"]);
         assert_eq!(Warrant::decode(&bytes), Err(WarrantFailure::Noncanonical));
-        let bytes = framed(&[MAGIC, conf.as_bytes(), b"file", b"/bin/sh", b"sh", b"x"]);
+        let bytes = issued(conf.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"x"]);
         assert_eq!(
             Warrant::decode(&bytes),
             Err(WarrantFailure::ArgumentCountSyntax("x".into()))

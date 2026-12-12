@@ -2,8 +2,9 @@
 //! child.  bwrap is never the payload: its monitor clones a process that
 //! `setsid`s (`--new-session`) and then, as the pid namespace's init, forks
 //! the payload or, with no namespace, becomes it; that pid is the group of
-//! everything inside — the group ral addresses, read over `--info-fd` once
-//! it exists ([`InfoFd`]); the monitor leads an inert group nobody signals.
+//! everything inside — the group ral addresses, through the pidfd a kept
+//! launch's trampoline hands over on its report; the monitor leads an inert
+//! group nobody signals.
 //! The envelope is the child's whole world on every projection: own ipc and uts
 //! namespaces, a cgroup namespace with `/sys/fs/cgroup` re-rooted on it and a
 //! pid namespace with a fresh `/proc` where the host can build them
@@ -38,23 +39,21 @@ pub(crate) use host::HostEnvelope;
 use shown::Layer;
 pub(crate) use shown::{Binds, Shown};
 
-use super::launch::Ownership;
 use super::launch::refused;
 use super::reexec::Pinned;
 use super::warrant::{Handoff, Slot, Slots, nul_terminated, parcel};
 use super::{FsProjection, RenderedProjection};
 use crate::error::Error;
 use crate::fact::{
-    BinaryRole, DecodeFailure, FilterFailure, LaunchFailure, ParcelRole, ParcelStep,
-    PayloadGroupFailure, ProjectionFailure, ProjectionFailureHiddenWorkingDirectory,
-    ProjectionFailureProcExcluded, UnavailableFailure, UnavailableFailureBwrapProbe, WarrantField,
+    BinaryRole, FilterFailure, LaunchFailure, ParcelRole, ProjectionFailure,
+    ProjectionFailureHiddenWorkingDirectory, ProjectionFailureProcExcluded, UnavailableFailure,
+    UnavailableFailureBwrapProbe, WarrantField,
 };
 use crate::path::{CwdPath, LexicalPath, RealPath};
+use crate::process::Ownership;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -130,17 +129,16 @@ impl<'a> Envelope<'a> {
 /// The [`Command`] that runs `env`'s trampoline confined under `policy`:
 /// `bwrap --args <a> -- /proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`, every
 /// descriptor lent to `handoff` and named by its slot: the options in a
-/// sealed parcel, ral's pin, the seccomp programs, every bind's handle and the
-/// `--info-fd` peer, beside the caller's (the warrant and report, at `slots`,
-/// and the Landlock ruleset).  bwrap takes options alone from `--args`, so the payload rides
+/// sealed parcel, ral's pin, the seccomp programs and every bind's handle,
+/// beside the caller's (the warrant and report, at `slots`, and the Landlock
+/// ruleset).  bwrap takes options alone from `--args`, so the payload rides
 /// its argv, and runs the pinned inode whatever now holds its name.
 /// `shown` is the plan the Landlock ruleset was built against, binds and
 /// masks alike.
 ///
-/// The third element reserves stream slots for the launch's early capture
-/// hook. The second is `Kept`'s `--info-fd` peer — see
-/// [`InfoFd`].  Refused under a bwrap that builds no envelope or cannot mount
-/// by descriptor.
+/// The second element reserves stream slots for the launch's early capture
+/// hook.  Refused under a bwrap that builds no envelope or cannot mount by
+/// descriptor.
 pub(crate) fn bwrap_command(
     env: &Envelope<'_>,
     shown: Shown,
@@ -152,7 +150,6 @@ pub(crate) fn bwrap_command(
 ) -> Result<
     (
         Command,
-        Option<InfoFd>,
         crate::process::launch::EnvelopeStdio,
         crate::process::launch::setup::Evidence,
     ),
@@ -171,11 +168,6 @@ pub(crate) fn bwrap_command(
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     slots.streams = Some(streams);
     let binds = Binds::open(env, shown, &mut handoff).map_err(refused)?;
-    let (info, address) = (ownership == Ownership::Kept)
-        .then(|| InfoFd::open(&mut handoff))
-        .transpose()
-        .map_err(|e| refused(LaunchFailure::Parcel(e)))?
-        .unzip();
     let mut lend_parcel = |name: &str, bytes: &[u8], role: ParcelRole| {
         let parcel = parcel(name, bytes, &role)?;
         handoff.lend(parcel.as_fd(), role)
@@ -189,7 +181,7 @@ pub(crate) fn bwrap_command(
     let options = bwrap_argv(
         policy,
         chdir,
-        address,
+        ownership,
         &env.host,
         &binds,
         &GpuNodes::discover(),
@@ -220,7 +212,7 @@ pub(crate) fn bwrap_command(
         )
     })?;
     handoff.install(&mut c, &mut evidence);
-    Ok((c, info, stdio, evidence))
+    Ok((c, stdio, evidence))
 }
 
 /// The bwrap options that confine a payload under `policy`: `binds` by
@@ -241,13 +233,11 @@ pub(crate) fn bwrap_command(
 /// mount-namespace root — so a per-command launch passes the target's
 /// logical cwd; a launch with none to carry passes `None`.
 ///
-/// `address`, the `--info-fd` slot of a launch the session keeps, carries
-/// both ties between the session and the envelope: death
-/// (`--die-with-parent`) and address (`--info-fd`).  A surrendered
-/// (detached) launch has none, and carries neither: the survivor must not be
-/// killed by our death, and there is no session left here to address once
-/// we stop watching it.  Confinement itself — the mounts, the seccomp
-/// filter — is otherwise identical.
+/// A launch the session keeps dies with it (`--die-with-parent`).  A
+/// surrendered (detached) one must not: the survivor outlives us.  Its
+/// trampoline hands over no group either, which is the warrant's business,
+/// not bwrap's.  Confinement itself — the mounts, the seccomp filter — is
+/// otherwise identical.
 ///
 /// `host`, `gpu` and descriptors are data, so a test can assert options for a
 /// host it is not running on.  The disk is read for two things only: the
@@ -256,7 +246,7 @@ pub(crate) fn bwrap_command(
 pub(crate) fn bwrap_argv(
     policy: &RenderedProjection,
     chdir: Option<&CwdPath>,
-    address: Option<Slot>,
+    ownership: Ownership,
     host: &HostEnvelope,
     binds: &Binds,
     gpu: &GpuNodes,
@@ -271,9 +261,8 @@ pub(crate) fn bwrap_argv(
     if host.private_cgroup {
         c.arg("--unshare-cgroup");
     }
-    if let Some(info) = address {
+    if ownership == Ownership::Kept {
         c.arg("--die-with-parent");
-        c.args(["--info-fd", &info.to_string()]);
     }
     if policy.net.is_some() {
         c.arg("--unshare-net");
@@ -420,73 +409,6 @@ fn render_dev(c: &mut Options, host: &HostEnvelope) {
     }
     // After `/dev`'s tmpfs, or it is buried.
     c.args(["--tmpfs", "/dev/shm"]);
-}
-
-/// Both ends of a `Kept` launch's `--info-fd` socketpair — a socket, which
-/// unlike a pipe no same-uid process can reopen through `/proc/<pid>/fd` to
-/// forge a `child-pid`.  The writer crosses twice, bwrap's copy and the
-/// payload's, both kept here, never lent: a lent copy lives as long as the
-/// [`Command`], and a read reaches EOF only once every copy is closed.
-pub(super) struct InfoFd {
-    reader: UnixStream,
-    writers: [OwnedFd; 2],
-}
-
-impl InfoFd {
-    /// A socketpair whose writer crosses twice: bwrap's copy, at the slot
-    /// returned for its `--info-fd`, and the payload's, which bwrap leaves it
-    /// until its sweep.
-    fn open(handoff: &mut Handoff) -> Result<(Self, Slot), crate::fact::ParcelFailure> {
-        let (reader, writer) = crate::process::cloexec_socketpair().map_err(|e| {
-            super::warrant::parcel_io(ParcelRole::InfoSocket, ParcelStep::Create, &e)
-        })?;
-        let (bwraps, at) = handoff.keep(writer.as_fd(), ParcelRole::InfoSocket)?;
-        let (payloads, _) = handoff.keep(writer.as_fd(), ParcelRole::InfoSocket)?;
-        Ok((
-            Self {
-                reader,
-                writers: [bwraps, payloads],
-            },
-            at,
-        ))
-    }
-
-    /// The payload's process group, bwrap's `child-pid`, read to EOF.  bwrap
-    /// writes it before that process's `setsid`, naming no group yet; EOF
-    /// waits for the payload's sweep of its copy of the writer, by which the
-    /// group exists, or for every holder's death. Empty means bwrap died first;
-    /// an unreadable or malformed record refuses the spawn.
-    pub(super) fn payload_pgid(self) -> Result<Option<crate::process::Pgid>, PayloadGroupFailure> {
-        let Self {
-            mut reader,
-            writers,
-        } = self;
-        drop(writers);
-        let mut record = Vec::new();
-        reader
-            .read_to_end(&mut record)
-            .map_err(|e| PayloadGroupFailure::Read(Box::new(crate::io::failure(&e))))?;
-        if record.is_empty() {
-            return Ok(None);
-        }
-        let info: Info =
-            crate::data::json::from_slice(&record).map_err(PayloadGroupFailure::Json)?;
-        crate::process::Pgid::from_raw(info.child_pid)
-            .map(Some)
-            .ok_or(PayloadGroupFailure::InvalidPid(info.child_pid))
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct Info {
-    #[serde(rename = "child-pid")]
-    child_pid: i32,
-}
-
-impl crate::data::json::JsonDecode for Info {
-    fn decode_json(value: crate::data::json::JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        crate::data::json::decode_structural(value)
-    }
 }
 
 #[cfg(test)]

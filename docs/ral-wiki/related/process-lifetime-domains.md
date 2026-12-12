@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 64b60eaf
-verified_at_date: 2026-11-10
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
 against: [design/exec, design/residency, internals/pipeline-execution, internals/linux-envelope]
 ---
 
@@ -146,27 +146,43 @@ one part, not the completeness of discovery or closure of membership.
 
 ## What ral currently provides
 
-**The implementations do not yet share a descendant-containment contract.**
-At the verified revision:
+**Signalling is identity-safe; the implementations do not yet share a
+descendant-containment contract.** At the verified revision:
 
-- Individual Unix children signal through `Watch`, which retains their
-  unreaped identity. Group signalling instead lives on copyable `Pgid`; its
-  lifetime witness is elsewhere, in a leader pin or pipeline anchor.
-- An envelope's payload group has no such pin. Holding bwrap's monitor does not
-  hold its different leader ([[internals/linux-envelope|Linux envelope]]).
-- Guest commands acquire cgroups before exec and drop to the one guest uid. Their
-  `JailCgroup` destructor requests a kill and retries directory removal briefly;
-  neither operation returns a completion proof. The guest init also cleans a
-  dead engine's cgroups (`ral-guest/src/init/halt.rs`).
-- Windows assigns suspended children to Jobs before resuming, but
-  `install_kill_on_close` ignores its setup result and `wait_job` relies on the
-  completion message. These are gaps against the stronger contract above.
+- No number signals anything. An individual Unix child is signalled through
+  its `Watch`, which retains its unreaped identity. A group is signalled
+  through a `GroupHandle` holding the group's witness: a leader's unreaped
+  `Watch`, a pidfd on an envelope payload's original leader, or a Windows
+  `JobGroup`
+  ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
+  A `Pgid` is a label for placement and diagnostics.
+- An envelope's payload group is acquired while its identity is known: the
+  trampoline, a member of the group, opens the pidfd and hands it over before
+  the program starts, and ral signals it with `PIDFD_SIGNAL_PROCESS_GROUP`. A
+  kept confined launch therefore requires Linux 6.9; there is no numeric
+  fallback. The pidfd addresses the group and contains nothing
+  ([[internals/linux-envelope|Linux envelope]]).
+- Guest commands acquire cgroups before exec and drop to the one guest uid.
+  Settlement finishes each `JailCgroup`: `cgroup.kill`, a cgroup already gone
+  counting as killed, then removal, tried even after a failed kill and retried
+  on `EBUSY` for 500 ms. It reports a failure, the kill's first, on the stage's
+  ending, unless the collector stopped that stage itself; the destructor left
+  for unwinds is an unchecked request. The guest init holds a
+  pidfd on each engine from its admission, while the engine is unreaped, and
+  sends the halt's TERM and KILL to each engine's group through it. It still
+  cleans a dead engine's cgroups by a pid-named path
+  (`ral-guest/src/init/halt.rs`), which a newly admitted engine can reuse.
+- Windows assigns suspended children to Jobs before resuming. A Job that
+  cannot be armed with `KILL_ON_JOB_CLOSE` refuses the launch before the child
+  exists, and a Job lives as long as its last handle. Completion still relies
+  on the completion message, a gap against the stronger contract above.
 - Native Unix groups do not retain a descendant which leaves them.
 
-The relevant code is `core/src/process/{group.rs,reaper/unix.rs,jail.rs}`,
-`process/group/windows.rs`, `process/jail/linux.rs`, and
-`shell/exec/pipeline/{collect,stage}.rs`. See
-[[internals/pipeline-execution|pipeline execution]] and
+The relevant code is
+`core/src/process/{group.rs,group/pidfd.rs,reaper/unix.rs,report.rs,jail.rs}`,
+`process/group/windows.rs`, `process/jail/linux.rs`,
+`shell/exec/pipeline/{collect,stage}.rs` and `ral-guest/src/init/{fleet,halt}.rs`.
+See [[internals/pipeline-execution|pipeline execution]] and
 [[design/residency|residency]] for the existing ownership and settlement rules.
 
 ## Boundary of the claim

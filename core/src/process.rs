@@ -29,7 +29,7 @@ mod terminal;
 
 pub(crate) use outcome::{Signal, WaitOutcome};
 
-pub(crate) use launch::{Launch, Leader, Spawned, StdioSpec, Unstarted};
+pub(crate) use launch::{Launch, Ownership, Spawned, StdioSpec, Unstarted};
 pub use terminal::RequestedTerminalAccess;
 pub(crate) use terminal::{
     GroupOwner, PreparedTerminalLoan, TerminalAccess, TerminalHold, TerminalInput, TerminalLease,
@@ -48,7 +48,7 @@ pub(crate) use cancel::{DEFAULT_CLEANUP_GRACE, POLL_SLICE, TEARDOWN_GRACE, wait_
 
 pub use child::ChildHandle;
 pub use group::Pgid;
-pub(crate) use group::{Group, Membership, Placement};
+pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement};
 #[cfg(unix)]
 pub use limits::ChildLimit;
 pub use limits::ChildLimits;
@@ -72,8 +72,6 @@ pub use signal::{Disposition, install, install_handlers};
 pub use slot::clobber_slot;
 
 #[cfg(windows)]
-pub(crate) use group::release_win_group;
-#[cfg(windows)]
-pub use group::{ReapStatus, break_pipeline_group, try_reap_leader};
+pub use group::ReapStatus;
 #[cfg(windows)]
 pub use signal::{install_handlers, install_interrupt_handler};

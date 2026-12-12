@@ -8,7 +8,7 @@
 //!
 //! macOS becomes the image.  Linux runs it as this process's child inside the
 //! bwrap envelope and supervises it, reporting the exact end bwrap would
-//! fold into an exit status.
+//! fold into an exit status; a kept launch first hands the parent its group.
 
 use super::super::launch::Image;
 use super::{Confined, Slots, Warrant};
@@ -32,6 +32,7 @@ use {
         LauncherFailureChildSetup, LauncherFailureNonNativeExecError,
         LauncherFailureSpawnBeforeSetup, OsFailure,
     },
+    crate::process::Ownership,
     libc::c_int,
     rustix::process::Pid,
     std::io::{self, Read},
@@ -130,9 +131,16 @@ enum Unbegun {
 
 #[cfg(target_os = "linux")]
 impl Confined {
-    /// Run the image as this process's child and [`supervise`] it.
-    fn run(self, witness: Witness) -> u8 {
+    /// Run the image as this process's child and [`supervise`] it; a kept
+    /// one only once the parent holds this process's group.
+    fn run(self, mut witness: Witness) -> u8 {
         let caught = outlive_group_signals();
+        if self.ownership == Ownership::Kept
+            && let Err(why) = witness.hand_over_group()
+        {
+            witness.refused(&why);
+            return UNSTARTED;
+        }
         let supervisor = rustix::process::getpid();
         let subject = match &self.image {
             Image::File { real, .. } => {

@@ -10,7 +10,7 @@ use crate::io::child::Drains;
 #[cfg(test)]
 use crate::process::Scope;
 use crate::process::jail::JailCgroup;
-use crate::process::{CancelCause, Pgid, WaitOutcome, Watch};
+use crate::process::{CancelCause, GroupHandle, WaitOutcome, Watch};
 use crate::shell::runtime::Prov;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
     /// Apart from its collector's group, behind a confining envelope: its
     /// payload's own.
-    pub(super) payload: Option<Pgid>,
+    pub(super) payload: Option<GroupHandle>,
     pub(super) end: ExternalEnd,
 }
 
@@ -106,9 +106,9 @@ impl StageHandle {
 
     /// The group this stage leads apart from its collector's: an envelope's
     /// payload's, which no signal to the collector's group reaches.
-    pub(super) fn own_group(&self) -> Option<Pgid> {
+    pub(super) fn own_group(&self) -> Option<&GroupHandle> {
         match &self.kind {
-            StageKind::External(e) => e.payload,
+            StageKind::External(e) => e.payload.as_ref(),
             StageKind::Thread(_) => None,
         }
     }
@@ -134,9 +134,9 @@ impl StageHandle {
         }
     }
 
-    /// Letting go of the watch here reaps the zombie, unless its group's pin
-    /// still holds it: safe only because this stage has already left the
-    /// collector's `stages`, so no kill can name its pid.
+    /// Letting go of the watch here reaps the zombie, unless a handle on the
+    /// group it leads still holds it: safe only because this stage has
+    /// already left the collector's `stages`, so no kill can name its pid.
     pub(super) fn file_external_end(self, outcome: WaitOutcome) -> StageEnd {
         let Self {
             held, kind, sent, ..

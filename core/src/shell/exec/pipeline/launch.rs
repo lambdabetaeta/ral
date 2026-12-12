@@ -9,12 +9,11 @@ use super::resolve::StageLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge, StageRoute};
 use super::stage::{LiveExternal, StageFrame, StageHandle, StageKind};
 use super::thread::launch_thread_stage;
-use crate::authority::sandbox::Ownership;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
 use crate::ir::{Env, ValClos};
-use crate::process::{Placement, Scope, TerminalInput};
+use crate::process::{Ownership, Placement, Scope, TerminalInput};
 use crate::shell::runtime::{CommandOrigin, Error, Mooring, Settled, Shell};
 use crate::source::Span;
 use std::sync::Arc;
@@ -133,7 +132,8 @@ fn launch_external_stage_direct(
             let io =
                 io.map_err(|e| crate::shell::runtime::Break::from(command.connection_error(&e)))?;
             let started = command.start(io, placement, &shell.scope)?;
-            let stage = started.register(slot, group.group().owned());
+            let payload = started.spawned.group.enveloped().cloned();
+            let stage = started.register(slot, payload);
             Ok((stage, held))
         })();
         match launched {
@@ -166,14 +166,19 @@ mod tests {
             let readable = matches!(input, TerminalInput::Readable);
             assert_eq!(matches!(given, Source::Terminal), readable);
             shell.io.stdin = given;
-            let group = crate::process::Pgid::from_raw(1).expect("positive group");
-            shell.session.stage = Some(crate::process::Membership::new(group, Scope::clone(&node)));
-            let placed = Placement::command(shell.group_owner(&Mooring::adrift()));
-            assert!(matches!(placed, Placement::Join(_)));
-            assert_eq!(
-                matches!(shell.io.stdin.offered(placed.input()), Source::Terminal),
-                readable
-            );
+            // A Windows membership holds a live Job; the label stands in here.
+            #[cfg(unix)]
+            {
+                let group = crate::process::Pgid::from_raw(1).expect("positive group");
+                shell.session.stage =
+                    Some(crate::process::Membership::new(group, Scope::clone(&node)));
+                let placed = Placement::command(shell.group_owner(&Mooring::adrift()));
+                assert!(matches!(placed, Placement::Join(_)));
+                assert_eq!(
+                    matches!(shell.io.stdin.offered(placed.input()), Source::Terminal),
+                    readable
+                );
+            }
             let nested = stage_stdin(ByteIn::Parent, &shell, &node, TerminalInput::Readable)
                 .expect("stage_stdin");
             assert_eq!(matches!(nested, Source::Terminal), readable);

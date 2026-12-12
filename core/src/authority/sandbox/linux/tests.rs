@@ -1,7 +1,7 @@
 use super::landlock::{Abi, Landlock, Landlocked};
 use super::shown::{Bind, CGROUP, open_object, own_cgroup};
 use super::{
-    Binds, Builds, Envelope, GpuNodes, HostEnvelope, InfoFd, Layer, Pinned, Shown, bwrap_argv,
+    Binds, Builds, Envelope, GpuNodes, HostEnvelope, Layer, Pinned, Shown, bwrap_argv,
     bwrap_command, envelope, pin_envelope,
 };
 use crate::Role;
@@ -9,15 +9,15 @@ use crate::authority::policy::{
     Admitted, Baseline, Capabilities, FsAllow, FsOp, FsPolicy, Gpu, Net, Program,
 };
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsDeny, GrantPath, Rule};
-use crate::authority::sandbox::launch::{Image, Ownership, admitted, enveloped};
+use crate::authority::sandbox::launch::{Image, admitted, enveloped};
 use crate::authority::sandbox::warrant::{Handoff, Slot, Slots};
 use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
 use crate::path::{CwdPath, Excluded, FrozenPath, RealPath, Trace};
-use crate::process::Unstarted;
+use crate::process::{Ownership, Unstarted};
 use crate::test_helper::confinement::skip;
 
 mod exec;
-mod info;
+mod handshake;
 mod pin;
 mod render;
 mod seccomp;
@@ -162,7 +162,7 @@ fn start_granted<R>(
         .expect("the grant admits /bin/sh");
         let args = ["-c", script].map(crate::ir::ValClos::string);
         let command = command
-            .prepare(&args, crate::authority::sandbox::Ownership::Kept, shell)
+            .prepare(&args, Ownership::Kept, shell)
             .expect("the launch builds");
         let discard = Sink::File(std::sync::Arc::new(crate::path::open_discard().unwrap()));
         let started = command

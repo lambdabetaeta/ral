@@ -13,8 +13,8 @@ This page is the one home of that claim.
   means: a file still at its real path whose interpreter or loader is missing is
   `missing-interpreter`, a vanished file or a bundled tool is `not-found`.
 - **`Refused(Error)`** is never the program's fault, and its text is ral's own.
-  It covers a launcher or envelope that fails to exec, a payload process group
-  that cannot be named, the trampoline's `refused`, an envelope that died
+  It covers a launcher or envelope that fails to exec, a refused group
+  handshake (`GroupHandshakeFailure`), the trampoline's `refused`, an envelope that died
   before reporting, and a step of ral's own that failed before the `execve`
   (placement, signal reset, limits, the guest jail, stdio, `detach`'s fork, and
   on Linux the trampoline's own fork or `die_with` before the program begins),

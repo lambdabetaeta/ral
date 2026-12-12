@@ -2,15 +2,14 @@ use super::*;
 use crate::environ::ChildEnv;
 
 /// `sh -c script` confined under `unrestricted()` through the path a
-/// real command takes, `EnvelopedLaunch::spawn` and then the collector, the group
-/// the spawn named, and a shell whose current scope is `scope`, for the
-/// collector to read.  Callers skip first where no envelope builds.
+/// real command takes, `EnvelopedLaunch::spawn` and then the collector, and a
+/// shell whose current scope is `scope`, for the collector to read.  Callers
+/// skip first where no envelope builds.
 fn spawn_confined(
     script: &str,
     scope: &crate::process::Scope,
 ) -> (
     crate::process::Spawned<crate::process::Group>,
-    crate::process::Pgid,
     crate::shell::runtime::Shell,
 ) {
     let mut shell = crate::test_helper::core_shell();
@@ -26,8 +25,11 @@ fn spawn_confined(
     let spawned = launch
         .spawn(crate::process::Placement::Inherit, scope)
         .expect("spawn confined sh");
-    let pgid = (spawned.group.enveloped()).expect("a projected Linux launch is enveloped");
-    (spawned, pgid, shell)
+    assert!(
+        spawned.group.enveloped().is_some(),
+        "a projected Linux launch is enveloped"
+    );
+    (spawned, shell)
 }
 
 /// The whole regression: `xdg:config` readable, `xdg:config/gcloud`
@@ -392,7 +394,7 @@ fn an_owned_stdout_terminal_remains_the_envelopes_console() {
     let watch = spawned.child.into_watch(tx, std::convert::identity);
     let outcome = rx.recv_timeout(std::time::Duration::from_secs(5));
     if outcome.is_err() {
-        if let Some(payload) = spawned.group.owned() {
+        if let Some(payload) = spawned.group.enveloped() {
             payload.kill();
         }
         watch.kill();
@@ -518,8 +520,8 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
 
 /// T3 (design doc §6): the grace signal must reach the confined payload's
 /// own session, not bwrap's mortal monitor.  Spawns through the same
-/// `EnvelopedLaunch` + collector path a real command takes, so the `--info-fd`
-/// leader in `EnvelopedLaunch::spawn` is exercised end to end, then cancels with
+/// `EnvelopedLaunch` + collector path a real command takes, so the group the
+/// trampoline hands over is exercised end to end, then cancels with
 /// `Explicit` and checks the trap ran well inside `TEARDOWN_GRACE`.
 ///
 /// The trap's `exit 0` makes the outcome a plain exit; the file is the
@@ -543,7 +545,7 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     );
 
     let striker = DurableRoot::default().child();
-    let (spawned, _, shell) = spawn_confined(&script, &striker);
+    let (spawned, shell) = spawn_confined(&script, &striker);
 
     let canceller = std::thread::spawn(move || {
         // The marker follows the trap's installation; a miss fails the asserts.
@@ -583,10 +585,9 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// bwrap writes `child-pid` before that process's `setsid`, and a kill
-/// sent to a group not yet made is lost.  The spawn hands the group out
-/// only once it exists, so an abort's one kill, struck before the wait,
-/// ends a confined `sleep 30` at once.
+/// A kill sent to a group not yet made is lost.  The trampoline hands its
+/// group over only from inside it, so an abort's one kill, struck before the
+/// wait, ends a confined `sleep 30` at once.
 #[test]
 fn a_confined_payloads_group_exists_when_its_spawn_returns() {
     use crate::process::{CancelCause, DurableRoot};
@@ -595,11 +596,7 @@ fn a_confined_payloads_group_exists_when_its_spawn_returns() {
         return;
     }
     let scope = DurableRoot::default().child();
-    let (spawned, pgid, shell) = spawn_confined("sleep 30", &scope);
-    assert!(
-        rustix::process::test_kill_process_group(pgid.as_pid()).is_ok(),
-        "the payload's group {pgid} must exist once its spawn returns"
-    );
+    let (spawned, shell) = spawn_confined("sleep 30", &scope);
 
     scope.cancel(CancelCause::Aborted);
     let t0 = std::time::Instant::now();
@@ -651,7 +648,7 @@ fn a_stray_writer_cannot_hide_a_supervisors_death() {
                 reap(pid).expect("reap a stray");
             }
         });
-        let (spawned, _, shell) = spawn_confined("sleep 30", &scope);
+        let (spawned, shell) = spawn_confined("sleep 30", &scope);
         scope.cancel(CancelCause::Aborted);
         let (outcome, _) = crate::shell::exec::pipeline::lone_end(spawned, &shell);
         drop(stop);
@@ -665,8 +662,8 @@ fn a_stray_writer_cannot_hide_a_supervisors_death() {
 }
 
 /// An enveloped start claims its program by the host pid a deny line would
-/// carry, read beneath the payload as it runs; never bwrap's monitor, which
-/// no deny-set confines.
+/// carry, read beneath the envelope as it runs, and the leader of the
+/// payload's group; never bwrap's monitor, which no deny-set confines.
 #[test]
 fn an_enveloped_start_claims_its_running_program_and_not_the_monitor() {
     use std::time::Duration;
@@ -678,8 +675,8 @@ fn an_enveloped_start_claims_its_running_program_and_not_the_monitor() {
         let Some(pids) = &started.denial_pids else {
             panic!("a launch under a grant is confined");
         };
-        let crate::process::Group::Enveloped(payload) = started.spawned.group else {
-            panic!("a kept launch names its payload's group");
+        let crate::process::Group::Enveloped(payload) = &started.spawned.group else {
+            panic!("a kept launch lands on its payload's group");
         };
         let comm = |pid: &u32| std::fs::read_to_string(format!("/proc/{pid}/comm"));
         let program = crate::test_helper::eventually(Duration::from_secs(5), || {
@@ -687,7 +684,11 @@ fn an_enveloped_start_claims_its_running_program_and_not_the_monitor() {
                 .find(|pid| comm(pid).is_ok_and(|comm| comm.trim_end() == "sleep"))
                 .copied()
         });
-        let leader = pids.contains(&payload.as_raw().cast_unsigned());
+        // Read while the program runs, so its group's leader is still its own.
+        let leader = program
+            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()))
+            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok())
+            .is_some_and(|leader| pids.contains(&leader.as_raw_pid().cast_unsigned()));
         let monitor = pids.contains(&started.spawned.child.id());
         payload.kill();
         let _ = started.collect(std::time::Instant::now(), shell);
@@ -898,7 +899,7 @@ fn assert_stream_closure(
     // Both waits are bounded; kill before reaping on any failure so the
     // regression itself cannot leave a test hanging on the acknowledgement.
     if outcome.is_none() {
-        if let Some(payload) = group.owned() {
+        if let Some(payload) = group.enveloped() {
             payload.kill();
         }
         watch.kill();

@@ -8,7 +8,7 @@ use windows_sys::Win32::System::Console::{
     SetConsoleMode,
 };
 
-use crate::process::Pgid;
+use crate::process::LeaderGroup;
 
 #[derive(Debug)]
 pub(super) struct Saved {
@@ -50,7 +50,7 @@ impl Saved {
     clippy::unnecessary_wraps,
     reason = "a shared console has no handoff to refuse"
 )]
-pub(super) fn hand_over(_leader: Pgid) -> io::Result<()> {
+pub(super) fn hand_over(_leader: LeaderGroup<'_>) -> io::Result<()> {
     Ok(())
 }
 

@@ -46,8 +46,8 @@ fn held_at(binds: &Binds, dest: &std::path::Path) -> rustix::fs::Stat {
     stat_of(*slot)
 }
 
-/// The `--info-fd` slot a kept render names: a number, nothing lent.
-fn info_slot() -> Slot {
+/// A slot a bind table names: a number, nothing lent.
+fn a_slot() -> Slot {
     Slot::parse("98", crate::fact::HandoffField::Warrant).expect("a slot")
 }
 
@@ -82,12 +82,11 @@ fn render(
     host: &HostEnvelope,
 ) -> Vec<String> {
     let rendered = policy.rendered().expect("ASCII paths render");
-    let address = (ownership == Ownership::Kept).then(info_slot);
     let chdir = chdir.map(|dir| CwdPath::new(dir.into()).expect("absolute cwd"));
     bwrap_argv(
         &rendered,
         chdir.as_ref(),
-        address,
+        ownership,
         host,
         binds,
         &GpuNodes::default(),
@@ -220,7 +219,7 @@ fn a_cwd_within_a_deny_is_refused_naming_both() {
         bwrap_argv(
             &rendered,
             Some(&CwdPath::new(cwd.to_path_buf()).expect("absolute cwd")),
-            None,
+            Ownership::Kept,
             &WHOLE,
             &binds,
             &GpuNodes::default(),
@@ -542,7 +541,7 @@ fn a_deny_that_hides_proc_is_refused() {
         let argv = bwrap_argv(
             &rendered,
             None,
-            None,
+            Ownership::Kept,
             &WHOLE,
             &binds,
             &GpuNodes::default(),
@@ -862,7 +861,7 @@ fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
     let binds = Binds {
         lent: vec![
             (
-                info_slot(),
+                a_slot(),
                 Bind::read_only(
                     Layer::Shown,
                     name("/sys"),
@@ -870,7 +869,7 @@ fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
                 ),
             ),
             (
-                info_slot(),
+                a_slot(),
                 Bind::read_only(
                     Layer::Over,
                     name(CGROUP),
@@ -990,7 +989,7 @@ fn render_gpu(policy: &SandboxProjection) -> Vec<String> {
     bwrap_argv(
         &rendered,
         None,
-        None,
+        Ownership::Kept,
         &WHOLE,
         &binds(policy, WHOLE),
         &gpu(),
@@ -1223,7 +1222,7 @@ fn the_fresh_proc_and_dev_go_over_every_projection_bind() {
 fn the_launcher_is_the_pinned_envelope_and_never_a_name() {
     let pin = stand_in();
     let (handoff, slots) = null_warrant();
-    let (cmd, _info_fd, _stdio, _evidence) = bwrap_command(
+    let (cmd, _stdio, _evidence) = bwrap_command(
         &on(&pin, WHOLE),
         plan(&unrestricted()),
         handoff,
@@ -1326,7 +1325,7 @@ fn the_envelope_binary_is_read_only_inside_every_envelope() {
 /// A kept child's envelope is tied to our death and a surrendered one's
 /// must not be, while every other confinement flag stays identical.
 #[test]
-fn only_the_two_ownership_ties_distinguish_a_surrendered_launch() {
+fn only_the_death_tie_distinguishes_a_surrendered_launch() {
     let policy = SandboxProjection {
         fs: FsProjection::Restricted(FsLists {
             read: vec![prefix("/usr")],
@@ -1344,22 +1343,11 @@ fn only_the_two_ownership_ties_distinguish_a_surrendered_launch() {
         kept.contains(&"--die-with-parent".to_string()),
         "a child we keep must not outlive us: {kept:?}"
     );
-    let info = info_slot().to_string();
-    assert!(
-        kept.windows(2).any(|w| w == ["--info-fd", info.as_str()]),
-        "a kept launch must carry an `--info-fd` naming its payload's session: {kept:?}"
-    );
     assert!(
         !surrendered.contains(&"--die-with-parent".to_string()),
         "a survivor must not be killed by our death: {surrendered:?}"
     );
-    assert!(
-        !surrendered.contains(&"--info-fd".to_string()),
-        "a surrendered launch has no session left here to address: {surrendered:?}"
-    );
     let mut untied = kept;
-    let at = (untied.iter().position(|a| a == "--info-fd")).expect("an --info-fd");
-    untied.drain(at..at + 2);
     untied.retain(|a| a != "--die-with-parent");
     assert_eq!(
         untied, surrendered,

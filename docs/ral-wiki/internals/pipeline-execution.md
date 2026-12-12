@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 25924ab9
-verified_at_date: 2026-12-06
-anchors: [StartFailure, StartFailure::settle, PipeNode, PipeNode::run, Prepared::start, Prepared::run, Connection, PendingDrains, resolve_pipeline, resolve_launch, StageLaunch, StageLaunch::Direct, open_stage_routes, spawn_stage, launch_thread_stage, ThreadStage, StageHandle, file_external_end, file_thread_end, Slot, Event, Event::Heard, Event::Wrote, SettleOnDrop, Effect, Effect::KillStage, Effect::CancelAll, Event::AnchorDied, step, StageObservation, End, StageEnd, CollectState, CollectState::fold, CollectState::run, CollectState::recv, CollectState::escalate, CollectState::cancel_all, CollectState::addresses, Address, kill_live, stronger, rank, grace_signal, PipelineGroup, PipelineGroup::prepare, PipelineGroup::joining, PipelineGroup::membership, Group, Leader, Launch::spawn_leader, EnvelopedLaunch, Placement::land, Membership, Membership::owes, AnchorProcess, ChildHandle, into_watch, Watch, Drains::join_under, TerminalHold, PreparedTerminalLoan, PreparedTerminalLoan::lend, GroupOwner, Shell::group_owner, Placement, Placement::command, Placement::input, TerminalInput, Source::offered, CollectState::vacate, PipelineGroup::end_anchor, TerminalLease, TerminalAccess::reach, Capture, Generator::pipeline, sentinel::listen, Edge, HeldEdge, Started::collect, Started::register, CollectState::lone, CollectState::settle_lone, drained, AnchorProcess::end, Group::owned, Group::owes, Job, Job::drain, JailCgroup::kill]
+verified_at_commit: f63e5fdd
+verified_at_date: 2026-12-12
+anchors: [StartFailure, StartFailure::settle, PipeNode, PipeNode::run, Prepared::start, Prepared::run, Connection, PendingDrains, resolve_pipeline, resolve_launch, StageLaunch, StageLaunch::Direct, open_stage_routes, spawn_stage, launch_thread_stage, ThreadStage, StageHandle, file_external_end, file_thread_end, Slot, Event, Event::Heard, Event::Wrote, SettleOnDrop, Effect, Effect::KillStage, Effect::CancelAll, Event::AnchorDied, step, StageObservation, End, StageEnd, CollectState, CollectState::fold, CollectState::run, CollectState::recv, CollectState::escalate, CollectState::cancel_all, CollectState::addresses, Address, kill_live, stronger, rank, grace_signal, PipelineGroup, PipelineGroup::prepare, PipelineGroup::joining, PipelineGroup::membership, PipelineGroup::owned, Group, GroupHandle, LeaderGroup, Watch::leader_group, Launch::spawn_leader, EnvelopedLaunch, Placement::land, Membership, Membership::owes, AnchorProcess, ChildHandle, into_watch, Watch, Drains::join_under, TerminalHold, PreparedTerminalLoan, PreparedTerminalLoan::lend, GroupOwner, Shell::group_owner, Placement, Placement::command, Placement::input, TerminalInput, Source::offered, CollectState::vacate, PipelineGroup::end_anchor, TerminalLease, TerminalAccess::reach, Capture, Generator::pipeline, sentinel::listen, Edge, HeldEdge, Started::collect, Started::register, CollectState::lone, CollectState::settle_lone, drained, AnchorProcess::end, Group::owes, JobGroup, drain_job, JailCgroup::kill, JailCgroup::finish, with_teardown]
 ---
 
 # Pipeline execution: byte edges, one process group, threads and processes
@@ -161,7 +161,7 @@ cannot race the anchor's handler installation.
 its stage's membership with readable input and an empty hold. An owning
 pipeline consumes any `TerminalPermit` with `PreparedTerminalLoan::capture`
 **before the anchor exists**. `PipelineGroup::prepare` lends only after the
-zero byte and witness readiness, to the anchor's certified `Leader` in ral's session,
+zero byte and witness readiness, to the `LeaderGroup` the anchor's unreaped watch lends in ral's session,
 and returns `(group, TerminalHold, TerminalInput)`:
 
 - success retains the opaque hold and selects `Readable`;
@@ -174,8 +174,8 @@ and returns `(group, TerminalHold, TerminalInput)`:
 The collector owns the hold. `LaunchCx.input` stores the chosen input for
 both direct and thread stages, without inspecting the hold or recomputing
 permission at each launch. `AnchorProcess::spawn` uses `spawn_leader` and
-keeps its `Leader` beside the child pin. `lend(&Leader)` accepts that
-fresh-group birth certificate, not an arbitrary pgid or session leader.
+keeps the anchor's watch, shared as an `Arc<Watch>`. `lend` takes the
+`LeaderGroup` that watch lends, never an arbitrary pgid or session leader.
 With the terminal settled before user code exists, no start-gate frame is
 needed.
 
@@ -230,9 +230,9 @@ start of `fold` (`CollectState::vacate`), returning the terminal before any pump
 is joined and striking nothing: the stages may all have trapped the key and
 exited 0, and the strike already on the node is what the run's own poll then
 reads. Ending the anchor first is safe: it only ends
-the anchor's witness, and the ended anchor stays a zombie, unreaped until its
-`PipelineGroup` drops, so the pgid stays pinned through every kill the fold's
-pump joins make.
+the anchor's witness, and the ended anchor stays a zombie, unreaped while any
+handle on its group lives, the collector's among them, so the group stays
+pinned through every kill the fold's pump joins make.
 
 **A launch that fails part-way is rolled back, then joined.** The spawn loop
 stops at the first stage it cannot launch — a head `Command::admit` or argument
@@ -252,8 +252,9 @@ boundary streams, but shares the child execution machinery.
 a pipeline of one.** `Prepared` connects the streams and spawns for both
 cases: `start` for a stage, `run` (which titles the terminal between the two)
 for a standalone command. The pumps start before the spawn, so `Started::register`
-(`pipeline/collect.rs`) only subscribes to the reaper, in one place; it addresses an envelope
-separately only when the collector does not already own its payload's group.
+(`pipeline/collect.rs`) only subscribes to the reaper, in one place. It is
+handed the stage's own payload handle explicitly: a pipeline stage registers
+its envelope's, and a lone command none, its payload being the collector's own.
 A direct terminal tenant receives foreground ownership followed by a
 whole-group `SIGCONT`. Terminal access before handoff can stop the leader and
 its descendants; the reaper watches the leader, not every descendant, so
@@ -272,14 +273,16 @@ The code facts behind each landing:
 
 - An `Owns` child leads a group of one with no anchor. An enveloped child is
   stepped `Step::NewLeader` by `EnvelopedLaunch::spawn` whatever placement was
-  requested. Its payload leads a separate session's group, returned as a pgid
-  and wrapped by `Prepared::start` as Linux-only `Group::Enveloped`,
-  which neither bwrap's pid nor the pipeline's group can reach. A requested
+  requested. Its payload leads a separate session's group, which its
+  trampoline hands over as a pidfd and which lands as Linux-only
+  `Group::Enveloped(GroupHandle)`; neither bwrap's pid nor the pipeline's group
+  can reach it. A requested
   `Tenant` becomes a restoration-only hold: readable stdin, no handoff, no
   key attribution.
 - A `Joins` child belongs to a `Thread` stage's group. The stage's shell carries
   `Some(membership)` as its session's `stage`, a `Membership` pairing the
-  group's pgid with the stage thread's own cancel scope, so any external it
+  group (its label on Unix, its Job's handle on Windows) with the stage
+  thread's own cancel scope, so any external it
   spawns, at its own root or nested arbitrarily deep, resolves
   `Placement::Join(membership)`. Its collector opens with a grace signal only
   for a cause `Membership::owes`, one stronger than the stage scope holds, struck
@@ -293,42 +296,50 @@ own and outlive the pipeline without ever touching its pgid. The member that
 outlives a stage is instead a descendant the stage forked
 (`sh -c 'sleep 30 &'`), which the group owns like any other.
 
-**One pin holds a group's id until its last kill.** The pin is the process
-whose pid is the group's id, kept as a zombie after it ends: the pipeline's
-anchor (`PipelineGroup::Owns`, reaped by its `Watch` when `AnchorProcess` drops
-with the group, after the fold), or a lone leader (`CollectState.pin`, an
-`Arc<Watch>` shared with its stage). `StageHandle::file_external_end` reaps a
-filed external through `Arc::try_unwrap` unless a pin still holds it, so the
-zombie outlives its stage's end and a pgid that `kill(-pgid)` may still address
-is never freed for reuse
+**A group is signalled only through a handle that holds its witness.** The
+collector's `owned` is a `GroupHandle`: for a group a child leads, the leader's
+`Arc<Watch>`, kept as a zombie after it ends, whether the pipeline's anchor
+(`PipelineGroup::owned`) or a lone leader (`GroupHandle::led_by` over its
+stage's watch); for an envelope's payload, the pidfd its trampoline handed
+over. `StageHandle::file_external_end` reaps a filed external through
+`Arc::try_unwrap` unless a handle still holds it, so a leader's zombie outlives
+its stage's end and its number is never freed while a kill may still name it.
+The payload's leader is no child of ral's, so its handle holds no number at
+all: it is signalled through `PIDFD_SIGNAL_PROCESS_GROUP`
 ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
-Behind an envelope the payload leads the group and the child is only its
-monitor, so there is no pin once the monitor ends.
 
 **A lone command settles in one order, and the terminal comes first.**
 A successful `Prepared::start` hands `Started::collect` its opaque hold;
 collection reaches `drive`, then `settle_lone`:
 
-1. `drive` returns once the child's end is filed; on Windows `Job::drain` has
-   first waited for every member of the job to leave (below);
+1. `drive` returns once the child's end is filed; on Windows `drain_job` has
+   then waited for every member of the job to leave (below);
 2. `TerminalHold::reclaim` restores the terminal the instant its tenant is
    dead. A lent hold hears the child's own `death`, with no anchor to report
    a key, and strikes the run's node; an envelope guard restores modes without
    attributing a key;
-3. `drained`: the guest jail's cgroup is finished first (its kill frees a
-   straggler holding a pump's pipe), then the pumps are joined a slice at a
-   time, killing an owned group once if a cause ends the join; a child cut for a
-   dead write detaches them instead; it then reads the cause the child ended
-   under;
-4. the pin is dropped, no kill addressing the group any more;
+3. `drained`: the guest jail's cgroup is finished first (`JailCgroup::finish`:
+   its kill frees a straggler holding a pump's pipe, then its removal, tried
+   whether or not the kill succeeded), its result kept; then the pumps are joined a slice at a time, killing an owned
+   group once if a cause ends the join; a child cut for a dead write detaches
+   them instead; it then reads the cause the child ended under;
+4. the owned handle is dropped, no kill addressing the group any more;
 5. `command::ending` reads the death against what was `sent` and the current
-   scope, once.
+   scope, once, and `with_teardown` folds the jail's result into it: a failed
+   teardown is the command's error when it otherwise succeeded, a hint on its
+   own error, and nothing beside an exit or a stop, which ral's cleanup never
+   outranks.
 
 The terminal never waits on a pump
 ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
 A pipeline's `fold` opens with `CollectState::vacate`, which consumes the hold
 once no stage is live, then runs the same `drained` per external
-(`StageEnd::settle`), its pin being the anchor, held to the group's drop.
+(`StageEnd::settle`, then `Settlement::observe`, which folds the teardown
+the same way), its witness being the anchor, held by the collector's handle.
+A stage dead of an escalation or stop the collector `sent` is forgiven and
+its teardown dropped, a stop outranking ral's cleanup; a stage the collector
+cut as `ReaderGone` is forgiven as a success, so its failed teardown is its
+error.
 
 **A failed start owns its drains until the caller can settle them.**
 `Launch::born` owns kept-child cleanup; `Prepared::start` returns `StartFailure`
@@ -357,8 +368,8 @@ inside a stage thread, so a stage whose body is itself a pipeline launches its
 own nested stages. That nested `PipeNode` reads `shell.session.stage`: for
 `Some(m)` it builds `PipelineGroup::joining(m)` instead of preparing
 one — no anchor, no foreground claim, and a `Group::Joins(m)` where an owner
-holds `Group::Owns(pgid)`, an anchor's presence being the whole of what
-ownership means: only the owning top-level group may address the pgid, so the
+holds `Group::Owns`, an anchor's presence being the whole of what
+ownership means: only the owning top-level group may address the group, so the
 collector below reads `Joins` and falls back to acting per pid. The nested
 pipeline's own thread stages are handed that same membership
 (`PipelineGroup::membership` returns a joiner's own, and pairs an owner's
@@ -464,23 +475,26 @@ follows a group's grace signal, is a different act, the collector's (below).
 Capture infallibly saves any available standard console modes; drop restores
 those same console objects. Handoff succeeds without a syscall, and
 `gesture` returns `None`: ral already hears console Ctrl-C directly, so a
-child death reports no additional key. The anchor still exists on Windows — it is what
-keys the Job Object in `GROUPS` — but it witnesses nothing there, Windows
+child death reports no additional key. The anchor still exists on Windows — it
+leads the Job Object every stage joins — but it witnesses nothing there, Windows
 having no group-wide delivery to hear, and it swallows every console event,
 the group's own Ctrl-Break grace included; every
 external spawned inside a stage thread still joins the Job Object through the
 same `Placement::Join` resolution, assigned at creation under the suspended
 create → assign → resume path.
 
-**On Windows a group is one owned `Job` value.** The Job Object and its `GROUPS`
-entry are held by exactly one `Job` (`pipeline/group.rs`): `PipelineGroup`'s for
-an owning pipeline, `Started::collect`'s for a lone `Owns` child. Its `Drop` releases
-both, killing whatever member is left; `Job::drain` waits, a slice at a time,
-for every member to leave the job, a leader's descendants included, and kills
-the job once if a cause is in force on the scope. `Started::collect` declares the job
-before its collector, so an unwind kills before it releases, and drains it
-between `drive` and `settle_lone`, so a lone command's settlement begins only
-with its job empty. A pid address gets no Ctrl-Break: it is killed at once.
+**On Windows a group is a `JobGroup` its handles share.** The leader's spawn
+registers the Job Object, its completion port, the leader's process handle and
+each member's in one `JobGroup` (`process/group/windows.rs`); the child, its
+`Watch`, every membership and the collector hold `GroupHandle`s on it, and the
+last one's drop closes the job, whose `KILL_ON_JOB_CLOSE` kills whatever member
+is left. A job that cannot be armed so refuses the launch before the child
+exists. `drain_job` (`pipeline/group.rs`) waits, a slice at a time, for every
+member to leave the job, a leader's descendants included, and kills the job
+once if a cause is in force on the scope. `Started::collect` drains a lone
+command's owned job between `drive` and `settle_lone`, so its settlement begins
+only with its job empty. A pid address gets no Ctrl-Break: it is killed at
+once.
 
 **Collection is one channel, a pure fold, and a thin interpreter.** Every
 lifecycle edge — an external's raw exit, a stage settling, a cancel, a
@@ -597,8 +611,8 @@ escape or panic, the anchor's death, a launch that failed part-way.
 - The grace signal is `grace_signal(cause)`, the one cause-to-signal table
   ([[internals/cancellation|cancellation]]); `ReaderGone` and `Aborted` have
   none, and go straight to the kill. It goes once per process, to every
-  `Address` `CollectState::addresses` enumerates: the pgid of an owner
-  (`Group::owned`), whose signal is followed by `SIGCONT` so that a stopped
+  `Address` `CollectState::addresses` enumerates: an owner's group handle
+  (`CollectState.owned`), whose signal is followed by `SIGCONT` so that a stopped
   member can act on it, else each live external by pid via `Watch::signal`, and
   only when the group `owes` the cause; and, beside either, each confined
   stage's envelope payload group, which bwrap's `--new-session` put in a
@@ -614,15 +628,16 @@ escape or panic, the anchor's death, a launch that failed part-way.
   is `Aborted`, which no shield masks, a wait for live thread stages follows,
   bounded by the run's `cleanup_grace`, since a thread stage may be in a
   shielded cleanup whose children share the group.
-- `kill_live` addresses the same set again: `SIGKILL` to the pgid, or
-  `Watch::kill` by pid for a collector with no pgid of its own; each envelope
-  by its own pgid; and the guest jail's cgroup of every live stage
-  (`JailCgroup::kill`), for a member that `setsid()`'d out of the group. The
-  unbounded `drain` after it has nothing left to block on.
-- The anchor goes last, when `PipelineGroup` drops, after every stage handle:
-  `AnchorProcess` ends and its own `Watch` is dropped, which reaps. The report
-  reader's read end closes only on the anchor's own EOF, so it is never dropped
-  while the anchor could still `SIGPIPE` on a stray write into it.
+- `kill_live` addresses the same set again: `SIGKILL` through the owned
+  handle, or `Watch::kill` by pid for a collector with no group of its own;
+  each envelope through its payload handle; and the guest jail's cgroup of
+  every live stage (`JailCgroup::kill`, whose failure `finish` reports later),
+  for a member that `setsid()`'d out of the group. The unbounded `drain` after
+  it has nothing left to block on.
+- The anchor is reaped last, when the last holder of its watch drops: the
+  `PipelineGroup` and every handle on the group. The report reader's read end
+  closes only on the anchor's own EOF, so it is never dropped while the anchor
+  could still `SIGPIPE` on a stray write into it.
 
 Because every collector's `cancel_all` reads that one table, a reader-gone
 teardown kills outright at every nesting level: `!{ yes | cat } | head -1` ends the inner `yes` without a
@@ -639,7 +654,8 @@ observes: an unwind between launch and fold. When a stage is still unobserved,
 a condition read off the collector's state and no flag a caller sets, it
 writes `Terminated` on every live thread stage in one sweep and runs
 `kill_live`, so the descendants below the collector die before any handle
-waits. Each `JailCgroup`, live or filed, is finished as the collector drops it.
+waits. Each `JailCgroup`, live or filed, is killed and removed as the collector
+drops it, an emergency request that certifies nothing.
 No pump is joined, and a pump a dropped stage holds is detached: a descendant
 the kill missed could hold its pipe for ever. Each unobserved `ThreadStage`
 cancels and joins itself in its own `Drop`, a slice at a time, sharing the
@@ -650,16 +666,16 @@ A handle drops its hold on its outbound edge before it joins its stage
 writing to that edge fails on the broken pipe once its reader's own end
 closes, instead of holding the join for its grace; a forced end has no
 verdict to protect.
-`PipeNode`'s field order carries the drop half: collector, then group. The collector's
-kill must reach the pgid it named, and it is the anchor, alive or its zombie,
-that keeps that pgid from being reused; the anchor is reaped last precisely so nothing that
-could still need its pgid joinable is waiting on it first.
+The drop half needs no field order. The collector's kill must reach the group
+it owns, and the anchor, alive or its zombie, keeps that group's number from
+being reused for as long as the collector's handle holds its watch, whichever
+of `PipeNode`'s fields drops first.
 On Windows the grace is Ctrl-Break to every member of an owned group
-(`break_pipeline_group`: one event per pid on the job's member list, nested
-members included, each stage being its own console-group root), which the
-anchor swallows; a pid address no event reaches is killed at once, as its
-opening, so there is no grace to wait out, and the group's `Job` is released
-when its owner drops (above).
+(`GroupHandle::interrupt`: one event per held pid on the job's member list, the
+leader's and nested members' included, each stage being its own console-group
+root), which the anchor swallows; a pid address no event reaches is killed at
+once, as its opening, so there is no grace to wait out, and the job closes when
+its last handle drops (above).
 
 See also [[design/pipelines|pipelines]],
 [[internals/evaluator-machine|evaluator-machine]],

@@ -1,12 +1,17 @@
-//! Process-group placement: where a spawned child's group comes from, and who
-//! signals it.
+//! Process-group placement and the capabilities that signal a group.
 //!
-//! `unix` and `windows` exist only on their own platform, so neither can be
-//! linked from this page.  Windows has no pgid and no `kill(-pgid, …)`: a group
-//! there is a Job Object plus a member-pid list, keyed by the leader's pid — the
-//! value [`Pgid`] carries.
+//! A [`Pgid`] is a label: placement (`setpgid`, `tcsetpgrp`), diagnostics and
+//! attribution. No number signals anything. A group signal borrows a
+//! [`LeaderGroup`] from its leader's unreaped pin, or holds a [`GroupHandle`],
+//! which carries the witness of the group's identity.
+//!
+//! `unix`, `pidfd` and `windows` exist only on their own platforms, so none
+//! can be linked from this page. Windows has no pgid and no `kill(-pgid, …)`: a
+//! group there is a Job Object and its member list, held by a `JobGroup`.
 
+use std::marker::PhantomData;
 use std::num::NonZeroI32;
+use std::sync::Arc;
 
 use super::PreparedTerminalLoan;
 use super::cancel::{CancelCause, Scope};
@@ -15,8 +20,12 @@ use super::outcome::Signal;
 #[cfg(unix)]
 use super::signal::KILL;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod pidfd;
 #[cfg(unix)]
 mod unix;
+#[cfg(target_os = "linux")]
+use pidfd::PayloadGroup;
 #[cfg(unix)]
 pub(crate) use unix::Survivor;
 #[cfg(unix)]
@@ -24,25 +33,16 @@ pub(super) use unix::{SpawnError, spawn_detached_with_evidence, spawn_with_evide
 
 #[cfg(windows)]
 mod windows;
-#[cfg(all(windows, test))]
-pub(crate) use windows::is_known_group;
 #[cfg(windows)]
-pub(crate) use windows::release_win_group;
+pub(crate) use windows::JobGroup;
+#[cfg(windows)]
+pub use windows::ReapStatus;
 #[cfg(windows)]
 pub(super) use windows::{
-    PreparedGroup, close_prepared_group, prepare_group, prepared_job, register_prepared_group,
-    set_active_process_limit,
+    PreparedGroup, prepare_group, prepared_job, register_prepared_group, set_active_process_limit,
 };
-#[cfg(windows)]
-pub use windows::{ReapStatus, break_pipeline_group, try_reap_leader};
 
-/// A process-group identifier.
-///
-/// On Unix a POSIX pgid — the leader's pid, addressable as `kill(-pgid, sig)`
-/// to reach every member.  Windows console groups cannot be joined post-spawn,
-/// so every external stage leads its own and this carries the *first* stage's
-/// pid: the key under which the `windows` module registers the member list and
-/// the Job Object that `TerminateJobObject` takes down as one.
+/// A process-group label: the leader's pid.
 ///
 /// Positive by construction; "no pgid" is `Option<Pgid>`, never a sentinel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,6 +55,14 @@ impl Pgid {
             .map(Self)
     }
 
+    /// A spawned child's pid, which the kernel keeps positive and within `i32`.
+    pub(crate) fn of_child(pid: u32) -> Self {
+        i32::try_from(pid)
+            .ok()
+            .and_then(Self::from_raw)
+            .expect("a child's pid is a positive i32")
+    }
+
     pub(crate) const fn as_raw(self) -> i32 {
         self.0.get()
     }
@@ -64,15 +72,6 @@ impl Pgid {
         // SAFETY: every `Pgid` constructor admits only positive integers.
         unsafe { rustix::process::Pid::from_raw_unchecked(self.as_raw()) }
     }
-
-    /// `SIGKILL` every member — the Job Object's kill on Windows.  Idempotent,
-    /// and harmless on a group that has already left.
-    pub(crate) fn kill(self) {
-        #[cfg(unix)]
-        self.signal_group(KILL);
-        #[cfg(windows)]
-        windows::kill_pipeline_group(self);
-    }
 }
 
 impl std::fmt::Display for Pgid {
@@ -81,23 +80,130 @@ impl std::fmt::Display for Pgid {
     }
 }
 
-#[cfg(unix)]
-impl Pgid {
-    /// Send `signal` to every process in this group via `kill(-pgid, sig)`.
-    ///
-    /// Async-signal-safe: one libc call, no allocation, no locking.  Failure is
-    /// ignored — the pipeline-abort and Ctrl-Z callers have no recovery, and
-    /// `ESRCH` on an already-empty group is the outcome they wanted anyway.
-    pub(crate) fn signal_group(self, signal: Signal) {
-        unsafe {
-            libc::kill(-self.as_raw(), signal.number());
+/// A group signal borrowed from its leader's unreaped pin. Minted only by
+/// `Watch::leader_group` and `ChildHandle::leader_group`; on Windows it
+/// carries the label alone.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LeaderGroup<'a> {
+    leader: Pgid,
+    _pin: PhantomData<&'a ()>,
+}
+
+impl<'a> LeaderGroup<'a> {
+    /// `leader` must be the pid of the child `pin` keeps unreaped for `'a`.
+    pub(in crate::process) const fn pinned<P: ?Sized>(leader: Pgid, _pin: &'a P) -> Self {
+        Self {
+            leader,
+            _pin: PhantomData,
         }
+    }
+
+    pub(crate) const fn label(self) -> Pgid {
+        self.leader
+    }
+}
+
+#[cfg(unix)]
+impl LeaderGroup<'_> {
+    /// `kill(-pgid, signal)`. Async-signal-safe. `ESRCH`, an emptied group, is
+    /// the outcome every caller wanted, so failure is ignored.
+    pub(crate) fn signal(self, signal: Signal) {
+        unsafe {
+            libc::kill(-self.leader.as_raw(), signal.number());
+        }
+    }
+
+    pub(crate) fn kill(self) {
+        self.signal(KILL);
+    }
+}
+
+/// Authority to signal one process group, held with the witness of its identity.
+/// Cloning shares the witness.
+#[derive(Clone)]
+pub(crate) struct GroupHandle(Identity);
+
+#[derive(Clone)]
+enum Identity {
+    /// A group led by ral's child, pinned by its unreaped watch.
+    #[cfg(unix)]
+    Leader(Arc<super::Watch>),
+    /// An envelope's payload group, held by a pidfd on its original leader.
+    #[cfg(target_os = "linux")]
+    Payload(Arc<PayloadGroup>),
+    #[cfg(windows)]
+    Job(Arc<JobGroup>),
+}
+
+impl GroupHandle {
+    #[cfg(unix)]
+    pub(crate) fn led_by(leader: Arc<super::Watch>) -> Self {
+        Self(Identity::Leader(leader))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn payload(group: PayloadGroup) -> Self {
+        Self(Identity::Payload(Arc::new(group)))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn job(group: Arc<JobGroup>) -> Self {
+        Self(Identity::Job(group))
+    }
+
+    /// Every member. `ESRCH`, an emptied group, is ignored.
+    #[cfg(unix)]
+    pub(crate) fn signal(&self, signal: Signal) {
+        match &self.0 {
+            Identity::Leader(watch) => watch.leader_group().signal(signal),
+            #[cfg(target_os = "linux")]
+            Identity::Payload(group) => group.signal(signal),
+        }
+    }
+
+    /// `CTRL_BREAK_EVENT` to every member.
+    #[cfg(windows)]
+    pub(crate) fn interrupt(&self) {
+        self.as_job().interrupt();
+    }
+
+    /// `SIGKILL` every member; on Windows, terminate the Job. Idempotent.
+    pub(crate) fn kill(&self) {
+        #[cfg(unix)]
+        self.signal(KILL);
+        #[cfg(windows)]
+        self.as_job().kill();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn try_reap(&self) -> ReapStatus {
+        self.as_job().try_reap()
+    }
+
+    #[cfg(windows)]
+    fn as_job(&self) -> &JobGroup {
+        let Identity::Job(job) = &self.0;
+        job
+    }
+}
+
+impl std::fmt::Debug for GroupHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match &self.0 {
+            #[cfg(unix)]
+            Identity::Leader(watch) => watch.leader_group().label(),
+            #[cfg(target_os = "linux")]
+            Identity::Payload(_) => return f.write_str("GroupHandle(payload)"),
+            #[cfg(windows)]
+            Identity::Job(job) => job.label(),
+        };
+        f.debug_tuple("GroupHandle").field(&label).finish()
     }
 }
 
 /// A launch's requested group placement and terminal responsibility.
 ///
-/// Unix lowers the request into a copyable step applied in `pre_exec` before
+/// Unix lowers the request into a [`Step`] applied in `pre_exec` before
 /// `execve`; Windows maps it onto a Job Object at the launch boundary.
 #[derive(Debug)]
 pub(crate) enum Placement {
@@ -105,12 +211,12 @@ pub(crate) enum Placement {
     Inherit,
     /// Lead a fresh *session* (`setsid`): with no controlling terminal, the
     /// child cannot signal — through the shared tty or `tcgetpgrp` — whatever
-    /// owns one.  Its pgid still equals its pid, so `kill(-pgid, …)` still
-    /// reaches the subtree.  Used by a headless child, which never takes a
+    /// owns one. It still leads its own group, so a group signal still
+    /// reaches the subtree. Used by a headless child, which never takes a
     /// terminal, and by `detach`'s intermediate.
     NewSession,
-    /// Join a pipeline's group as a non-leader (`setpgid(0, leader)`), under
-    /// the stage scope its owner delivers for.
+    /// Join a pipeline's group as a non-leader, under the stage scope its
+    /// owner delivers for.
     Join(Membership),
     /// Lead a fresh group in ral's session, lent the terminal.
     Tenant(PreparedTerminalLoan),
@@ -124,23 +230,30 @@ impl Placement {
             Self::Inherit => Step::Inherit,
             Self::Tenant(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
-            Self::Join(membership) => Step::Join(membership.group()),
+            Self::Join(membership) => Step::Join(membership.group().to_owned()),
         }
     }
 }
 
-/// The resource-free placement operation applied at birth.
-#[derive(Clone, Copy, Debug)]
+/// What a member holds of the group it joins: the label `setpgid` needs on
+/// Unix, where members never signal; the Job on Windows, where joining needs it.
+#[cfg(unix)]
+pub(crate) type Joined = Pgid;
+#[cfg(windows)]
+pub(crate) type Joined = GroupHandle;
+
+/// The placement operation applied at birth.
+#[derive(Clone, Debug)]
 pub(super) enum Step {
     Inherit,
     NewLeader,
     NewSession,
-    Join(Pgid),
+    Join(Joined),
 }
 
 impl Step {
     /// Whether a failed birth must kill the child's whole fresh group.
-    pub(super) const fn leads(self) -> bool {
+    pub(super) const fn leads(&self) -> bool {
         matches!(self, Self::NewLeader | Self::NewSession)
     }
 }
@@ -149,17 +262,17 @@ impl Step {
 /// group's owner delivers to the whole group.
 #[derive(Clone, Debug)]
 pub(crate) struct Membership {
-    group: Pgid,
+    group: Joined,
     stage: Scope,
 }
 
 impl Membership {
-    pub(crate) const fn new(group: Pgid, stage: Scope) -> Self {
+    pub(crate) const fn new(group: Joined, stage: Scope) -> Self {
         Self { group, stage }
     }
 
-    pub(crate) const fn group(&self) -> Pgid {
-        self.group
+    pub(crate) const fn group(&self) -> &Joined {
+        &self.group
     }
 
     /// Only what struck beneath the stage is the member's own to open.
@@ -171,13 +284,15 @@ impl Membership {
 /// The process group a child or pipeline landed in, and so who signals it.
 #[derive(Clone, Debug)]
 pub(crate) enum Group {
-    /// Its own: signalled and killed whole.
-    Owns(Pgid),
+    /// Its own, led by the child or the pipeline's anchor: signalled and
+    /// killed whole through a handle the collector mints from that leader's
+    /// watch.
+    Owns,
     /// A confining envelope's payload's, which the envelope's session keeps
     /// apart from every group ral addresses: signalled and killed whole.  The
     /// envelope itself is nobody's to address.
     #[cfg(target_os = "linux")]
-    Enveloped(Pgid),
+    Enveloped(GroupHandle),
     /// A pipeline's, whose owner delivers what the stage holds.
     Joins(Membership),
     /// ral's own: never signalled whole, so its children go by pid.
@@ -185,22 +300,12 @@ pub(crate) enum Group {
 }
 
 impl Group {
-    /// The group signalled and killed whole, an owner's alone.
-    pub(crate) const fn owned(&self) -> Option<Pgid> {
-        match self {
-            Self::Owns(group) => Some(*group),
-            #[cfg(target_os = "linux")]
-            Self::Enveloped(group) => Some(*group),
-            Self::Joins(_) | Self::Shares => None,
-        }
-    }
-
     /// An envelope's payload group, which no signal to another group reaches.
-    pub(crate) const fn enveloped(&self) -> Option<Pgid> {
+    pub(crate) const fn enveloped(&self) -> Option<&GroupHandle> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Enveloped(payload) => Some(*payload),
-            Self::Owns(_) | Self::Joins(_) | Self::Shares => None,
+            Self::Enveloped(payload) => Some(payload),
+            Self::Owns | Self::Joins(_) | Self::Shares => None,
         }
     }
 
@@ -209,7 +314,7 @@ impl Group {
     /// interrupt, the tty's Ctrl-C having reached that group whole.
     pub(crate) fn owes(&self, cause: CancelCause) -> bool {
         match self {
-            Self::Owns(_) => true,
+            Self::Owns => true,
             #[cfg(target_os = "linux")]
             Self::Enveloped(_) => true,
             Self::Joins(m) => m.owes(cause),
@@ -218,7 +323,7 @@ impl Group {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::process::cancel::DurableRoot;

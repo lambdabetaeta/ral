@@ -1,5 +1,5 @@
 use super::*;
-use crate::process::{ChildHandle, Launch, Leader, StdioSpec};
+use crate::process::{ChildHandle, Launch, LeaderGroup, StdioSpec};
 use crate::test_helper::terminal::{self, Checkpoint, Mode, PrivatePty};
 use rustix::termios::{LocalModes, tcgetattr, tcgetpgrp, tcsetpgrp};
 #[cfg(target_os = "linux")]
@@ -7,10 +7,7 @@ use rustix::termios::{OptionalActions, tcsetattr};
 
 /// Own a fresh leader until its last kill; reap only after killing the group.
 /// This also tears down mode-changing children on an assertion failure.
-struct ModeChild {
-    child: Option<ChildHandle>,
-    leader: Leader,
-}
+struct ModeChild(Option<ChildHandle>);
 
 impl ModeChild {
     fn spawn(pty: &PrivatePty, script: &str) -> (Self, Checkpoint) {
@@ -24,18 +21,19 @@ impl ModeChild {
         let spawned = launch
             .spawn_leader(&DurableRoot::default().child())
             .expect("spawn a private mode-changing group");
-        (
-            Self {
-                child: Some(spawned.child),
-                leader: spawned.group,
-            },
-            observer,
-        )
+        (Self(Some(spawned.child)), observer)
+    }
+
+    fn group(&self) -> LeaderGroup<'_> {
+        self.0
+            .as_ref()
+            .expect("a stopped child leads no group")
+            .leader_group()
     }
 
     fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            self.leader.pgid().kill();
+        if let Some(mut child) = self.0.take() {
+            child.leader_group().kill();
             let _ = child.kill();
             child.reap().expect("reap the killed mode-changing child");
         }
@@ -57,8 +55,8 @@ fn successful_loan(pty: &PrivatePty, foreign_foreground: bool) {
         ready.expect(b'R').unwrap();
         // The fixture blocks SIGTTOU on this helper thread. The captured
         // foreground belongs to a live child, not the helper's own group.
-        tcsetpgrp(pty.slave(), child.leader.pgid().as_pid()).unwrap();
-        assert_ne!(child.leader.pgid().as_pid(), helper_group);
+        tcsetpgrp(pty.slave(), child.group().label().as_pid()).unwrap();
+        assert_ne!(child.group().label().as_pid(), helper_group);
         Some((child, ready))
     } else {
         None
@@ -74,11 +72,11 @@ fn successful_loan(pty: &PrivatePty, foreign_foreground: bool) {
     );
     checkpoint.expect(b'R').unwrap();
     terminal = prepared
-        .lend(&child.leader)
+        .lend(child.group())
         .unwrap_or_else(|(_, error)| panic!("real handoff refused: {error}"));
     assert_eq!(
         tcgetpgrp(pty.slave()).unwrap(),
-        child.leader.pgid().as_pid()
+        child.group().label().as_pid()
     );
     checkpoint.release_line().unwrap();
     checkpoint.expect(b'M').unwrap();
@@ -137,7 +135,7 @@ fn handoff_resumes_a_group_stopped_before_it_received_the_terminal() {
             let deadline = Instant::now() + terminal::WAIT;
             loop {
                 if waitid(
-                    WaitId::Pid(child.leader.pgid().as_pid()),
+                    WaitId::Pid(child.group().label().as_pid()),
                     WaitIdOptions::STOPPED | WaitIdOptions::NOHANG,
                 )
                 .unwrap()
@@ -149,7 +147,7 @@ fn handoff_resumes_a_group_stopped_before_it_received_the_terminal() {
                 std::thread::sleep(Duration::from_millis(1));
             }
             terminal = prepared
-                .lend(&child.leader)
+                .lend(child.group())
                 .unwrap_or_else(|(_, error)| panic!("real handoff refused: {error}"));
             checkpoint.expect(b'R').unwrap();
             child.stop();
@@ -177,7 +175,7 @@ fn a_refused_handoff_keeps_modes_guarded_until_after_the_child_is_reaped() {
             let first = tcgetattr(pty.slave()).unwrap();
             assert!(!first.local_modes.contains(LocalModes::ECHO));
             assert!(first.local_modes.contains(LocalModes::ICANON));
-            let error = match retained.take().unwrap().lend(&child.leader) {
+            let error = match retained.take().unwrap().lend(child.group()) {
                 Err((prepared, error)) => {
                     retained = Some(prepared);
                     error
