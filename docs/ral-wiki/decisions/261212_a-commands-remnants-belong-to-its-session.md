@@ -46,7 +46,7 @@ dead engine's tree by that pid-named path, which a new engine could reuse.
   its session, so adoption moves its held descriptor from the command to the
   session's ledger. Moving the processes is refused: migration would read
   numeric pids and write them as root, racing forks and possibly moving a
-  stranger with a reused pid, and cgroupfs refuses renames across parents.
+  stranger with a reused pid, and cgroup2 refuses every rename (`EPERM`).
 - **Kill or adopt is decided at settlement, from causes alone.**
 
   | event | the domain |

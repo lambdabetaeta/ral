@@ -25,15 +25,17 @@ authority needed a name.
 ## The obstacle was a flag we chose, not a property of confinement
 
 `core/src/sandbox/linux.rs` passed bwrap `--die-with-parent` on every launch.
-That is `prctl(PR_SET_PDEATHSIG, SIGKILL)` over the whole envelope, and it is
-there for a good reason: a confinement orphaned by a crash should not outlive
-the session that authorised it.
+That is `prctl(PR_SET_PDEATHSIG, SIGKILL)`, armed by bwrap in each of its
+processes after setup. It fires when the parent *thread* exits, and it
+reaches the payload's descendants only through a PID namespace, whose init's
+death kills every member. It is there for a good reason: a confinement
+orphaned by a crash should not outlive the session that authorised it.
 
 Against a double fork it is not merely unhelpful — it is *indeterminate*. The
 survivor's parent is the intermediate, which `_exit(0)`s as soon as it has
 written the pid back. Whether the flag ever fires depends on which of bwrap's
-`prctl` and that `_exit` the scheduler runs first: lose the race and the whole
-sandbox tree is `SIGKILL`ed moments after birth; win it and the flag is dead,
+`prctl` and that `_exit` the scheduler runs first: lose the race and the
+survivor is `SIGKILL`ed moments after birth; win it and the flag is dead,
 because pdeathsig set after the parent is gone never fires. Either way the
 receipt describes something that may not exist. The old gate read this as "a
 sandbox kills its envelope, so a survivor under one is a promise the OS

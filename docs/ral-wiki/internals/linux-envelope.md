@@ -338,6 +338,14 @@ cannot is a host bind like any other, present only where something needs it.**
   the projection's binds. Where the host builds no cgroup namespace
   (`HostEnvelope::private_cgroup`), the host's tree is the true one and is bound
   as it is.
+- **The tree is read-only, which stops a move but not a birth.** A write to
+  `cgroup.procs` meets `EROFS`. `clone3(CLONE_INTO_CGROUP)`, however, names
+  its cgroup by descriptor, and the kernel's check (`cgroup_may_write`) asks
+  the inode's permission, never the mount's flags: a child may be born
+  straight into any cgroup the tree shows whose `cgroup.procs` ral's uid may
+  write. Only seccomp closes this, refusing `clone3` with `ENOSYS`, and only
+  on x86-64 and aarch64, where the deny-set exists
+  ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
 
 Pinned by `authority::sandbox::linux::tests::render::sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads`
 and `spawn::a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces`.

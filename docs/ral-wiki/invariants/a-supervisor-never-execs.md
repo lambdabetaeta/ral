@@ -25,12 +25,24 @@ of the supervisor and of the `SIGSEGV` example below.
   tells it on a close-on-exec pipe, and the supervisor reports `refused`, never
   `unstarted`, which is the file's `execve` alone
   ([[invariants/a-launchs-report-is-the-trampolines-alone|the report's records]]).
-- **The supervisor itself sets no death signal.** Its life is tied to ral's by
-  the envelope: a launch the session keeps passes bwrap `--die-with-parent`,
-  so the envelope, and the supervisor inside it, ends when ral does. A
-  surrendered (`detach`) launch does not, deliberately: the survivor must
-  outlive ral. The supervisor outlives every signal sent to the
-  payload's group but `SIGKILL`.
+- **The supervisor sets no death signal of its own, and bwrap's tie to ral
+  is weaker than it looks.** A launch the session keeps passes bwrap
+  `--die-with-parent`, i.e. a `PR_SET_PDEATHSIG(SIGKILL)` that bwrap arms in
+  each process of its chain, the supervisor last, each only after its own
+  fork and setup. Three things follow:
+  - it fires when the parent *thread* exits: the monitor's when the ral
+    thread that spawned bwrap exits, not when ral does;
+  - bwrap never checks `getppid`, so a parent that dies before a link is
+    armed leaves that link untied;
+  - it reaches what the program forked only through a PID namespace, whose
+    init's death kills every member. Without one it ends the supervisor, the
+    program follows by its own death signal, and the program's children
+    survive.
+
+  A surrendered (`detach`) launch passes no tie, deliberately: the survivor
+  must outlive ral
+  ([[related/process-lifetime-domains|process-lifetime-domains]]). The
+  supervisor outlives every signal sent to the payload's group but `SIGKILL`.
 - **`SIGPIPE` is ignored before the supervisor writes**, so a vanished reader
   (a detached launch whose parent is gone) is a failed write, never a death.
   A write that fails finds nobody to tell and is dropped. The report's end is
