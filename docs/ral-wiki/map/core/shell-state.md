@@ -88,8 +88,9 @@ Beside it:
   strings, refusing `PWD` and `OLDPWD`.
 - `walk.rs` — `Shell::admitted_walk` resolves a walk's root, asks the grant
   of it, and hands `path::tree::Walk` the live grant and cancel scope;
-  `AdmittedWalk::next` raises any entry it could not read but one removed
-  since its listing; `Shell::walk_beneath` makes an absent root `NotFound`.
+  `AdmittedWalk::next` raises a root it could not read, yields an unreadable
+  entry beneath it as an `Error` and continues, and skips one removed after
+  its listing; `Shell::walk_beneath` makes an absent root `NotFound`.
 
 `core/src/builtin.rs`:
 

@@ -238,9 +238,11 @@ function of its layers.**
   so a denied root refuses even where absent, and supplies the live region,
   scope and naming spelling. The walk yields every entry its filter reaches
   but could not read (`Found::unread`), whatever the filter would yield, so no
-  reader is left unaware of one. `AdmittedWalk` raises whatever it could not
-  read, root or beneath, but an entry removed since its listing: a walk
-  answers for all it reaches or fails, as synod's manifest does. It converts
+  reader misses one. `AdmittedWalk::next` yields each entry as a `Result`: an
+  entry beneath the root that it could not read is an `Error` naming it as
+  the reader spelled it, and the walk continues. `glob` fails on it; exarch's
+  searches report it on stderr and skip it. A root it could not read is an
+  error, and an entry removed after its listing is skipped. It converts
   cancellation to a non-catchable stop and gives naming errors their caller's
   context.
 

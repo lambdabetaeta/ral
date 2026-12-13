@@ -1239,6 +1239,42 @@ fn explore_dir_skips_ignored_and_hidden_entries() {
     assert_eq!(r.value.as_deref(), Some("src,src/a.rs"));
 }
 
+/// A search skips a directory it cannot enter, reports it on stderr, and
+/// returns what it could read.
+#[cfg(unix)]
+#[test]
+fn a_search_reports_and_skips_a_directory_it_cannot_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        ral_core::errln!("skipped: root enters every directory");
+        return;
+    }
+    let engine = fresh();
+    let scratch = scratch_dir("search-locked");
+    let tmp = scratch
+        .path()
+        .canonicalize()
+        .expect("canonical scratch dir");
+    std::fs::create_dir(tmp.join("locked")).expect("create fixture dir");
+    for file in ["locked/a.rs", "b.rs"] {
+        std::fs::write(tmp.join(file), "").expect("write fixture");
+    }
+    let mode = |m| std::fs::set_permissions(tmp.join("locked"), PermissionsExt::from_mode(m));
+    mode(0o000).expect("lock the fixture dir");
+    let r = run_once(
+        &engine,
+        &format!("cd '{}'\nintercalate ',' !{{find-files rs .}}", shown(&tmp)),
+    );
+    mode(0o700).expect("unlock the fixture dir");
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert_eq!(r.exit, 0, "stderr was {stderr:?}");
+    assert_eq!(r.value.as_deref(), Some("b.rs"));
+    assert!(
+        stderr.contains("find-files") && stderr.contains("locked") && stderr.contains("skipped"),
+        "{stderr}"
+    );
+}
+
 /// A negative depth is a runtime refusal; a non-Int one never gets that far,
 /// the type check refusing it first.
 #[test]

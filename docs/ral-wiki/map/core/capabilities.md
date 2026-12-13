@@ -504,10 +504,12 @@ spells it, so no match is named by nothing.
 `~`/`xdg:` expansion, its spelling where that reads against the whole cwd
 (Windows `\x` and `D:x` give absolute names); `Shell::locate_existing` asks
 the grant of the root, so a denied root, there or not, is refused and an
-absent one is `None`; it selects the live region and scope, raises whatever
-the walk could not read, root or beneath, but an entry removed since its
-listing, and converts cancellation to a non-catchable stop and naming failures
-to contextual errors. `glob` takes `None` as no match; `Shell::walk_beneath`, which exarch's
+absent one is `None`; it selects the live region and scope, raises a root the
+walk could not read, yields an unreadable entry beneath it as an `Error` (named
+as the reader spelled it) and continues, skips one removed after its listing,
+and converts cancellation to a non-catchable stop and naming failures to
+contextual errors. `glob` fails on such an entry and takes `None` as no match;
+exarch's searches report it on stderr and skip it (`next_read`); `Shell::walk_beneath`, which exarch's
 `grep-files`, `grep-hidden`, `find-files` and `explore-dir` use over
 `Walk::search`, takes it as `NotFound`.
 

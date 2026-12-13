@@ -70,34 +70,33 @@ impl Shell {
 }
 
 impl<F: Filter> AdmittedWalk<F> {
-    /// The next entry the walk read.  A walk answers for all it reaches or
-    /// fails; an entry removed since its directory was listed is absent.
+    /// The next entry, or an error for one the walk could not read.  The walk
+    /// continues past it; the caller decides whether to fail.  An entry
+    /// removed after its directory was listed is skipped.
     ///
     /// # Errors
-    /// The scope's cancellation, as a non-catchable stop; any other entry the
-    /// walk could not read.
+    /// The scope's cancellation, as a non-catchable stop; a root the walk
+    /// could not read.
     #[allow(
         clippy::should_implement_trait,
         reason = "a stop is an error that ends the walk, not an item"
     )]
-    pub fn next(&mut self) -> Settled<Option<WalkEntry>> {
+    pub fn next(&mut self) -> Settled<Option<Result<WalkEntry, Error>>> {
         for entry in self.entries.by_ref() {
             let entry = entry.map_err(Break::from)?;
-            let beneath = entry.depth() > 0;
-            match entry.found.unread() {
-                None => return Ok(Some(entry)),
-                Some(e) if beneath && e.kind() == io::ErrorKind::NotFound => {}
-                Some(e) => {
-                    let subject = IoSubject::Path(quote_native(entry.shown.as_path().as_os_str()));
-                    let narrow = beneath.then(|| {
-                        format!(
-                            "`{}` leaves nothing out: make this readable, or ask for less",
-                            self.who
-                        )
-                    });
-                    let error = Error::io(IoOperation::Walk, subject, e).with_context(self.who);
-                    return Err(error.with_hints(narrow).into());
-                }
+            let Some(e) = entry.found.unread() else {
+                return Ok(Some(Ok(entry)));
+            };
+            let named = entry.name(self.spelled.as_deref()).map_or_else(
+                |_| quote_native(entry.shown.as_path().as_os_str()),
+                |name| quote_native(OsStr::new(&name)),
+            );
+            let unread =
+                || Error::io(IoOperation::Walk, IoSubject::Path(named), e).with_context(self.who);
+            match entry.depth() {
+                0 => return Err(unread().into()),
+                _ if e.kind() == io::ErrorKind::NotFound => {}
+                _ => return Ok(Some(Err(unread()))),
             }
         }
         Ok(None)
@@ -129,6 +128,11 @@ mod tests {
             .expect("the root is there")
     }
 
+    /// The walk's next entry, which it read.
+    fn read(walk: &mut AdmittedWalk) -> WalkEntry {
+        walk.next().unwrap().expect("an entry").expect("read")
+    }
+
     #[test]
     fn an_admitted_walk_that_is_cancelled_aborts() {
         let mut shell = crate::test_helper::core_shell();
@@ -153,7 +157,7 @@ mod tests {
         std::fs::write(dir.path().join("file"), "").unwrap();
         let mut shell = crate::test_helper::core_shell();
         let mut walk = walk(&mut shell, &shown(dir.path()));
-        assert_eq!(walk.next().unwrap().unwrap().depth(), 0);
+        assert_eq!(read(&mut walk).depth(), 0);
 
         let owner = shell.cancel_handle();
         owner.cancel(RootCause::Cancelled);
@@ -205,7 +209,7 @@ mod tests {
                 (absolute.as_str(), absolute.as_str()),
             ] {
                 let mut walk = walk(&mut shell, named);
-                let entry = walk.next().unwrap().unwrap();
+                let entry = read(&mut walk);
                 assert_eq!(walk.name(&entry).unwrap(), expected, "{named}");
             }
         }
@@ -234,6 +238,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_entry_the_walk_cannot_enter_is_an_error_and_the_walk_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            crate::errln!("skipped: running as root");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(dir.path().join("open"), "").unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let mut shell = crate::test_helper::core_shell();
+        let mut walk = walk(&mut shell, &shown(dir.path()));
+        let (root, failed, open) = (read(&mut walk), walk.next(), read(&mut walk));
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(root.depth(), 0);
+        let Ok(Some(Err(error))) = failed else {
+            panic!("an unenterable entry is an error item")
+        };
+        assert_eq!(error.context(), Some("walk"));
+        assert!(error.to_string().contains("closed"), "{error}");
+        assert_eq!(walk.name(&open).unwrap(), shown(dir.path().join("open")));
+        assert!(walk.next().unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_unnameable_entry_raises_a_contextual_error() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
@@ -242,8 +273,8 @@ mod tests {
         std::fs::write(dir.path().join("file"), "").unwrap();
         let mut shell = crate::test_helper::core_shell();
         let mut walk = walk(&mut shell, &shown(dir.path()));
-        assert_eq!(walk.next().unwrap().unwrap().depth(), 0);
-        let mut entry = walk.next().unwrap().unwrap();
+        assert_eq!(read(&mut walk).depth(), 0);
+        let mut entry = read(&mut walk);
         // APFS cannot store this name; naming an entry performs no I/O.
         entry.shown =
             LexicalPath::absolute(&dir.path().join(OsStr::from_bytes(b"bad-\xff"))).unwrap();

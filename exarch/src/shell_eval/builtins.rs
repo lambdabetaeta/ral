@@ -18,8 +18,8 @@ use ral_core::fact::{
     Utf8Failure, Utf8Subject, ValueShape,
 };
 use ral_core::path::Reading;
-use ral_core::path::tree::Walk;
-use ral_core::shell::runtime::{Mooring, Observed, Settled};
+use ral_core::path::tree::{Filter, Walk, WalkEntry};
+use ral_core::shell::runtime::{AdmittedWalk, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
@@ -458,6 +458,21 @@ const fn grep_name(hidden: bool) -> &'static str {
     if hidden { "grep-hidden" } else { "grep-files" }
 }
 
+/// The next entry a search reads.  An entry the walk could not read is
+/// reported on stderr and skipped.
+fn next_read<F: Filter>(
+    walk: &mut AdmittedWalk<F>,
+    shell: &mut Shell,
+) -> Settled<Option<WalkEntry>> {
+    while let Some(entry) = walk.next()? {
+        match entry {
+            Ok(entry) => return Ok(Some(entry)),
+            Err(e) => drop(shell.write_stderr(format!("{e}; skipped\n").as_bytes())),
+        }
+    }
+    Ok(None)
+}
+
 /// Search `path`, a file or a directory walked recursively (Rust regex),
 /// streaming each file once.  Beneath `path` the walk skips hidden and
 /// ignored entries, or with `hidden` only `.git`, and never leaves `path`'s
@@ -493,7 +508,7 @@ fn search_tree(
         .build();
 
     let mut results = Vec::new();
-    while let Some(entry) = walk.next()? {
+    while let Some(entry) = next_read(&mut walk, shell)? {
         if !entry.is_file() {
             continue;
         }
@@ -908,7 +923,7 @@ fn builtin_explore_dir(
         Walk::search(root, false).max_depth(Some(depth))
     })?;
     let mut entries = Vec::new();
-    while let Some(entry) = walk.next()? {
+    while let Some(entry) = next_read(&mut walk, shell)? {
         if entry.depth() > 0 {
             entries.push(ValClos::string(walk.name(&entry)?));
         }
@@ -932,7 +947,7 @@ fn builtin_find_files(args: &[ValClos], _mooring: &Mooring, shell: &mut Shell) -
     let path = args[1].as_str("find-files")?;
     let mut walk = shell.walk_beneath(path, "find-files", |root| Walk::search(root, false))?;
     let mut files = Vec::new();
-    while let Some(entry) = walk.next()? {
+    while let Some(entry) = next_read(&mut walk, shell)? {
         if entry.is_file() {
             files.push(walk.name(&entry)?);
         }

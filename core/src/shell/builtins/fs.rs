@@ -165,6 +165,13 @@ pub(super) fn builtin_glob(args: &[ValClos], shell: &mut Shell) -> Settled<ValCl
     let mut hits = Vec::new();
     if let Some(mut walk) = shell.admitted_walk(glob.prefix(), "glob", |root| glob.walk(root))? {
         while let Some(entry) = walk.next()? {
+            let entry = entry.map_err(|e| {
+                e.with_hint(
+                    "`glob` returns all matches or fails: make this readable, or change the \
+                     pattern so that it does not enter it, e.g. by listing the folders to \
+                     search: `src/{lib,bin}/**/*.rs`",
+                )
+            })?;
             if glob.matches(&entry) {
                 hits.push(walk.name(&entry)?);
             }
