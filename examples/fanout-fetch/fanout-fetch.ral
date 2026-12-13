@@ -1,9 +1,9 @@
 #!/usr/bin/env ral
-# Footgun: `xargs -P8 curl -o out/$(basename {})` swallows every per-URL
-# failure — a 404 vanishes into the exit-status noise — and two URLs with
-# the same basename clobber one file.  Here `par` returns a structured
-# result per input, so failures land in the manifest and "what broke?" is
-# one `filter`.
+# Footgun: the shell expands `$(basename {})` once, before xargs runs, on
+# the literal `{}`, so every output path is `out/https://…`, which curl
+# cannot create: every fetch fails, and xargs exits 123 without saying
+# which URL did.  Here `par` returns one record per URL, so a failure lands
+# in the manifest with its message, and "what broke?" is one `filter`.
 
 let [list_file, out_dir] = args
 

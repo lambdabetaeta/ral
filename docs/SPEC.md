@@ -1851,7 +1851,7 @@ Redirects attach input or output to one command or compound command:
 | `< path` | Read standard input from a file. |
 | `<< value` | Read standard input from a string value. |
 
-Any stage takes trailing redirects, `if` and `case` included: `if $ok { a } { b } > log`. A command's redirects may also stand between its arguments: `cmd a > f b`.
+Any stage takes trailing redirects, `if` and `case` included: `if $ok { a } else { b } > log`. A command's redirects may also stand between its arguments: `cmd a > f b`.
 
 A redirected stage must be ready to run, not a partial application waiting for
 arguments. This holds for every redirect, including stdin, stderr and `2>&1`:
@@ -2559,7 +2559,7 @@ A named handler reinterprets one command name:
 ```ral
 within [handlers: [:,
     git: { |args|
-        echo "git called with: $args"
+        echo "git called with: !{intercalate ' ' $args}"
     },
 ]] {
     git status
@@ -2574,7 +2574,7 @@ head, rendered as text. Use `[:, git: { |args| … }]` for one handler and
 there is no record-to-map conversion. The map may be computed or bound elsewhere:
 
 ```ral
-let h = [:, git: { |args| echo "git called with: $args" }]
+let h = [:, git: { |args| echo "git called with: !{intercalate ' ' $args}" }]
 within [handlers: $h] { git status }
 ```
 

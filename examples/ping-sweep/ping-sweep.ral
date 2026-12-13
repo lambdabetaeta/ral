@@ -1,11 +1,11 @@
 #!/usr/bin/env ral
-# Footgun: `for h in $hosts; do ping -c1 $h & done; wait` throws away the
-# host→result mapping — you get a jumble of ping output and `wait` yields
-# only the last job's exit code. `par` returns one up/down record per
-# host, in input order, however the pings interleave.
+# Footgun: each background job prints its line when its ping returns, so the
+# report comes out in completion order, different from run to run, and a
+# bare `wait` returns 0 whatever the jobs did.  Here `par` returns one
+# up/down record per host, in input order, however the pings finish.
 
 let results = par { |h|
-    return [host: $h, up: !{succeeds { ping -c1 -W1 $h }}]
+    return [host: $h, up: !{succeeds { ping -c1 -W1 $h > /dev/null 2>&1 }}]
 } !{args} !{nproc}
 for $results { |r|
     let mark = if $r[up] { return 'up  ' } else { return 'down' }

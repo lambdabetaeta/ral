@@ -114,8 +114,10 @@ avoid.
 - one `$[...]` expression language for arithmetic, comparison, and Boolean
   logic.
 
-Outside quotes, `$dir/file` is two arguments. `"$dir/file"` is one constructed
-string. Quoting concatenates; it does not disinfect.
+Outside quotes, `$dir/file` is refused: whitespace separates words and nothing
+joins them, so the error offers both readings, `$dir /file` and
+`"$dir/file"`. The quoted form is one constructed string. Quoting
+concatenates; it does not disinfect.
 
 The cost is real: POSIX habits transfer imperfectly, and scripts are rewritten
 rather than ported. The gain is a surface small enough to hold in one head,
@@ -137,9 +139,9 @@ principal type rather than changing what the same body may read.
 External data need not choose between records and maps in advance.
 `from-json`, `from-csv` and `env` admit each result against the type the script
 uses at that call, before the value escapes. CSV and environment cells remain
-text: a numeric use is refused at the door, not silently converted. The cost
-is one explicit word, `nth`, for a computed list position; the gain is one
-meaning for each written read.
+text: a numeric use is refused when the data is read in, not silently
+converted. The cost is one explicit word, `nth`, for a computed list position;
+the gain is one meaning for each written read.
 
 ## Lexical data, dynamic authority
 

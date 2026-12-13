@@ -1,8 +1,9 @@
 #!/usr/bin/env ral
-# Footgun: the bash idiom dies under `set -e` twice — `diff` exits 1 when
-# the files differ, and `grep -c` exits 1 on a zero count — so identical
-# files, or a file with nothing added, abort the script.  Here a count is
-# `length` of a filtered list; no exit status ever enters the reckoning.
+# Footgun: `diff` exits 1 when the files differ, so under `set -e` the
+# assignment `d=$(diff …)` ends the script in the one case it exists for:
+# identical files report 0 and 0, and any difference prints nothing and
+# fails.  Here a count is `length` of a filtered list; no exit status ever
+# enters the reckoning.
 
 let [old, new] = args
 let olds = from-lines < $old

@@ -2,8 +2,9 @@
 # Footgun: the obvious reader for key=value config is `source app.env`, which
 # executes it — `LOG=$(rm -rf "${HOME}/tmp")` deletes on read, `path=…` clobbers
 # the script's own variable, `WIN=C:\Users\me` loses backslashes.  Hand-parsing
-# costs `read -r`, `|| [[ -n $line ]]`, `${pairs[@]+…}` and a jq fold (jq's
-# the named-args object keeps the first dup key) — every time.  ral only ever parses it.
+# costs `read -r`, `|| [[ -n $line ]]`, `${pairs[@]+…}` and a jq fold, because
+# jq's `--arg`, and the `$ARGS.named` object it builds, keep the first of a
+# repeated key — every time.  ral only ever parses it.
 
 let [path] = args
 

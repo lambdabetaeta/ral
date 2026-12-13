@@ -1,9 +1,10 @@
 #!/usr/bin/env ral
-# Footgun: `git shortlog -sn` with no revision reads the commit list
-# from *stdin* whenever stdout is not a terminal — so in a script or a
-# pipeline it silently hangs or emits nothing.  Here we tally `git log`
-# ourselves: a real list of [name, count] records, no tty-dependent
-# behaviour and nothing to re-parse from padded columns.
+# Footgun: `git shortlog -sn` with no revision reads the commit list from
+# stdin whenever stdin is not a terminal — so under cron, in CI or at the end
+# of a pipe it summarises whatever arrives there, often nothing, and never
+# reads the repository.  Here we tally `git log` ourselves: a real list of
+# [name, count] records, no tty-dependent behaviour and nothing to re-parse
+# from padded columns.
 
 let [repo] = args
 
