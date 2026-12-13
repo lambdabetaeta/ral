@@ -1,8 +1,10 @@
 #!/usr/bin/env ral
-# Footgun: `(( count * 40 / max ))` in bash treats an empty or non-numeric
-# count as 0, so a malformed line draws an empty bar and slips by unnoticed.
-# Here `int` converts the count and *fails loudly* on anything that is not
-# a number, so bad data stops the chart instead of quietly distorting it.
+# Footgun: bash evaluates `count` as an arithmetic expression, and expands an
+# array subscript inside one, command substitution included. The data line
+# `plums max[$(touch PWNED)0]` therefore runs `touch`, and only afterwards
+# does `printf` complain about the number. Here a count is a string until
+# `int` converts it, and `int` refuses anything that is not a whole number, so
+# a bad line stops the chart before it can run anything.
 
 let [path] = args
 let rows = map { |l|

@@ -49,7 +49,7 @@
 .duo-note { margin-top: 0.55rem; font-size: 0.98rem; line-height: 1.6; color: var(--muted); }
 .duo-note span { display: block; }
 
-/* ── proof and exarch callouts ── */
+/* ── examples and product callouts ── */
 .powers { margin-top: 2.6rem; }
 .powers-body {
   display: flex;
@@ -128,15 +128,17 @@
   line-height: 1.72;
 }
 .prose p:last-child { margin-bottom: 0; }
-.prose code {
+/* Inline code only: a listing's <code> sits in a pane, which frames it. */
+.prose :not(pre) > code {
   padding: 0.04em 0.32em;
   font-family: var(--mono);
   font-size: 0.87em;
   background: var(--client);
   border: 1px solid var(--line);
 }
-.prose code.val { color: var(--val); }
-.prose code.cmd { color: var(--cmd); }
+/* A program and its output, set into the argument between paragraphs. */
+.prose .split { margin-bottom: 1.2rem; }
+.prose .split:last-child { margin-bottom: 0; }
 
 .example-more {
   margin-top: 0.7rem;

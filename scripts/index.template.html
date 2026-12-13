@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ral — a Unix shell grounded on algebraic effects</title>
-  <meta name="description" content="ral is a statically typed Unix shell that treats external commands as algebraic operations. Keep values inert; handle, confine, and audit effects.">
+  <title>ral — a shell grounded on algebraic effects</title>
+  <meta name="description" content="ral is a shell in which running a program is an operation, and the operating system only its default interpretation. Data never becomes code, a program is type-checked before any of it runs, and a block can be mocked, confined or audited.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -39,7 +39,8 @@
         <section class="hero">
           <p class="sigil" aria-hidden="true"><span class="bang">!</span><span class="brace">{}</span></p>
           <h1 class="wordmark">ral</h1>
-          <p class="thesis">Running a command is an <em>effect</em>.</p>
+          <p class="thesis">Running a program is an <em>operation</em>. The
+          operating system is only its default interpretation.</p>
         </section>
 
         <div class="duality">
@@ -49,8 +50,9 @@
               <p class="duo-sigil" aria-hidden="true">$</p>
               <p class="duo-line">A value <em>is</em>.</p>
               <p class="duo-note">
-                <span>A string, list, record, variant, or block; immutable.</span>
-                <span>Retrieve it; it cannot act by itself.</span>
+                <span>A string, number, list, record, variant or block. It is
+                immutable, and never read again as code.</span>
+                <span>Read it with <code>$</code>; it cannot act by itself.</span>
               </p>
             </div>
           </section>
@@ -60,101 +62,184 @@
               <p class="duo-sigil" aria-hidden="true">!</p>
               <p class="duo-line">A command <em>does</em>.</p>
               <p class="duo-note">
-                <span>A computation that may read, emit bytes, return, or fail.</span>
-                <span>Force it; the surrounding scope supplies its interpretation.</span>
+                <span>It may read and write bytes, return a value, or fail.</span>
+                <span>Force it with <code>!</code>; the scope around it decides
+                what running it means.</span>
               </p>
             </div>
           </section>
         </div>
 
         <section class="prose">
-          <p class="eyebrow">Effect handlers</p>
-          <h2>The program stays put; its world changes.</h2>
-          <p>Both programs below test a deployment without touching the network.
-          Bash makes <code>curl</code> a global shell function and must remember
-          to remove it. <code>ral</code> installs another interpretation of
-          <code>curl</code> for one dynamic extent. At the closing brace, the
-          operating system is the interpretation again.</p>
+          <p class="eyebrow">One operation, three scopes</p>
+          <h2>Reinterpret it, restrict it, record it.</h2>
+          <p>Because running a program is an operation, the code around it
+          decides how it is treated. Three forms do so, each for the extent of
+          a block: <code>within</code> reinterprets commands,
+          <code>grant</code> restricts them, and <code>audit</code> records
+          them.</p>
+          <div class="split stack">
+            <div class="pane ral">
+              <div class="ph">deploy.ral</div>
+<pre><code>let deploy = { |host|
+    let r = curl -fsS -X POST "https://$host/api/deploy" | from-json
+    echo "deployed to $host (rev $r[rev])"
+}
+
+within [handlers: [:, curl: { |_| echo #'{"rev": "abc123"}'# }]] {
+    deploy prod.example.com
+}
+
+let report = audit {
+    grant [exec: [allow: []]] { deploy prod.example.com }
+}
+echo $report[trail][0][what]</code></pre>
+            </div>
+            <div class="pane">
+              <div class="ph">output</div>
+<pre>deployed to prod.example.com (rev abc123)
+`check [decision: `denied, fields: [name: curl], resource: `exec]</pre>
+            </div>
+          </div>
+          <p>The mock never touches the network, and the denial comes before
+          <code>curl</code> starts.</p>
+        </section>
+
+        <section class="prose">
+          <p class="eyebrow">Data stays data</p>
+          <h2>A line of data cannot run a command.</h2>
+          <p>Both programs below draw a bar chart from lines of the form
+          <code>category count</code>. The bash is careful and idiomatic, yet
+          it evaluates each count as arithmetic, and that can run a command:
+          fed the line <code>plums max[$(touch PWNED)0]</code>, it creates
+          <code>PWNED</code>! In ral the count is a string until
+          <code>int</code> converts it, and <code>int</code> refuses it.</p>
         </section>
 
       </div>
 
       <div class="wrap wide" style="padding-top: 0">
         <div class="split landing-split">
-{{EFFECT_EXAMPLE}}
+{{DATA_EXAMPLE}}
         </div>
-        <p class="example-more"><a href="examples.html#mock-command">Open the full programs and footgun <span aria-hidden="true">&#8594;</span></a></p>
+        <p class="example-more"><a href="examples.html#histogram">Open both programs <span aria-hidden="true">&#8594;</span></a></p>
       </div>
 
       <div class="wrap" style="padding-top: 0">
 
         <section class="prose">
-          <p class="eyebrow">Values, not words</p>
-          <h2>Data is not a command waiting to happen.</h2>
-          <p>Most shells make safe argument passing a matter of quoting
-          discipline. <code>ral</code> removes word splitting from the language.
-          <code>args</code> returns a list of strings, and <code>for</code>
-          receives those exact values: <code>carol smith</code> cannot fracture
-          into two names.</p>
+          <p>The same holds everywhere: ral never splits, globs or re-reads a
+          value, and nothing joins words. Where bash would guess,
+          <code>--out=$file</code> is an error that offers both readings.</p>
         </section>
 
-      </div>
-
-      <div class="wrap wide" style="padding-top: 0">
-        <div class="split landing-split">
-{{VALUE_EXAMPLE}}
-        </div>
-        <p class="example-more"><a href="examples.html#hello">Open the full programs and footgun <span aria-hidden="true">&#8594;</span></a></p>
-      </div>
-
-      <div class="wrap" style="padding-top: 0">
+        <section class="prose">
+          <p class="eyebrow">Checked before it runs</p>
+          <h2>Nothing runs until the whole program checks.</h2>
+          <p>ral infers every type, with no annotations, and checks the whole
+          script before its first command starts: below, the misspelt field on
+          line 3 means that the <code>rm</code> on line 2 never runs.</p>
+          <div class="split stack">
+            <div class="pane ral">
+              <div class="ph">restart.ral</div>
+<pre><code>let server = [host: 'db.internal', port: 5432]
+rm -r build
+ssh $server[hots] 'systemctl restart db'</code></pre>
+            </div>
+            <div class="pane">
+              <div class="ph">output</div>
+<pre>[T0020] Error: this record has no field named 'hots'
+   ╭─[ restart.ral:3:12 ]
+   │
+ 3 │ ssh $server[hots] 'systemctl restart db'
+   │            ───┬──
+   │               ╰──── no field 'hots' in this record
+   │
+   │ Help: available: host, port; did you mean one of those?
+───╯</pre>
+            </div>
+          </div>
+          <p>Data from outside is held to the same standard:
+          <code>from-json</code> checks a document against the way the script
+          goes on to use it, before the next line runs. There is no schema to
+          write; the script is the schema.</p>
+          <div class="split stack">
+            <div class="pane ral">
+              <div class="ph">publish.ral</div>
+<pre><code># release.json holds {"name": "ral", "build": "41"}
+let release = from-json &lt; release.json
+echo "publishing $release[name]"
+let next = $[$release[build] + 1]</code></pre>
+            </div>
+            <div class="pane">
+              <div class="ph">output</div>
+<pre>[R0001] Error: from-json: the value at `/build` is the string "41", but this script uses it as an integer, line 4
+   ╭─[ publish.ral:2:15 ]
+   │
+ 2 │ let release = from-json &lt; release.json
+   │               ────────────┬───────────
+   │                           ╰───────────── here
+   │
+ 4 │ let next = $[$release[build] + 1]
+   │            ───────────┬──────────
+   │                       ╰──────────── the use this script makes of it
+   │
+   │ Help: later steps in this block did not run; wrap a step in `attempt` if its failure should not stop the rest
+───╯</pre>
+            </div>
+          </div>
+        </section>
 
         <section class="group sandbox">
-          <div class="group-bar"><span class="gico" style="--c: var(--sea)" aria-hidden="true"></span>native sandboxing</div>
+          <div class="group-bar"><span class="gico" style="--c: var(--sea)" aria-hidden="true"></span>grant</div>
           <div class="sandbox-body">
             <div class="sandbox-copy">
-              <h2>The sandbox is part of the language.</h2>
-              <p><code>grant</code> wraps a block with narrower authority over
-              commands, filesystem paths, and the network. Every function and
-              command called inside inherits that boundary. A nested
-              <code>grant</code> intersects with its caller; it can take
-              authority away, never give it back.</p>
+              <h2>Authority can be narrowed, never widened.</h2>
+              <p><code>grant</code> runs a block with less authority over
+              programs, files and the network. Everything the block starts
+              inherits the bound, and a nested <code>grant</code> can take
+              authority away but never give it back.</p>
             </div>
-            <pre class="sandbox-code"><code>{{SANDBOX_EXAMPLE}}</code></pre>
-            <p class="sandbox-floor">This is enforcement, not metadata.
-            <code>ral</code> checks its own redirects and dispatch in-process;
-            external and bundled commands enter Seatbelt on macOS,
-            <code>bwrap</code> on Linux, or an AppContainer on Windows. If a
-            requested restriction cannot be enforced, the command fails
-            closed.</p>
+<pre class="sandbox-code"><code>grant [
+    exec: [allow: [`name git, `name cargo]],
+    fs: [read: [`cwd .], write: [`cwd target]],
+    net: `offline,
+] {
+    git status
+    cargo build --offline
+}</code></pre>
+            <p class="sandbox-floor">Two enforcers share the work: ral checks
+            what it does itself, and every program it starts runs in the
+            operating system's sandbox, i.e. Landlock and seccomp on Linux,
+            Seatbelt on macOS, and an AppContainer on Windows. It is a
+            guardrail, not a wall; the <a href="spec.html">specification</a>
+            says where it stops.</p>
           </div>
         </section>
 
         <section class="prose">
-          <p class="eyebrow">The difference</p>
-          <h2>Everyday use looks like a shell. The difference is what cannot happen.</h2>
+          <p class="eyebrow">What cannot happen</p>
+          <h2>Everyday use looks like a shell. The difference is in what cannot happen.</h2>
           <ul class="invariants">
-            <li><code>$file</code> cannot split into two arguments.</li>
-            <li><code>false</code> cannot masquerade as a failed command.</li>
-            <li>A byte/value pipeline mismatch cannot start half a pipeline.</li>
-            <li>A spawned block cannot race a shared mutable variable (there are none).</li>
-            <li>A nested <code>grant</code> cannot widen its caller's authority.</li>
-            <li><code>&gt;</code> cannot leave a regular file half-written.</li>
+            <li><code>$file</code> is one argument whatever it contains, and
+            <code>--out=$file</code> is refused rather than guessed at.</li>
+            <li>A failed command is not <code>false</code>: <code>if</code>
+            takes a <code>Bool</code>, and <code>?</code> reacts only to
+            failure.</li>
+            <li><code>yes | head -n 1</code> succeeds, and a pipeline with a
+            failing stage fails: there is no <code>pipefail</code> to
+            choose.</li>
+            <li><code>sort f &gt; f</code> does not empty <code>f</code>, and a
+            command that fails leaves the old file in place.</li>
+            <li>A nested <code>grant</code> cannot widen its caller's
+            authority.</li>
+            <li>Concurrent workers cannot race on a variable: none is
+            mutable.</li>
+            <li><code>race</code> cancels its losers, and a failing
+            <code>gather</code> leaves no worker behind.</li>
+            <li><code>&amp;&amp;</code>, <code>$1</code> and heredocs are
+            refused, and the error gives the ral spelling.</li>
           </ul>
-        </section>
-
-        <section class="prose">
-          <p class="eyebrow">Two pipes, one bar</p>
-          <h2>The pipe follows the data.</h2>
-          <p><code>cat log | grep ERROR</code> remains a genuine Unix byte
-          pipeline. <code>range 1 21 | filter $even | sum</code> is typed
-          function composition. Codecs such as <code>from-json</code> name the
-          exact point where bytes become values; a mismatched edge is rejected
-          before any process starts.</p>
-          <p>Failure travels on a different axis. <code>|</code> moves data;
-          <code>?</code> chooses a fallback after failure; <code>if</code>
-          branches on a <code>Bool</code>. Falsehood and failure never trade
-          places.</p>
         </section>
 
         <section class="group powers proof">
@@ -162,10 +247,10 @@
           <div class="powers-body">
             <div class="powers-say">
               <h2><b>{{EXAMPLE_COUNT}}</b> ordinary jobs, written twice.</h2>
-              <p>Paths with spaces. <code>grep</code> returning 1. Atomic file
-              updates. Quoted CSV. Cancelled races. Scoped mocks.
-              Network-denied builds. Each example names the Bash footgun, then
-              places the Bash and <code>ral</code> programs side by side.</p>
+              <p>Each example sets a bash script beside its ral counterpart, and
+              says what goes wrong in the bash: a filename with a space in it,
+              <code>grep</code> exiting 1 when nothing matches, a pipeline that
+              hides a failure.</p>
             </div>
             <a class="powers-go" href="examples.html">Open examples <span aria-hidden="true">&#8594;</span></a>
           </div>
@@ -175,14 +260,26 @@
           <div class="group-bar"><span class="gico" style="--c: var(--orchid)" aria-hidden="true"></span>exarch</div>
           <div class="powers-body">
             <div class="powers-say">
-              <h2>A shell an agent can be given.</h2>
-              <p><b>exarch</b> executes every model action as a <code>ral</code> program
-              under a grant installed by the host. The agent may use that
-              authority but cannot widen it; the execution trail is the audit.
-              exarch does not bolt a sandbox around <code>ral</code> &mdash; it uses the
-              shell's own semantics.</p>
+              <h2>A coding agent whose only tool is ral.</h2>
+              <p><b>exarch</b> gives a model one persistent ral session, under
+              a grant the model may narrow but never widen. Its sandbox is not
+              wrapped around the shell: it is the shell's own
+              <code>grant</code>.</p>
             </div>
             <a class="powers-go" href="exarch/index.html">Open exarch <span aria-hidden="true">&#8599;</span></a>
+          </div>
+        </section>
+
+        <section class="group powers">
+          <div class="group-bar"><span class="gico" style="--c: var(--teal)" aria-hidden="true"></span>synod</div>
+          <div class="powers-body">
+            <div class="powers-say">
+              <h2>An assistant for office work, in your own folders.</h2>
+              <p><b>synod</b> runs the same agent inside a virtual machine that
+              sees only the folders you share. When a job ends, your computer,
+              not the model, reports what changed.</p>
+            </div>
+            <a class="powers-go" href="synod/index.html">Open synod <span aria-hidden="true">&#8599;</span></a>
           </div>
         </section>
 
@@ -194,13 +291,12 @@
                     aria-label="Copy install command to clipboard">curl -fsSL https://lambdabetaeta.github.io/ral/scripts/install.sh | sh</code>
               <button class="btn" id="install-copy" type="button" aria-live="polite">Copy</button>
             </div>
-            <p class="bundle-note"><strong><span aria-hidden="true">🔋</span> Batteries included.</strong> The
-            <b>&ldquo;with utils&rdquo;</b> build folds a curated set of
-            <a href="https://uutils.org/"><code>uutils</code> coreutils</a> &mdash; the
-            cross-platform Rust reimplementation of GNU coreutils &mdash;
-            into <code>ral</code> (<code>ls</code>, <code>cat</code>, <code>cp</code>,
-            <code>mv</code>, etc.). <code>diffutils</code>,
-            <code>grep</code>, and <code>ripgrep</code> are bundled too.</p>
+            <p class="bundle-note"><strong>Batteries included.</strong> The
+            <b>&ldquo;with utils&rdquo;</b> build carries the
+            <a href="https://uutils.org/"><code>uutils</code> coreutils</a>
+            (<code>ls</code>, <code>cat</code>, <code>cp</code>,
+            <code>mv</code>, &hellip;), <code>diff</code> and <code>rg</code>,
+            so the tools a script calls are the same on every platform.</p>
             <table class="dl-table">
               <thead>
                 <tr><th>Platform</th><th>Archive</th><th>With utils</th><th>Installer</th></tr>
@@ -209,16 +305,14 @@
 {{DOWNLOAD_GROUPS}}
               </tbody>
             </table>
-            <p>For a manual macOS/Linux install, extract the downloaded archive
-            into a dedicated directory with, for example,
-            <code>tar -xzf ral-linux-x86_64.tar.gz</code>, then run
-            <code>./ral-linux-x86_64</code>. The executable keeps its platform
-            name, including <code>-allutils</code> for with-utils builds.
-            If installing it elsewhere as <code>ral</code>, retain
-            <code>NOTICE</code>, <code>LICENSE-APACHE</code>,
-            <code>LICENSE-MIT</code>, and <code>THIRDPARTY-RAL</code> too.
-            On Windows, run the MSI installer;
-            it retains these files for you.</p>
+            <p>To install by hand, extract the archive into a directory of its
+            own and run the executable inside; if you move it, keep the
+            licence files beside it. On Windows the MSI installer does this for
+            you.</p>
+            <p>To make ral your login shell, use <code>ral-sh</code>: you get
+            ral when you log in, while scripts go to <code>/bin/sh</code>, so
+            <code>ssh</code>, <code>scp</code> and <code>rsync</code> keep
+            working.</p>
             <div class="dl-src">
               <span>Source:</span>
               <a class="dl-repo" href="https://github.com/lambdabetaeta/ral">
@@ -238,16 +332,21 @@
         </section>
 
         <section class="foundations">
-          <p><strong>Not POSIX, on purpose.</strong> POSIX compatibility requires
-          word splitting, <code>$IFS</code>, implicit glob expansion, and
-          context-dependent quoting. Those are precisely the mechanisms <code>ral</code>
-          refuses. Bash scripts do not run unchanged.</p>
-          <p>The value&ndash;command split comes from
-          <a href="https://pblevy.github.io/cbpv.html"><em>call-by-push-value</em></a>.
-          Treating an external command as an operation whose interpretation is
-          supplied separately gives <code>ral</code> <em>algebraic effects</em>.</p>
-          <p>The <a href="spec.html">specification</a> says what <code>ral</code> does.
-          The <a href="rationale.html">rationale</a> says why.</p>
+          <p><strong>Not POSIX, on purpose.</strong> POSIX compatibility would
+          require word splitting, <code>$IFS</code> and implicit globbing,
+          which are precisely what ral refuses. Bash scripts do not run
+          unchanged.</p>
+          <p>The split between values and commands is Levy's
+          <a href="https://pblevy.github.io/cbpv.html"><em>call-by-push-value</em></a>;
+          treating each external program as an operation whose default handler
+          is the operating system gives ral <em>algebraic effects</em>. Parts
+          of this have ancestors, notably rc, es and Shill. What ral adds is a
+          typed language in which reinterpreting, restricting and recording
+          are three treatments of one effect.</p>
+          <p>The <a href="spec.html">specification</a> says what ral does, the
+          <a href="rationale.html">rationale</a> says why, and the
+          <a href="wiki/index.html">wiki</a> keeps the design notes and the log
+          of decisions.</p>
         </section>
 
         <section class="backer">

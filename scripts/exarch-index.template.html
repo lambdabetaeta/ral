@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>exarch — a coding agent inside a shell</title>
-  <meta name="description" content="exarch is a coding agent whose only tool is a ral shell. Every program it writes runs inside a grant it cannot edit, and every sub-agent it starts runs inside a smaller one.">
+  <title>exarch — a coding agent whose one tool is a shell</title>
+  <meta name="description" content="exarch is a coding agent whose one tool is a persistent ral session. Every program the model writes runs under a grant installed from outside, which the model may narrow but never widen, and every sub-agent it starts holds no more than its parent.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -38,10 +38,11 @@
  ██╔══╝   ██╔██╗ ██╔══██║██╔══██╗██║     ██╔══██║
  ███████╗██╔╝ ██╗██║  ██║██║  ██║╚██████╗██║  ██║
  ╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝</pre></span></h1>
-        <p class="thesis">A coding agent that works in a shell, inside limits it cannot touch.</p>
-        <p class="sub">Its one tool is a persistent <a href="../index.html">ral</a>
-        session. Every program it writes runs under a grant you chose, and
-        every agent it starts runs under a smaller one.</p>
+        <p class="thesis">A coding agent whose one tool is a shell, under limits it cannot widen.</p>
+        <p class="sub">The tool is a persistent <a href="../index.html">ral</a>
+        session. Each program the model writes is checked whole before any of
+        it runs, and runs under a grant you chose; each agent it starts holds
+        no more than its parent.</p>
         <div class="run">
           <span class="prompt" aria-hidden="true">$</span>
           <code class="cmd" id="hero-cmd" role="button" tabindex="0"
@@ -58,7 +59,7 @@
         bounded province. Here the province is a <code>grant</code>, and
         provinces nest.</p>
 
-        <figure class="province" aria-label="Nested grants: the exarch process holds the keys; the agent runs inside its grant; each sub-agent runs inside a smaller grant folded onto its parent's.">
+        <figure class="province" aria-label="Nested grants: the exarch process holds the keys; the agent runs inside its grant; each sub-agent runs inside one more grant, folded onto its parent's.">
           <div class="ring host">
             <div class="ring-head">
               <span class="who">exarch itself</span>
@@ -88,57 +89,52 @@
           </div>
         </figure>
 
-        <p>Each ring is checked by folding it together with every ring
-        outside it, so a sub-agent that asks for more than its parent
-        holds simply gets less. The model never sees a switch that widens
-        the boundary, because there is none.</p>
+        <p>A sub-agent that asks for more than its parent holds simply gets
+        less. Many agents let the model ask for its sandbox to be lifted;
+        exarch has no such request, and only you can widen the boundary, when
+        you start it.</p>
       </div>
     </section>
 
     <section class="section" id="shell">
       <div class="column">
         <h2>One tool, and the tool is a language</h2>
-        <p>Most agents choose from a menu: read, grep, edit, bash. exarch
-        writes a <code>ral</code> program. Reading, searching, editing,
-        testing and starting sub-agents are all functions in the same
-        language, so one call can do what a menu needs five round trips
-        for.</p>
-        <p>The session persists. Bindings, the working directory and the
-        environment carry from one call to the next, and each call is
-        type-checked against everything already bound. Results come back
-        as data: lists and records the next call can filter, not text to
-        be split again.</p>
+        <p>Most agents choose from a menu of tools: read, search, edit, run.
+        exarch writes a <code>ral</code> program. Reading, searching,
+        editing, testing and starting sub-agents are all commands in one
+        language, so a single call can do what a menu needs several round
+        trips for.</p>
+        <p>The session persists from call to call, and results come back as
+        values the next call can filter, not as text to be split again.</p>
 
         <div class="listing">
           <div class="listing-bar">one call</div>
-<pre><code>let suite = spawn "tests" { cargo test -q 2&gt;&amp;1 }
-let impl  = grep-files #'fn render'# src/widget
-let log   = lines !{await $suite}
-[impl: !{take 4 $impl}, log: !{take 20 $log}]</code></pre>
-          <p class="listing-note">The test suite runs in the background
-          while the search does; the call answers with one record.</p>
+<pre><code>let history = spawn "history" { git log --format=%s -200 -- src/widget }
+let hits    = grep-files #'fn render'# src/widget
+[hits: !{take 4 $hits}, fixes: !{filter { |s| re-match #'^fix'# $s } !{lines !{await $history}}}]</code></pre>
+          <p class="listing-note">The history is read in the background
+          while the search runs, and the call answers with one record.</p>
         </div>
 
-        <p>A program is checked whole before any of it runs. A type error
-        on the last line means the first line never happened.</p>
+        <p>A program is checked whole before any of it runs:</p>
 
         <div class="exchange">
           <div class="listing">
             <div class="listing-bar">the agent writes</div>
-<pre><code>let hits = grep-files #'fn render'# .
+<pre><code>let hits = grep-files #'fn render'# src
 cargo test -q
-echo $[!{length $hits} + #' matches'#]</code></pre>
+view-text-around $hits[0][file] $hits[0][lnie] 3</code></pre>
           </div>
           <div class="output">
             <div class="listing-bar">and reads back; <code>cargo</code> never started</div>
-            <pre>[T0010] Error: couldn't match type Integer with type String
-   ╭─[ turn.ral:3:6 ]
+            <pre>[T0020] Error: this record has no field named 'lnie'
+   ╭─[ turn.ral:3:41 ]
    │
- 3 │ echo $[!{length $hits} + #' matches'#]
-   │      ────────────────┬────────────────
-   │                      ╰────────────────── Integer doesn't match String
+ 3 │ view-text-around $hits[0][file] $hits[0][lnie] 3
+   │                                         ───┬──
+   │                                            ╰──── no field 'lnie' in this record
    │
-   │ Help: the two sides of a `+` / `-` / `*` / `/` must have the same numeric type
+   │ Help: available: file, line, text; did you mean one of those?
 ───╯</pre>
           </div>
         </div>
@@ -149,30 +145,30 @@ echo $[!{length $hits} + #' matches'#]</code></pre>
       <div class="column">
         <h2>Limits the model cannot edit</h2>
         <p>The grant is not a line in the agent's program, where the agent
-        could delete it. exarch pushes it onto the shell before each call
-        runs. The agent may write its own <code>grant</code> to narrow what
-        a block can do; it has no way to widen one. Nested grants meet:</p>
+        could delete it: exarch installs it beneath every call. The agent may
+        narrow it with a <code>grant</code> of its own, but never widen
+        it:</p>
 
         <div class="exchange">
           <div class="listing">
             <div class="listing-bar">grants intersect</div>
-<pre><code>grant [exec: [allow: [`name git, `name ls]]] {
-    grant [exec: [allow: [`name git], deny: [`name ls]]] {
+<pre><code>grant [exec: [allow: [`name git]]] {
+    grant [exec: [allow: [`name git, `name ls]]] {
         git status   # allowed
-        ls           # denied
+        ls           # refused: the outer grant withholds it
     }
 }</code></pre>
           </div>
           <div class="output">
             <div class="listing-bar">what the agent is told</div>
-            <pre>[R0001] Error: command 'ls' denied by active grant: 'ls' is excluded by `` `absolute /usr/bin/ls ``
+            <pre>[R0001] Error: command "ls" denied by active grant: some layer's exec `allow` list does not let it run
    ╭─[ turn.ral:4:9 ]
    │
- 4 │         ls           # denied
+ 4 │         ls           # refused: the outer grant withholds it
    │         ─┬
    │          ╰── here
    │
-   │ Help: an allowance cannot override an exclusion; remove the exclusion from the policy that imposes it
+   │ Help: an enclosing grant may be the one that withholds it, and a nested grant cannot add authority its caller withholds
 ───╯</pre>
           </div>
         </div>
@@ -189,55 +185,50 @@ echo $[!{length $hits} + #' matches'#]</code></pre>
             <tr><td>which commands run</td>
                 <td>ral, before anything is spawned</td></tr>
             <tr><td>files the shell reads and writes itself</td>
-                <td>ral, on the object a path resolves to</td></tr>
-            <tr><td>files and network of every external program</td>
-                <td>the operating system, per command: Seatbelt on macOS,
-                bubblewrap with Landlock and seccomp on Linux,
-                AppContainer on Windows</td></tr>
+                <td>ral</td></tr>
+            <tr><td>files and network of every program it starts</td>
+                <td>the operating system's sandbox</td></tr>
             <tr><td>API keys</td>
-                <td>removed from the environment at startup; no program
-                the agent runs inherits them</td></tr>
-            <tr><td>exarch's own credential files and restriction files</td>
-                <td>denied in every profile that restricts the filesystem</td></tr>
+                <td>removed from the environment at startup</td></tr>
+            <tr><td>exarch itself, its credentials, your restrictions</td>
+                <td>withheld from the agent</td></tr>
           </tbody>
         </table>
 
         <h3>Profiles</h3>
-        <p>A profile is a ral program that returns a grant. Pick one with
-        <code>--base</code>, add to it once with <code>--extend</code>
-        (an allowance widens it; an exclusion still wins), or narrow it with any number of <code>--restrict</code> files.</p>
+        <p>A profile is a ral program that returns a grant. Choose one with
+        <code>--base</code>, widen it once with <code>--extend</code>, and
+        narrow it with <code>--restrict</code>.</p>
         <div class="lattice">
           <div class="writ default">
             <span class="name">reasonable</span>
-            <span class="desc">Everyday coding. Reads and writes the project; writes scratch and caches; runs your toolchain; network on.</span>
+            <span class="desc">Everyday coding, and the default.</span>
           </div>
           <div class="writ">
             <span class="name">edit-only</span>
-            <span class="desc">Patching. Writes the project and scratch; git and interactive shells denied; nothing in the project may run.</span>
+            <span class="desc">Patching, with fewer tools and no Git.</span>
           </div>
           <div class="writ">
             <span class="name">read-only</span>
-            <span class="desc">Review. The project is read-only; writes go to scratch alone.</span>
+            <span class="desc">Review: the project cannot be changed.</span>
           </div>
           <div class="writ">
             <span class="name">minimal</span>
-            <span class="desc">A small base to extend: project, scratch, system tools, no home directory.</span>
+            <span class="desc">A small base to extend.</span>
           </div>
           <div class="writ">
             <span class="name">confined</span>
-            <span class="desc">An offline build jail: one project, scratch space, no network.</span>
+            <span class="desc">An offline build jail.</span>
           </div>
           <div class="writ">
             <span class="name">dangerous</span>
-            <span class="desc">Restricts nothing. Once you restrict, exarch excludes its own binary, its credential files and your restriction files. For a VM or container, or as the base for <code>--restrict</code>.</span>
+            <span class="desc">No restriction, for use inside a VM or container.</span>
           </div>
         </div>
         <p class="aside">This is defence in depth for a development tool, not
-        a hardened jail; <a href="profiles.html">the profiles page</a> lists
-        what each one admits and where the gaps are. For a wall, run the
-        shell under <a href="../synod/index.html">synod</a>, which puts it
-        in a virtual machine whose only route out is an allow-listed
-        proxy.</p>
+        a hardened jail; <a href="profiles.html">the profiles page</a> says
+        where the gaps are. For a wall, run the agent in a virtual machine
+        with <code>--vm</code>.</p>
       </div>
     </section>
 
@@ -248,44 +239,49 @@ echo $[!{length $hits} + #' matches'#]</code></pre>
         sub-agents with <code>exarch-agents</code>, from inside the same
         ral program, so it can compute their prompts, names and grants,
         and start a dozen in one loop.</p>
-        <p>A child begins with a snapshot of its parent's bindings, so the
-        prompt names data instead of pasting it. It runs under one more
-        grant folded onto its parent's. It answers with ral data, which
-        the parent binds and computes with. Children can start children
-        of their own, three generations deep, and every one is the same
-        agent.</p>
+        <p>A child starts from a snapshot of its parent's bindings, so a
+        prompt can name data rather than paste it. It holds no more authority
+        than its parent, and may start children of its own.</p>
 
         <div class="listing">
           <div class="listing-bar">a grant computed per child</div>
 <pre><code>let dirs = glob #'notes/*'#
 for !{range 0 !{length $dirs}} { |i|
-  let only-mine = [net: `offline, fs: [read: [`cwd $dirs[$i]]]]
+  let dir = nth $i $dirs
   exarch-agents `start [
-    prompt:   "Summarise the notes under $dirs[$i]. Reply [topic: Str, claims: [Str]].",
-    name:     "notes-$i",
-    type:     `amnemon,
-    grant:    `restrict $only-mine,
-    search:   false,
-    model:    `inherit,
+    prompt: "Summarise the notes under $dir. Reply [topic: Str, claims: [Str]].",
+    name:   "notes-$i",
+    type:   `amnemon,
+    grant:  `restrict [net: `offline, fs: [read: [`cwd $dir]]],
+    model:  `inherit,
   ]
 }</code></pre>
           <p class="listing-note">Each child may read one directory and
           nothing else, and has no network.</p>
         </div>
 
-        <p>Sub-agents run in the background. When one replies, its parent
-        is woken with a one-line notice, and reads the value only when it
-        wants it, so a large answer never floods the parent's context
-        uninvited:</p>
+        <p>Sub-agents run in the background, and each answers with a ral
+        value rather than prose, checked against the way the parent goes on
+        to use it.</p>
+      </div>
+    </section>
+
+    <section class="section" id="context">
+      <div class="column">
+        <h2>The model keeps its own context</h2>
+        <p>The model edits its own context: once an attempt has failed and
+        been put right, it replaces those turns with a one-line note.</p>
 
         <div class="listing">
-          <div class="listing-bar">a later call</div>
-<pre><code>let parts = map { |i| let r = exarch-agents `read "notes-$i"; $r[reply] } !{range 0 !{length $dirs}}</code></pre>
+          <div class="listing-bar">an eviction</div>
+<pre><code>exarch-context `evict [
+  from: 31, to: 36,
+  note: #'Duplicate check added in parse_options. Regression test needed; checks not run.'#
+]</code></pre>
         </div>
 
-        <p>Each child can run on its own provider and model. It stays
-        addressable after it replies: send it a message, and it resumes
-        with its context intact.</p>
+        <p>Nothing is lost: the whole transcript stays searchable, and the
+        shell keeps whatever those turns computed.</p>
       </div>
     </section>
 
@@ -293,35 +289,35 @@ for !{range 0 !{length $dirs}} { |i|
       <div class="column">
         <h2>Around the shell</h2>
         <dl class="facts">
+          <dt>Lines addressed by content</dt>
+          <dd>With <code>--edit hash</code>, the agent names a line by a hash
+          of its content and surroundings rather than by its number, so a
+          stale edit fails rather than landing on the wrong line.</dd>
+
           <dt>A transcript drawn as a graphic</dt>
-          <dd>A two-column rail marks each block: its kind by shape, the
-          agent by hue, size by lightness. Nothing streams or spins;
-          waiting is a bar that grows from a fixed point. Bursts of calls
-          fold into one group you can open.</dd>
+          <dd>A rail marks each block by shape and hue. Nothing streams or
+          spins, and bursts of calls fold into one group you can open.</dd>
 
           <dt>Any provider</dt>
-          <dd>Set a key and it is found at startup, then scrubbed from the
-          environment. Sign in to ChatGPT, with several accounts if you
-          like; add any compatible endpoint in <code>config.ral</code>.
+          <dd>Set a key, sign in to a ChatGPT, Codex or Grok plan, or add any
+          compatible endpoint in <code>config.ral</code>.
             <span class="providers">
-              <span class="chip">anthropic</span><span class="chip">openai</span><span class="chip">chatgpt</span><span class="chip">openrouter</span><span class="chip">gemini</span><span class="chip">deepseek</span><span class="chip">xai</span><span class="chip">qwen</span><span class="chip">opencode-zen</span><span class="chip">opencode-go</span>
+              <span class="chip">anthropic</span><span class="chip">openai</span><span class="chip">chatgpt</span><span class="chip">codex</span><span class="chip">openrouter</span><span class="chip">gemini</span><span class="chip">deepseek</span><span class="chip">xai</span><span class="chip">grok</span><span class="chip">qwen</span><span class="chip">meta</span><span class="chip">opencode-zen</span><span class="chip">opencode-go</span>
             </span>
           </dd>
 
           <dt>Headless</dt>
           <dd><code>exarch --prompt "…"</code> runs one task and prints the
-          reply; <code>--output-format json</code> adds turns, tokens and
-          cost.</dd>
+          reply.</dd>
 
           <dt>One record</dt>
-          <dd>Every session is written to a single log, one event at a
-          time; the screen and the model's context are both replays of it.
-          <code>--resume</code> picks a session up again.</dd>
+          <dd>Every session is one log, of which the screen and the model's
+          context are both replays; <code>--resume</code> picks it up
+          again.</dd>
 
           <dt>Your instructions</dt>
-          <dd><code>AGENTS.md</code> files from the repository root down to
-          the working directory, and skills loaded on demand. They add to
-          the prompt, never to the grant.</dd>
+          <dd><code>AGENTS.md</code> files and skills add to the prompt,
+          never to the grant.</dd>
         </dl>
       </div>
     </section>
@@ -355,19 +351,9 @@ for !{range 0 !{length $dirs}} { |i|
             </a>
           </div>
         </div>
-        <p>For a manual macOS/Linux install, extract the matching archive
-        into a dedicated directory with, for example,
-        <code>tar -xzf exarch-linux-x86_64.tar.gz</code>, then run
-        <code>./exarch-linux-x86_64</code>. On Windows, use
-        <code>Expand-Archive exarch-windows.zip -DestinationPath exarch-windows</code>
-        in PowerShell, then run
-        <code>.\exarch-windows\exarch-windows.exe</code>.
-        If installing on <code>PATH</code>, rename the executable to
-        <code>exarch</code> (<code>exarch.exe</code> on Windows).
-        Retain <code>NOTICE</code>, <code>LICENSE-APACHE</code>,
-        <code>LICENSE-MIT</code>, <code>LICENSE-EDTUI</code>, and
-        <code>THIRDPARTY-EXARCH</code> with the installation; all five are
-        included in each archive.</p>
+        <p>To install by hand, extract the archive into a directory of its
+        own and run the executable inside; if you move it, keep the licence
+        files beside it.</p>
         <p>Then set a provider key, go to the project, and run it:</p>
         <div class="run">
           <span class="prompt" aria-hidden="true">$</span>

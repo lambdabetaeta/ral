@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>synod — an office-work assistant over one folder</title>
-  <meta name="description" content="Synod is an office-work assistant. You grant it one folder; it works there inside a virtual machine carrying a full document toolkit, and it tells you in plain words what it changed.">
+  <title>synod — an assistant for office work, in your own folders</title>
+  <meta name="description" content="Synod is an assistant for office work. It works on the folders you share inside a virtual machine, reaches the network only through an exact list of names, and afterwards your computer, not the assistant, reports what changed.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="synod.css">
   <script>
@@ -30,60 +30,82 @@
 ██    ██     ██     ██   ███  ██    ██  ██   ██
  ██████      ██     ██    ██   ██████   ██████  </pre>
         <div class="rule"></div>
-        <p class="lede">Synod is an office-work assistant. You grant it one
-        folder and describe the job in a sentence. It works in that folder
-        inside a virtual machine of its own and reports, in plain words, what
-        changed.</p>
+        <p class="lede">Synod is an assistant for office work on your own
+        files. You share the folders a job needs and describe the job in a
+        sentence. The assistant works in those folders inside a virtual
+        machine of its own, and when it is done your computer, not the
+        assistant, tells you what changed.</p>
       </div>
     </div>
 
     <section class="section">
       <div class="column">
-        <p class="eyebrow">The equipment it carries</p>
-        <p>The machine boots a fixed Ubuntu image. Nothing installed during a
-        session survives it, so what is in the image is what the assistant can
-        rely on:</p>
-        <dl class="facts">
-          <div class="fact">
-            <dt>Documents</dt>
-            <dd>LibreOffice Writer, Calc and Impress, headless — .docx, .xlsx
-            and .pptx read, written and converted. pandoc.</dd>
-          </div>
-          <div class="fact">
-            <dt>PDF</dt>
-            <dd>poppler-utils, qpdf, and OCR through ocrmypdf and tesseract with
-            English, French, German, Spanish, Italian, Portuguese and Dutch.</dd>
-          </div>
-          <div class="fact">
-            <dt>Data and text</dt>
-            <dd>python3 with pandas, openpyxl, python-docx, pypdf and Pillow;
-            csvkit, ripgrep, ImageMagick, and the GNU text tools.</dd>
-          </div>
-          <div class="fact">
-            <dt>Typesetting</dt>
-            <dd>Carlito and Caladea, metric-compatible with Calibri and Cambria,
-            with Liberation, DejaVu and Noto behind them; every locale
-            pre-generated.</dd>
-          </div>
-        </dl>
+        <p class="eyebrow">Who it is for</p>
+        <p>Synod is written for people who are not programmers, and for the
+        letters, spreadsheets, slides and scanned PDFs of an ordinary office.
+        The assistant speaks plainly, warns you before anything it cannot
+        undo, and writes a corrected copy beside an original rather than over
+        it.</p>
       </div>
     </section>
 
     <section class="section">
       <div class="column">
-        <p class="eyebrow">How it runs</p>
-        <p>Every conversation boots a real virtual machine — Virtualization.framework
-        on macOS, OpenVMM on the Windows Hypervisor Platform on Windows, run as
-        an ordinary program under your own account. The granted folder is the
-        only part of your computer inside; the machine has no network adapter,
-        and its only route out is a proxy on your own computer that admits an
-        exact list of names.
-        There is no software-only mode: a synod that cannot put hardware between
-        the assistant and the rest of your computer refuses to start.</p>
-        <p>The folder is recorded before the job and again after it, and the
-        difference is what you are told; nothing is put back. Close your documents first: the assistant
-        works in the folder itself, and a file left open in Word while a job
-        runs can be overwritten under you.</p>
+        <p class="eyebrow">What it can reach</p>
+        <p>Each conversation runs in a virtual machine of its own, which sees
+        only the folders you share with it, read-only or writable. You can
+        share a folder or take it back while it works. Synod will not share
+        your home folder or your settings.</p>
+        <p>The machine has no network of its own. It reaches the internet
+        only through a gate on your computer, which admits an exact list of
+        services and logs every attempt. The gate limits where your data may
+        go, not what is sent there.</p>
+        <p>If the machine cannot run on your computer, synod works on your
+        computer directly instead, offline and held to the shared folders.
+        That is a weaker boundary, and the window says so.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="column">
+        <p class="eyebrow">What it tells you</p>
+        <p>The folders are your originals, not copies: what the assistant
+        writes is on your disk at once. Synod therefore takes stock of each
+        folder before a job and after it, and tells you what was created,
+        changed, renamed or deleted. That account comes from your computer,
+        not from what the assistant says it did.</p>
+        <p>It is an account, not an undo: nothing is put back. Close a
+        document before a job that might touch it.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="column">
+        <p class="eyebrow">The equipment it carries</p>
+        <p>The machine starts afresh each time, with a fixed set of office
+        tools:</p>
+        <dl class="facts">
+          <div class="fact">
+            <dt>Documents</dt>
+            <dd>Word, Excel and PowerPoint files, read, written and
+            converted.</dd>
+          </div>
+          <div class="fact">
+            <dt>PDF</dt>
+            <dd>Splitting, merging and extracting, and text recognition for
+            scans in seven European languages.</dd>
+          </div>
+          <div class="fact">
+            <dt>Data</dt>
+            <dd>Tables, spreadsheets and images, sorted, summarised and
+            converted.</dd>
+          </div>
+          <div class="fact">
+            <dt>Fonts</dt>
+            <dd>Stand-ins for Calibri and Cambria with the same letter widths,
+            so a document keeps its layout.</dd>
+          </div>
+        </dl>
       </div>
     </section>
 
@@ -100,17 +122,14 @@
         <dl class="facts">
           <div class="fact">
             <dt>Windows</dt>
-            <dd>64-bit x86, with the Windows Hypervisor Platform feature
-            turned on, and no particular edition of Windows; synod checks the
-            feature and names the remedy before it starts a machine. A standard
-            account is enough: nothing is installed as a service and nothing
-            runs elevated.</dd>
+            <dd>64-bit, with the Windows Hypervisor Platform feature turned
+            on, which synod checks for. No administrator rights are
+            needed.</dd>
           </div>
           <div class="fact">
             <dt>macOS</dt>
-            <dd>Apple silicon. The disk image is signed ad hoc, not
-            notarized, so the first launch is opened from the Finder's
-            context menu rather than by double-clicking.</dd>
+            <dd>Apple silicon. The app is not notarised, so open it the first
+            time from the Finder's context menu.</dd>
           </div>
           <div class="fact">
             <dt>Licence</dt>

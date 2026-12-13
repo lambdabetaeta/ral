@@ -48,7 +48,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import markdown
@@ -71,29 +70,13 @@ CURATED_ORDER = [
     "tail-multi", "safe-eval",
 ]
 
-# The landing argues on both sides of the value/command boundary.
-# Keep these as examples, not copied snippets, so the homepage always shows
-# the same programs as the examples explorer.
-LANDING_EXAMPLES = {
-    "effect": {
-        "slug": "mock-command",
-        "sh_start": "# Mock:",
-        "ral_start": "within [",
-    },
-    "value": {
-        "slug": "hello",
-        "sh_start": 'for name in "$@"; do',
-        "ral_start": "let names =",
-    },
+# The landing's bash-and-ral pair is an example, not a copied snippet, so the
+# homepage always shows the same programs as the examples explorer.
+LANDING_EXAMPLE = {
+    "slug": "histogram",
+    "sh_start": "set -euo pipefail",
+    "ral_start": "let [path] = args",
 }
-
-SANDBOX_EXAMPLE = """grant [
-    exec: [allow: [`name git]],
-    fs: [read: [`cwd .]],
-    net: `offline,
-] {
-    git status
-}"""
 
 NAV = [
     ("index.html", "ral", "index"),
@@ -600,26 +583,20 @@ def render_index(examples: list[dict]) -> None:
         f'{cell(t, "primary")}{cell(t, "allutils")}{cell(t, "installer")}</tr>'
         for t in downloads["targets"]
     )
-    by_slug = {example["slug"]: example for example in examples}
-    missing = {
-        spec["slug"] for spec in LANDING_EXAMPLES.values()
-    } - by_slug.keys()
-    if missing:
-        absent = ", ".join(sorted(missing))
-        raise SystemExit(f"render-site: landing examples missing from examples/: {absent}")
+    pair = next((e for e in examples if e["slug"] == LANDING_EXAMPLE["slug"]), None)
+    if pair is None:
+        raise SystemExit(
+            f"render-site: landing example missing from examples/: {LANDING_EXAMPLE['slug']}")
 
+    # The template's own ral listings are highlighted before the bash pair,
+    # which is already highlighted, is injected.
+    template = highlight_doc_blocks(template)
     for placeholder, value in [
         ("{{SITE_CSS}}", asset_url("site.css")),
         ("{{INDEX_CSS}}", asset_url("index.css")),
         ("{{MENUBAR}}", menubar("index")),
         ("{{DOWNLOAD_GROUPS}}", rows),
-        ("{{EFFECT_EXAMPLE}}",
-         landing_readings(by_slug[LANDING_EXAMPLES["effect"]["slug"]],
-                          LANDING_EXAMPLES["effect"])),
-        ("{{VALUE_EXAMPLE}}",
-         landing_readings(by_slug[LANDING_EXAMPLES["value"]["slug"]],
-                          LANDING_EXAMPLES["value"])),
-        ("{{SANDBOX_EXAMPLE}}", highlight_ral(SANDBOX_EXAMPLE)),
+        ("{{DATA_EXAMPLE}}", landing_readings(pair, LANDING_EXAMPLE)),
         ("{{EXAMPLE_COUNT}}", str(len(examples))),
         ("{{FRONT_PANEL}}", front_panel("index", LICENSE_STATUS)),
     ]:
@@ -633,21 +610,23 @@ def render_index(examples: list[dict]) -> None:
 # ── docs ───────────────────────────────────────────────────────────────────
 
 _BLOCK_CODE_RE = re.compile(
-    r'<pre><code(?: class="language-ral")?>(.*?)</code></pre>',
+    r'(<pre(?: class="[^"]*")?>)<code(?: class="language-ral")?>(.*?)</code></pre>',
     re.DOTALL,
 )
 
 
 def highlight_doc_blocks(body: str) -> str:
-    """Re-highlight every fenced code block in markdown-rendered HTML.
+    """Re-highlight every ral code block in rendered HTML.
 
-    Markdown emits `<pre><code>…</code></pre>` with the source HTML-escaped;
-    the highlighter needs raw source and does its own escaping, so the inner
-    text is unescaped first.  Inline `<code>…</code>` spans have no preceding
-    `<pre>` and are left untouched.
+    Markdown emits `<pre><code>…</code></pre>` with the source HTML-escaped,
+    as do the landing templates, whose `<pre>` may carry a class; the
+    highlighter needs raw source and does its own escaping, so the inner text
+    is unescaped first.  Inline `<code>…</code>` spans have no preceding
+    `<pre>`, and output listings are a `<pre>` with no `<code>`; both are left
+    untouched.
     """
     return _BLOCK_CODE_RE.sub(
-        lambda m: f"<pre><code>{highlight_ral(html.unescape(m.group(1)))}</code></pre>",
+        lambda m: f"{m[1]}<code>{highlight_ral(html.unescape(m[2]))}</code></pre>",
         body,
     )
 
