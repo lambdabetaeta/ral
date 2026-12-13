@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 30a5ec5f
-verified_at_date: 2026-12-09
+verified_at_commit: 1ff50194
+verified_at_date: 2026-12-13
 anchors: [walk, walk_excluded, failure_trace, holds_program, GrantStack::judge_failure, Shell::locate, check_exec_name, Trace, RealPath, Located, Dir, Hold, Excluded, Listed, ObjectId, Unjudged, Vouched, Reading, Writing, Installing, InstallToken, Handle, Verdict, GrantStack::judge, GrantStack::locate, ReadRegion::judge, Ungoverned, Refused, Extent, decode_capability_map, rehold, LexicalPath::folded, collision_key, is_discard, check_device_name, admits_fs, Baseline, Walk, Cancellation, AdmittedWalk, Shell::admitted_walk, would_run]
 ---
 
@@ -236,9 +236,13 @@ function of its layers.**
   string refusal; neither depends on runtime. `Shell::admitted_walk`
   (`shell/runtime/walk.rs`) judges the root as `Shell::locate_existing` does,
   so a denied root refuses even where absent, and supplies the live region,
-  scope and naming spelling. Its `AdmittedWalk` raises a root it could not see
-  or enter, skips unseen entries beneath it, converts cancellation to a
-  non-catchable stop, and gives naming errors their caller's context.
+  scope and naming spelling. The walk yields every entry its filter reaches
+  but could not read (`Found::unread`), whatever the filter would yield, so no
+  reader is left unaware of one. `AdmittedWalk` raises whatever it could not
+  read, root or beneath, but an entry removed since its listing: a walk
+  answers for all it reaches or fails, as synod's manifest does. It converts
+  cancellation to a non-catchable stop and gives naming errors their caller's
+  context.
 
 ## Exec
 

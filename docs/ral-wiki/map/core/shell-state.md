@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1ae6b5a
-generated_at_date: 2026-12-10
+generated_at_commit: 1ff50194
+generated_at_date: 2026-12-13
 covers_paths: [core/src/shell/runtime/, core/src/shell/runtime.rs, core/src/ir/value.rs, core/src/ir/value/, core/src/ir/env.rs, core/src/builtin.rs, core/src/handle.rs, core/src/handle/]
 ---
 
@@ -87,9 +87,9 @@ Beside it:
   `EnvVars::decode` is `env:` as the rc and `within` write it: a map of
   strings, refusing `PWD` and `OLDPWD`.
 - `walk.rs` — `Shell::admitted_walk` resolves a walk's root, asks the grant
-  of it, and hands `path::tree::Walk` the live grant and cancel scope, raising
-  a root it cannot see or enter and skipping unadmitted entries beneath;
-  `Shell::walk_beneath` makes an absent root `NotFound`.
+  of it, and hands `path::tree::Walk` the live grant and cancel scope;
+  `AdmittedWalk::next` raises any entry it could not read but one removed
+  since its listing; `Shell::walk_beneath` makes an absent root `NotFound`.
 
 `core/src/builtin.rs`:
 

@@ -4775,7 +4775,10 @@ contents for a symlink and `` `none `` otherwise. An unavailable timestamp is 0.
 across names. A wildcard never matches a name starting with `.`: a dotfile is
 matched only by a component that names it literally, and a wildcard component
 that could match only such names, such as `.h*`, `[.]env` or `{.env,.git}`, is
-refused.
+refused. A glob answers for every directory its pattern reaches beneath: one it
+cannot enter, or an entry it cannot examine, fails the glob, naming it, rather
+than leave out what lies there. An entry removed while the glob runs is absent,
+and one the active grant withholds is not listed, as in `list-dir`.
 
 `exists`, `is-link`, and `file-info` judge a symbolic link at the link itself,
 never at the name it points to: a dangling link is judged and reported there,

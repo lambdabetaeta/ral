@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 90d55e6f
-generated_at_date: 2026-12-12
+generated_at_commit: 1ff50194
+generated_at_date: 2026-12-13
 covers_paths: [core/src/authority/, core/src/authority.rs, core/src/path/, core/src/path.rs, core/src/own.rs, core/src/own/, core/src/shell/grant.rs, core/src/shell/grant/, core/src/shell/load/profile.rs, core/src/shell/runtime/state/checks.rs, core/src/shell/runtime/walk.rs]
 ---
 
@@ -466,7 +466,8 @@ cancel scope at each entry, and yields `WalkEntry { shown, names, found }`,
 which tells a pruning from a refusal from an entry unseen. **A `Filter` is an
 automaton the walk runs**: its `State` is carried from each directory's frame
 down to its entries (`step` drops an entry with all beneath it), and `yields`
-and `enters` decide the rest. `()` is no filter, and a predicate on an
+and `enters` decide the rest, but an entry it reaches that the walk could not
+read (`Found::unread`) is yielded whatever `yields` says. `()` is no filter, and a predicate on an
 `EntryName` is one by a blanket impl. The root comes first whatever the
 filter says, which decides only whether it is entered. Entries append through
 `LexicalPath::join`, preserving the parent's spelling, including dots in
@@ -503,10 +504,10 @@ spells it, so no match is named by nothing.
 `~`/`xdg:` expansion, its spelling where that reads against the whole cwd
 (Windows `\x` and `D:x` give absolute names); `Shell::locate_existing` asks
 the grant of the root, so a denied root, there or not, is refused and an
-absent one is `None`; it selects the live region and scope, raises a root the
-walk could not see or enter, skips unseen entries beneath it, and converts
-cancellation to a non-catchable stop and naming failures to contextual errors.
-`glob` takes `None` as no match; `Shell::walk_beneath`, which exarch's
+absent one is `None`; it selects the live region and scope, raises whatever
+the walk could not read, root or beneath, but an entry removed since its
+listing, and converts cancellation to a non-catchable stop and naming failures
+to contextual errors. `glob` takes `None` as no match; `Shell::walk_beneath`, which exarch's
 `grep-files`, `grep-hidden`, `find-files` and `explore-dir` use over
 `Walk::search`, takes it as `NotFound`.
 

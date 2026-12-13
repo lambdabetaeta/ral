@@ -3,7 +3,7 @@
 use super::{Break, Settled, Shell, invalid};
 use crate::error::Error;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
-use crate::path::tree::{Entries, Filter, Found, Unentered, Walk, WalkEntry};
+use crate::path::tree::{Entries, Filter, Walk, WalkEntry};
 use crate::path::{LeafMode, LexicalPath, Reading};
 use crate::text::quote_native;
 use std::ffi::OsStr;
@@ -70,12 +70,12 @@ impl Shell {
 }
 
 impl<F: Filter> AdmittedWalk<F> {
-    /// The next entry seen; entries beneath the root the walk could not see
-    /// are skipped.
+    /// The next entry the walk read.  A walk answers for all it reaches or
+    /// fails; an entry removed since its directory was listed is absent.
     ///
     /// # Errors
-    /// The scope's cancellation, as a non-catchable stop; a root the walk
-    /// could not see, or could not enter.
+    /// The scope's cancellation, as a non-catchable stop; any other entry the
+    /// walk could not read.
     #[allow(
         clippy::should_implement_trait,
         reason = "a stop is an error that ends the walk, not an item"
@@ -83,22 +83,21 @@ impl<F: Filter> AdmittedWalk<F> {
     pub fn next(&mut self) -> Settled<Option<WalkEntry>> {
         for entry in self.entries.by_ref() {
             let entry = entry.map_err(Break::from)?;
-            match (&entry.found, entry.depth()) {
-                (
-                    Found::Unseen(e)
-                    | Found::Unentered {
-                        why: Unentered::Refused(e),
-                        ..
-                    },
-                    0,
-                ) => {
+            let beneath = entry.depth() > 0;
+            match entry.found.unread() {
+                None => return Ok(Some(entry)),
+                Some(e) if beneath && e.kind() == io::ErrorKind::NotFound => {}
+                Some(e) => {
                     let subject = IoSubject::Path(quote_native(entry.shown.as_path().as_os_str()));
-                    return Err(Error::io(IoOperation::Walk, subject, e)
-                        .with_context(self.who)
-                        .into());
+                    let narrow = beneath.then(|| {
+                        format!(
+                            "`{}` leaves nothing out: make this readable, or ask for less",
+                            self.who
+                        )
+                    });
+                    let error = Error::io(IoOperation::Walk, subject, e).with_context(self.who);
+                    return Err(error.with_hints(narrow).into());
                 }
-                (Found::Unseen(_), _) => {}
-                _ => return Ok(Some(entry)),
             }
         }
         Ok(None)

@@ -11,7 +11,8 @@
 //! by name is searched, and a root that is a link is entered through it.
 //!
 //! A [`Filter`] decides what is yielded and entered by a state it carries
-//! from each directory down to its entries, as an automaton runs; and each
+//! from each directory down to its entries, as an automaton runs, but an
+//! entry it reaches that the walk could not read is always yielded; and each
 //! entry carries the names from the root to it, by which a reader names or
 //! keys it, never by taking its spelling apart again.
 //!
@@ -66,7 +67,8 @@ pub trait Filter {
     fn step(&self, at: &Self::State, name: &EntryName, stat: Option<&Stat>) -> Option<Self::State>;
 
     /// Whether the entry is yielded, `is_dir` where it is a directory or a
-    /// link the walk followed to one.
+    /// link the walk followed to one.  An entry the walk could not read is
+    /// yielded whatever this says.
     fn yields(&self, _: &Self::State, _is_dir: bool) -> bool {
         true
     }
@@ -273,6 +275,25 @@ pub enum Found {
     Unentered { stat: Stat, why: Unentered },
 }
 
+impl Found {
+    /// Why the walk could not read the entry, if it could not: the entry was
+    /// unseen, or a directory refused it entry.  A pruning is no failure.
+    pub fn unread(&self) -> Option<&io::Error> {
+        match self {
+            Self::Unseen(e)
+            | Self::Unentered {
+                why: Unentered::Refused(e),
+                ..
+            } => Some(e),
+            Self::Seen(_)
+            | Self::Unentered {
+                why: Unentered::Pruned,
+                ..
+            } => None,
+        }
+    }
+}
+
 /// Why a directory was not entered.  A pruning is not an error.
 #[derive(Debug)]
 pub enum Unentered {
@@ -466,7 +487,9 @@ impl<F: Filter> Entries<F> {
     }
 
     /// One entry of the directory on top, unless the filter drops it, does
-    /// not yield it, or an ignore rule skips it.
+    /// not yield it, or an ignore rule skips it.  One the walk could not read
+    /// is yielded whatever the filter would yield, so that no reader is
+    /// unaware of what it could not read.
     fn step(&mut self, item: Item) -> Result<Option<WalkEntry>, Cancellation> {
         let Item { name, seen } = item;
         let top = self.stack.last().expect("an entry belongs to a directory");
@@ -479,8 +502,7 @@ impl<F: Filter> Entries<F> {
         let (stat, id) = match seen {
             Ok(seen) => seen,
             Err(e) => {
-                let kept =
-                    self.walk.filter.yields(&state, false) && !self.skips(&name, false, hidden);
+                let kept = !self.skips(&name, false, hidden);
                 return Ok(kept.then_some(WalkEntry {
                     shown,
                     names,
@@ -501,7 +523,7 @@ impl<F: Filter> Entries<F> {
             (true, _) if !self.enters(&state, names.len()) => pruned(stat),
             (true, linked) => self.descend(&name, (stat, id), linked, (&shown, &names), state)?,
         };
-        Ok(yields.then_some(WalkEntry {
+        Ok((yields || found.unread().is_some()).then_some(WalkEntry {
             shown,
             names,
             found,

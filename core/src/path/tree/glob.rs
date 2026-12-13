@@ -80,8 +80,9 @@ impl Glob {
         Walk::all(root).follow_links().filter(self)
     }
 
-    /// Whether `entry`, which a walk this glob filtered yielded, matches:
-    /// beneath the root, by yielding; the root only where the prefix spells it.
+    /// Whether `entry`, which a walk this glob filtered yielded and could
+    /// read, matches: beneath the root, by yielding; the root only where the
+    /// prefix spells it.
     pub(crate) fn matches(&self, entry: &WalkEntry) -> bool {
         entry.depth() > 0 || (!self.prefix.is_empty() && self.yields(&self.root(), entry.is_dir()))
     }

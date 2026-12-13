@@ -184,6 +184,39 @@ fn glob_climbs_only_before_a_wildcard() {
     assert_eq!(shown(&dir.join("deep/dir"), "glob '../*.rs'"), "[../b.rs]");
 }
 
+/// A glob fails at a directory its pattern reaches beneath but cannot enter,
+/// naming it, rather than answer without what is inside; a pattern that does
+/// not reach beneath it still answers.
+#[cfg(unix)]
+#[test]
+fn glob_fails_at_a_directory_it_reaches_but_cannot_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        ral_core::errln!("skipped: root enters every directory");
+        return;
+    }
+    let (_tmp, dir) = fixture();
+    std::fs::create_dir(dir.join("locked")).unwrap();
+    std::fs::write(dir.join("locked/x"), "").unwrap();
+    std::fs::write(dir.join("deep/x"), "").unwrap();
+    let mode = |m| std::fs::set_permissions(dir.join("locked"), PermissionsExt::from_mode(m));
+    mode(0o000).unwrap();
+    let reached = ["glob '**/x'", "glob '*/x'", "glob '**/*'"].map(|body| run_in(&dir, body));
+    let beside = shown(&dir, "glob '*'");
+    mode(0o700).unwrap();
+    for failed in reached {
+        let Err(e) = failed else {
+            panic!("a glob that reaches into locked must fail");
+        };
+        let e = e.to_string();
+        assert!(
+            e.contains("locked") && e.contains("permission denied"),
+            "{e}"
+        );
+    }
+    assert_eq!(beside, "[deep, file, locked]");
+}
+
 /// The cwd is a literal directory, including malformed pattern syntax in
 /// its name.  Matches stay sorted and relative; an unmatched pattern is empty.
 #[test]

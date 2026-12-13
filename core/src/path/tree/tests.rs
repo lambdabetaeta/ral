@@ -627,6 +627,43 @@ fn a_directory_the_open_refuses_is_unentered_with_its_error() {
     assert_eq!(named(&entries), ["closed", "open"]);
 }
 
+/// A filter that would yield neither is still told of the directory the walk
+/// could not enter and of the entry it could not see.
+#[cfg(unix)]
+#[test]
+fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skip: root enters every directory");
+        return;
+    }
+    let (_tmp, root) = tmp();
+    lay(&root, &[("closed/x", ""), ("open/x", "")]);
+    let closed = root.join("closed");
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    let glob = Glob::parse("**/x").unwrap();
+    let entries = run(glob.walk(&lexical(&root)), open());
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(named(&entries), ["closed", "open/x"]);
+    assert!(matches!(
+        found(&entries, "closed").unread(),
+        Some(e) if e.kind() == io::ErrorKind::PermissionDenied
+    ));
+
+    // A listed entry whose stat fails, which no mode on Linux arranges.
+    let mut entries = (glob.walk(&lexical(&root)).readable_by(open())).entries(scope());
+    assert!(matches!(entries.next(), Some(Ok(top)) if top.found.unread().is_none()));
+    let unseen = Item {
+        name: EntryName::parse(OsStr::new("y")).unwrap(),
+        seen: Err(io::ErrorKind::PermissionDenied.into()),
+    };
+    let entry = entries.step(unseen).unwrap();
+    assert!(matches!(
+        entry.map(|entry| entry.found),
+        Some(Found::Unseen(e)) if e.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_root_the_walk_cannot_enter_is_unentered_with_the_walks_error() {
