@@ -78,7 +78,7 @@ pub(crate) fn eval_prim(
     env: Env,
     shell: &crate::shell::runtime::Shell,
 ) -> Settled<ValClos> {
-    let sig = &shell.sig;
+    let sig = shell.sig();
     Ok(match prim {
         Prim::Binary(op, lhs, rhs) => eval_binary(*op, lhs, rhs, &env, sig)?,
         Prim::Negate(value) => eval_negate(value, &env, sig)?,
@@ -377,14 +377,14 @@ mod tests {
     fn unary_numeric_shape_and_capture_backstops_are_typed() {
         let shell = crate::test_helper::core_shell();
         assert_eq!(
-            eval_reason(eval_negate(&Val::Int(i64::MIN), &Env::new(), &shell.sig).unwrap_err()),
+            eval_reason(eval_negate(&Val::Int(i64::MIN), &Env::new(), shell.sig()).unwrap_err()),
             EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(IntegerOverflow::Negate(
                 i64::MIN
             )))
         );
         for result in [
-            eval_not(&Val::Int(1), &Env::new(), &shell.sig),
-            eval_negate(&Val::Bool(true), &Env::new(), &shell.sig),
+            eval_not(&Val::Int(1), &Env::new(), shell.sig()),
+            eval_negate(&Val::Bool(true), &Env::new(), shell.sig()),
             arithmetic(&ValClos::bool(true), ArithOp::Add, &ValClos::int(1)),
             arithmetic(&ValClos::int(1), ArithOp::Add, &ValClos::bool(true)),
         ] {

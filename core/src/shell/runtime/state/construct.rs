@@ -228,8 +228,8 @@ impl Terms {
             child_limits: shell.session.child_limits,
             exit_hints: ExitHints::clone(&shell.session.exit_hints),
             scratch: shell.session.scratch.clone(),
-            lease: shell.local.bindings.lease(),
-            retention: shell.local.workers.retention(),
+            lease: shell.session.bindings.lease(),
+            retention: shell.session.workers.retention(),
         }
     }
 }
@@ -286,7 +286,6 @@ impl Shell {
     /// The one session literal, written without `..`.  `root` is `Some` for a
     /// parentless session and `None` for a child.
     fn construct(runtime: Arc<Runtime>, image: Image, root: Option<RootOnly>) -> Self {
-        let sig = runtime.sig.clone();
         let Image {
             env,
             context,
@@ -316,14 +315,16 @@ impl Shell {
         }
         let mut bindings = BindingLedger::default();
         if let Some(lease) = lease {
-            let baseline = env.all_bindings(&sig).into_iter().map(|(name, _)| name);
+            let baseline = env
+                .all_bindings(&runtime.sig)
+                .into_iter()
+                .map(|(name, _)| name);
             bindings.arm(lease, baseline);
         }
         let anchor = Scope::clone(&durable.child());
         let cradle = Cradle::loose(Scope::clone(&durable));
         Self {
             env,
-            sig,
             context: context
                 .map_handlers(|frames| HandlerStack::over(runtime.base.clone(), frames)),
             io: Io::default(),
@@ -332,7 +333,6 @@ impl Shell {
                 anchor,
                 root: durable,
                 sources,
-                root_file: None,
                 exit_hints: Arc::new(exit_hints),
                 scratch,
                 fixings: Arc::new(fixings),
@@ -340,16 +340,16 @@ impl Shell {
                 terminal_lease,
                 stack_limit,
                 child_limits,
-                interactive: false,
-                stage: None,
                 hooks,
+                workers,
+                bindings,
             },
             local: LocalState {
                 audit: Audit::default(),
-                workers,
                 cradle,
-                bindings,
                 machine_depth: 0,
+                interactive: false,
+                stage: None,
             },
         }
     }

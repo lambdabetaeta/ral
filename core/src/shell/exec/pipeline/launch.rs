@@ -172,7 +172,7 @@ mod tests {
             #[cfg(unix)]
             {
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
-                shell.session.stage =
+                shell.local.stage =
                     Some(crate::process::Membership::new(group, Scope::clone(&node)));
                 let placed = Placement::command(shell.group_owner(&Mooring::adrift()));
                 assert!(matches!(placed, Placement::Join(_)));

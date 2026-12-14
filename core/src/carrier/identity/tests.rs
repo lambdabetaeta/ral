@@ -444,7 +444,7 @@ mod teardown_tests {
             engine
                 .shell
                 .set_worker_drain_grace(std::time::Duration::from_millis(20));
-            engine.shell.local.workers.live_ticket()
+            engine.shell.session.workers.live_ticket()
         };
         for _ in 0..2 {
             let Err(Severed::Faulted(cause)) = transport.end() else {

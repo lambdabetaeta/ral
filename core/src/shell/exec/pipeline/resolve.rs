@@ -38,7 +38,7 @@ fn resolve_launch(stage: &Comp, env: &Env, shell: &Shell) -> Settled<StageLaunch
     }
     Ok(StageLaunch::Direct {
         command,
-        args: ValClos::close_argv(&exec.argv, env, &shell.sig).map_err(|error| {
+        args: ValClos::close_argv(&exec.argv, env, shell.sig()).map_err(|error| {
             Break::from(error).locate(&exec.head.name().written(), stage.span, shell)
         })?,
     })

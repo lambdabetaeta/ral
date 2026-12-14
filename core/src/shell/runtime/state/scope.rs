@@ -54,11 +54,11 @@ impl Shell {
     /// residency notice.  Called from `run_phrases`'s `Define` arm alone,
     /// under `Mode::Session`.
     pub(crate) fn note_define(&mut self, name: &str, binding: &Binding) {
-        self.local.bindings.note_install(name);
-        if let Some(lease) = self.local.bindings.lease() {
+        self.session.bindings.note_install(name);
+        if let Some(lease) = self.session.bindings.lease() {
             let bytes = binding.value.shallow_size() as u64;
             if bytes >= lease.large_binding_bytes {
-                self.local
+                self.session
                     .bindings
                     .queue_large_binding_notice(name.to_string(), bytes);
             }
@@ -68,13 +68,13 @@ impl Shell {
     /// Look `name` up in the lexical scope chain, natives included.  The read
     /// dual of [`Self::set_var`].
     pub fn scope_lookup(&self, name: &str) -> Option<&ValClos> {
-        crate::shell::runtime::lookup(name, &self.env, &self.sig)
+        crate::shell::runtime::lookup(name, &self.env, self.sig())
     }
 
     /// Every lexical binding across the whole scope chain, innermost
     /// shadowing outermost.
     pub fn bindings(&self) -> Vec<(String, ValClos)> {
-        self.env.all_bindings(&self.sig)
+        self.env.all_bindings(self.sig())
     }
 
     /// The largest single lexical binding's shallow byte estimate — the
@@ -82,7 +82,7 @@ impl Shell {
     /// probe that cloned the scope to size it would be its own cautionary
     /// tale.
     pub(crate) fn largest_binding_shallow_size(&self) -> usize {
-        self.env.largest_shallow_size(&self.sig)
+        self.env.largest_shallow_size(self.sig())
     }
 
     /// Every scoped and persistent handler name, for tab completion.
@@ -103,7 +103,7 @@ impl Shell {
     /// is the session's or empty.
     pub(crate) fn schemes_over(&self, env: &Env) -> crate::typecheck::SessionSchemes {
         crate::typecheck::SessionSchemes {
-            bindings: env.fold_union(&self.sig, |b| {
+            bindings: env.fold_union(self.sig(), |b| {
                 Arc::clone(
                     b.scheme
                         .as_ref()

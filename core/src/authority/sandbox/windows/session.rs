@@ -49,11 +49,11 @@ use crate::fact::{
 use crate::path::{Installing, Located, RealPath, Walked, shown};
 use crate::process::Unstarted;
 use crate::process::cancel::Scope;
-use crate::process::launch::SecurityCapabilitiesAttr;
 use crate::sync::LockExt as _;
 
 use super::appcontainer::{
     AppContainerError, AppContainerProfile, CapabilitySids, OwnedCapabilitySid, OwnedContainerSid,
+    SecurityCapabilitiesAttr,
 };
 use super::dacl::{self, DaclError, DaclManager, FrozenPin, GrantKind};
 

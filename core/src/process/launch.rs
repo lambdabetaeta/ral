@@ -31,7 +31,7 @@ mod windows;
 #[cfg(windows)]
 mod windows_args;
 #[cfg(windows)]
-pub(crate) use windows::{Confined, Launch, RawChild, SecurityCapabilitiesAttr};
+pub(crate) use windows::{ContainerToken, Launch, RawChild};
 
 #[cfg(unix)]
 pub(crate) struct Launch {

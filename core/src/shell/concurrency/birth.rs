@@ -40,7 +40,7 @@ where
     F: FnOnce(&Mooring, &mut Shell) -> Settled<ValClos> + Send + 'static,
 {
     let reservation = shell
-        .local
+        .session
         .workers
         .reserve(mooring.worker_cap)
         .map_err(|err| {
@@ -112,7 +112,7 @@ where
             Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
         })?;
     }
-    shell.local.workers.register(
+    shell.session.workers.register(
         reservation,
         WorkerEntry {
             owner,

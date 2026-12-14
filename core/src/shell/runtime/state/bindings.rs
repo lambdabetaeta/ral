@@ -4,7 +4,7 @@
 //!
 //! Deliberately unlocked, unlike the
 //! [`Roster`](crate::shell::concurrency::Roster) beside it on
-//! [`LocalState`](super::LocalState): every touch arrives through
+//! [`SessionState`](super::SessionState): every touch arrives through
 //! `&mut Shell` on the one thread driving that `Agent`'s attend loop — slash
 //! commands included, since they reach it as posts handled inside that loop
 //! rather than on exarch's render thread. Let a second thread ever reach
@@ -166,7 +166,7 @@ impl BindingLedger {
     }
 
     /// Drop `name`'s entry with no notice: the orphan path (an install a
-    /// panic rollback undid, leaving the entry behind on `LocalState`, which
+    /// panic rollback undid, leaving the entry behind on `SessionState`, which
     /// the rollback does not restore) and the prune verb's own cleanup.
     pub(crate) fn drop_entry(&mut self, name: &str) {
         if let Some(armed) = &mut self.0 {
@@ -404,7 +404,7 @@ mod chokepoint_tests {
 
     fn is_leased(shell: &Shell, name: &str) -> bool {
         shell
-            .local
+            .session
             .bindings
             .0
             .as_ref()
@@ -413,7 +413,7 @@ mod chokepoint_tests {
 
     fn is_baseline(shell: &Shell, name: &str) -> bool {
         shell
-            .local
+            .session
             .bindings
             .0
             .as_ref()
@@ -421,11 +421,11 @@ mod chokepoint_tests {
     }
 
     fn epoch(shell: &Shell) -> u64 {
-        shell.local.bindings.0.as_ref().expect("armed").epoch
+        shell.session.bindings.0.as_ref().expect("armed").epoch
     }
 
     fn last_used_of(shell: &Shell, name: &str) -> u64 {
-        shell.local.bindings.0.as_ref().expect("armed").last_used[name]
+        shell.session.bindings.0.as_ref().expect("armed").last_used[name]
     }
 
     /// Age every lease by `n` unrelated runs, so a later renewal is measured
@@ -724,7 +724,7 @@ mod chokepoint_tests {
         top_level(&mut shell, "let prune_x = 1").expect("define");
         idle_spin(&mut shell, 2);
 
-        let notices = shell.local.bindings.prune(&mut shell.env);
+        let notices = shell.session.bindings.prune(&mut shell.env);
         assert_eq!(notices.len(), 1, "prune_x must be idle enough to prune");
         assert_eq!(notices[0].name, "prune_x");
         assert_eq!(notices[0].kind, "Int");
@@ -760,7 +760,7 @@ mod chokepoint_tests {
         assert_eq!(handle_state(&shell, "h_pin"), Sample::Running(()));
 
         assert!(
-            shell.local.bindings.prune(&mut shell.env).is_empty(),
+            shell.session.bindings.prune(&mut shell.env).is_empty(),
             "a running handle must not be pruned"
         );
         assert!(shell.scope_lookup("h_pin").is_some());
@@ -773,7 +773,7 @@ mod chokepoint_tests {
         // The `cancel $h_pin` run referenced, and so renewed, h_pin.
         idle_spin(&mut shell, 2);
 
-        let notices = shell.local.bindings.prune(&mut shell.env);
+        let notices = shell.session.bindings.prune(&mut shell.env);
         assert_eq!(notices[0].name, "h_pin", "a finished handle must now prune");
     }
 
@@ -801,11 +801,11 @@ mod chokepoint_tests {
             ValClos::handle(handle.clone()),
             Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit())),
         );
-        shell.local.bindings.note_install("h_stopping");
+        shell.session.bindings.note_install("h_stopping");
         idle_spin(&mut shell, 2);
 
         assert!(
-            shell.local.bindings.prune(&mut shell.env).is_empty(),
+            shell.session.bindings.prune(&mut shell.env).is_empty(),
             "a stopping handle is still live and must pin its binding"
         );
         assert!(shell.scope_lookup("h_stopping").is_some());
@@ -813,7 +813,7 @@ mod chokepoint_tests {
         let _ = permit.finish(End::Ok(ValClos::UNIT));
         assert_eq!(handle.sample(), Sample::Consumed);
 
-        let notices = shell.local.bindings.prune(&mut shell.env);
+        let notices = shell.session.bindings.prune(&mut shell.env);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].name, "h_stopping");
         assert!(shell.scope_lookup("h_stopping").is_none());
@@ -831,7 +831,7 @@ mod chokepoint_tests {
         .expect("the instant worker must settle within the budget");
         idle_spin(&mut shell, 2);
 
-        let notices = shell.local.bindings.prune(&mut shell.env);
+        let notices = shell.session.bindings.prune(&mut shell.env);
         assert!(
             !notices.is_empty(),
             "a settled handle prunes like any scratch"
@@ -861,7 +861,7 @@ mod chokepoint_tests {
         );
 
         idle_spin(&mut shell, 2);
-        let result = shell.local.bindings.prune(&mut shell.env);
+        let result = shell.session.bindings.prune(&mut shell.env);
         assert!(
             result.is_empty(),
             "an orphan-only sweep drops the entry silently and yields no notice"
@@ -886,7 +886,7 @@ mod chokepoint_tests {
 
         idle_spin(&mut shell, 1);
         let epoch_at_sweep = epoch(&shell);
-        let _ = shell.local.bindings.prune(&mut shell.env);
+        let _ = shell.session.bindings.prune(&mut shell.env);
 
         assert!(
             shell.scope_lookup("stray_y").is_some(),

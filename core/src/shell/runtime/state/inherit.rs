@@ -58,7 +58,6 @@ impl Shell {
         } = holding;
         Self {
             env: self.env.clone(),
-            sig: Arc::clone(&self.sig),
             context: self.context.clone(),
             io,
             scope: scope.clone(),
@@ -66,7 +65,6 @@ impl Shell {
                 root,
                 anchor: scope,
                 sources: self.session.sources.fork(),
-                root_file: self.session.root_file,
                 exit_hints: Arc::clone(&self.session.exit_hints),
                 scratch: self.session.scratch.clone(),
                 fixings: Arc::clone(&self.session.fixings),
@@ -74,16 +72,16 @@ impl Shell {
                 terminal_lease: None,
                 stack_limit: self.session.stack_limit,
                 child_limits: self.session.child_limits,
-                interactive,
-                stage,
                 hooks: None,
+                workers,
+                bindings: BindingLedger::default(),
             },
             local: LocalState {
                 audit: Audit::dispatched_from(self.local.audit.call_site().clone()),
-                workers,
                 cradle,
-                bindings: BindingLedger::default(),
                 machine_depth: 0,
+                interactive,
+                stage,
             },
         }
     }
@@ -107,7 +105,7 @@ impl Shell {
         self.child(Holding {
             root,
             scope: self.session.anchor.clone(),
-            workers: self.local.workers.fresh(),
+            workers: self.session.workers.fresh(),
             cradle,
             seat: Seat {
                 io: Io {
@@ -115,8 +113,8 @@ impl Shell {
                     stdout: self.io.stdout.clone(),
                     stderr: self.io.stderr.clone(),
                 },
-                interactive: self.session.interactive,
-                stage: self.session.stage.clone(),
+                interactive: self.local.interactive,
+                stage: self.local.stage.clone(),
             },
         })
     }
@@ -167,7 +165,7 @@ impl Shell {
     {
         let seat = Seat {
             io,
-            interactive: self.session.interactive,
+            interactive: self.local.interactive,
             stage: Some(membership),
         };
         self.spawn_thread(mooring, seat, "pipeline stage", f)
@@ -197,11 +195,11 @@ impl Shell {
         let child = self.child(Holding {
             root: self.session.root.clone(),
             scope: Scope::clone(&mooring.home),
-            workers: self.local.workers.share(),
+            workers: self.session.workers.share(),
             cradle: self.local.cradle.clone(),
             seat,
         });
-        let live = self.local.workers.live_ticket();
+        let live = self.session.workers.live_ticket();
         std::thread::Builder::new()
             .name(format!("ral {kind}"))
             .stack_size(8 << 20)
@@ -275,8 +273,8 @@ mod tests {
         let mut parent = crate::test_helper::core_shell();
         parent.set_interactive(true);
         let group = crate::process::Pgid::from_raw(1).expect("1 is positive");
-        parent.session.stage = Some(Membership::new(group, parent.scope.clone()));
-        let place = |child: &Shell| (child.session.interactive, child.session.stage.is_some());
+        parent.local.stage = Some(Membership::new(group, parent.scope.clone()));
+        let place = |child: &Shell| (child.local.interactive, child.local.stage.is_some());
 
         let worker = parent
             .spawn_worker(Mooring::adrift(), inherited(), move |_, child| place(child))
@@ -343,34 +341,6 @@ mod tests {
         assert!(
             rendered.contains("worker.ral"),
             "the worker's error must resolve against the parent's source: {rendered}"
-        );
-    }
-
-    /// `session.root_file` must ride into a spawned worker's shell alongside
-    /// `sources`, else a bare `source`/`use` in a `spawn` body or a
-    /// pipeline stage — which starts no load of its own — falls back through
-    /// a missing registry entry to cwd-relative resolution instead of the
-    /// run's own root, and can silently load the wrong file.
-    #[test]
-    fn spawned_worker_inherits_the_root_file() {
-        let mut parent = crate::test_helper::core_shell();
-        let root_file = Some(parent.install_script_context(
-            &crate::source::SourceOrigin::File(
-                crate::source::SourceFile::new("main.ral").expect("UTF-8"),
-            ),
-            "",
-        ));
-        parent.session.root_file = root_file;
-        let join = parent
-            .spawn_worker(Mooring::adrift(), inherited(), |_, child| {
-                child.session.root_file
-            })
-            .expect("spawn_worker");
-
-        let child_root_file = join.join().expect("worker thread");
-        assert_eq!(
-            child_root_file, root_file,
-            "the worker must inherit the parent's root file"
         );
     }
 
@@ -449,7 +419,7 @@ mod tests {
 
         for should_panic in [false, true] {
             let parent = crate::test_helper::core_shell();
-            let probe = parent.local.workers.live_ticket();
+            let probe = parent.session.workers.live_ticket();
             // `parent` holds 1, `probe` holds 1 -> baseline strong_count is 2.
             let baseline = Arc::strong_count(&probe);
 

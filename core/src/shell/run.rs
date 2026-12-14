@@ -7,7 +7,7 @@
 //!
 //! The frame splits by mutability. What a run fixes once is a [`Mooring`], an
 //! owned local every callee borrows, so the stack unwinding restores an outer
-//! run's. What changes — byte streams, root file, call-site register — is taken
+//! run's. What changes — byte streams, current scope, call-site register — is taken
 //! on loan through [`IoLoan`], which restores on `Drop` even on unwind, since a
 //! host may catch a worker panic and carry the same `Shell` on.
 
@@ -225,8 +225,8 @@ impl Shell {
                 // whether or not it goes on to compile, so a failed run ages
                 // their scratch without renewing it. Both no-op when unarmed.
                 if matches!(req.run.program, Program::Source(_)) {
-                    self.local.bindings.tick();
-                    self.local.workers.tick_epoch();
+                    self.session.bindings.tick();
+                    self.session.workers.tick_epoch();
                 }
 
                 let (top, root) = match compile_run(self, src, &req.run.origin) {
@@ -249,8 +249,8 @@ impl Shell {
 
                 // Reaching evaluation is what renews a lease. Gated so an
                 // unarmed host skips the walk over referenced names.
-                if self.local.bindings.armed() {
-                    self.local.bindings.renew(top.referenced_names());
+                if self.session.bindings.armed() {
+                    self.session.bindings.renew(top.referenced_names());
                 }
 
                 self.run_built(req, foreground, wall, Some(root), compact, |m, s| {
@@ -371,7 +371,7 @@ impl Shell {
 // ── The spine behind the entry: compile, build, install, classify ────────────
 
 /// Holds what a run takes on loan from the shell — the byte streams, the
-/// current scope, `session.root_file`, the call-site register — and restores it on `Drop`, so
+/// current scope, the call-site register — and restores it on `Drop`, so
 /// an unwinding run leaves nothing stale on the persistent `Shell`. Everything
 /// else a run installs lives on the [`Mooring`], which was never on the shell
 /// and so needs no restoring.
@@ -379,28 +379,19 @@ struct IoLoan<'s> {
     shell: &'s mut Shell,
     saved: Io,
     saved_scope: Scope,
-    saved_root: Option<FileId>,
     /// `Some` until `Drop` restores it.
     saved_site: Option<DisplacedSite>,
 }
 
 impl<'s> IoLoan<'s> {
-    fn install(
-        shell: &'s mut Shell,
-        next: Io,
-        scope: Scope,
-        root: Option<FileId>,
-        base: Prov,
-    ) -> Self {
+    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Prov) -> Self {
         let saved = std::mem::replace(&mut shell.io, next);
         let saved_scope = std::mem::replace(&mut shell.scope, scope);
-        let saved_root = std::mem::replace(&mut shell.session.root_file, root);
         let saved_site = Some(shell.local.audit.enter_site(base));
         Self {
             shell,
             saved,
             saved_scope,
-            saved_root,
             saved_site,
         }
     }
@@ -412,7 +403,6 @@ impl Drop for IoLoan<'_> {
         // and close with the guard.
         std::mem::swap(&mut self.shell.io, &mut self.saved);
         std::mem::swap(&mut self.shell.scope, &mut self.saved_scope);
-        self.shell.session.root_file = self.saved_root;
         if let Some(site) = self.saved_site.take() {
             self.shell.local.audit.restore_site(site);
         }
@@ -509,9 +499,8 @@ pub(crate) fn run_framed(
     site: Prov,
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<ValClos>,
 ) -> End {
-    let root = site.span().map(|span| span.file);
-    let boundary = root.is_some();
-    let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), root, site);
+    let boundary = site.span().is_some();
+    let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), site);
     let shell = &mut *guard.shell;
 
     // A trail opened by this run reports the deputy prefixes of the stack it runs under.
@@ -562,8 +551,8 @@ impl Shell {
     fn emit_ready_boundary_notices(&mut self, mooring: &Mooring) {
         // Above the sink guard: expiry is a fact regardless of anyone
         // listening, and its notice waits in the ledger either way.
-        self.local.workers.sweep_retention();
-        for notice in self.local.bindings.take_large_binding_notices() {
+        self.session.workers.sweep_retention();
+        for notice in self.session.bindings.take_large_binding_notices() {
             let _ = self.write_stderr(format!("{notice}\n").as_bytes());
         }
         let news = crate::process::domain::session().map_or_else(Vec::new, Session::take_news);
@@ -576,7 +565,7 @@ impl Shell {
         for reap in self.take_worker_reap_notices() {
             mooring.surface_data(&Notice::Reap(reap).to_surface());
         }
-        let pruned = self.local.bindings.prune(&mut self.env);
+        let pruned = self.session.bindings.prune(&mut self.env);
         if !pruned.is_empty() {
             mooring.surface_data(&Notice::Prune(pruned).to_surface());
         }

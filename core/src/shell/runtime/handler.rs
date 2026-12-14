@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_handler_closure_expectation_excludes_natives() {
         let shell = crate::test_helper::core_shell();
-        let native = crate::shell::runtime::lookup("length", &shell.env, &shell.sig).unwrap();
+        let native = crate::shell::runtime::lookup("length", &shell.env, shell.sig()).unwrap();
         assert_eq!(native.shape(), crate::fact::ValueShape::Function);
         let Err(error) = arm_closure(native, "length") else {
             panic!("a native is not a handler closure")

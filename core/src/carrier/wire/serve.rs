@@ -404,7 +404,7 @@ fn engine_session(
     // writes its Report, so a probe or dispatch the front-end sends the
     // instant it has the Report in hand is never refused as busy.
     let busy = Arc::new(AtomicBool::new(false));
-    let workers = engine.shell.local.workers.clone();
+    let workers = engine.shell.session.workers.clone();
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
     let parks = Arc::new(Parks::default());
     let outlet: Outlet = {

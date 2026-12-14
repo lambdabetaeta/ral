@@ -55,7 +55,7 @@ pub(super) fn eval_map(
     env: &Env,
     shell: &crate::shell::runtime::Shell,
 ) -> Settled<ValClos> {
-    let sig = &shell.sig;
+    let sig = shell.sig();
     let mut explicit = std::collections::HashSet::new();
     let mut result = BTreeMap::new();
     for entry in entries {

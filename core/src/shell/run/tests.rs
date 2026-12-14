@@ -180,7 +180,6 @@ fn a_check_registers_once_without_evaluating_or_binding() {
     assert!(!called.load(Ordering::Relaxed));
     assert!(shell.scope_lookup("checked_only").is_none());
     assert_eq!(shell.sources().next_id().0, before + 1);
-    assert_eq!(shell.session.root_file, None);
     assert_eq!(shell.local.audit.call_site(), &site);
     assert_eq!(report.into_report(&shell).code(), 0);
 }
@@ -214,12 +213,12 @@ fn checks_neither_age_nor_renew_binding_leases() {
         )),
         RunReport::Static { .. }
     ));
-    assert_eq!(shell.local.bindings.prune(&mut shell.env), []);
+    assert_eq!(shell.session.bindings.prune(&mut shell.env), []);
     assert!(shell.env.get("aging").is_some());
     shell
         .run(Run::captured("return 1", test_origin()))
         .expect_ran();
-    let pruned = shell.local.bindings.prune(&mut shell.env);
+    let pruned = shell.session.bindings.prune(&mut shell.env);
     assert_eq!(pruned.len(), 1, "checks must not renew the lease");
     assert_eq!(pruned[0].name, "aging");
     assert_eq!(pruned[0].idle_calls, 2);
@@ -241,7 +240,7 @@ fn checks_do_not_age_or_prune_ready_workers() {
             .then_some(())
     })
     .expect("worker settles");
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     let entries = shell.workers();
     assert_eq!(entries.len(), 1);
     let stamped = entries[0].settled_epoch;
@@ -249,7 +248,7 @@ fn checks_do_not_age_or_prune_ready_workers() {
     shell
         .run(Run::captured("return 1", test_origin()))
         .expect_ran();
-    let before = shell.local.workers.retention_left(stamped);
+    let before = shell.session.workers.retention_left(stamped);
     assert_eq!(before, Some(1));
     for source in ["return 1", "let = "] {
         let report = shell.run(Run::captured(Program::Check(source.into()), test_origin()));
@@ -257,8 +256,8 @@ fn checks_do_not_age_or_prune_ready_workers() {
             report,
             RunReport::Checked { .. } | RunReport::Static { .. }
         ));
-        shell.local.workers.sweep_retention();
-        assert_eq!(shell.local.workers.retention_left(stamped), before);
+        shell.session.workers.sweep_retention();
+        assert_eq!(shell.session.workers.retention_left(stamped), before);
         assert_eq!(shell.workers().len(), 1);
         assert_eq!(shell.take_worker_reap_notices(), []);
     }

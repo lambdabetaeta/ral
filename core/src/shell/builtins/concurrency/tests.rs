@@ -505,7 +505,7 @@ fn cancel_through_the_handle_ends_a_titled_worker() {
     wait_ended(&handle);
     assert_eq!(handle.sample(), Sample::Consumed);
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         0,
         "once ended, a cancelled worker is consumed and pruned"
     );
@@ -774,7 +774,7 @@ fn a_workers_module_cannot_read_its_creators_session() {
         rendered.contains("undefined variable: $sess_cfg"),
         "unexpected diagnostic: {rendered}"
     );
-    assert_eq!(shell.local.workers.count(), 0, "no worker may start");
+    assert_eq!(shell.session.workers.count(), 0, "no worker may start");
     assert!(shell.scope_lookup("sess_cfg").is_none(), "no evaluation");
 }
 
@@ -1438,7 +1438,7 @@ fn worker_flushes_done_to_deferred_sink() {
         assert_eq!(got.len(), 1, "one batch per completed worker");
         let batch = got.pop().unwrap();
         let done = crate::shell::runtime::DoneEvent::from_surface(batch.last().unwrap()).unwrap();
-        assert_eq!(done.id, shell.local.workers.snapshot()[0].handle.id);
+        assert_eq!(done.id, shell.session.workers.snapshot()[0].handle.id);
         batch
     }
 
@@ -1585,14 +1585,14 @@ fn claimers_remove_the_entry_and_poll_never_does() {
     // `await` removes.
     let h1 = spawn_child(&m, &mut shell, spawned("<a>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
     await_handle(&h1, "await", &mut shell).expect("await ok");
-    assert_eq!(shell.local.workers.count(), 0, "await removes its entry");
+    assert_eq!(shell.session.workers.count(), 0, "await removes its entry");
 
     // `cancel` removes once the worker has ended.
     let h2 = spawn_child(&m, &mut shell, spawned("<b>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
-    assert_eq!(shell.local.workers.count(), 1);
+    assert_eq!(shell.session.workers.count(), 1);
     builtin_cancel(&[ValClos::handle(h2.clone())]).expect("cancel ok");
     wait_ended(&h2);
-    assert_eq!(shell.local.workers.count(), 0, "cancel removes its entry");
+    assert_eq!(shell.session.workers.count(), 0, "cancel removes its entry");
 
     // A ready `poll` leaves it; the `await` after it removes.
     let h3 = spawn_child(&m, &mut shell, spawned("<c>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
@@ -1600,12 +1600,16 @@ fn claimers_remove_the_entry_and_poll_never_does() {
     let polled = builtin_poll(&[ValClos::handle(h3.clone())], &shell).unwrap();
     expect_variant(&polled, "ready");
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         1,
         "a ready poll leaves its entry"
     );
     await_handle(&h3, "await", &mut shell).expect("await ok");
-    assert_eq!(shell.local.workers.count(), 0, "the await after it removes");
+    assert_eq!(
+        shell.session.workers.count(),
+        0,
+        "the await after it removes"
+    );
 
     // Block the worker on its own channel so the sample is deterministically
     // `` `running ``, with no timing guess.
@@ -1615,14 +1619,14 @@ fn claimers_remove_the_entry_and_poll_never_does() {
         Ok(ValClos::UNIT)
     })
     .unwrap();
-    assert_eq!(shell.local.workers.count(), 1);
+    assert_eq!(shell.session.workers.count(), 1);
     let running = builtin_poll(&[ValClos::handle(h4.clone())], &shell).unwrap();
     assert!(
         matches!(running.view(), View::Variant { label, .. } if label.as_ref() == "running"),
         "the worker is blocked, so poll must observe it running: got {running:?}"
     );
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         1,
         "a running poll must not touch the registry"
     );
@@ -1644,7 +1648,7 @@ fn race_removes_winner_and_cancelled_losers() {
 
     let loser1 = spawn_child(&m, &mut shell, spawned("<loser1>"), check_loop).unwrap();
     let loser2 = spawn_child(&m, &mut shell, spawned("<loser2>"), check_loop).unwrap();
-    assert_eq!(shell.local.workers.count(), 3);
+    assert_eq!(shell.session.workers.count(), 3);
 
     let args = [ValClos::list(vec![
         ValClos::handle(winner),
@@ -1654,7 +1658,7 @@ fn race_removes_winner_and_cancelled_losers() {
     builtin_race(&args, &m, &mut shell).expect("race must succeed");
     assert!(loser1.sample().has_ended() && loser2.sample().has_ended());
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         0,
         "race removes the winner and both cancelled losers"
     );
@@ -1679,7 +1683,7 @@ fn nested_spawn_registers_into_the_owning_shells_registry() {
                 Ok(ValClos::UNIT)
             })
             .unwrap();
-            ready_tx.send(child_shell.local.workers.count()).unwrap();
+            ready_tx.send(child_shell.session.workers.count()).unwrap();
             // The body's exit joins `<inner>`, claiming it out of the registry.
             let _ = done_rx.recv();
             Ok(ValClos::UNIT)
@@ -1691,7 +1695,7 @@ fn nested_spawn_registers_into_the_owning_shells_registry() {
 
     assert_eq!(ready_rx.recv().unwrap(), 2, "the worker's shell sees both");
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         2,
         "the parent's shell sees both"
     );
@@ -1703,7 +1707,7 @@ fn nested_spawn_registers_into_the_owning_shells_registry() {
 /// Tick the registry clock `n` times, as `n` source dispatches would.
 fn tick(shell: &Shell, n: u64) {
     for _ in 0..n {
-        shell.local.workers.tick_epoch();
+        shell.session.workers.tick_epoch();
     }
 }
 
@@ -1722,8 +1726,8 @@ fn retention_stamps_then_expires_an_unclaimed_settled_entry() {
     wait_settled(&handle);
 
     tick(&shell, 5);
-    shell.local.workers.sweep_retention();
-    let stamped = shell.local.workers.snapshot();
+    shell.session.workers.sweep_retention();
+    let stamped = shell.session.workers.snapshot();
     assert_eq!(stamped.len(), 1, "a swept settled entry lingers");
     assert_eq!(
         stamped[0].settled_epoch,
@@ -1732,17 +1736,17 @@ fn retention_stamps_then_expires_an_unclaimed_settled_entry() {
     );
 
     tick(&shell, 1);
-    shell.local.workers.sweep_retention();
-    assert_eq!(shell.local.workers.count(), 1, "6 − 5 < 2: retained");
+    shell.session.workers.sweep_retention();
+    assert_eq!(shell.session.workers.count(), 1, "6 − 5 < 2: retained");
     assert_eq!(
-        shell.local.workers.snapshot()[0].settled_epoch,
+        shell.session.workers.snapshot()[0].settled_epoch,
         Some(5),
         "the stamp is first-observed-settled, never re-stamped"
     );
 
     tick(&shell, 1);
-    shell.local.workers.sweep_retention();
-    assert_eq!(shell.local.workers.count(), 0, "7 − 5 ≥ 2: expired");
+    shell.session.workers.sweep_retention();
+    assert_eq!(shell.session.workers.count(), 0, "7 − 5 ≥ 2: expired");
     let notices = shell.take_worker_reap_notices();
     assert_eq!(notices.len(), 1, "one notice per retention expiry");
     assert_eq!(notices[0].id, stamped[0].handle.id);
@@ -1751,7 +1755,7 @@ fn retention_stamps_then_expires_an_unclaimed_settled_entry() {
 }
 
 /// A session's workers die with its shell: the drop cancels every registered
-/// worker's scope through `LocalState`'s teardown, unaided.
+/// worker's scope through `SessionState`'s teardown, unaided.
 #[test]
 fn dropping_a_shell_cancels_its_workers() {
     let mut shell = crate::test_helper::core_shell();
@@ -1764,7 +1768,7 @@ fn dropping_a_shell_cancels_its_workers() {
     .expect("spawn must succeed");
 
     let entry = shell
-        .local
+        .session
         .workers
         .snapshot()
         .pop()
@@ -1794,8 +1798,8 @@ fn unarmed_sweep_retains_settled_entries_indefinitely() {
     wait_settled(&handle);
 
     tick(&shell, 1_000);
-    shell.local.workers.sweep_retention();
-    let snapshot = shell.local.workers.snapshot();
+    shell.session.workers.sweep_retention();
+    let snapshot = shell.session.workers.snapshot();
     assert_eq!(snapshot.len(), 1, "an unarmed sweep expires nothing");
     assert_eq!(
         snapshot[0].settled_epoch, None,
@@ -1817,14 +1821,14 @@ fn claiming_beats_retention() {
 
     shell.arm_worker_retention(256);
     tick(&shell, 1);
-    shell.local.workers.sweep_retention();
-    assert_eq!(shell.local.workers.snapshot()[0].settled_epoch, Some(1));
+    shell.session.workers.sweep_retention();
+    assert_eq!(shell.session.workers.snapshot()[0].settled_epoch, Some(1));
 
     await_handle(&handle, "await", &mut shell).expect("await ok");
-    assert_eq!(shell.local.workers.count(), 0, "await claims the entry");
+    assert_eq!(shell.session.workers.count(), 0, "await claims the entry");
 
     tick(&shell, 400);
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     assert!(
         shell.take_worker_reap_notices().is_empty(),
         "a claimed result leaves no retention notice"
@@ -1847,16 +1851,20 @@ fn a_claimed_entry_is_never_reaped() {
 
     shell.arm_worker_retention(2);
     tick(&shell, 1);
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     await_handle(&handle, "await", &mut elsewhere).expect("await ok");
 
     tick(&shell, 2);
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     assert!(
         shell.take_worker_reap_notices().is_empty(),
         "a claimed result leaves no retention notice"
     );
-    assert_eq!(shell.local.workers.count(), 0, "the claimed entry is gone");
+    assert_eq!(
+        shell.session.workers.count(),
+        0,
+        "the claimed entry is gone"
+    );
 }
 
 /// A settled `poll` claims nothing, so a polled entry is retention's as any
@@ -1873,13 +1881,13 @@ fn retention_reaps_a_polled_entry() {
 
     shell.arm_worker_retention(2);
     tick(&shell, 1);
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     builtin_poll(&[ValClos::handle(handle)], &shell).expect("poll ok");
-    assert_eq!(shell.local.workers.count(), 1, "a settled poll leaves it");
+    assert_eq!(shell.session.workers.count(), 1, "a settled poll leaves it");
 
     tick(&shell, 2);
-    shell.local.workers.sweep_retention();
-    assert_eq!(shell.local.workers.count(), 0, "retention reaps it");
+    shell.session.workers.sweep_retention();
+    assert_eq!(shell.session.workers.count(), 0, "retention reaps it");
     assert_eq!(shell.take_worker_reap_notices().len(), 1);
 }
 
@@ -1897,10 +1905,10 @@ fn running_entries_are_never_stamped_or_expired() {
 
     shell.arm_worker_retention(0);
     tick(&shell, 5);
-    shell.local.workers.sweep_retention();
+    shell.session.workers.sweep_retention();
     tick(&shell, 1_000_000);
-    shell.local.workers.sweep_retention();
-    let snapshot = shell.local.workers.snapshot();
+    shell.session.workers.sweep_retention();
+    let snapshot = shell.session.workers.snapshot();
     assert_eq!(snapshot.len(), 1, "live work is never expired");
     assert_eq!(
         snapshot[0].settled_epoch, None,
@@ -1938,7 +1946,7 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
         gates.push(gate);
         handles.push(handle);
     }
-    assert_eq!(shell.local.workers.count(), 2);
+    assert_eq!(shell.session.workers.count(), 2);
 
     let refused = spawn_child(&m, &mut shell, spawned("<three>"), |_, _c| {
         Ok(ValClos::UNIT)
@@ -1960,7 +1968,7 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
         assert!(advice.contains(remedy), "missing remedy {remedy}: {advice}");
     }
     assert_eq!(
-        shell.local.workers.count(),
+        shell.session.workers.count(),
         2,
         "a refused birth registers nothing"
     );
@@ -1994,7 +2002,11 @@ fn settled_entries_do_not_block_admission() {
     let first = spawn_child(&m, &mut shell, spawned("<done>"), |_, _c| Ok(ValClos::UNIT))
         .expect("the first birth is admitted");
     wait_settled(&first);
-    assert_eq!(shell.local.workers.count(), 1, "the settled entry lingers");
+    assert_eq!(
+        shell.session.workers.count(),
+        1,
+        "the settled entry lingers"
+    );
 
     spawn_child(&m, &mut shell, spawned("<next>"), |_, _c| Ok(ValClos::UNIT))
         .expect("a lingering settled entry must not hold a seat");
@@ -2278,7 +2290,7 @@ fn a_birth_inside_a_worker_hangs_under_it_and_is_settled_by_it() {
     );
     assert_eq!(ended.expect("the outer block returned"), ValClos::int(1));
     assert_eq!(String::from_utf8_lossy(&stdout), "parent\nchild\n");
-    assert_eq!(shell.local.workers.count(), 0, "both are claimed");
+    assert_eq!(shell.session.workers.count(), 0, "both are claimed");
 }
 
 #[test]
@@ -2312,7 +2324,7 @@ fn cancelling_a_worker_cancels_its_children() {
     .unwrap();
     let inner = inner_rx.recv().unwrap();
     let entry = shell
-        .local
+        .session
         .workers
         .snapshot()
         .into_iter()
@@ -2324,7 +2336,7 @@ fn cancelling_a_worker_cancels_its_children() {
         == Some(CancelCause::Cancelled)
         && outer.sample().has_ended()
         && inner.sample().has_ended()
-        && shell.local.workers.count() == 0));
+        && shell.session.workers.count() == 0));
 }
 
 /// A worker that polled its failing child still fails with it: `poll` claims
@@ -2412,8 +2424,8 @@ fn a_halting_worker_ends_its_children_within_the_grace() {
     );
     assert_eq!(status(ended.expect_err("the outer block failed")), 1);
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
-    assert_eq!(shell.local.workers.count(), 0);
-    assert_eq!(Arc::strong_count(&shell.local.workers.live_ticket()), 2);
+    assert_eq!(shell.session.workers.count(), 0);
+    assert_eq!(Arc::strong_count(&shell.session.workers.live_ticket()), 2);
 }
 
 /// A run has no brood: its loose births hang at the session root, owned by
@@ -2429,7 +2441,7 @@ fn a_top_level_birth_hangs_at_the_root() {
         check_loop,
     )
     .unwrap();
-    assert_eq!(shell.local.workers.snapshot()[0].owner, Owner::Session);
+    assert_eq!(shell.session.workers.snapshot()[0].owner, Owner::Session);
     shell
         .session
         .root
@@ -2479,7 +2491,7 @@ fn an_untitled_spawn_is_refused_where_titles_are_required() {
         }
         other => panic!("an untitled spawn must be refused, got {other:?}"),
     }
-    assert_eq!(shell.local.workers.count(), 0, "refused before any birth");
+    assert_eq!(shell.session.workers.count(), 0, "refused before any birth");
 }
 
 #[test]
@@ -2508,7 +2520,7 @@ fn a_title_must_be_legible() {
         assert_eq!(e.hints(), []);
         assert!(e.reason.advice().join("\n").contains("one line"));
     }
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
 }
 
 // ── race ─────────────────────────────────────────────────────────────
@@ -2532,7 +2544,7 @@ fn a_cut_race_ends_what_it_was_given() {
         given.iter().all(|h| h.sample().has_ended()),
         "drained before race returns"
     );
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
 }
 
 // ── a gather's ownership ─────────────────────────────────────────────
@@ -2563,7 +2575,7 @@ fn gather_owned_children_are_registered_but_not_announced() {
     .expect("the spawn returns at once");
     let owners = |shell: &Shell| -> Vec<Owner> {
         shell
-            .local
+            .session
             .workers
             .snapshot()
             .iter()
@@ -2572,7 +2584,7 @@ fn gather_owned_children_are_registered_but_not_announced() {
     };
     assert!(within(2, || owners(&shell).contains(&Owner::Gather)));
     let gate = shell
-        .local
+        .session
         .workers
         .snapshot()
         .into_iter()
@@ -2580,7 +2592,7 @@ fn gather_owned_children_are_registered_but_not_announced() {
         .expect("the spawn is registered")
         .handle;
     builtin_cancel(&[ValClos::handle(gate)]).unwrap();
-    assert!(within(2, || shell.local.workers.count() == 0));
+    assert!(within(2, || shell.session.workers.count() == 0));
 }
 
 /// Bug 21: retention leaves a running worker's settled child to the parent
@@ -2609,9 +2621,13 @@ fn retention_spares_a_running_workers_settled_child() {
     wait_settled(&inner);
     for _ in 0..3 {
         tick(&shell, 5);
-        shell.local.workers.sweep_retention();
+        shell.session.workers.sweep_retention();
     }
-    assert_eq!(shell.local.workers.count(), 2, "the settled child is kept");
+    assert_eq!(
+        shell.session.workers.count(),
+        2,
+        "the settled child is kept"
+    );
     assert!(
         shell.take_worker_reap_notices().is_empty(),
         "nothing is reaped"
@@ -2619,7 +2635,7 @@ fn retention_spares_a_running_workers_settled_child() {
 
     gate_tx.send(()).unwrap();
     await_handle(&outer, "await", &mut shell).expect("the parent joins its child");
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
 }
 
 /// Retention leaves a gather's settled child to the gather that will join it.
@@ -2639,9 +2655,13 @@ fn retention_spares_a_gathers_settled_child() {
     wait_settled(&child);
     for _ in 0..2 {
         tick(&shell, 1);
-        shell.local.workers.sweep_retention();
+        shell.session.workers.sweep_retention();
     }
-    assert_eq!(shell.local.workers.count(), 1, "the settled child is kept");
+    assert_eq!(
+        shell.session.workers.count(),
+        1,
+        "the settled child is kept"
+    );
     assert!(
         shell.take_worker_reap_notices().is_empty(),
         "nothing is reaped"
@@ -2655,7 +2675,7 @@ fn retention_spares_a_gathers_settled_child() {
     )
     .expect("the gather joins its child");
     assert!(child.sample().is_claimed());
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
 }
 
 /// A gather's return awaits the children it left, so their bytes
@@ -2671,7 +2691,7 @@ fn a_gather_joins_its_children_on_return() {
     );
     assert_eq!(ended.expect("the gather returned"), ValClos::int(1));
     assert_eq!(String::from_utf8_lossy(&stdout), "parent\nchild\n");
-    assert_eq!(shell.local.workers.count(), 0, "the child is claimed");
+    assert_eq!(shell.session.workers.count(), 0, "the child is claimed");
 }
 
 /// The halt rule under a stop: a wall striking the body parked in `sleep`
@@ -2699,7 +2719,7 @@ fn a_walled_gather_drains_its_children_within_the_grace() {
         }))
     ));
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
-    assert_eq!(shell.local.workers.count(), 0, "the child is claimed");
+    assert_eq!(shell.session.workers.count(), 0, "the child is claimed");
 }
 
 #[test]
@@ -2724,8 +2744,8 @@ fn a_halting_gather_drains_its_children_within_the_grace() {
     );
     assert_eq!(status(ended.expect_err("the gather failed")), 1);
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
-    assert_eq!(shell.local.workers.count(), 0);
-    assert_eq!(Arc::strong_count(&shell.local.workers.live_ticket()), 2);
+    assert_eq!(shell.session.workers.count(), 0);
+    assert_eq!(Arc::strong_count(&shell.session.workers.live_ticket()), 2);
 }
 
 /// A gather's child hangs under the run's scope, so a stop striking
@@ -2752,7 +2772,7 @@ fn a_gather_cancels_its_children_on_an_interrupt() {
     );
     assert!(within(6, || child.sample().has_ended()));
     owner.end(std::time::Duration::ZERO);
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
 }
 
 /// A gather's exit waits for a child the body cancelled, though the
@@ -2871,8 +2891,8 @@ fn first_of_takes_the_winner_and_drains_losers() {
     );
     assert_eq!(ended.expect("the winner returned"), ValClos::int(1));
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
-    assert_eq!(shell.local.workers.count(), 0);
-    assert_eq!(Arc::strong_count(&shell.local.workers.live_ticket()), 2);
+    assert_eq!(shell.session.workers.count(), 0);
+    assert_eq!(Arc::strong_count(&shell.session.workers.live_ticket()), 2);
 }
 
 // ── lifecycle & ownership regressions (§11.1–11.4) ───────────────────
@@ -3521,7 +3541,7 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
     // `stubborn` ignored cancellation past the 20ms grace, so it is still
     // `Stopping`, listed in `workers`, and holding a seat in the registry.
     assert_eq!(stubborn.sample(), Sample::Stopping);
-    assert_eq!(shell.local.workers.count(), 1);
+    assert_eq!(shell.session.workers.count(), 1);
     let workers = builtin_workers(&shell);
     let View::List(listed) = workers.view() else {
         panic!("expected list from builtin_workers");
@@ -3545,7 +3565,7 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
     gate.release();
     wait_ended(&stubborn);
     assert_eq!(stubborn.sample(), Sample::Consumed);
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
     spawn_child(&m, &mut shell, spawned("<admitted-after-end>"), |_, _| {
         Ok(ValClos::UNIT)
     })
@@ -3721,7 +3741,7 @@ fn par_surfaces_outside_claim_with_par_prefix() {
         "test override",
         BuiltinBody::Static(claim_and_pick_zero),
     );
-    Arc::make_mut(&mut shell.sig).install_natives([(
+    Arc::make_mut(&mut Arc::make_mut(&mut shell.session.runtime).sig).install_natives([(
         "first-settled".to_string(),
         ValClos::builtin(Arc::new(override_entry)),
     )]);
@@ -3769,9 +3789,9 @@ fn stopping_worker_is_exempt_from_retention_and_spares_its_ready_child() {
 
     for _ in 0..3 {
         tick(&shell, 5);
-        shell.local.workers.sweep_retention();
+        shell.session.workers.sweep_retention();
     }
-    let snapshot = shell.local.workers.snapshot();
+    let snapshot = shell.session.workers.snapshot();
     assert_eq!(
         snapshot.len(),
         2,
@@ -3783,7 +3803,7 @@ fn stopping_worker_is_exempt_from_retention_and_spares_its_ready_child() {
     gate.release();
     wait_ended(&outer);
     wait_ended(&inner);
-    assert_eq!(shell.local.workers.count(), 0);
+    assert_eq!(shell.session.workers.count(), 0);
     assert_eq!(shell.take_worker_reap_notices().len(), 0);
 }
 

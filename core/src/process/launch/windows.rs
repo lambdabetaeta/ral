@@ -2,9 +2,6 @@
 //! admission and Job Object membership must be creation-time facts.
 
 use super::{StdioSpec, Unlanded, Unstarted, prepare_io, refused, windows_args};
-use crate::authority::sandbox::windows::appcontainer::{
-    CapabilitySids, OwnedCapabilitySid, OwnedContainerSid,
-};
 use crate::error::Error;
 use crate::fact::{
     BudgetFailure, BudgetFailureSetBudget, BudgetSetFailure, BudgetSubject, LaunchFailure,
@@ -20,7 +17,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
@@ -34,11 +30,11 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-/// A confined launch's token, described: the projection its spawn stamps and
-/// mints into an `AppContainer` token, and the image that token must load.
-pub(crate) struct Confined {
-    pub(crate) projection: crate::authority::sandbox::SandboxProjection,
-    pub(crate) image: Option<crate::path::RealPath>,
+/// The `AppContainer` identity a child is created under, as
+/// `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` takes it. Every pointer in
+/// the value points into `self`, so it is valid while `self` lives.
+pub(crate) trait ContainerToken: Send {
+    fn capabilities(&self) -> SECURITY_CAPABILITIES;
 }
 
 pub(crate) struct Launch {
@@ -51,39 +47,14 @@ pub(crate) struct Launch {
     stdout: StdioSpec,
     stderr: StdioSpec,
     stderr_to_stdout: bool,
-    creation_flags: u32,
-    admitted_handles: Vec<std::os::windows::io::RawHandle>,
-    confined: Option<Confined>,
+    /// A handle a test keeps inheritable, to observe the flag restored.
+    #[cfg(test)]
+    admitted: Vec<std::os::windows::io::RawHandle>,
+    /// The `AppContainer` identity the child is created under, if any.
+    token: Option<Box<dyn ContainerToken>>,
     /// A grant's process budget, set on the child's Job Object while it is
     /// still suspended.
     pub(in crate::process) process_cap: bool,
-}
-
-/// A confined spawn's `SECURITY_CAPABILITIES`, as `session::confine` mints
-/// them: owners held until `CreateProcessW` returns.
-pub(crate) struct SecurityCapabilitiesAttr {
-    app_container_sid: Arc<OwnedContainerSid>,
-    filesystem: Vec<Arc<OwnedCapabilitySid>>,
-    network: Option<Arc<CapabilitySids>>,
-}
-
-impl SecurityCapabilitiesAttr {
-    pub(crate) const fn new(
-        app_container_sid: Arc<OwnedContainerSid>,
-        filesystem: Vec<Arc<OwnedCapabilitySid>>,
-        network: Option<Arc<CapabilitySids>>,
-    ) -> Self {
-        Self {
-            app_container_sid,
-            filesystem,
-            network,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn network_capability_count(&self) -> usize {
-        self.network.as_ref().map_or(0, |caps| caps.sids().count())
-    }
 }
 
 #[derive(Clone, Eq)]
@@ -127,9 +98,9 @@ impl Launch {
             stdout: StdioSpec::Inherit,
             stderr: StdioSpec::Inherit,
             stderr_to_stdout: false,
-            creation_flags: 0,
-            admitted_handles: Vec::new(),
-            confined: None,
+            #[cfg(test)]
+            admitted: Vec::new(),
+            token: None,
             process_cap: false,
         }
     }
@@ -223,10 +194,9 @@ impl Launch {
         self.stderr_to_stdout = true;
     }
 
-    /// Run under the `AppContainer` token `confined` describes, which the
-    /// spawn stamps and mints.
-    pub(crate) fn confine(&mut self, confined: Confined) -> &mut Self {
-        self.confined = Some(confined);
+    /// Create the child under `token`'s `AppContainer` identity.
+    pub(crate) fn contain(&mut self, token: Box<dyn ContainerToken>) -> &mut Self {
+        self.token = Some(token);
         self
     }
 
@@ -238,19 +208,7 @@ impl Launch {
         scope: &crate::process::Scope,
     ) -> super::Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
         scope.poll()?;
-        let caps = self
-            .confined
-            .as_ref()
-            .map(|Confined { projection, image }| {
-                crate::authority::sandbox::windows::session::confine(
-                    projection,
-                    image.as_ref(),
-                    scope,
-                )
-            })
-            .transpose()?;
-        scope.poll()?;
-        let child = spawn(&mut self, step, caps.as_ref())?;
+        let child = spawn(&mut self, step)?;
         Ok((child, None, |_: &mut Unlanded<'_>| Ok(())))
     }
 }
@@ -269,15 +227,11 @@ fn env_key(key: &OsStr) -> EnvKey {
 )]
 const STARTUPINFOEXW_CB: u32 = std::mem::size_of::<STARTUPINFOEXW>() as u32;
 
-fn spawn(
-    launch: &mut Launch,
-    step: &Step,
-    caps: Option<&SecurityCapabilitiesAttr>,
-) -> Result<ChildHandle, Unstarted> {
+fn spawn(launch: &mut Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
     reject_batch(&launch.program)?;
     let prepared = crate::process::group::prepare_group(step)
         .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
-    let created = launched(launch, step, &prepared, caps)?;
+    let created = launched(launch, step, &prepared)?;
     let group = crate::process::group::register_prepared_group(
         prepared,
         created.pid,
@@ -292,7 +246,6 @@ fn launched(
     launch: &mut Launch,
     step: &Step,
     prepared: &crate::process::group::PreparedGroup,
-    caps: Option<&SecurityCapabilitiesAttr>,
 ) -> Result<Created, Unstarted> {
     let grouped = crate::process::group::prepared_job(prepared);
     let own = (launch.process_cap && grouped.is_none())
@@ -306,7 +259,7 @@ fn launched(
         )
         .map_err(|error| budget_error(BudgetSetFailure::SetJobLimit(OsFailure::from(&error))))?;
     }
-    let created = spawn_inner(launch, step, job.is_some(), caps)?;
+    let created = spawn_inner(launch, step, job.is_some())?;
     if let Some(job) = job {
         created.enter(job)?;
     }
@@ -392,12 +345,7 @@ impl Created {
     }
 }
 
-fn spawn_inner(
-    launch: &mut Launch,
-    step: &Step,
-    suspended: bool,
-    caps: Option<&SecurityCapabilitiesAttr>,
-) -> Result<Created, Unstarted> {
+fn spawn_inner(launch: &mut Launch, step: &Step, suspended: bool) -> Result<Created, Unstarted> {
     let stdin = ChildStdio::lower(
         std::mem::replace(&mut launch.stdin, StdioSpec::Null),
         Stream::Stdin,
@@ -444,7 +392,8 @@ fn spawn_inner(
     };
 
     let mut inherited = vec![stdin.child, stdout.child, stderr.child];
-    inherited.extend(launch.admitted_handles.iter().map(|h| *h as HANDLE));
+    #[cfg(test)]
+    inherited.extend(launch.admitted.iter().map(|h| *h as HANDLE));
     inherited.sort();
     inherited.dedup();
 
@@ -476,28 +425,15 @@ fn spawn_inner(
         })?;
     let mut env = environment_block(&launch.env).map_err(|e| refused(LaunchFailure::Prepare(e)))?;
 
-    let attr_count: u32 = if caps.is_some() { 2 } else { 1 };
-    let mut capabilities = caps.map_or_else(Vec::new, |caps| {
-        crate::authority::sandbox::windows::appcontainer::capability_entries(
-            &caps.filesystem,
-            caps.network.as_deref(),
-        )
-    });
-    // The local array and the caller's owners outlive CreateProcessW.
-    let security_caps_value: Option<SECURITY_CAPABILITIES> =
-        caps.map(|caps| SECURITY_CAPABILITIES {
-            AppContainerSid: caps.app_container_sid.sid(),
-            Capabilities: capabilities.as_mut_ptr(),
-            CapabilityCount: u32::try_from(capabilities.len())
-                .expect("a projection declares a handful of capability SIDs, not four billion"),
-            Reserved: 0,
-        });
+    // `launch.token` owns what the value points at and outlives CreateProcessW.
+    let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
+    let attr_count: u32 = if security_caps.is_some() { 2 } else { 1 };
     let mut attrs = AttributeList::new(attr_count)
         .map_err(|e| prepare_io(PrepareStep::AttributeList, PrepareSubject::Child, &e))?;
     attrs
         .update_handle_list(&inherited)
         .map_err(|e| prepare_io(PrepareStep::HandleList, PrepareSubject::Child, &e))?;
-    if let Some(value) = security_caps_value.as_ref() {
+    if let Some(value) = security_caps.as_ref() {
         attrs.update_security_capabilities(value).map_err(|e| {
             prepare_io(PrepareStep::SecurityCapabilities, PrepareSubject::Child, &e)
         })?;
@@ -511,8 +447,7 @@ fn spawn_inner(
     startup.StartupInfo.hStdError = stderr.child;
     startup.lpAttributeList = attrs.as_mut_ptr();
 
-    let mut flags =
-        launch.creation_flags | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    let mut flags = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
     if !matches!(step, Step::Inherit) {
         flags |= CREATE_NEW_PROCESS_GROUP;
     }

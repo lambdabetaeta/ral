@@ -1,4 +1,5 @@
-//! The worker registry: a per-[`Shell`](crate::shell::runtime::Shell) directory of every
+//! The worker registry: a per-session directory, held by
+//! [`SessionState`](crate::shell::runtime::SessionState), of every
 //! worker (`spawn` and `watch`, a `gather`'s children included) spawned from
 //! it. Pure bookkeeping, never a policy itself.
 //!
@@ -224,7 +225,7 @@ impl Default for RegistryInner {
     }
 }
 
-/// Cheap-clonable, per-[`Shell`](crate::shell::runtime::Shell) directory of every worker
+/// Cheap-clonable, per-session directory of every worker
 /// spawned from it.
 ///
 /// A newtype over `Arc<Mutex<RegistryInner>>`: cloning shares the store, which

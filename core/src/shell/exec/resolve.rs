@@ -22,7 +22,7 @@ impl Resolution {
         let CommandWord::Name(name @ CommandName::Bare(bare)) = word else {
             return external(word.name());
         };
-        if let Some(value) = lookup(bare, env, &shell.sig) {
+        if let Some(value) = lookup(bare, env, shell.sig()) {
             return Self::Env(value.clone());
         }
         shell

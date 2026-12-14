@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: b94ee5fd
 verified_at_date: 2026-12-14
-anchors: [Program, Command::prepare, Confined, Binds, build, admit_exec, KernelRules::allowed_files]
+anchors: [Program, Command::prepare, ProgramLaunch::Contained, Binds, build, admit_exec, KernelRules::allowed_files]
 ---
 
 # The image is not pinned
@@ -53,7 +53,7 @@ The model already declares "writing meets running" ([[design/sandbox-limits|sand
 
 - `core/src/authority/policy/exec.rs`: `Program`, `KernelRules::allowed_files`.
 - `core/src/shell/exec/command.rs`: `Command::prepare`.
-- `core/src/process/launch/windows.rs`: `Confined`.
+- `core/src/authority/sandbox/launch.rs`: `ProgramLaunch::Contained`, which carries the image the Windows token must load.
 - `core/src/authority/sandbox/linux/shown.rs`: `Binds::open`.
 - `core/src/authority/sandbox/linux/landlock.rs`: `build`, `admit_exec`.
 - Tests: `core/src/shell/exec/command/tests.rs`, `ral/tests/integration/assurance/script_name.rs`.

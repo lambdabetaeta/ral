@@ -83,13 +83,13 @@ impl Shell {
     }
 
     pub fn is_interactive(&self) -> bool {
-        self.session.interactive
+        self.local.interactive
     }
 
     /// Mark the shell interactive — the REPL sets it at boot so external
     /// commands and prompts behave as a live session.
     pub fn set_interactive(&mut self, interactive: bool) {
-        self.session.interactive = interactive;
+        self.local.interactive = interactive;
     }
 
     /// Every installed builtin's name, for tab completion.
@@ -103,7 +103,7 @@ impl Shell {
 
     /// Every non-consumed worker here; a pure read.
     pub fn workers(&self) -> Vec<WorkerEntry> {
-        self.local.workers.snapshot()
+        self.session.workers.snapshot()
     }
 
     /// One entry as data: the row `workers` and the probe both answer in,
@@ -117,7 +117,7 @@ impl Shell {
             Sample::Stopping => (WorkerState::Stopping, None),
             Sample::Ready(done) => (
                 WorkerState::Ready(done),
-                self.local.workers.retention_left(entry.settled_epoch),
+                self.session.workers.retention_left(entry.settled_epoch),
             ),
             Sample::Consumed => return None,
         };
@@ -134,13 +134,13 @@ impl Shell {
     }
 
     pub fn worker_count(&self) -> usize {
-        self.local.workers.count()
+        self.session.workers.count()
     }
 
     /// One notice per entry removed by policy, retention expiry, never one
     /// claimed.
     pub(crate) fn take_worker_reap_notices(&self) -> Vec<ReapNotice> {
-        self.local.workers.take_reap_notices()
+        self.session.workers.take_reap_notices()
     }
 
     /// Arm settled-worker retention, in ral calls — the boot call beside
@@ -149,26 +149,26 @@ impl Shell {
     /// [`ReapCause::Retention`](crate::shell::concurrency::ReapCause::Retention) notice;
     /// a host that never arms (the REPL) keeps settled entries forever.
     pub fn arm_worker_retention(&mut self, retention: u64) {
-        self.local.workers.arm_retention(retention);
+        self.session.workers.arm_retention(retention);
     }
 
     /// Shorten teardown's wait for workers that ignore cancellation.
     #[cfg(any(test, feature = "test-util"))]
     pub fn set_worker_drain_grace(&mut self, grace: std::time::Duration) {
-        self.local.workers.set_drain_grace(grace);
+        self.session.workers.set_drain_grace(grace);
     }
 
     /// Distinct lexical names visible in scope, a shadowed one counted once —
     /// what `crate::carrier::Transport::binding_count` serves exarch's `/resources` fold.
     /// Names only, never the values, and renewing nothing.
     pub(crate) fn binding_count(&self) -> usize {
-        self.env.distinct_name_count(&self.sig)
+        self.env.distinct_name_count(self.sig())
     }
 
     /// Names the binding-lease ledger tracks — non-baseline only, so a
     /// narrower read than [`Self::binding_count`], and `0` when unarmed.
     pub(crate) fn leased_binding_count(&self) -> usize {
-        self.local.bindings.leased_count()
+        self.session.bindings.leased_count()
     }
 
     /// Arm the binding-lease ledger and seal the baseline: every name visible
@@ -177,13 +177,13 @@ impl Shell {
     /// the prior ledger and reseals; a host that never arms sees no expiry.
     pub fn arm_binding_lease(&mut self, lease: BindingLease) {
         let baseline = self.visible_names();
-        self.local.bindings.arm(lease, baseline);
+        self.session.bindings.arm(lease, baseline);
     }
 
     /// Every name visible in the scope chain right now.
     pub(super) fn visible_names(&self) -> Vec<String> {
         self.env
-            .all_bindings(&self.sig)
+            .all_bindings(self.sig())
             .into_iter()
             .map(|(name, _)| name)
             .collect()
@@ -191,7 +191,7 @@ impl Shell {
 
     /// Gather group ownership and terminal authority once, before capture.
     pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring) -> GroupOwner<'a> {
-        match &self.session.stage {
+        match &self.local.stage {
             Some(stage) => GroupOwner::Stage(stage.clone()),
             None => GroupOwner::Session {
                 permit: mooring.terminal_access.reach(
@@ -199,7 +199,7 @@ impl Shell {
                     &mooring.home,
                     matches!(self.io.stdout, Sink::Stdout),
                 ),
-                interactive: self.session.interactive,
+                interactive: self.local.interactive,
             },
         }
     }
@@ -316,7 +316,7 @@ mod tests {
                 for has_lease in [false, true] {
                     shell.session.terminal_lease = TerminalLease::mint_at_startup(has_lease);
                     for interactive in [false, true] {
-                        shell.session.interactive = interactive;
+                        shell.local.interactive = interactive;
                         for access in [
                             TerminalAccess::Denied,
                             TerminalAccess::Leased,
@@ -332,7 +332,7 @@ mod tests {
                                 } else {
                                     crate::io::new_buffer().0
                                 };
-                                shell.session.stage = None;
+                                shell.local.stage = None;
                                 let GroupOwner::Session {
                                     permit,
                                     interactive: seen,
@@ -352,7 +352,7 @@ mod tests {
                                 // otherwise permit capture; it returns no session permit.
                                 #[cfg(unix)]
                                 {
-                                    shell.session.stage = Some(crate::process::Membership::new(
+                                    shell.local.stage = Some(crate::process::Membership::new(
                                         group,
                                         shell.scope.clone(),
                                     ));

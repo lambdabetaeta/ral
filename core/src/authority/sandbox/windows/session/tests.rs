@@ -1,7 +1,7 @@
 use super::{FsAllow, profile_name, refuse_deny_meeting_grant};
 use crate::authority::policy::{FsDeny, GrantPath};
-use crate::authority::sandbox::FsLists;
 use crate::authority::sandbox::carve::carve;
+use crate::authority::sandbox::{FsLists, ProgramLaunch};
 use crate::environ::ChildEnv;
 use crate::error::Error;
 use crate::host::test_support::env_guard;
@@ -117,12 +117,11 @@ fn an_exclusion_apart_from_every_whole_grant_is_kept() {
     }
 }
 
-/// A confined launch is stamped by its spawn: under a stop, the spawn is
+/// A contained launch is stamped by its spawn: under a stop, the spawn is
 /// the run's stop and makes no child.
 #[test]
-fn a_confined_launch_started_under_a_stop_makes_no_child() {
+fn a_contained_launch_started_under_a_stop_makes_no_child() {
     use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
-    use crate::process::launch::Confined;
     use crate::process::{CancelCause, DurableRoot, Launch, Placement};
     let _env = env_guard();
     let root = tempfile::tempdir().unwrap();
@@ -135,11 +134,11 @@ fn a_confined_launch_started_under_a_stop_makes_no_child() {
     let _session = SessionGuard;
     let stopped = DurableRoot::default().child();
     stopped.cancel(CancelCause::Cancelled);
-    let mut launch = Launch::new(r"C:\Windows\System32\cmd.exe");
-    launch.confine(Confined {
-        projection,
+    let launch = ProgramLaunch::Contained {
+        launch: Launch::new(r"C:\Windows\System32\cmd.exe"),
+        projection: Box::new(projection),
         image: None,
-    });
+    };
     let spawned = launch.spawn(Placement::Inherit, &stopped);
     assert!(
         matches!(spawned, Err(Unstarted::Stopped(_))),
@@ -308,17 +307,17 @@ fn confined_child_writes_inside_the_grant_and_not_outside() {
         launch.stdin(StdioSpec::Null);
         launch.stdout(StdioSpec::Null);
         launch.stderr(StdioSpec::Null);
-        launch.confine(crate::process::launch::Confined {
-            projection: projection.clone(),
+        let mut child = ProgramLaunch::Contained {
+            launch,
+            projection: Box::new(projection.clone()),
             image: Some(image.clone()),
-        });
-        let mut child = launch
-            .spawn(
-                Placement::Inherit,
-                &crate::process::DurableRoot::default().child(),
-            )
-            .expect("CreateProcessW must accept the derived capability SIDs")
-            .child;
+        }
+        .spawn(
+            Placement::Inherit,
+            &crate::process::DurableRoot::default().child(),
+        )
+        .expect("CreateProcessW must accept the derived capability SIDs")
+        .child;
         let status = child.reap().expect("wait for the confined child");
         WaitOutcome::from_exit_status(status)
     };
@@ -452,7 +451,7 @@ fn confined(
     projection: &crate::authority::sandbox::SandboxProjection,
     cwd: &Path,
     line: &str,
-) -> Result<crate::process::Launch, Unstarted> {
+) -> Result<ProgramLaunch, Unstarted> {
     use crate::process::cancel::DurableRoot;
     use crate::process::{Launch, StdioSpec};
     let mut launch = Launch::new(cmd());
@@ -469,17 +468,17 @@ fn confined(
     launch.stderr(StdioSpec::Piped);
     let image = walked(cmd());
     super::confine(projection, Some(&image), &DurableRoot::default().child())?;
-    launch.confine(crate::process::launch::Confined {
-        projection: projection.clone(),
+    Ok(ProgramLaunch::Contained {
+        launch,
+        projection: Box::new(projection.clone()),
         image: Some(image),
-    });
-    Ok(launch)
+    })
 }
 
 /// Pause a real spawn after confinement, just before `CreateProcessW`, and run
 /// `before_create` while its token's SID owners and attribute list are live.
 fn spawn_after_confinement<T: Send>(
-    launch: crate::process::Launch,
+    launch: ProgramLaunch,
     before_create: impl FnOnce() -> T + Send,
 ) -> (
     Result<crate::process::Spawned<crate::process::Group>, Unstarted>,
@@ -526,7 +525,7 @@ fn assert_reads(
 
 /// Spawn `launch`, a confined file read, and assert it reads `secret` exactly
 /// when `readable`.
-fn assert_launch_reads(launch: crate::process::Launch, relative: &str, readable: bool) {
+fn assert_launch_reads(launch: ProgramLaunch, relative: &str, readable: bool) {
     let child = launch
         .spawn(
             crate::process::Placement::Inherit,
@@ -563,7 +562,7 @@ fn assert_child_reads(mut child: crate::process::ChildHandle, relative: &str, re
 }
 
 /// The refusal `confine` gave, which must be one this host cannot establish.
-fn unavailable(refused: Result<crate::process::Launch, Unstarted>) -> String {
+fn unavailable(refused: Result<ProgramLaunch, Unstarted>) -> String {
     match refused {
         Err(Unstarted::Refused(why))
             if why
@@ -784,17 +783,17 @@ fn an_image_is_granted_to_its_own_launch_alone() {
             launch.stdin(StdioSpec::Null);
             launch.stdout(StdioSpec::Null);
             launch.stderr(StdioSpec::Piped);
-            launch.confine(crate::process::launch::Confined {
-                projection: only_a.clone(),
+            let mut child = ProgramLaunch::Contained {
+                launch,
+                projection: Box::new(only_a.clone()),
                 image: Some(image.clone()),
-            });
-            let mut child = launch
-                .spawn(
-                    Placement::Inherit,
-                    &crate::process::DurableRoot::default().child(),
-                )
-                .unwrap()
-                .child;
+            }
+            .spawn(
+                Placement::Inherit,
+                &crate::process::DurableRoot::default().child(),
+            )
+            .unwrap()
+            .child;
             let mut stderr = String::new();
             child
                 .take_stderr()

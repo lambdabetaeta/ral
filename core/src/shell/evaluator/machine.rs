@@ -534,7 +534,7 @@ impl<'m> Stack<'m> {
     ) -> Settled<Next> {
         let mooring = self.mooring;
         Ok(match &comp.item {
-            CompKind::Return(val) => Either::Right(ValClos::close(val, &env, &shell.sig)?),
+            CompKind::Return(val) => Either::Right(ValClos::close(val, &env, shell.sig())?),
 
             CompKind::Use(module) => {
                 Either::Right(crate::shell::load::run_module(module, mooring, shell)?)
@@ -587,7 +587,7 @@ impl<'m> Stack<'m> {
             CompKind::Force(val) => {
                 let name = forced_name(val).map_or(FrameName::Static("!"), FrameName::from);
                 self.enter_call(name.clone(), span, shell);
-                force_val(val, env, &shell.sig)
+                force_val(val, env, shell.sig())
                     .map(Either::Left)
                     .map_err(Break::from)
                     .map_err(|b| b.locate(&name, span, shell))?
@@ -618,7 +618,7 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::If { cond, then, else_ } => {
-                let condition = ValClos::close(&cond.item, &env, &shell.sig)?;
+                let condition = ValClos::close(&cond.item, &env, shell.sig())?;
                 let View::Bool(b) = condition.view() else {
                     return Err(condition
                         .expected("if", Expected::Shape(ValueShape::Bool))
@@ -627,7 +627,7 @@ impl<'m> Stack<'m> {
                 Either::Left(force_val(
                     &if b { then } else { else_ }.item,
                     env,
-                    &shell.sig,
+                    shell.sig(),
                 )?)
             }
 
@@ -646,7 +646,7 @@ impl<'m> Stack<'m> {
                     shell.poll()?;
                     let args = args
                         .iter()
-                        .map(|arg| ValClos::close(&arg.item, &env, &shell.sig))
+                        .map(|arg| ValClos::close(&arg.item, &env, shell.sig()))
                         .collect::<Result<Vec<_>, _>>()?;
                     self.push_args(args, span, shell)?;
                     Ok(Either::Left((Arc::clone(head), env)))
@@ -669,24 +669,24 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Redirect { body, redirects } => {
-                let redirs = close_redirects(redirects, &env, &shell.sig)?;
+                let redirs = close_redirects(redirects, &env, shell.sig())?;
                 self.push_redirect(&redirs, span, shell)?;
                 Either::Left((Arc::clone(body), env))
             }
 
             CompKind::Within { opts, body } => {
-                let opts = ValClos::close(&Val::Record(Arc::clone(opts)), &env, &shell.sig)?;
+                let opts = ValClos::close(&Val::Record(Arc::clone(opts)), &env, shell.sig())?;
                 let scope = WithinScope::parse(opts.as_map("within")?, shell)?;
-                let body = force_val(body, env, &shell.sig)?;
+                let body = force_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Within(scope.enter(shell)));
                 Either::Left(body)
             }
 
             CompKind::Grant { caps, body } => {
-                let c = ValClos::close(&Val::Record(Arc::clone(caps)), &env, &shell.sig)?;
+                let c = ValClos::close(&Val::Record(Arc::clone(caps)), &env, shell.sig())?;
                 let caps = decode_capability_map(&c, "grant", &shell.freeze_ctx())?;
-                let body = force_val(body, env, &shell.sig)?;
+                let body = force_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let at = shell.context.grants.len();
                 shell.context.grants.push(caps);
@@ -696,8 +696,8 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Try { body, handler } => {
-                let handler = ValClos::close(handler, &env, &shell.sig)?;
-                let body = force_val(body, env, &shell.sig)?;
+                let handler = ValClos::close(handler, &env, shell.sig())?;
+                let body = force_val(body, env, shell.sig())?;
                 self.reserve(shell)?.push(Frame::Try { handler, span });
                 Either::Left(body)
             }
@@ -710,9 +710,9 @@ impl<'m> Stack<'m> {
                 // Acquire and Guard pop back to this depth; Cleanup and two Args need three slots.
                 self.room(3, shell)?;
                 shell.poll()?;
-                let acquire = ValClos::close(acquire, &env, &shell.sig)?;
-                let body = ValClos::close(body, &env, &shell.sig)?;
-                let release = ValClos::close(release, &env, &shell.sig)?;
+                let acquire = ValClos::close(acquire, &env, shell.sig())?;
+                let body = ValClos::close(body, &env, shell.sig())?;
+                let release = ValClos::close(release, &env, shell.sig())?;
                 let slot = self.reserve(shell).expect("room reserved at guard entry");
                 let prev = shell.shield(mooring.cleanup_grace);
                 slot.push(Frame::Acquire {
@@ -725,7 +725,7 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Audit { body } => {
-                let body = force_val(body, env, &shell.sig)?;
+                let body = force_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Audit {
                     scope: shell.local.audit.open(CapturePolicy::Bytes),
@@ -736,14 +736,14 @@ impl<'m> Stack<'m> {
             CompKind::Spawn { title, body } => {
                 let title = title
                     .as_ref()
-                    .map(|t| legible_title(&ValClos::close(&t.item, &env, &shell.sig)?, "spawn"))
+                    .map(|t| legible_title(&ValClos::close(&t.item, &env, shell.sig())?, "spawn"))
                     .transpose()?;
-                let body = ValClos::close(body, &env, &shell.sig)?;
+                let body = ValClos::close(body, &env, shell.sig())?;
                 Either::Right(spawn(title, &body, mooring, shell)?)
             }
 
             CompKind::Gather { body } => {
-                let body = force_val(body, env, &shell.sig)?;
+                let body = force_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let owner = BroodGuard::new(BroodOwner::Gather);
                 let prev = std::mem::replace(
@@ -765,7 +765,7 @@ impl<'m> Stack<'m> {
         env: Env,
         shell: &Shell,
     ) -> Settled<Next> {
-        let value = ValClos::close(&scrutinee.item, &env, &shell.sig)?;
+        let value = ValClos::close(&scrutinee.item, &env, shell.sig())?;
         let View::Variant { label, payload } = value.view() else {
             return Err(value
                 .expected("case", Expected::Shape(ValueShape::Variant))
@@ -785,7 +785,7 @@ impl<'m> Stack<'m> {
             .into());
         };
         self.push_args(vec![payload.into_owned()], span, shell)?;
-        Ok(Either::Left(force_val(&arm.body.item, env, &shell.sig)?))
+        Ok(Either::Left(force_val(&arm.body.item, env, shell.sig())?))
     }
 
     fn step_exec(
@@ -810,8 +810,8 @@ impl<'m> Stack<'m> {
     ) -> Settled<Next> {
         let mooring = self.mooring;
         shell.poll()?;
-        let argv = ValClos::close_argv(&exec.argv, env, &shell.sig)?;
-        let redirs = close_redirects(&exec.redirects, env, &shell.sig)?;
+        let argv = ValClos::close_argv(&exec.argv, env, shell.sig())?;
+        let redirs = close_redirects(&exec.redirects, env, shell.sig())?;
         match Resolution::of(&exec.head, env, shell) {
             Resolution::Env(v) => {
                 self.push_redirect(&redirs, span, shell)?;

@@ -64,6 +64,14 @@ pub(crate) enum ProgramLaunch {
     Direct(crate::process::Launch),
     #[cfg(target_os = "linux")]
     Enveloped(EnvelopedLaunch),
+    /// A Windows launch whose `AppContainer` token the spawn mints: `image` is
+    /// what that token must load.
+    #[cfg(windows)]
+    Contained {
+        launch: crate::process::Launch,
+        projection: Box<SandboxProjection>,
+        image: Option<RealPath>,
+    },
 }
 
 impl ProgramLaunch {
@@ -72,6 +80,8 @@ impl ProgramLaunch {
             Self::Direct(launch) => launch,
             #[cfg(target_os = "linux")]
             Self::Enveloped(launch) => launch.launch_mut(),
+            #[cfg(windows)]
+            Self::Contained { launch, .. } => launch,
         }
     }
 
@@ -84,6 +94,17 @@ impl ProgramLaunch {
             Self::Direct(launch) => launch.spawn(placement, scope),
             #[cfg(target_os = "linux")]
             Self::Enveloped(launch) => launch.spawn(placement, scope),
+            #[cfg(windows)]
+            Self::Contained {
+                mut launch,
+                projection,
+                image,
+            } => {
+                scope.poll()?;
+                let token = super::windows::session::confine(&projection, image.as_ref(), scope)?;
+                launch.contain(Box::new(token));
+                launch.spawn(placement, scope)
+            }
         }
     }
 
@@ -318,12 +339,11 @@ fn sandboxed_command(
             Image::File { real, .. } => Some(real.clone()),
             Image::Tool(_) => super::reexec::own_binary().map(|own| own.real().clone()),
         };
-        let mut launch = image.launch(args)?;
-        launch.confine(crate::process::launch::Confined {
-            projection: projection.clone(),
+        Ok(ProgramLaunch::Contained {
+            launch: image.launch(args)?,
+            projection: Box::new(projection.clone()),
             image: loaded,
-        });
-        Ok(ProgramLaunch::Direct(launch))
+        })
     }
 }
 

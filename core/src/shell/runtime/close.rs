@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn a_literal_captures_prelude_and_value_builtin_names_with_their_schemes() {
         let shell = crate::test_helper::core_shell();
-        let mut sig = (*shell.sig).clone();
+        let mut sig = shell.sig().clone();
         let k_scheme = Binders::close(|_| Ty::int());
         sig.install_prelude(Arc::new(
             std::iter::once((

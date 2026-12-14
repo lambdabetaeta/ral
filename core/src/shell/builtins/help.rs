@@ -406,7 +406,7 @@ fn documented(name: &str, site: Option<&Where>, shell: &Shell) -> (Option<String
         .map(|entry| (Some(entry.decl.doc.to_owned()), manifest()))
         .or_else(|| {
             prelude_doc(name).map(|doc| {
-                let ty = scheme_of(shell.sig.prelude_binding(name)).or_else(manifest);
+                let ty = scheme_of(shell.sig().prelude_binding(name)).or_else(manifest);
                 (Some(doc.to_owned()), ty)
             })
         })
@@ -491,7 +491,7 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     if shell.env.binding(name).is_some() {
         sites.push(Where::Session);
     }
-    if shell.sig.prelude_binding(name).is_some() {
+    if shell.sig().prelude_binding(name).is_some() {
         sites.push(Where::Prelude);
     }
     if shell

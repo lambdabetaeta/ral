@@ -94,7 +94,7 @@ impl IdentityTransport {
         forbid_reentry(self);
         self.control().end(crate::process::RootCause::Cancelled);
         let survivors = {
-            let workers = &self.engine.lock().shell.local.workers;
+            let workers = &self.engine.lock().shell.session.workers;
             workers.cancel_all();
             workers.live_workers()
         };

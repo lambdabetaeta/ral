@@ -1,10 +1,10 @@
 //! Interpreter state, partitioned by lifetime: the field name *is* the
-//! invariant.  `env` and `context` persist and cross evaluation boundaries
-//! and thread spawns; `io` ([`Io`], the three streams) and `scope` belong to
-//! one run, swapped in and restored on teardown by
+//! invariant.  `env` and `context` cross evaluation boundaries and thread
+//! spawns, and are what a run checkpoints; `io` ([`Io`], the three streams)
+//! and `scope` are a run's loan, swapped in and restored on teardown by
 //! `crate::shell::run::IoLoan`, and within a run by the frames that swap
-//! them; [`SessionState`] survives every run; [`LocalState`] is host scratch
-//! whose members each carry their own rule.
+//! them; [`SessionState`] outlives every run; [`LocalState`] is this
+//! thread's own.
 //!
 //! What a run fixes *once* — where its events go, who answers it, what stops
 //! it, its terminal authority — is not here at all: it is the [`Mooring`] on
@@ -33,6 +33,7 @@ use super::audit::{Audit, DisplacedSite};
 use super::flow::{Break, Settled};
 use super::handler::HandlerStack;
 use super::mooring::{Mooring, no_desk};
+use super::signature::Signature;
 use crate::authority::policy::GrantStack;
 use crate::environ::EnvVars;
 use crate::error::{Error, FrameName, Prov};
@@ -85,7 +86,8 @@ pub(crate) struct Context<H = HandlerStack> {
 // this one borrow, so the type system bars policy code from ever reading
 // lexical scope, REPL scratch, control state, or exit hints.
 
-/// State that outlives every run's teardown.
+/// What outlives every run: one per session, shared or copied into each
+/// thread child by `Shell::child`.
 pub struct SessionState {
     /// A run's loose workers (`spawn`, `watch`) hang here, not under its
     /// swappable foreground scope, so a foreground cancel never reaches them.
@@ -97,9 +99,6 @@ pub struct SessionState {
     /// its runtime errors.  Append-only for the whole session, so a nested
     /// run's spans can never alias an outer run's [`FileId`].
     pub(crate) sources: SourceDb,
-    /// The current run's root source, inherited by its children.
-    /// `None` between runs.
-    pub(crate) root_file: Option<FileId>,
     pub(crate) exit_hints: Arc<crate::shell::runtime::ExitHints>,
     /// The spelling of the directory the front end that booted the session
     /// made for it, which the `scratch` place of a grant anchors to, as `home`
@@ -124,11 +123,6 @@ pub struct SessionState {
     pub(crate) stack_limit: usize,
     /// Soft resource ceilings for children; ral keeps its own limits.
     pub(crate) child_limits: crate::process::ChildLimits,
-    /// Running as an interactive REPL, not merely attached to a tty.
-    pub(crate) interactive: bool,
-    /// The pipeline group this shell's externals join, never leading one of
-    /// their own; `None` outside a stage, where an external may lead its own.
-    pub(crate) stage: Option<crate::process::Membership>,
     /// Named run entry points (rc-declared prompt, startup block, plugin
     /// hooks): a namespace apart from both lexical scope and the handler
     /// stack, since hooks are run roots, never commands or variables.  Session
@@ -137,42 +131,50 @@ pub struct SessionState {
     /// `None` for every child (aside, worker, stage, fork): only the booted
     /// session owns hooks and the plugin ledger that undoes them.
     pub(crate) hooks: Option<hooks::HookTable>,
-}
-
-/// Host-local scratch whose members each carry their own flow rule — not a
-/// lifetime category, the residue left once run and session state are named.
-pub struct LocalState {
-    /// The in-flight audit trail and its byte-capture policy.  `grant`,
-    /// `within`, `guard`, `try`, and `audit` are collection boundaries, not
-    /// observations; the dispatcher posts one observation per real command
-    /// through `shell::runtime::audit::fan_out`.
-    pub(crate) audit: Audit,
-    /// Every worker (`spawn`, `watch`) spawned from this shell.
+    /// Every worker (`spawn`, `watch`) spawned from this session.
     /// `Shell::spawn_thread` shares the registry into the worker's own shell,
     /// so a nested `spawn` registers alongside its parent; a sub-agent fork
     /// starts fresh, one registry per agent.
     pub(crate) workers: Roster,
-    /// Where a loose birth hangs and who settles it: loose under the root for
-    /// a run and an aside, a worker's own node and brood inside a worker.  A
-    /// stage shares its parent's.
-    pub(crate) cradle: Cradle,
     /// Inert until a host arms it, then ages every non-baseline top-level name
     /// so long-unused scratch can be pruned.  Unlike [`Self::workers`] it needs
     /// no lock: its one writer is the thread owning `&mut Shell` for every run,
     /// install, and prune.  Workers and asides start inert; a fork is armed on
     /// its parent's terms.
     pub(crate) bindings: BindingLedger,
+}
+
+/// This thread's own: rebuilt at every thread birth, shared by every
+/// same-thread body.
+pub struct LocalState {
+    /// The in-flight audit trail and its byte-capture policy.  `grant`,
+    /// `within`, `guard`, `try`, and `audit` are collection boundaries, not
+    /// observations; the dispatcher posts one observation per real command
+    /// through `shell::runtime::audit::fan_out`.
+    pub(crate) audit: Audit,
+    /// Where a loose birth hangs and who settles it: loose under the root for
+    /// a run and an aside, a worker's own node and brood inside a worker.  A
+    /// stage shares its parent's.
+    pub(crate) cradle: Cradle,
     /// Nested `machine::evaluate`/`machine::apply` re-entries live on this
     /// host stack frame: a native such as `map` applying a user function.
     /// `machine::run` increments before its `catch_unwind` and decrements right
     /// after, so a panic unwinding out still leaves it lowered before the
     /// payload resumes.
     pub(crate) machine_depth: usize,
+    /// Running as an interactive REPL, not merely attached to a tty.
+    pub(crate) interactive: bool,
+    /// The pipeline group this thread's externals join, never leading one of
+    /// their own; `None` outside a stage, where an external may lead its own.
+    pub(crate) stage: Option<crate::process::Membership>,
 }
 
-/// The runtime: a field changes within a run (`io`, `scope`), survives a run
-/// ([`SessionState`]), crosses evaluation boundaries (`env`, `context`), or
-/// is host scratch ([`LocalState`]).
+/// The runtime, partitioned by lifetime.
+///
+/// `env` and `context` cross evaluation boundaries and are what a run
+/// checkpoints; `io` and `scope` are a run's loan, re-swapped by the frames
+/// that swap them; [`SessionState`] outlives every run; [`LocalState`] is
+/// this thread's own.
 ///
 /// A session is built by exactly two struct literals: `Shell::construct`, the
 /// one constructor of a root or a child session, and `Shell::child`, for the
@@ -188,9 +190,6 @@ pub struct Shell {
     /// The session environment: the machine's focus environment between
     /// runs, extended by every `Define` that lands.
     pub(crate) env: Env,
-    /// Σ: natives and the frozen prelude, one per shell, `Arc`-shared into
-    /// every fork and spawned worker.
-    pub(crate) sig: Arc<crate::shell::runtime::Signature>,
     pub(crate) context: Context,
     pub(crate) io: Io,
     /// The scope the computation in focus polls: a thread base sets it to its
@@ -203,6 +202,13 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Σ: natives and the frozen prelude, shared through the session's
+    /// [`Runtime`] by every fork and spawned worker.
+    #[inline]
+    pub(crate) fn sig(&self) -> &Signature {
+        &self.session.runtime.sig
+    }
+
     /// `poll`: the step boundary's operation.  Raises the stop in force on
     /// the current scope, named for its owner.  `pub`: a host's own
     /// builtins poll it between their steps.
@@ -294,9 +300,8 @@ impl Shell {
             .register(Source::from_text(origin.clone(), text))
     }
 
-    /// Register a top-level run's script, returning its file and the frame
-    /// spanning it: the run's [`SessionState::root_file`] and base register,
-    /// for [`crate::shell::run::run_framed`] to install.
+    /// Register a top-level run's script, returning its file and the base
+    /// register spanning it, for [`crate::shell::run::run_framed`] to install.
     pub(crate) fn register_root(&mut self, origin: &SourceOrigin, text: &str) -> (FileId, Prov) {
         let file = self.install_script_context(origin, text);
         let base = Prov::Live {

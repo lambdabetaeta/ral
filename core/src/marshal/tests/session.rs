@@ -119,8 +119,8 @@ fn image(shell: &Shell) -> Image {
             child_limits: shell.session.child_limits,
             exit_hints: (*shell.session.exit_hints).clone(),
             scratch: shell.session.scratch.clone(),
-            lease: shell.local.bindings.lease(),
-            retention: shell.local.workers.retention(),
+            lease: shell.session.bindings.lease(),
+            retention: shell.session.workers.retention(),
         },
         fixings: shell.fixings().snapshot(),
     }
@@ -242,16 +242,19 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert!(matches!(child.io.stdin, crate::io::Source::Empty));
     assert!(child.session.exit_hints.lookup("false", 1).is_some());
     assert_eq!(child.scratch(), Some("/the/session/scratch"));
-    assert!(child.local.bindings.armed());
-    assert_eq!(child.local.bindings.lease(), parent.local.bindings.lease());
-    assert_eq!(child.local.bindings.leased_count(), 0);
-    for (name, _) in parent.env.all_bindings(&parent.sig) {
+    assert!(child.session.bindings.armed());
+    assert_eq!(
+        child.session.bindings.lease(),
+        parent.session.bindings.lease()
+    );
+    assert_eq!(child.session.bindings.leased_count(), 0);
+    for (name, _) in parent.env.all_bindings(parent.sig()) {
         assert!(
-            child.local.bindings.exempts(&name),
+            child.session.bindings.exempts(&name),
             "inherited {name} is baseline"
         );
     }
-    assert_eq!(child.local.workers.retention(), Some(5));
+    assert_eq!(child.session.workers.retention(), Some(5));
     assert_eq!(child.session.stack_limit, 12_345);
     assert_eq!(child.session.child_limits, parent.session.child_limits);
     assert_eq!(child.session.sources, parent.session.sources);

@@ -68,7 +68,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
 fn binding_rows(shell: &Shell) -> Vec<BindingRow> {
     shell
         .env
-        .fold_union(&shell.sig, |b| {
+        .fold_union(shell.sig(), |b| {
             let handle = match b.value.view() {
                 View::Handle(Handle::Live(h)) => Some(HandleRow {
                     state: h.sample().into(),
@@ -115,7 +115,7 @@ fn completion_names(shell: &Shell) -> CompletionNames {
         bindings: sorted(
             shell
                 .env
-                .fold_union(&shell.sig, |_| ())
+                .fold_union(shell.sig(), |_| ())
                 .into_iter()
                 .map(|(n, ())| n)
                 .collect(),

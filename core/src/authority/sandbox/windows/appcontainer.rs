@@ -29,6 +29,7 @@
 //! package-readable system paths and touch window-station API incidentally.
 
 use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+use crate::process::launch::ContainerToken;
 use std::io;
 use std::ptr;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, PSID, SID_AND_ATTRIBUTES,
+    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
 };
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 
@@ -371,7 +372,7 @@ impl CapabilitySids {
 }
 
 /// Entries borrow the owners, which must outlive their use by Windows.
-pub(crate) fn capability_entries(
+pub(super) fn capability_entries(
     filesystem: &[Arc<OwnedCapabilitySid>],
     network: Option<&CapabilitySids>,
 ) -> Vec<SID_AND_ATTRIBUTES> {
@@ -384,6 +385,59 @@ pub(crate) fn capability_entries(
             Attributes: SE_GROUP_ENABLED as u32,
         })
         .collect()
+}
+
+/// A confined spawn's `SECURITY_CAPABILITIES`, as `session::confine` mints
+/// them: the SID owners, and the entries that borrow them.
+pub(crate) struct SecurityCapabilitiesAttr {
+    app_container_sid: Arc<OwnedContainerSid>,
+    /// Points into the SIDs held below, which never move.
+    entries: Vec<SID_AND_ATTRIBUTES>,
+    _filesystem: Vec<Arc<OwnedCapabilitySid>>,
+    _network: Option<Arc<CapabilitySids>>,
+}
+
+// SAFETY: `entries` points only into SIDs owned by `self`: process-global OS
+// allocations, immutable and freed only on drop.
+#[allow(
+    clippy::non_send_fields_in_send_ty,
+    reason = "the pointers in `entries` target SIDs `self` owns; none has thread affinity"
+)]
+unsafe impl Send for SecurityCapabilitiesAttr {}
+
+impl SecurityCapabilitiesAttr {
+    pub(crate) fn new(
+        app_container_sid: Arc<OwnedContainerSid>,
+        filesystem: Vec<Arc<OwnedCapabilitySid>>,
+        network: Option<Arc<CapabilitySids>>,
+    ) -> Self {
+        Self {
+            entries: capability_entries(&filesystem, network.as_deref()),
+            app_container_sid,
+            _filesystem: filesystem,
+            _network: network,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn network_capability_count(&self) -> usize {
+        let Self {
+            _network: network, ..
+        } = self;
+        network.as_ref().map_or(0, |caps| caps.sids().count())
+    }
+}
+
+impl ContainerToken for SecurityCapabilitiesAttr {
+    fn capabilities(&self) -> SECURITY_CAPABILITIES {
+        SECURITY_CAPABILITIES {
+            AppContainerSid: self.app_container_sid.sid(),
+            Capabilities: self.entries.as_ptr().cast_mut(),
+            CapabilityCount: u32::try_from(self.entries.len())
+                .expect("a projection declares a handful of capability SIDs, not four billion"),
+            Reserved: 0,
+        }
+    }
 }
 
 #[cfg(test)]

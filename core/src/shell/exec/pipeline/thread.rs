@@ -430,7 +430,7 @@ mod tests {
                     shell.io.stdin =
                         super::super::launch::stage_stdin(ByteIn::Parent, &shell, &stage, input)
                             .expect("owner-selected input");
-                    shell.session.stage = Some(owner.membership(&stage));
+                    shell.local.stage = Some(owner.membership(&stage));
                     let env = shell.env.clone();
                     let eval: super::super::StageEval = if readable {
                         |_, env, mooring, child| nested(&env, mooring, child, true)

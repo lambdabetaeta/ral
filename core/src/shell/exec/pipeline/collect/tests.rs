@@ -1444,7 +1444,7 @@ fn sequential_pipelines_release_every_stage_ticket_before_returning() {
             "pipeline {iteration} failed: {ending:?}"
         );
         assert_eq!(
-            shell.local.workers.live_workers(),
+            shell.session.workers.live_workers(),
             0,
             "pipeline {iteration} returned with live stage threads"
         );

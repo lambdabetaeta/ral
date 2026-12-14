@@ -159,7 +159,7 @@ fn overlap(fail_creation: bool) {
             launch.stderr(StdioSpec::Null);
             // Retain one admitted handle after failure to observe rollback,
             // rather than letting ChildStdio's close mask a missing restoration.
-            launch.admitted_handles.push(writer.as_raw_handle());
+            launch.admitted.push(writer.as_raw_handle());
             test_phase::install(raw_reached_tx, raw_continue_rx);
             let result = raw_child(launch);
             let _ = raw_tx.send((result, writer));
