@@ -205,8 +205,8 @@ fn sentence_only_severances_and_message_only_refusals_are_not_accepted() {
 fn raw_severed_borrowed_and_consuming_validation_are_equal_and_repeatable() {
     for value in severances() {
         let raw = RawSevered::from_value(&value);
-        assert_eq!(raw.validate_ref(), Ok(value.clone()));
-        assert_eq!(raw.validate_ref(), Ok(value.clone()));
+        assert_eq!(raw.validate(), Ok(value.clone()));
+        assert_eq!(raw.validate(), Ok(value.clone()));
         assert_eq!(raw.validate(), Ok(value));
     }
 }
@@ -236,9 +236,9 @@ fn raw_severed_borrowed_and_consuming_failures_keep_exact_paths() {
     ] {
         let doc = json::JsonDocument::parse(input.as_bytes()).unwrap();
         let raw: RawSevered = json::decode_structural(doc.root()).unwrap();
-        let borrowed = raw.validate_ref().unwrap_err();
+        let borrowed = raw.validate().unwrap_err();
         assert_eq!(borrowed.path, path);
-        assert_eq!(raw.validate_ref(), Err(borrowed.clone()));
+        assert_eq!(raw.validate(), Err(borrowed.clone()));
         assert_eq!(raw.validate(), Err(borrowed));
     }
 }
@@ -254,7 +254,7 @@ fn raw_severed_borrowed_validation_drains_deep_malformed_reason() {
         );
         let doc = json::JsonDocument::parse(input.as_bytes()).unwrap();
         let raw: RawSevered = json::decode_structural(doc.root()).unwrap();
-        let error = raw.validate_ref().unwrap_err();
+        let error = raw.validate().unwrap_err();
         assert_eq!(
             error.path,
             [
@@ -263,7 +263,7 @@ fn raw_severed_borrowed_validation_drains_deep_malformed_reason() {
             ]
         );
         assert!(matches!(error.cause.as_ref(), DecodeCause::Shape(_)));
-        assert_eq!(raw.validate_ref(), Err(error.clone()));
+        assert_eq!(raw.validate(), Err(error.clone()));
         assert_eq!(raw.validate(), Err(error));
     });
 }
@@ -281,7 +281,7 @@ fn raw_severed_valid_leaf_precedes_later_record_failure() {
     .unwrap();
     let raw: RawRecord = json::decode_structural(doc.root()).unwrap();
     let validate = || -> Result<_, DecodeFailure> {
-        let severed = raw.severed.validate_ref().map_err(|e| e.field("severed"))?;
+        let severed = raw.severed.validate().map_err(|e| e.field("severed"))?;
         let later = raw.later.validate().map_err(|e| e.field("later"))?;
         Ok((severed, later))
     };
@@ -290,7 +290,7 @@ fn raw_severed_valid_leaf_precedes_later_record_failure() {
     assert!(matches!(error.cause.as_ref(), DecodeCause::Shape(_)));
     assert_eq!(validate(), Err(error));
     assert_eq!(
-        raw.severed.validate_ref(),
+        raw.severed.validate(),
         Ok(Severed::Silent(Duration::new(3, 1)))
     );
 }

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a75e734f
+generated_at_commit: e1389c9a
 generated_at_date: 2026-12-14
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
@@ -38,3 +38,5 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 - `io/frame.rs` — `encode`, `put`, `read_frame` and the `MAX_FRAME_LEN` fuse ([[map/core/io|io]]).
 - `protocol/json.rs`, `carrier/json.rs` — the raw wire graphs, validated before they become values ([[map/core/engine-protocol|engine-protocol]]).
+- The `Raw*` mirrors (those two, `authority/policy/json.rs`, `path/handle/json.rs`, `shell/runtime/state/json.rs`) are each wire type's one schema, and the domain types carry no serde. A mirror decodes structurally, then `validate` makes each semantic refusal a typed `DecodeFailure` at its path, where serde has only a string; `from_value` refuses what has no JSON, a non-Unicode host path, as a typed `JsonEncodeFailure` before the total `serialize_structural`; a data position is a `RawFOValue`, read by an arena walk. `Severed` and `WireError` keep serde for exarch's record derives.
+- A run's captured stream, `Retained`, crosses as `RawRetained`: its kept prefix in base64, as every byte string, and its total.

@@ -330,11 +330,10 @@ impl Mirror for RawSevered {
         decode_structural(v)
     }
     fn check(&self) -> Result<(), DecodeFailure> {
-        self.validate_ref().map(drop)
+        self.validate().map(drop)
     }
     fn hydrate(&self) -> Severed {
-        self.validate_ref()
-            .expect("severance checked before hydration")
+        self.validate().expect("severance checked before hydration")
     }
     fn from_value(v: &Severed) -> Result<Self, JsonEncodeFailure> {
         Ok(Self::from_value(v))

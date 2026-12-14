@@ -8,7 +8,6 @@ use crate::fact::{
 };
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Error, Image, Runtime};
-use serde::{Deserialize, Serialize};
 
 mod read;
 mod wire;
@@ -16,7 +15,7 @@ mod write;
 
 /// A shell's image and a spawn's grant as one JSON document. The host relays
 /// it unread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marshalled(Bytes);
 
 /// # Errors

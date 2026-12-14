@@ -6,6 +6,7 @@ use super::{
 };
 use crate::authority::policy::json::RawGrantStack;
 use crate::data::FOValue;
+use crate::data::byte_encoding::{decode_base64, encode_base64};
 use crate::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, RawDatum, RawFOValue, decode_structural,
     serialize_structural,
@@ -15,7 +16,7 @@ use crate::fact::{
     DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DurationOverflow,
     ErrorFact, JsonEncodeFailure, Probe, ProbeFailure, Reason,
 };
-use crate::io::{Captured, RunIo, RunStdin};
+use crate::io::{Retained, RunIo, RunStdin, Streams};
 use crate::path::RawEnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess};
 use crate::shell::runtime::CapturePolicy;
@@ -135,8 +136,16 @@ pub(crate) struct RawRan {
     ending: RawEnding,
     rendered: String,
     single_command: bool,
-    captured: Option<Captured>,
+    captured: Option<Streams<RawRetained>>,
     trail: Vec<RawFOValue>,
+}
+
+/// A captured stream: its kept prefix in base64, as every byte string
+/// crosses, and the total written.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct RawRetained {
+    bytes: String,
+    total: u64,
 }
 
 type RawEnding = crate::fact::Ending<RawFOValue, RawDatum<ErrorFact>, CancelCause>;
@@ -149,11 +158,7 @@ pub(crate) struct RawDuration {
 }
 
 impl RawDuration {
-    pub(crate) fn validate(self) -> Result<Duration, DecodeFailure> {
-        self.validate_ref()
-    }
-
-    pub(crate) fn validate_ref(&self) -> Result<Duration, DecodeFailure> {
+    pub(crate) fn validate(&self) -> Result<Duration, DecodeFailure> {
         Duration::from_secs(self.secs)
             .checked_add(Duration::from_nanos(u64::from(self.nanos)))
             .ok_or_else(|| {
@@ -194,18 +199,11 @@ fn raw_values(values: &[FOValue]) -> Vec<RawFOValue> {
 }
 
 impl RawWireError {
-    pub(crate) fn validate_ref(&self) -> Result<WireError, DecodeFailure> {
+    pub(crate) fn validate(&self) -> Result<WireError, DecodeFailure> {
         Ok(WireError {
             reason: self.reason.validate().map_err(|e| e.field("reason"))?,
             context: self.context.clone(),
             hints: self.hints.clone(),
-        })
-    }
-    pub(crate) fn validate(self) -> Result<WireError, DecodeFailure> {
-        Ok(WireError {
-            reason: self.reason.validate().map_err(|e| e.field("reason"))?,
-            context: self.context,
-            hints: self.hints,
         })
     }
     pub(crate) fn from_value(value: &WireError) -> Self {
@@ -318,6 +316,7 @@ impl RawRun {
         let program = self.program.validate().map_err(|e| e.field("program"))?;
         let wall = self
             .wall
+            .as_ref()
             .map(RawDuration::validate)
             .transpose()
             .map_err(|e| e.field("wall"))?;
@@ -439,15 +438,38 @@ fn raw_ending(value: &Ending) -> RawEnding {
         E::Panic(text) => E::Panic(text.clone()),
     }
 }
+impl RawRetained {
+    fn validate(self) -> Result<Retained, DecodeFailure> {
+        Ok(Retained {
+            bytes: decode_base64(&self.bytes).map_err(|e| e.field("bytes"))?,
+            total: self.total,
+        })
+    }
+    fn from_value(value: &Retained) -> Self {
+        Self {
+            bytes: encode_base64(&value.bytes),
+            total: value.total,
+        }
+    }
+}
 impl RawRan {
     fn validate(self) -> Result<Ran, DecodeFailure> {
         let ending = ending(self.ending).map_err(|e| e.field("ending"))?;
+        let captured = (self.captured)
+            .map(|Streams { stdout, stderr }| {
+                Ok(Streams {
+                    stdout: stdout.validate().map_err(|e| e.field("stdout"))?,
+                    stderr: stderr.validate().map_err(|e| e.field("stderr"))?,
+                })
+            })
+            .transpose()
+            .map_err(|e: DecodeFailure| e.field("captured"))?;
         let trail = values(&self.trail).map_err(|error| error.field("trail"))?;
         Ok(Ran {
             ending,
             rendered: self.rendered,
             single_command: self.single_command,
-            captured: self.captured,
+            captured,
             trail,
         })
     }
@@ -456,7 +478,8 @@ impl RawRan {
             ending: raw_ending(&value.ending),
             rendered: value.rendered.clone(),
             single_command: value.single_command,
-            captured: value.captured.clone(),
+            captured: (value.captured.as_ref())
+                .map(|captured| captured.as_ref().map(RawRetained::from_value)),
             trail: raw_values(&value.trail),
         }
     }

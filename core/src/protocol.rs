@@ -25,7 +25,7 @@ pub mod probe;
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 52;
+pub const PROTOCOL_VERSION: u32 = 53;
 
 // ── Dispatch identity ─────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ pub struct EnquiryId(pub u64);
 // ── Frame algebra ─────────────────────────────────────────────────────
 
 /// One frame that crosses the engine protocol in either direction.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     /// The only legal first frame: an engine speaks no shell until told a
     /// version and an installer.
@@ -102,14 +102,14 @@ impl Frame {
 
 /// What every engine is born from, under either carrier: `Frame::Attach`'s
 /// payload, and `IdentityTransport::boot`'s argument.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Attach {
     pub engine: EngineSpec,
     pub origin: Origin,
 }
 
 /// What names the engine itself, root or child: the binary half of its origin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSpec {
     /// Checked against `PROTOCOL_VERSION`; a mismatch refuses the attach.
     pub proto_version: u32,
@@ -126,7 +126,7 @@ pub struct EngineSpec {
 
 /// How the engine's session comes to be: a root from a recipe, a child from
 /// its parent. A child's cwd and env are marshalled, so nothing else is named.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
     Root(Root),
     /// A child's parent, marshalled.
@@ -134,7 +134,7 @@ pub enum Origin {
 }
 
 /// What only a root is told: the session it starts from.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Root {
     /// The session's logical cwd, on the machine the engine runs on.
     pub cwd: EnginePath,
@@ -227,7 +227,7 @@ impl Attach {
 }
 
 /// One whole run: the program to evaluate and the conditions it runs under.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     pub program: Program,
     /// Where the program's text came from: the script file batch runs, or a
@@ -291,7 +291,7 @@ impl Run {
 
 /// Source text to run or check against the live session, or a registered
 /// hook applied to first-order arguments.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Program {
     Source(String),
     /// Compile as a source run, but do not evaluate or renew binding leases.
@@ -317,7 +317,7 @@ impl From<String> for Program {
 /// Engine → front-end event frame, emitted between a dispatch's claim and
 /// that dispatch's Report. Anything produced outside that window is a
 /// [`SessionEvent`], carried by `Frame::Session` instead.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// A live surface value from the foreground run, ordered before this
     /// dispatch's Report.
@@ -334,21 +334,9 @@ pub enum Event {
     Report(Report),
 }
 
-// Portable probe refusals use the same Datum convention as error records.
-impl Serialize for ProbeFailure {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        crate::data::datum::as_datum::serialize(self, serializer)
-    }
-}
-impl<'de> Deserialize<'de> for ProbeFailure {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::data::datum::as_datum::deserialize(deserializer)
-    }
-}
-
 /// Engine → front-end traffic with no dispatch to ride: the attach verdict,
 /// teardown acknowledgment, and a worker's batch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
     /// The engine booted the installer `Attach` named and takes dispatches.
     Attached,
@@ -415,7 +403,7 @@ pub enum Control {
 /// The run's terminal frame: the protocol projection of the engine's
 /// [`RunReport`](crate::shell::run::RunReport), produced by
 /// [`RunReport::into_report`](crate::shell::run::RunReport::into_report).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Report {
     /// Parse/type/host refusal: the run never reached evaluation, so no
     /// command ran and nothing was bound. `rendered` is the whole report —
@@ -438,7 +426,7 @@ pub enum Report {
 }
 
 /// A run that ran to a settled result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ran {
     pub ending: Ending,
     /// The ending's whole diagnostic; empty for values, exits and reader-gone stops.

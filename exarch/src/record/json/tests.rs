@@ -558,8 +558,8 @@ fn record_json_severances_use_repeated_borrowed_validation_and_later_checks() {
             cause: cause.clone(),
         });
         let raw = RawSevered::from_value(&cause);
-        assert_eq!(raw.validate_ref().unwrap(), cause);
-        assert_eq!(raw.validate_ref().unwrap(), cause);
+        assert_eq!(raw.validate().unwrap(), cause);
+        assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
     }
     let first = serialize_structural(
@@ -947,8 +947,8 @@ fn record_json_deep_malformed_severance_preserves_borrowed_consuming_failures() 
         let text = format!(r#"{{"Refused":{{"reason":{deep},"context":null,"hints":[]}}}}"#);
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw: RawSevered = decode_structural(doc.root()).unwrap();
-        let first = raw.validate_ref().unwrap_err();
-        assert_eq!(first, raw.validate_ref().unwrap_err());
+        let first = raw.validate().unwrap_err();
+        assert_eq!(first, raw.validate().unwrap_err());
         assert_eq!(first, raw.validate().unwrap_err());
         assert!(
             matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "Refused" && field == "reason")

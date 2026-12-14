@@ -5,7 +5,7 @@
 //! and every other walk over it is [`FOValue::tokens`] or the builder that
 //! inverts it, so no depth of data costs stack.
 
-mod byte_encoding;
+pub(crate) mod byte_encoding;
 mod bytes;
 pub mod datum;
 mod finite;

@@ -21,11 +21,11 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     }
 }
 
-pub(super) fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-pub(super) fn decode_base64(text: &str) -> Result<Vec<u8>, crate::fact::DecodeFailure> {
+pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, crate::fact::DecodeFailure> {
     use crate::fact::{
         Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
         Base64FailureInvalidLength, Count, DecodeCause, DecodeFailure,

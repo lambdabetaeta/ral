@@ -25,35 +25,10 @@ impl RawSevered {
     ///
     /// # Errors
     /// A malformed Datum cause or overflowing duration.
-    pub fn validate(self) -> Result<Severed, DecodeFailure> {
-        match self.0 {
-            RawSeveredKind::Refused(value) => value
-                .validate()
-                .map(Severed::Refused)
-                .map_err(|e| e.payload("Refused")),
-            RawSeveredKind::Closed(value) => value
-                .validate()
-                .map(Severed::Closed)
-                .map_err(|e| e.payload("Closed")),
-            RawSeveredKind::Silent(value) => value
-                .validate()
-                .map(Severed::Silent)
-                .map_err(|e| e.payload("Silent")),
-            RawSeveredKind::Faulted(value) => value
-                .validate()
-                .map(Severed::Faulted)
-                .map_err(|e| e.payload("Faulted")),
-        }
-    }
-
-    /// Validate borrowed causes outside serde's error channel.
-    ///
-    /// # Errors
-    /// A malformed Datum cause or overflowing duration.
-    pub fn validate_ref(&self) -> Result<Severed, DecodeFailure> {
+    pub fn validate(&self) -> Result<Severed, DecodeFailure> {
         match &self.0 {
             RawSeveredKind::Refused(value) => value
-                .validate_ref()
+                .validate()
                 .map(Severed::Refused)
                 .map_err(|e| e.payload("Refused")),
             RawSeveredKind::Closed(value) => value
@@ -61,7 +36,7 @@ impl RawSevered {
                 .map(Severed::Closed)
                 .map_err(|e| e.payload("Closed")),
             RawSeveredKind::Silent(value) => value
-                .validate_ref()
+                .validate()
                 .map(Severed::Silent)
                 .map_err(|e| e.payload("Silent")),
             RawSeveredKind::Faulted(value) => value

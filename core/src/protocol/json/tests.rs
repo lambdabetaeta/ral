@@ -3,6 +3,7 @@ use crate::data::datum::{Datum, tag};
 use crate::data::json::{self, from_slice, to_vec, to_vec_pretty};
 use crate::error::Error;
 use crate::fact::*;
+use crate::io::{Captured, Retained, Streams};
 use crate::path::EnginePath;
 use crate::process::RootCause;
 use crate::protocol::Ending;
@@ -359,6 +360,69 @@ fn error_record_and_wire_envelopes_preserve_the_same_reason_but_not_the_same_pro
     }
 }
 
+/// The wire's spelling, pinned: a change here is a protocol change.
+#[test]
+fn the_wire_spelling_is_pinned() {
+    let text = |frame: Frame| String::from_utf8(to_vec(&frame).unwrap()).unwrap();
+    assert_eq!(text(Frame::Ping(7)), r#"{"Ping":7}"#);
+    let engine = EngineSpec {
+        proto_version: 1,
+        installer: "recipe".into(),
+        terminal: crate::io::terminal::TerminalState::default(),
+        home: EnginePath::Host("/home".into()),
+    };
+    let root = Root::new(EnginePath::Host("/work".into()));
+    assert_eq!(
+        text(Frame::Attach(Attach::root(engine, root))),
+        concat!(
+            r#"{"Attach":{"engine":{"proto_version":1,"installer":"recipe","terminal":{"#,
+            r#""startup_stdin_tty":false,"startup_stdout_tty":false,"#,
+            r#""startup_stderr_tty":false,"startup_foreground":false,"supports_ansi":false,"#,
+            r#""stderr_ansi_capable":false,"no_color":false,"is_tmux":false,"#,
+            r#""is_asciinema":false,"is_ci":false,"truecolor":false,"modern_osc":false,"#,
+            r#""mode":"Auto"},"home":{"Host":"/home"}},"origin":{"Root":{"cwd":{"Host":"/work"},"#,
+            r#""grants":[],"env":{},"config":"unit"}}}}"#,
+        )
+    );
+    let report = text(Frame::Event(
+        DispatchId(1),
+        Event::Report(Report::Ran(Ran {
+            captured: Some(Streams {
+                stdout: Retained {
+                    bytes: b"hi".to_vec(),
+                    total: 2,
+                },
+                stderr: Retained::default(),
+            }),
+            ..ran(Ending::Exited(0))
+        })),
+    ));
+    assert!(
+        report.contains(
+            r#""captured":{"stdout":{"bytes":"aGk=","total":2},"stderr":{"bytes":"","total":0}}"#
+        ),
+        "{report}"
+    );
+}
+
+/// Captured bytes are refused as every byte string is, at their stream.
+#[test]
+fn malformed_captured_bytes_are_refused_where_they_are() {
+    let mut raw = RawRan::from_value(&ran(Ending::Ok(FOValue::Unit)));
+    raw.captured.as_mut().unwrap().stdout.bytes = "!".into();
+    let error = failure::<Report>(&encode_raw(&RawReport::Ran(raw)));
+    assert_eq!(
+        error.path,
+        [
+            DataStep::Payload("Ran".into()),
+            DataStep::Field("captured".into()),
+            DataStep::Field("stdout".into()),
+            DataStep::Field("bytes".into())
+        ]
+    );
+    assert!(matches!(*error.cause, DecodeCause::Base64(_)));
+}
+
 #[test]
 fn every_frame_and_event_arm_preserves_successful_compact_pretty_shapes() {
     let refusal = wire(Reason::Protocol(Box::new(
@@ -397,11 +461,6 @@ fn every_frame_and_event_arm_preserves_successful_compact_pretty_shapes() {
         Frame::Pong(u64::MAX),
     ];
     for frame in frames {
-        assert_eq!(to_vec(&frame).unwrap(), serde_json::to_vec(&frame).unwrap());
-        assert_eq!(
-            to_vec_pretty(&frame).unwrap(),
-            serde_json::to_vec_pretty(&frame).unwrap()
-        );
         assert_eq!(
             from_slice::<Frame>(&to_vec(&frame).unwrap()).unwrap(),
             frame
@@ -742,7 +801,6 @@ fn typed_probe_refusals_keep_all_causes_in_the_existing_datum_convention() {
     for cause in causes {
         let event = Event::Reading(Err(cause.clone()));
         let bytes = to_vec(&event).unwrap();
-        assert_eq!(bytes, serde_json::to_vec(&event).unwrap());
         assert_eq!(from_slice::<Event>(&bytes).unwrap(), event);
         let RawEvent::Reading(Err(raw)) =
             decode_structural(json::JsonDocument::parse(&bytes).unwrap().root()).unwrap()
@@ -780,7 +838,6 @@ fn authored_spawn_grants_remain_unresolved_and_keep_map_pair_duplicates() {
         }),
     ];
     for value in values {
-        assert_eq!(to_vec(&value).unwrap(), serde_json::to_vec(&value).unwrap());
         assert_eq!(
             from_slice::<SpawnGrant>(&to_vec(&value).unwrap()).unwrap(),
             value

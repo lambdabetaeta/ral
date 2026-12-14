@@ -84,7 +84,7 @@ impl fmt::Display for GuestPath {
 /// told a [`Guest`](Self::Guest) path, which the front-end has no `PathBuf`
 /// for.  Either way it is the engine's own namespace, so the engine reads both
 /// as [`native`](Self::native).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnginePath {
     /// A path on the front-end's own computer, which the engine shares.
     Host(PathBuf),

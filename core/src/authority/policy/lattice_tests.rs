@@ -478,7 +478,7 @@ fn a_root_carries_its_grant_stack_across_the_wire() {
     let grants = test_helper::stack([layer(witness_a()), layer(witness_b())]);
     let root = crate::protocol::Root::new(crate::path::EnginePath::Host(std::env::temp_dir()))
         .with_grants(grants);
-    let json = serde_json::to_string(&root).unwrap();
+    let json = String::from_utf8(crate::data::json::to_vec(&root).unwrap()).unwrap();
     assert!(
         json.contains(r#""offline""#)
             && json.contains(r#""withheld""#)
@@ -486,7 +486,7 @@ fn a_root_carries_its_grant_stack_across_the_wire() {
         "{json}"
     );
     assert_eq!(
-        serde_json::from_str::<crate::protocol::Root>(&json).unwrap(),
+        crate::data::json::from_slice::<crate::protocol::Root>(json.as_bytes()).unwrap(),
         root
     );
 }

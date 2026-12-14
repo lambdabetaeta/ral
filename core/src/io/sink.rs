@@ -8,7 +8,6 @@ use super::Streams;
 use super::edge::Edge;
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
 use crate::sync::LockExt as _;
-use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +71,7 @@ impl CapturedBytes {
 
 /// What a capture kept of a stream: an exact prefix, and how many bytes were
 /// written in all.  The prefix is whole iff its length is the total.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Retained {
     pub bytes: Vec<u8>,
     pub total: u64,

@@ -30,7 +30,7 @@ use crate::shell::runtime::Shell;
 pub type GrantNarrower = fn(&str, &FreezeCtx) -> Result<GrantLayer, Error>;
 
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SpawnGrant {
     /// The parent's authority verbatim: ⊤, a layer that says nothing.
     Inherit,
