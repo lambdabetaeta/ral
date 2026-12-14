@@ -44,14 +44,7 @@ fn identity_engine(tag: &str) -> RootEngine {
 
 #[test]
 fn fork_inherits_host_builtins() {
-    let names = |session: &Agent| {
-        session
-            .engine()
-            .read(ral_core::fact::ProbeSubject::BuiltinNames, |t| {
-                t.builtin_names()
-            })
-            .unwrap()
-    };
+    let names = |session: &Agent| session.engine().read(|t| t.builtin_names()).unwrap();
     let session = Agent::for_test("system").unwrap();
     assert!(names(&session).iter().any(|n| n == "view-text"));
     let child = names(&session.fresh_child().expect("fresh child"));
@@ -140,14 +133,8 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
     );
     assert!(child.handle.parent().is_none());
     assert_eq!(
-        child
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())
-            .unwrap(),
-        parent
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())
-            .unwrap()
+        child.engine().read(|t| t.grants()).unwrap(),
+        parent.engine().read(|t| t.grants()).unwrap()
     );
     assert_eq!(child.handle.0.fuel, parent.handle.0.fuel);
     let sessions = parent.fleet.launch.sessions_root.clone();
@@ -292,12 +279,7 @@ fn a_root_runs_under_its_launch_grants() {
         assert_eq!(
             session
                 .engine()
-                .read(
-                    ral_core::fact::ProbeSubject::PathEntries(ral_core::text::quote_native(
-                        tmp.path().as_os_str(),
-                    )),
-                    |t| t.path_entries(tmp.path())
-                )
+                .read(|t| t.path_entries(tmp.path().to_str().unwrap()))
                 .unwrap(),
             [] as [ral_core::protocol::probe::PathEntry; 0]
         );
@@ -378,10 +360,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     })
     .unwrap();
     assert_eq!(
-        parent
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())
-            .unwrap(),
+        parent.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
     let c = format!(
@@ -399,10 +378,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         ..Capabilities::default()
     }));
     assert_eq!(
-        child
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())
-            .unwrap(),
+        child.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
     let (emit, _rx) = crate::bus::dummy_emitter();
@@ -423,10 +399,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         ..Capabilities::default()
     }));
     assert_eq!(
-        grandchild
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())
-            .unwrap(),
+        grandchild.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
 }

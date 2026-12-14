@@ -72,7 +72,7 @@ mod severance_codes {
 
 mod typed_readings {
     use super::*;
-    use crate::fact::{ConnectionFaultProbeAnswer, DecodeFailure, ProbeSubject};
+    use crate::fact::{ConnectionFaultProbeAnswer, DecodeFailure};
 
     struct ReadingTransport {
         ends: Ends,
@@ -122,7 +122,7 @@ mod typed_readings {
         let expected: DecodeFailure = Option::<String>::decode(&value).unwrap_err();
         let transport = ReadingTransport::new(value);
         let cause = Severed::Faulted(ConnectionFault::ProbeAnswer(ConnectionFaultProbeAnswer {
-            probe: ProbeSubject::EnvVar("HOME".into()),
+            probe: Probe::EnvVar("HOME".into()),
             cause: expected,
         }));
         assert_eq!(

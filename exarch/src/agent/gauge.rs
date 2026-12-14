@@ -10,9 +10,7 @@ use crate::agent::Agent;
 use crate::latch::Latch;
 use crate::provider::{Served, Usage};
 use crate::record::{Forensic, Span, Unavailable};
-use crate::site::{Silent, site};
 use ral_core::carrier::Severed;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// A climbed rung, told to the one audience its ladder names.
@@ -239,19 +237,10 @@ impl Agent {
     /// # Errors
     /// The engine's severance.
     pub(super) fn scratch_bytes(&self) -> Result<Option<(String, u64)>, Severed> {
-        let Some(scratch) = self.engine().read(
-            ral_core::fact::ProbeSubject::EnvVar(crate::app::SCRATCH_VAR.into()),
-            |t| t.env_var(crate::app::SCRATCH_VAR),
-        )?
-        else {
+        let Some(scratch) = self.engine().read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
             return Ok(None);
         };
-        let bytes = self.engine().read(
-            ral_core::fact::ProbeSubject::PathBytes(ral_core::text::quote_native(
-                std::ffi::OsStr::new(&scratch),
-            )),
-            |t| t.path_bytes(site!(Silent::ScratchPath, Path::new(&scratch))),
-        )?;
+        let bytes = self.engine().read(|t| t.path_bytes(&scratch))?;
         Ok(Some((scratch, bytes)))
     }
 

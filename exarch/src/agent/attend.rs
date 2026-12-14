@@ -133,11 +133,7 @@ impl Agent {
             if exchange.is_cancelled() || self.mailbox.has_input() {
                 return final_outcome;
             }
-            let workers_idle = match self
-                .engine()
-                .read(ral_core::fact::ProbeSubject::Workers, |transport| {
-                    transport.workers()
-                }) {
+            let workers_idle = match self.engine().read(|transport| transport.workers()) {
                 Ok(workers) => workers.is_empty(),
                 Err(cause) => {
                     return AgentOutcome::Failed(ChildFailure::severed(&cause));

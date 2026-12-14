@@ -91,7 +91,7 @@ impl Launch {
     ) -> Result<String, Severed> {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
-            &engine.read(ral_core::fact::ProbeSubject::Grants, |t| t.grants())?,
+            &engine.read(|t| t.grants())?,
         );
         Ok(if self.tools.is_empty() {
             own

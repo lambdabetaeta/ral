@@ -26,12 +26,12 @@ use crate::authority::sandbox::{ExecProjection, SandboxProjection};
 use crate::builtin::BuiltinEntry;
 use crate::carrier::{IdentityTransport, ProbeError, Transport};
 use crate::data::FOValue;
+use crate::fact::Probe;
 use crate::ir::{CaseArm, Comp, CompKind, Exec, Val};
 #[cfg(unix)]
 use crate::path::Walked;
 use crate::protocol::Frame;
 use crate::protocol::channel::{WireChannel, WireStream};
-use crate::protocol::probe::Probe;
 use crate::shell::runtime::{Mooring, Settled, Shell};
 use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;

@@ -216,9 +216,13 @@ impl SourceCache {
     }
 }
 
-/// `dir`'s entries in the engine's filesystem; none, if it will not say.
+/// `dir`'s entries in the engine's filesystem; none, if it will not say or
+/// `dir` has no UTF-8 spelling to ask in.
 fn entries(engine: &dyn Transport, dir: &Path) -> Vec<PathEntry> {
-    engine.path_entries(dir).unwrap_or_default()
+    ral_core::path::utf8(dir)
+        .ok()
+        .and_then(|dir| engine.path_entries(dir).ok())
+        .unwrap_or_default()
 }
 
 // ── The entry point ──────────────────────────────────────────────────────────

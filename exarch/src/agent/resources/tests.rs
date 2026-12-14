@@ -90,7 +90,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     while !{
         let ws = session
             .engine()
-            .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers())
+            .read(|t| t.workers())
             .expect("an identity engine never severs");
         ws.iter().any(|w| matches!(w.state, WorkerState::Running))
             && ws.iter().any(|w| matches!(w.state, WorkerState::Stopping))

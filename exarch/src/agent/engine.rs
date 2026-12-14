@@ -11,8 +11,7 @@ use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport};
 use ral_core::engine::EngineInstaller;
 use ral_core::error::Error;
 use ral_core::fact::{
-    ConnectionFault, ConnectionFaultProbeRejected, EngineCause, EngineFailure, EngineStep,
-    ExarchFailure, HostFailure, ProbeSubject, Reason,
+    ConnectionFault, EngineCause, EngineFailure, EngineStep, ExarchFailure, HostFailure, Reason,
 };
 use ral_core::path::{CwdPath, EnginePath};
 use ral_core::protocol::{Attach, EngineSpec, Root};
@@ -127,18 +126,14 @@ impl Engine {
     }
     pub(crate) fn read<T>(
         &self,
-        subject: ProbeSubject,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
     ) -> Result<T, Severed> {
         let transport = self.transport();
         probe(transport).map_err(|e| match e {
             ProbeError::Severed(cause) => cause,
-            ProbeError::Rejected(cause) => transport.sever(Severed::Faulted(
-                ConnectionFault::ProbeRejected(ConnectionFaultProbeRejected {
-                    probe: subject,
-                    cause,
-                }),
-            )),
+            ProbeError::Rejected(fault) => {
+                transport.sever(Severed::Faulted(ConnectionFault::ProbeRejected(fault)))
+            }
         })
     }
     /// End this engine; `Err` if its teardown is uncertified.

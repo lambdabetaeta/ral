@@ -6,32 +6,29 @@
 #[cfg(unix)]
 mod wire;
 
+/// A refused probe severs naming the probe the transport refused, never one
+/// the caller restates beside it.
 #[test]
-fn read_rejection_keeps_its_actual_probe_subject_and_cause() {
+fn a_rejected_probe_severs_naming_the_probe_sent() {
     use super::*;
-    use ral_core::fact::ProbeFailure;
+    use ral_core::fact::{ConnectionFaultProbeRejected, Probe, ProbeFailure};
 
-    for subject in [
-        ProbeSubject::Workers,
-        ProbeSubject::EnvVar("EXARCH_SCRATCH".into()),
-        ProbeSubject::PathBytes(ral_core::text::quote_native(std::ffi::OsStr::new(
-            "/scratch",
-        ))),
+    for probe in [
+        Probe::Workers,
+        Probe::EnvVar("EXARCH_SCRATCH".into()),
+        Probe::PathBytes("/scratch".into()),
     ] {
+        let fault = ConnectionFaultProbeRejected {
+            probe,
+            cause: ProbeFailure::Busy,
+        };
         let engine = Engine::child(crate::boot::test_transport());
         let failure = engine
-            .read::<()>(subject.clone(), |_| {
-                Err(ProbeError::Rejected(ProbeFailure::Busy))
-            })
+            .read::<()>(|_| Err(ProbeError::Rejected(fault.clone())))
             .unwrap_err();
         assert_eq!(
             failure,
-            Severed::Faulted(ConnectionFault::ProbeRejected(
-                ConnectionFaultProbeRejected {
-                    probe: subject,
-                    cause: ProbeFailure::Busy
-                }
-            ))
+            Severed::Faulted(ConnectionFault::ProbeRejected(fault))
         );
         assert_eq!(engine.severed(), Some(failure));
     }
@@ -56,9 +53,7 @@ fn read_severance_and_computation_refusal_keep_the_original_envelope() {
     let lost = Severed::Refused(wire);
     let engine = Engine::child(crate::boot::test_transport());
     assert_eq!(
-        engine.read::<()>(ProbeSubject::Workers, |_| Err(ProbeError::Severed(
-            lost.clone()
-        ))),
+        engine.read::<()>(|_| Err(ProbeError::Severed(lost.clone()))),
         Err(lost.clone())
     );
     assert!(

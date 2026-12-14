@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: ea9cbc08
+generated_at_date: 2026-12-14
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
 
@@ -12,12 +12,12 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 - `engine.rs` — `EngineInstaller { tag, runtime, root, narrow }` is a host's compiled-in recipe (only `tag` crosses `Attach`); `Engine` is one session's shell and runtime; `Rails` is one dispatch's outlet, deferred sink and desk; `Scopes` holds what stops an engine's runs, and `Scopes::apply` gives a `Control` frame its one meaning.
 - `Engine::boot` is the one boot both carriers call, in this order: `resolve_installer` (protocol version, then tag), `installer.runtime`; then for `Origin::Root` `Shell::root`, `seed_host_env`, `installer.root`, the env overlay, and the host's grant layers rehold-ed and pushed; for `Origin::Child` `Shell::child_of` with `installer.narrow` and no recipe ([[decisions/260610_host-embedding-api|host-embedding-api]]).
-- `engine/probe.rs`, `engine/probe/fs.rs` — `Engine::probe` answers one `Probe` off the shell, rendering rows engine-side; `fs.rs` walks the engine's own filesystem under the live grant.
+- `engine/probe.rs`, `engine/probe/fs.rs` — `Engine::probe` answers one `Probe` off the shell, rendering rows engine-side; `fs.rs` anchors a path spelling at the engine's cwd, with no sigil expanded, and walks the engine's own filesystem under the live grant.
 
 ## Frames
 
 - `protocol.rs` — `Frame` and its payloads: `Attach { engine: EngineSpec, origin: Origin }`, `Root`, `Run`, `Program`, `Event`, `SessionEvent`, `WireError`, `Control`, `Report`, `Ran` and the wire `Ending`. `PROTOCOL_VERSION` is checked at attach; a mismatch refuses ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- `protocol/probe.rs` — `Probe`, each variant stating what it takes, and the row records the answers come in.
+- `protocol/probe.rs` — the row records a probe is answered in. The vocabulary is `fact::Probe`, each variant stating what it takes, in every build: one type is the frame's payload and the probe a fault names. A path in a probe is the engine's own spelling, a `String`.
 - `protocol/channel.rs` — `WireStream`, `WireChannel` (framing from [[map/core/io|io]]'s `frame.rs`), `poll_readable`, `set_write_deadline`, `write_or_sever` (the severance law), `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `protocol/json.rs` — the wire representation of the frames.
 - The two encodings of an `Ending` (`fact/ending.rs`, [[design/endings|endings]]): the wire's serde form is externally tagged in kebab-case (`{"exited":3}`); `Datum` (`as_datum`) encodes a language value or a stored worker ending as a `variant` record, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.
@@ -25,7 +25,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Carriers
 
-- `carrier.rs` — `Transport`, the front-end side (typed probes decode through `Datum` and sever on a malformed answer); `Host` (`surface`, `enquire`); `Ends`, the state both carriers share; `Severed` (`Refused`, `Closed`, `Silent`, `Faulted`) and `ProbeError`; `dispatch_to_report`; `ControlSender` (identity or wire route); `EventReceiver`; `Line`, the wire's write end; `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|a-desk-never-reenters-its-transport]]).
+- `carrier.rs` — `Transport`, the front-end side (typed probes decode through `Datum` and sever on a malformed answer; `path_bytes` and `path_entries` take the engine's spelling); `Host` (`surface`, `enquire`); `Ends`, the state both carriers share; `Severed` (`Refused`, `Closed`, `Silent`, `Faulted`) and `ProbeError`, whose `Rejected` names the refused probe and its cause; `dispatch_to_report`; `ControlSender` (identity or wire route); `EventReceiver`; `Line`, the wire's write end; `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|a-desk-never-reenters-its-transport]]).
 - `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityDesk`; `child(&Marshalled)` makes a child transport.
 - `carrier/wire/front.rs` — `WireTransport`: `adopt`, `attach`, `await_attached`, `end`, with a reader and a heartbeat thread.
 - `carrier/wire/serve.rs` — the engine half: `run_engine` adopts `ENGINE_FD` and calls `engine_session` (read `Attach`, `restore_process_dirs`, `Engine::boot`, then the reader loop on a worker-fed `Dispatch`); `WireDesk` parks an enquiry until its `Answer`; `Patience` and `SETTLE_TIMEOUT` bound silence and teardown.

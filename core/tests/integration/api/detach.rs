@@ -25,8 +25,8 @@
 
 use ral_core::data::FOValue;
 use ral_core::fact::CommandOrigin;
+use ral_core::fact::Probe;
 use ral_core::protocol::Run;
-use ral_core::protocol::probe::Probe;
 use ral_core::shell::run::RunReport;
 use ral_core::shell::runtime::{Break, Shell};
 use ral_core::source::SourceOrigin;

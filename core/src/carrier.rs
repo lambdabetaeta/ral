@@ -8,7 +8,7 @@
 //! hold their front-end side in one [`Ends`], so the severance law, the event
 //! stream and the session sink are stated once.
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -19,14 +19,15 @@ use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{
     ConnectionClosed, ConnectionClosedIo, ConnectionFailure, ConnectionFault,
-    ConnectionFaultProbeAnswer, ConnectionOperation, DurationFact, ProbeFailure,
+    ConnectionFaultProbeAnswer, ConnectionFaultProbeRejected, ConnectionOperation, DurationFact,
+    Probe,
 };
 use crate::process::{
     Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, ScopeNode, interrupt_epoch,
 };
 use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
 use crate::protocol::probe::{
-    BindingRow, CompletionNames, Grants, PathEntry, Probe, RemnantRow, WorkerRow,
+    BindingRow, CompletionNames, Grants, PathEntry, RemnantRow, WorkerRow,
 };
 use crate::protocol::{Control, DispatchId, EnquiryId, Event, Frame, Report, Run, WireError};
 use crate::shell::runtime::{DeferredSink, no_desk};
@@ -132,10 +133,10 @@ impl std::fmt::Display for Severed {
 /// Why a probe has no reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeError {
-    /// The probe was refused: by the engine, its rendezvous held by an
-    /// in-flight run or its reading panicked, or before it was sent, by the
-    /// frame fuse.
-    Rejected(ProbeFailure),
+    /// The probe was refused, and why: by the engine, its rendezvous held by
+    /// an in-flight run or its reading panicked, or before it was sent, by
+    /// the frame fuse.
+    Rejected(ConnectionFaultProbeRejected),
     /// No answer will ever come.
     Severed(Severed),
 }
@@ -330,13 +331,13 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::BuiltinNames)
     }
 
-    /// The recursive byte size of `path` in the engine's own filesystem,
-    /// resolved against its cwd.
+    /// The recursive byte size of `path`, the engine's own spelling, in its
+    /// own filesystem, resolved against its cwd.
     ///
     /// # Errors
     /// As [`Self::cwd`].
-    fn path_bytes(&self, path: &Path) -> Result<u64, ProbeError> {
-        read(self, &Probe::PathBytes(path.to_path_buf()))
+    fn path_bytes(&self, path: &str) -> Result<u64, ProbeError> {
+        read(self, &Probe::PathBytes(path.to_owned()))
     }
 
     /// How many bindings the session holds.
@@ -405,13 +406,13 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::Remnants)
     }
 
-    /// The entries of `dir` in the engine's own filesystem, resolved against
-    /// its cwd.
+    /// The entries of `dir`, the engine's own spelling, in its own
+    /// filesystem, resolved against its cwd.
     ///
     /// # Errors
     /// As [`Self::cwd`].
-    fn path_entries(&self, dir: &Path) -> Result<Vec<PathEntry>, ProbeError> {
-        read(self, &Probe::PathEntries(dir.to_path_buf()))
+    fn path_entries(&self, dir: &str) -> Result<Vec<PathEntry>, ProbeError> {
+        read(self, &Probe::PathEntries(dir.to_owned()))
     }
 }
 
@@ -425,7 +426,7 @@ pub(crate) fn read<T: Datum>(
     T::decode(&answer).map_err(|cause| {
         ProbeError::Severed(t.sever(Severed::Faulted(ConnectionFault::ProbeAnswer(
             ConnectionFaultProbeAnswer {
-                probe: probe.subject(),
+                probe: probe.clone(),
                 cause,
             },
         ))))

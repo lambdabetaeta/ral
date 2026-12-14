@@ -519,21 +519,36 @@ fn partial_frame_read_keeps_original_cause_separate_from_dump_evidence() {
     );
 }
 
+/// The engine's refusal comes back naming the probe it refused.
 #[test]
-fn unencodable_attach_and_probe_keep_the_frame_encoding_cause() {
+fn a_refused_probe_names_itself() {
+    let (front, back) = UnixStream::pair().unwrap();
+    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut ch = WireChannel::from_stream(back);
+        let Some(Frame::Probe(id, _)) = ch.read_frame().unwrap() else {
+            panic!("expected a probe")
+        };
+        ch.write_frame(&Frame::Event(id, Event::Reading(Err(ProbeFailure::Busy))))
+            .unwrap();
+    });
+    let probe = Probe::PathBytes("/scratch".into());
+    assert_eq!(
+        transport.probe(&probe),
+        Err(ProbeError::Rejected(ConnectionFaultProbeRejected {
+            probe,
+            cause: ProbeFailure::Busy,
+        }))
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn an_unencodable_attach_keeps_the_frame_encoding_cause() {
     use std::os::unix::ffi::OsStringExt as _;
     let invalid_path: PathBuf = std::ffi::OsString::from_vec(vec![b'/', 255]).into();
     let (front, _back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let probe = Probe::PathBytes(invalid_path.clone());
-    let expected = crate::io::frame::encode(&Frame::Probe(DispatchId(1), probe.clone()))
-        .err()
-        .unwrap();
-    assert_eq!(
-        transport.probe(&probe),
-        Err(ProbeError::Rejected(ProbeFailure::Unencodable(expected)))
-    );
-    assert!(transport.severed().is_none());
     let attach = Attach::new(
         "test",
         EnginePath::Host(invalid_path),

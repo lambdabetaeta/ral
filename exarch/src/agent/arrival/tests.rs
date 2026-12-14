@@ -195,10 +195,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let (run_id, stop_id, ready_id) = loop {
-        let rows = session
-            .engine()
-            .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers())
-            .unwrap();
+        let rows = session.engine().read(|t| t.workers()).unwrap();
         let run = rows
             .iter()
             .find(|r| r.title == "running" && matches!(r.state, WorkerState::Running))

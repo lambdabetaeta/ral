@@ -1,14 +1,11 @@
-//! The probe vocabulary: what a front-end may ask of an engine at a run
-//! boundary, typed once, and the rows the engine answers in: data, rendered
-//! engine-side, never a live handle.
+//! The rows an engine answers a probe in: data, rendered engine-side, never
+//! a live handle. The vocabulary itself is [`crate::fact::Probe`].
 //!
 //! An answer outside its probe's shape is the engine breaking the protocol,
 //! and severs the carrier that heard it ([`crate::carrier`]).
 
 use crate::fact::{DecodeCause, DecodeFailure, JsonInputFailure};
 use crate::ir::ValClos;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 use crate::authority::grant::value::LayerValue;
 use crate::authority::policy::{GrantLayer, GrantStack};
@@ -18,169 +15,6 @@ use crate::shell::concurrency::Sample;
 use crate::shell::runtime::{Done, Owner};
 use crate::ty::{Ty, Typed, closed_record};
 use crate::{memoized_ty, record, variant};
-
-/// One read of session state: the payload of `Frame::Probe`.
-///
-/// Each variant states what it takes; a payload its probe does not take is
-/// not representable, so the engine has nothing to refuse.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Probe {
-    BindingCount,
-    LeasedBindingCount,
-    LargestBindingBytes,
-    /// One variable of the engine's environment overlay.
-    EnvVar(String),
-    Cwd,
-    Home,
-    BuiltinNames,
-    /// The recursive byte size of a path, resolved against the engine's cwd.
-    PathBytes(PathBuf),
-    Workers,
-    SessionEnded,
-    CompletionNames,
-    Bindings,
-    /// The entries of a directory, resolved against the engine's cwd.
-    PathEntries(PathBuf),
-    /// The session's grant stack as data: each layer's value, never a
-    /// position or an identity.
-    Grants,
-    /// The guest session's adopted commands still running: none outside a
-    /// guest engine.
-    Remnants,
-    #[cfg(feature = "test-util")]
-    WorkerCount,
-    /// How many layers the shell's stack holds, the ambient root included:
-    /// what a test reads to see a frame leak.
-    #[cfg(feature = "test-util")]
-    GrantDepth,
-}
-
-/// Paths are JSON strings; decoding never inspects the filesystem.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum RawProbe {
-    BindingCount,
-    LeasedBindingCount,
-    LargestBindingBytes,
-    EnvVar(String),
-    Cwd,
-    Home,
-    BuiltinNames,
-    PathBytes(String),
-    Workers,
-    SessionEnded,
-    CompletionNames,
-    Bindings,
-    PathEntries(String),
-    Grants,
-    Remnants,
-    #[cfg(feature = "test-util")]
-    WorkerCount,
-    #[cfg(feature = "test-util")]
-    GrantDepth,
-}
-
-impl RawProbe {
-    pub(crate) fn validate(self) -> Probe {
-        match self {
-            Self::BindingCount => Probe::BindingCount,
-            Self::LeasedBindingCount => Probe::LeasedBindingCount,
-            Self::LargestBindingBytes => Probe::LargestBindingBytes,
-            Self::EnvVar(value) => Probe::EnvVar(value),
-            Self::Cwd => Probe::Cwd,
-            Self::Home => Probe::Home,
-            Self::BuiltinNames => Probe::BuiltinNames,
-            Self::PathBytes(value) => Probe::PathBytes(value.into()),
-            Self::Workers => Probe::Workers,
-            Self::SessionEnded => Probe::SessionEnded,
-            Self::CompletionNames => Probe::CompletionNames,
-            Self::Bindings => Probe::Bindings,
-            Self::PathEntries(value) => Probe::PathEntries(value.into()),
-            Self::Grants => Probe::Grants,
-            Self::Remnants => Probe::Remnants,
-            #[cfg(feature = "test-util")]
-            Self::WorkerCount => Probe::WorkerCount,
-            #[cfg(feature = "test-util")]
-            Self::GrantDepth => Probe::GrantDepth,
-        }
-    }
-
-    pub(crate) fn from_value(value: &Probe) -> Result<Self, crate::fact::JsonEncodeFailure> {
-        Ok(match value {
-            Probe::BindingCount => Self::BindingCount,
-            Probe::LeasedBindingCount => Self::LeasedBindingCount,
-            Probe::LargestBindingBytes => Self::LargestBindingBytes,
-            Probe::EnvVar(value) => Self::EnvVar(value.clone()),
-            Probe::Cwd => Self::Cwd,
-            Probe::Home => Self::Home,
-            Probe::BuiltinNames => Self::BuiltinNames,
-            Probe::PathBytes(value) => {
-                Self::PathBytes(super::json::path_text(value).map_err(|e| e.payload("PathBytes"))?)
-            }
-            Probe::Workers => Self::Workers,
-            Probe::SessionEnded => Self::SessionEnded,
-            Probe::CompletionNames => Self::CompletionNames,
-            Probe::Bindings => Self::Bindings,
-            Probe::PathEntries(value) => Self::PathEntries(
-                super::json::path_text(value).map_err(|e| e.payload("PathEntries"))?,
-            ),
-            Probe::Grants => Self::Grants,
-            Probe::Remnants => Self::Remnants,
-            #[cfg(feature = "test-util")]
-            Probe::WorkerCount => Self::WorkerCount,
-            #[cfg(feature = "test-util")]
-            Probe::GrantDepth => Self::GrantDepth,
-        })
-    }
-}
-
-impl Probe {
-    /// Portable observation identity, available independently of producer gates.
-    pub fn subject(&self) -> crate::fact::ProbeSubject {
-        use crate::fact::ProbeSubject;
-        match self {
-            Self::BindingCount => ProbeSubject::BindingCount,
-            Self::LeasedBindingCount => ProbeSubject::LeasedBindingCount,
-            Self::LargestBindingBytes => ProbeSubject::LargestBindingBytes,
-            Self::EnvVar(value) => ProbeSubject::EnvVar(value.clone()),
-            Self::Cwd => ProbeSubject::Cwd,
-            Self::Home => ProbeSubject::Home,
-            Self::BuiltinNames => ProbeSubject::BuiltinNames,
-            Self::PathBytes(value) => {
-                ProbeSubject::PathBytes(crate::text::quote_native(value.as_os_str()))
-            }
-            Self::Workers => ProbeSubject::Workers,
-            Self::SessionEnded => ProbeSubject::SessionEnded,
-            Self::CompletionNames => ProbeSubject::CompletionNames,
-            Self::Bindings => ProbeSubject::Bindings,
-            Self::PathEntries(value) => {
-                ProbeSubject::PathEntries(crate::text::quote_native(value.as_os_str()))
-            }
-            Self::Grants => ProbeSubject::Grants,
-            Self::Remnants => ProbeSubject::Remnants,
-            #[cfg(feature = "test-util")]
-            Self::WorkerCount => ProbeSubject::WorkerCount,
-            #[cfg(feature = "test-util")]
-            Self::GrantDepth => ProbeSubject::GrantDepth,
-        }
-    }
-}
-
-impl crate::data::json::JsonDecode for Probe {
-    fn decode_json(value: crate::data::json::JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        Ok(crate::data::json::decode_structural::<RawProbe>(value)?.validate())
-    }
-}
-impl crate::data::json::JsonEncode for Probe {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(crate::data::json::serialize_structural(
-            &RawProbe::from_value(self)?,
-            format,
-        ))
-    }
-}
 
 /// Where a listed worker is in its lifecycle: a consumed worker has left the
 /// registry, so no row names one.
@@ -408,24 +242,6 @@ record!(PathEntry {
 mod tests {
     use super::*;
     use crate::environ::EnvVars;
-
-    /// Every probe survives the frame it rides, payload and all.
-    #[test]
-    fn a_probe_crosses_a_frame_whole() {
-        use crate::protocol::{DispatchId, Frame};
-        for probe in [
-            Probe::Cwd,
-            Probe::EnvVar("HOME".into()),
-            Probe::PathBytes(PathBuf::from("a/b")),
-        ] {
-            let frame = Frame::Probe(DispatchId(1), probe);
-            let json = crate::data::json::to_vec(&frame).expect("a frame encodes");
-            assert_eq!(
-                crate::data::json::from_slice::<Frame>(&json).expect("it decodes"),
-                frame
-            );
-        }
-    }
 
     /// A row missing a field is named, never defaulted.
     #[test]

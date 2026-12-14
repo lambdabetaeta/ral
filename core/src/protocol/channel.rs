@@ -303,19 +303,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unencodable_paths_neither_take_the_writer_lock_nor_sever_the_channel() {
-        use crate::protocol::DispatchId;
+        use crate::path::EnginePath;
         use std::os::unix::ffi::OsStringExt;
         use std::sync::atomic::{AtomicBool, Ordering};
         let (a, mut b) = WireChannel::pair().unwrap();
         let writer = Mutex::new(a);
         let locked = writer.lock().unwrap();
         let recorded = AtomicBool::new(false);
-        let frame = Frame::Probe(
-            DispatchId(1),
-            crate::protocol::probe::Probe::PathBytes(
-                std::ffi::OsString::from_vec(vec![b'/', 255]).into(),
-            ),
-        );
+        let frame = Frame::Attach(crate::protocol::Attach::new(
+            "test",
+            EnginePath::Host(std::ffi::OsString::from_vec(vec![b'/', 255]).into()),
+            EnginePath::Host("/".into()),
+        ));
         let error = write_or_sever(&writer, &frame, |_| {
             recorded.store(true, Ordering::SeqCst);
         });

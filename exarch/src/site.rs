@@ -12,9 +12,6 @@ pub(crate) enum Silent {
     /// The engine's home, which is the launching user's `HOME`, read from the
     /// host process.  It raises no card: it reads a variable, not an object.
     EngineHome,
-    /// The scratch variable's value, lifted to the path it names, which the
-    /// engine anchors.  It raises no card: it names a path and touches none.
-    ScratchPath,
     /// The `USER` and `HOME` the prompt's `Host` section reports: host truths
     /// by definition, so no shell overlay applies.  It raises no card: it
     /// reads variables, not objects.

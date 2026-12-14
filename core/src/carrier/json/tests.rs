@@ -44,14 +44,12 @@ fn severances() -> Vec<Severed> {
         }),
         ConnectionFault::ReadingForDispatch,
         ConnectionFault::ProbeAnswer(ConnectionFaultProbeAnswer {
-            probe: ProbeSubject::PathEntries(crate::text::quote_native(std::ffi::OsStr::new(
-                "/safe",
-            ))),
+            probe: Probe::PathEntries("/safe".into()),
             cause: DecodeFailure::new(DecodeCause::MissingField("name".into()))
                 .index(u64::MAX.into()),
         }),
         ConnectionFault::ProbeRejected(ConnectionFaultProbeRejected {
-            probe: ProbeSubject::Cwd,
+            probe: Probe::Cwd,
             cause: ProbeFailure::Busy,
         }),
         ConnectionFault::Unencodable(ConnectionFaultUnencodable {

@@ -224,9 +224,7 @@ impl Seeded {
         assert!(
             agent
                 .engine()
-                .read(ral_core::fact::ProbeSubject::Bindings, |transport| {
-                    transport.bindings()
-                })
+                .read(|transport| { transport.bindings() })
                 .unwrap()
                 .iter()
                 .any(|binding| binding.name == "keep" && binding.preview == "1")
@@ -515,14 +513,7 @@ fn clear_cancels_workers_and_records_the_outgoing_engines_failure_once() {
     agent.clear().unwrap();
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
     assert!(entries[0].handle.home.is_cancelled());
-    assert_eq!(
-        probe_count(
-            &agent,
-            ral_core::fact::ProbeSubject::WorkerCount,
-            ral_core::test_access::worker_count
-        ),
-        0
-    );
+    assert_eq!(probe_count(&agent, ral_core::test_access::worker_count), 0);
     let failures = agent.teardown().failures;
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));

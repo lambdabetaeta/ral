@@ -513,18 +513,14 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
     wait_until("worker did not become ready", || {
         session
             .engine()
-            .read(ral_core::fact::ProbeSubject::Workers, |transport| {
-                transport.workers()
-            })
+            .read(|transport| transport.workers())
             .unwrap()
             .iter()
             .any(|worker| matches!(worker.state, WorkerState::Ready(_)))
     });
     let worker = session
         .engine()
-        .read(ral_core::fact::ProbeSubject::Workers, |transport| {
-            transport.workers()
-        })
+        .read(|transport| transport.workers())
         .unwrap()
         .into_iter()
         .find(|worker| worker.title == "ready-job" && matches!(worker.state, WorkerState::Ready(_)))

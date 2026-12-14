@@ -13,17 +13,14 @@ use crate::data::json::{
 use crate::environ::EnvVars;
 use crate::fact::{
     DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DurationOverflow,
-    ErrorFact, JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, ProbeFailure,
-    Reason,
+    ErrorFact, JsonEncodeFailure, Probe, ProbeFailure, Reason,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::RawEnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess};
-use crate::protocol::probe::RawProbe;
 use crate::shell::runtime::CapturePolicy;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU8;
-use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -31,7 +28,7 @@ pub(crate) enum RawFrame {
     Attach(RawAttach),
     Detach,
     Dispatch(DispatchId, Box<RawRun>),
-    Probe(DispatchId, RawProbe),
+    Probe(DispatchId, Probe),
     Event(DispatchId, RawEvent),
     Session(RawSessionEvent),
     Control(Control),
@@ -174,16 +171,6 @@ impl From<Duration> for RawDuration {
             nanos: value.subsec_nanos(),
         }
     }
-}
-
-pub(crate) fn path_text(path: &Path) -> Result<String, JsonEncodeFailure> {
-    crate::path::utf8(path).map(str::to_owned).map_err(|_| {
-        JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-            JsonEncodeCauseNonUnicodePath {
-                shown: crate::text::quote_native(path.as_os_str()),
-            },
-        ))
-    })
 }
 
 fn status(value: u8) -> Result<NonZeroU8, DecodeFailure> {
@@ -536,7 +523,7 @@ impl RawFrame {
                 .validate()
                 .map(|run| Frame::Dispatch(id, Box::new(run)))
                 .map_err(|e| e.index(1usize.into()).payload("Dispatch")),
-            Self::Probe(id, probe) => Ok(Frame::Probe(id, probe.validate())),
+            Self::Probe(id, probe) => Ok(Frame::Probe(id, probe)),
             Self::Event(id, event) => event
                 .validate()
                 .map(|event| Frame::Event(id, event))
@@ -567,9 +554,7 @@ impl RawFrame {
                 .map_err(|e| e.payload("Attach")),
             Frame::Detach => Ok(Self::Detach),
             Frame::Dispatch(id, run) => Ok(Self::Dispatch(*id, Box::new(RawRun::from_value(run)))),
-            Frame::Probe(id, probe) => RawProbe::from_value(probe)
-                .map(|probe| Self::Probe(*id, probe))
-                .map_err(|e| e.index(1usize.into()).payload("Probe")),
+            Frame::Probe(id, probe) => Ok(Self::Probe(*id, probe.clone())),
             Frame::Event(id, event) => Ok(Self::Event(*id, RawEvent::from_value(event))),
             Frame::Session(event) => Ok(Self::Session(RawSessionEvent::from_value(event))),
             Frame::Control(control) => Ok(Self::Control(*control)),

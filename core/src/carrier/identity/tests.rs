@@ -570,7 +570,7 @@ mod probe_tests {
         std::fs::create_dir(dir.path().join("sub")).expect("a subdirectory");
         std::fs::write(dir.path().join("sub/five"), b"12345").expect("a file");
         let transport = at(dir.path());
-        assert_eq!(transport.path_bytes(std::path::Path::new(".")), Ok(5));
+        assert_eq!(transport.path_bytes("."), Ok(5));
     }
 
     /// Ended only once its durable root is cancelled, with that cause's status.
@@ -618,7 +618,7 @@ mod probe_tests {
         std::fs::create_dir(dir.path().join("sub")).expect("a subdirectory");
         let transport = at(dir.path());
         assert_eq!(
-            transport.path_entries(std::path::Path::new(".")),
+            transport.path_entries("."),
             Ok(vec![PathEntry {
                 name: "sub".into(),
                 dir: true,

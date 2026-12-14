@@ -5,10 +5,10 @@
 use super::Engine;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::fact::FailureCode as _;
+use crate::fact::{FailureCode as _, Probe};
 use crate::ir::{ValClos, View};
 use crate::process::domain::{self, Session};
-use crate::protocol::probe::{BindingRow, CompletionNames, Grants, HandleRow, HandleStatus, Probe};
+use crate::protocol::probe::{BindingRow, CompletionNames, Grants, HandleRow, HandleStatus};
 use crate::shell::concurrency::Handle;
 use crate::shell::runtime::Shell;
 
@@ -57,9 +57,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::Remnants => domain::session()
             .map_or_else(Vec::new, Session::remnants)
             .encode(),
-        #[cfg(feature = "test-util")]
         Probe::WorkerCount => shell.worker_count().encode(),
-        #[cfg(feature = "test-util")]
         Probe::GrantDepth => (shell.context.grants.len() as u64).encode(),
     }
 }

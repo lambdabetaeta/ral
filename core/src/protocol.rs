@@ -5,7 +5,7 @@
 //! teardown, while EOF initiates it. Dispatch carries one whole run, Event flows
 //! engine to front-end, and Control flows front-end to engine. The carriers
 //! that interpret the algebra are [`crate::carrier`]'s.
-use crate::fact::{ErrorFact, ExitCode as _, FrameKind, ProbeFailure, Reason};
+use crate::fact::{ErrorFact, ExitCode as _, FrameKind, Probe, ProbeFailure, Reason};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU8;
 
@@ -16,7 +16,6 @@ use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
 use crate::shell::runtime::CapturePolicy;
-use probe::Probe;
 
 pub mod channel;
 pub(crate) mod json;

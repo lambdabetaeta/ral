@@ -156,10 +156,7 @@ fn a_marshalled_parent_reaches_the_child_engine() {
             .expect("a marshalled parent makes a child engine");
         assert_eq!(
             child
-                .read(
-                    ral_core::fact::ProbeSubject::EnvVar("PARENT_MARK".into()),
-                    |t| t.env_var("PARENT_MARK")
-                )
+                .read(|t| t.env_var("PARENT_MARK"))
                 .expect("the child engine answers a probe"),
             Some("1".to_string()),
             "the parent's env var reached the child through marshalling"

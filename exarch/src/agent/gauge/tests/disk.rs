@@ -61,7 +61,11 @@ fn scratch_bytes_count_toward_the_disk_total() {
         .scratch_bytes()
         .expect("an identity engine never severs")
         .expect("a test trunk names its scratch");
-    std::fs::write(Path::new(&scratch).join("big.bin"), vec![0u8; 2 * MIB]).unwrap();
+    std::fs::write(
+        std::path::Path::new(&scratch).join("big.bin"),
+        vec![0u8; 2 * MIB],
+    )
+    .unwrap();
     assert!(
         log_bytes < CEILING,
         "the log directory alone is under the ceiling"

@@ -169,7 +169,7 @@ pub use protocol::{
     ConnectionFaultProbeAnswer, ConnectionFaultProbeRejected, ConnectionFaultUnencodable,
     ConnectionFaultUnexpectedFrame, ConnectionOperation, FrameEncodeFailure,
     FrameEncodeFailureTooLarge, FrameFailure, FrameFailurePartial, FrameFailureTooLarge, FrameKind,
-    FramePart, ProbeFailure, ProbeSubject, ProtocolData, ProtocolFailure, ProtocolFailureDecode,
+    FramePart, Probe, ProbeFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode,
     ProtocolFailureUnencodable, ProtocolFailureVersionMismatch, ProtocolOperation, ProtocolPeer,
     ProtocolPhase, ProtocolWork,
 };

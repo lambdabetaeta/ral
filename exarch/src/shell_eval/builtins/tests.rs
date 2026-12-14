@@ -232,9 +232,7 @@ fn clear_reboots_a_shell_that_still_carries_detach() {
 
     let engine = engine.prepare_rebirth().expect("an identity root reboots");
     let names = engine
-        .read(ral_core::fact::ProbeSubject::BuiltinNames, |t| {
-            t.builtin_names()
-        })
+        .read(|t| t.builtin_names())
         .expect("an identity engine never severs");
     assert!(
         names.iter().any(|n| n == "detach"),

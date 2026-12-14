@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::data::FOValue;
 use crate::engine::{Engine, EngineInstaller, Outlet, Rails};
 use crate::error::Error;
+use crate::fact::Probe;
 use crate::fact::{
     ConnectionFault, ConnectionFaultUnexpectedFrame, FrameFailure, ProbeFailure, ProtocolFailure,
     ProtocolFailureUnencodable, ProtocolOperation, ProtocolPeer, ProtocolPhase, ProtocolWork,
@@ -22,7 +23,6 @@ use crate::fact::{
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_sever};
-use crate::protocol::probe::Probe;
 use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Frame, Origin, Report, Root, Run, SessionEvent, WireError,
 };

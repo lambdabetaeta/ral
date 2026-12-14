@@ -6,7 +6,6 @@ use crate::fact::*;
 use crate::path::EnginePath;
 use crate::process::RootCause;
 use crate::protocol::Ending;
-use crate::protocol::probe::Probe;
 use crate::shell::grant::SpawnGrant;
 use crate::source::CallSite;
 use crate::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
@@ -698,8 +697,8 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
 }
 
 #[test]
-fn probes_round_trip_every_available_arm_and_preserve_portable_subjects() {
-    let mut probes = vec![
+fn every_probe_crosses_a_frame_whole() {
+    for probe in [
         Probe::BindingCount,
         Probe::LeasedBindingCount,
         Probe::LargestBindingBytes,
@@ -715,23 +714,19 @@ fn probes_round_trip_every_available_arm_and_preserve_portable_subjects() {
         Probe::PathEntries("a/b".into()),
         Probe::Grants,
         Probe::Remnants,
-    ];
-    #[cfg(feature = "test-util")]
-    probes.extend([Probe::WorkerCount, Probe::GrantDepth]);
-    for probe in probes {
-        let bytes = to_vec(&probe).unwrap();
-        assert_eq!(bytes, serde_json::to_vec(&probe).unwrap());
-        let back: Probe = from_slice(&bytes).unwrap();
-        assert_eq!(back.subject(), probe.subject());
-        assert_eq!(back, probe);
-    }
-    // Portable facts remain decodable even without test-util producers.
-    for subject in [ProbeSubject::WorkerCount, ProbeSubject::GrantDepth] {
+        Probe::WorkerCount,
+        Probe::GrantDepth,
+    ] {
+        let frame = Frame::Probe(DispatchId(1), probe);
         assert_eq!(
-            ProbeSubject::decode(&subject.clone().encode()).unwrap(),
-            subject
+            from_slice::<Frame>(&to_vec(&frame).unwrap()).unwrap(),
+            frame
         );
     }
+    assert_eq!(
+        to_vec(&Frame::Probe(DispatchId(1), Probe::PathBytes("a/b".into()))).unwrap(),
+        br#"{"Probe":[1,{"PathBytes":"a/b"}]}"#
+    );
 }
 
 #[test]
@@ -880,21 +875,6 @@ fn non_unicode_paths_are_typed_at_every_protocol_path_ancestor() {
         use std::os::windows::ffi::OsStringExt;
         std::path::PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]))
     };
-    for (probe, tag) in [
-        (Probe::PathBytes(bad()), "PathBytes"),
-        (Probe::PathEntries(bad()), "PathEntries"),
-    ] {
-        let error = to_vec(&Frame::Probe(DispatchId(1), probe)).unwrap_err();
-        assert_eq!(
-            error.path,
-            [
-                DataStep::Payload("Probe".into()),
-                DataStep::Index(1usize.into()),
-                DataStep::Payload(tag.into())
-            ]
-        );
-        assert!(matches!(error.cause, JsonEncodeCause::NonUnicodePath(_)));
-    }
     let mut home_attach = attach();
     home_attach.engine.home = EnginePath::Host(bad());
     let error = to_vec(&Frame::Attach(home_attach)).unwrap_err();
@@ -1053,7 +1033,6 @@ fn every_admitted_root_rejects_a_wrong_json_shape_without_a_semantic_serde_fallb
     root!(WireError);
     root!(Ending);
     root!(Control);
-    root!(Probe);
     root!(SpawnGrant);
     root!(crate::authority::policy::GrantStack);
     root!(FOValue);

@@ -232,12 +232,11 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
 /// `scope_has` it ticks no epoch and no ledger.
 pub(crate) fn probe_count(
     session: &Agent,
-    subject: ral_core::fact::ProbeSubject,
     probe: impl FnOnce(&dyn ral_core::carrier::Transport) -> Result<u64, ral_core::carrier::ProbeError>,
 ) -> u64 {
     session
         .engine()
-        .read(subject, probe)
+        .read(probe)
         .expect("an identity engine never severs")
 }
 

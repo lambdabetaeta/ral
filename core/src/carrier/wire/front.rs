@@ -14,13 +14,13 @@ use crate::carrier::{
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionClosedIo, ConnectionFault, ConnectionFaultUnencodable,
-    ConnectionFaultUnexpectedFrame, ConnectionOperation, ProbeFailure, ProtocolFailure,
-    ProtocolFailureUnencodable, ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
+    ConnectionClosed, ConnectionClosedIo, ConnectionFault, ConnectionFaultProbeRejected,
+    ConnectionFaultUnencodable, ConnectionFaultUnexpectedFrame, ConnectionOperation, Probe,
+    ProbeFailure, ProtocolFailure, ProtocolFailureUnencodable, ProtocolOperation, ProtocolPeer,
+    ProtocolPhase, Reason,
 };
 use crate::process::{Fatal, Scope};
 use crate::protocol::channel::{Liveness, WireChannel, WireStream, WriteError, ticks};
-use crate::protocol::probe::Probe;
 use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Frame, Report, Run, SessionEvent, WireError,
 };
@@ -445,8 +445,14 @@ impl Transport for WireTransport {
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
         let id = mint_dispatch_id();
+        let rejected = |cause| {
+            ProbeError::Rejected(ConnectionFaultProbeRejected {
+                probe: probe.clone(),
+                cause,
+            })
+        };
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Probe(id, probe.clone())) {
-            return Err(ProbeError::Rejected(ProbeFailure::Unencodable(e)));
+            return Err(rejected(ProbeFailure::Unencodable(e)));
         }
         // Foreign events read past on the way to this probe's own reading are
         // held here rather than restashed mid-loop: `recv`'s stash-first law
@@ -456,7 +462,7 @@ impl Transport for WireTransport {
         let outcome = loop {
             match self.ends.events.recv() {
                 Some((did, Event::Reading(answer))) if did == id => {
-                    break answer.map_err(ProbeError::Rejected);
+                    break answer.map_err(rejected);
                 }
                 Some(item) => carried.push_back(item),
                 None => {

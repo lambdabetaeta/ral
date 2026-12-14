@@ -244,18 +244,9 @@ impl Fleet {
                 Engine::wire(*transport, attach).map_err(lost)?
             }
         };
-        let index = BuiltinIndex::resolve(
-            engine
-                .read(ral_core::fact::ProbeSubject::BuiltinNames, |t| {
-                    t.builtin_names()
-                })
-                .map_err(lost)?,
-        );
+        let index = BuiltinIndex::resolve(engine.read(|t| t.builtin_names()).map_err(lost)?);
         let scratch: Arc<str> = engine
-            .read(
-                ral_core::fact::ProbeSubject::EnvVar(SCRATCH_VAR.into()),
-                |t| t.env_var(SCRATCH_VAR),
-            )
+            .read(|t| t.env_var(SCRATCH_VAR))
             .map_err(lost)?
             .ok_or_else(|| {
                 io::Error::other(format!(
@@ -563,10 +554,7 @@ impl Agent {
         mode: RebindMode,
     ) -> RebindOutcome {
         if mode == RebindMode::SpareBusy {
-            let workers = match self
-                .engine()
-                .read(ral_core::fact::ProbeSubject::Workers, |t| t.workers())
-            {
+            let workers = match self.engine().read(|t| t.workers()) {
                 Ok(workers) => workers,
                 Err(lost) => {
                     return RebindOutcome::Failed(format!(

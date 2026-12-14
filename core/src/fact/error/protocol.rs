@@ -127,27 +127,42 @@ pub enum ConnectionOperation {
 }
 label!(ConnectionOperation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProbeSubject {
+/// One read of session state: the payload of `Frame::Probe`, and the probe a
+/// probe fault names.
+///
+/// A path is the engine's own spelling, read against its cwd with no sigil
+/// expansion: the host has no type for a guest's path. Each variant states
+/// what it takes, so the engine has no payload to refuse.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Probe {
     BindingCount,
     LeasedBindingCount,
     LargestBindingBytes,
+    /// One variable of the engine's environment overlay.
     EnvVar(String),
     Cwd,
     Home,
     BuiltinNames,
+    /// The recursive byte size of a path.
     PathBytes(String),
     Workers,
     SessionEnded,
     CompletionNames,
     Bindings,
+    /// The entries of a directory.
     PathEntries(String),
+    /// The session's grant stack as data: each layer's value, never a
+    /// position or an identity.
     Grants,
+    /// The guest session's adopted commands still running: none outside a
+    /// guest engine.
     Remnants,
     WorkerCount,
+    /// How many layers the shell's stack holds, the ambient root included:
+    /// what a test reads to see a frame leak.
     GrantDepth,
 }
-variant!(ProbeSubject { BindingCount: "binding-count", LeasedBindingCount: "leased-binding-count", LargestBindingBytes: "largest-binding-bytes", EnvVar(String): "env-var", Cwd: "cwd", Home: "home", BuiltinNames: "builtin-names", PathBytes(String): "path-bytes", Workers: "workers", SessionEnded: "session-ended", CompletionNames: "completion-names", Bindings: "bindings", PathEntries(String): "path-entries", Grants: "grants", Remnants: "remnants", WorkerCount: "worker-count", GrantDepth: "grant-depth" });
+variant!(Probe { BindingCount: "binding-count", LeasedBindingCount: "leased-binding-count", LargestBindingBytes: "largest-binding-bytes", EnvVar(String): "env-var", Cwd: "cwd", Home: "home", BuiltinNames: "builtin-names", PathBytes(String): "path-bytes", Workers: "workers", SessionEnded: "session-ended", CompletionNames: "completion-names", Bindings: "bindings", PathEntries(String): "path-entries", Grants: "grants", Remnants: "remnants", WorkerCount: "worker-count", GrantDepth: "grant-depth" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeFailure {
@@ -274,7 +289,7 @@ record!(ConnectionFaultUnexpectedFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionFaultProbeAnswer {
-    pub probe: ProbeSubject,
+    pub probe: Probe,
     pub cause: DecodeFailure,
 }
 record!(ConnectionFaultProbeAnswer {
@@ -284,7 +299,7 @@ record!(ConnectionFaultProbeAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionFaultProbeRejected {
-    pub probe: ProbeSubject,
+    pub probe: Probe,
     pub cause: ProbeFailure,
 }
 record!(ConnectionFaultProbeRejected {
@@ -390,7 +405,7 @@ impl ConnectionOperation {
     }
 }
 
-impl ProbeSubject {
+impl Probe {
     pub fn describe(&self) -> String {
         match self {
             Self::BindingCount => "binding count".to_owned(),
@@ -400,12 +415,12 @@ impl ProbeSubject {
             Self::Cwd => "cwd".to_owned(),
             Self::Home => "home".to_owned(),
             Self::BuiltinNames => "builtin names".to_owned(),
-            Self::PathBytes(value) => format!("path bytes: {value}"),
+            Self::PathBytes(value) => format!("path bytes: {value:?}"),
             Self::Workers => "workers".to_owned(),
             Self::SessionEnded => "session ended".to_owned(),
             Self::CompletionNames => "completion names".to_owned(),
             Self::Bindings => "bindings".to_owned(),
-            Self::PathEntries(value) => format!("path entries: {value}"),
+            Self::PathEntries(value) => format!("path entries: {value:?}"),
             Self::Grants => "grants".to_owned(),
             Self::Remnants => "remnants".to_owned(),
             Self::WorkerCount => "worker count".to_owned(),
