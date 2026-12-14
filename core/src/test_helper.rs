@@ -40,6 +40,14 @@ pub fn site() -> crate::source::CallSite {
     }
 }
 
+/// `context` in its one schema, its handlers aside: what two contexts are
+/// compared by, a map's order aside.
+#[cfg(test)]
+pub(crate) fn context_json<H>(context: &crate::shell::runtime::Context<H>) -> serde_json::Value {
+    let raw = crate::shell::runtime::RawContext::from_value_with(context, |_| Ok(())).unwrap();
+    serde_json::to_value(raw).unwrap()
+}
+
 /// Core's Σ alone, no host dressing: what a checker with no live shell types
 /// against.
 pub fn core_schemes() -> crate::typecheck::SessionSchemes {

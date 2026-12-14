@@ -62,7 +62,7 @@ pub const DEFAULT_STACK_LIMIT: usize = 100_000;
 ///
 /// `H` is the handler stack's form: live [`HandlerStack`], image frames, or
 /// marshalled frames.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct Context<H = HandlerStack> {
     // ── attenuable by within / grant ─────────────────────────────────────
     /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`

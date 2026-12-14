@@ -16,6 +16,7 @@ use crate::shell::runtime::{
 };
 use crate::source::{SourceFile, SourceOrigin, Spanned};
 use crate::sync::LockExt as _;
+use crate::test_helper::context_json;
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty, closed_record};
 use serde_json::json;
 use std::sync::Arc;
@@ -210,10 +211,7 @@ fn the_whole_image_and_each_unfrozen_spawn_grant_round_trip() {
         let (back, back_grant) = marshal::read(&runtime(), &bytes).unwrap();
         assert_env(&sent.env, &back.env);
         assert_frames(&sent.context.handlers, &back.context.handlers);
-        assert_eq!(
-            serde_json::to_value(sent.context.with_handlers(())).unwrap(),
-            serde_json::to_value(back.context.with_handlers(())).unwrap()
-        );
+        assert_eq!(context_json(&sent.context), context_json(&back.context));
         assert_eq!(sent.sources, back.sources);
         assert_eq!(sent.terms, back.terms);
         assert_eq!(
@@ -622,10 +620,7 @@ fn raw_context_compact_pretty_and_positional_forms_add_no_defaults() {
     for format in [JsonFormat::Compact, JsonFormat::Pretty] {
         let raw = RawContext::from_value_with(&context, |_| Ok(Vec::<wire::Frame>::new())).unwrap();
         let back = raw_context(&serialize_structural(&raw, format)).unwrap();
-        assert_eq!(
-            serde_json::to_value(context.with_handlers(())).unwrap(),
-            serde_json::to_value(back.with_handlers(())).unwrap()
-        );
+        assert_eq!(context_json(&context), context_json(&back));
     }
     let positional =
         ["env_overrides", "cwd", "grants", "handlers", "args"].map(|key| value[key].clone());
@@ -699,10 +694,7 @@ fn raw_context_validates_cwd_and_prefixes_grant_paths() {
     let unwalked = format!("{}/../unwalked", value["cwd"].as_str().unwrap());
     value["cwd"] = json!(unwalked);
     let back = raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
-    assert_eq!(
-        serde_json::to_value(back.with_handlers(())).unwrap()["cwd"],
-        unwalked
-    );
+    assert_eq!(crate::path::utf8(back.cwd().as_path()).unwrap(), unwalked);
     let relative = if cfg!(windows) {
         json!({"Windows": "relative".encode_utf16().collect::<Vec<_>>()})
     } else {

@@ -749,8 +749,8 @@ mod probe_tests {
             assert_eq!(binding.scheme, b.env.binding(name).unwrap().scheme);
         }
         assert_eq!(
-            serde_json::to_value(a.context.with_handlers(())).unwrap(),
-            serde_json::to_value(b.context.with_handlers(())).unwrap()
+            crate::test_helper::context_json(&a.context),
+            crate::test_helper::context_json(&b.context)
         );
         let af = a.context.handlers.iter().collect::<Vec<_>>();
         let bf = b.context.handlers.iter().collect::<Vec<_>>();

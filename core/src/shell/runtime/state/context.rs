@@ -62,11 +62,6 @@ impl Context {
             .cloned()
     }
 
-    /// The cwd cell's directory.
-    pub(crate) fn cwd(&self) -> &CwdPath {
-        &self.cwd
-    }
-
     /// Where a child launched from this context starts: the cell's directory.
     pub(crate) fn launch_cwd(&self) -> PathBuf {
         self.cwd().as_path().to_path_buf()
@@ -95,6 +90,11 @@ impl Context {
 }
 
 impl<H> Context<H> {
+    /// The cwd cell's directory.
+    pub(crate) fn cwd(&self) -> &CwdPath {
+        &self.cwd
+    }
+
     /// The same context over other handlers.
     pub(crate) fn map_handlers<G>(self, f: impl FnOnce(H) -> G) -> Context<G> {
         let Self {
