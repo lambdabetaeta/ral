@@ -1,76 +1,16 @@
 # Schemes leave closed
 
-**A `Scheme` leaves the unifier that minted it only as a self-contained,
-checked type graph.** `Scheme`, `Site` and the types a diagnostic shows are
-one `Graph` (`core/src/ty/site.rs`): value and computation nodes in two arrays
-under distinct index types, every edge an index into them, every cycle a
-direct back-edge, and every free value, computation, or open-row node carrying
-its own inline `kind`, `deep`, and `weak` metadata. Open schemes — foreign
-unifier ids — are unrepresentable by construction.
+**A scheme leaves its minting unifier only as a graph accepted by `Graph::new`, so an open scheme is unrepresentable.**
 
-**Closedness is a type.** `Graph::new` is the only constructor, and refuses a
-graph unless every index lies in bounds (`DanglingNode`), each variable is
-described once (`VariableConflict`), and every cycle crosses a data
-constructor (`UnguardedCycle`). Height is not checked: a type may stack several
-of the unifier's bounded bindings, so walkers past it index unchecked and
-recurse along height under `on_graph_stack`. A scheme is built by:
+## Why
 
-- `Unifier::snapshot_scheme` (`core/src/typecheck/unify/graph.rs`), run after
-  a unit finishes without error;
-- `Binders::close` (`core/src/ty/scheme.rs`), a builtin's own binder supply,
-  lowering a finite type into a `Scheme` without a live unifier;
-- checked deserialisation, which decodes a `RawGraph` and refuses it through
-  `Graph::new` at its JSON path.
+A scheme that named nodes of a dropped unifier would alias unrelated types when imported. `Scheme` and `Site` are `Graph`s whose edges index their own node arrays, and `Graph::new`, the only constructor, refuses a dangling index (`DanglingNode`), a variable described twice (`VariableConflict`) and a cycle through no data constructor (`UnguardedCycle`). Closedness is the carrier's type, so the check sits at one constructor instead of every consumer, and a scheme can be stored, shipped to a child and imported anywhere.
 
-Every runtime carrier past a unit holds `Arc<Scheme>`: `Phrase::Define`'s
-schemes in a checked `Toplevel`, the present schemes in `SessionSchemes`, and
-the build-time prelude bake. The IR's `IrData` representation axis keeps
-runtime schemes and sites checked (`RuntimeData`) and wire ones raw
-(marshal-private `RawData`: `RawGraph`, `RawSite`). The child reader admits
-environment binding schemes with `Scheme::new`, and `marshal/read/ir.rs`
-applies the same check to every definition scheme in every recursively linked
-module, and `Site::new` to every boundary site, before `ValClos::closure`.
+## Where
 
-Live `SchemeId`s exist only inside a unit:
+- `Graph::new` (`core/src/ty/site.rs`), reached by `Unifier::snapshot_scheme` (`core/src/typecheck/unify/graph.rs`), `Binders::close` (`core/src/ty/scheme.rs`) and deserialisation.
+- Tests: `a_dangling_index_of_either_sort_is_refused_where_it_is_written`, `a_cycle_is_refused_unless_it_passes_through_data`, `a_variable_is_described_once` (`core/src/ty/site.rs`); `binders_close_preserves_duplicate_spine_labels_and_rejects_dangling_graphs` (`core/src/ty/scheme.rs`).
 
-- During the single inference pass, `Phrase::Define` holds its binders' live
-  `SchemeId`s (`LiveSchemes`). Only after `Generator::finish` (and, for modules,
-  `undecided_exports`) succeeds does `typecheck` snapshot them.
-- Every session binding carries its checker's scheme, so seeding a unit
-  imports a scheme for every name. Installing a hook or handler infers
-  nothing; hooks and handler entries carry no schemes.
+## See also
 
-**Importing a scheme preserves ranks, kinds, and sharing without aliasing.**
-`Unifier::import_scheme` allocates every `weak` node at `Rank::Weak(Residual)`
-and every other node — constructors and grades included — at `Rank::Generic`, preserving sharing and cycles through a per-import
-map from node index to slot. When a use site calls `instantiate`, only the
-`Rank::Generic` subgraph is copied at the current rank; weak nodes stay
-shared directly across the unit
-([[decisions/260930_a-let-generalises-what-is-not-weak|a let generalises what is not weak]]).
-Free grades are always quantified
-([[internals/type-inference|type inference]]).
-
-**Closed does not mean decided, or importable.** A stored scheme may carry
-`weak` nodes from a boundary in an earlier unit. A stored name is statically
-unusable in a later unit if `Scheme::delays_weak` reaches any weak value,
-computation, or open-row node beneath `ValShape::Thunk` or `ValShape::Handle`
-(covering both arguments and results). The walk tracks `(node, delayed)`, so a
-shared cyclic node reachable in both data and delayed contexts is judged in
-both.
-
-A weak residual only in existing first-order data is instead readmitted via
-`Toplevel.admits` against the later unit's solved type before execution. A
-decided function beside undecided data is allowed; a quantified parameter
-(`weak == false`) is not a weak residual. Module public schemes are stricter:
-`undecided_exports` refuses any weak node reachable from a public definition
-([[decisions/260606_cacheless-module-loader|closed linked modules]]).
-
-One consequence: α-equivalence is **not** quotiented. `Scheme`'s `PartialEq` is
-structural on its node arrays and variable tags, so two schemes minted by
-unrelated unifier runs may compare unequal even when they denote the same
-∀-type. Comparisons across runs go through `Scheme`'s `Display`
-(`core/src/ty/fmt.rs`), which names variables in order of appearance and
-discovers cycle headers by a scan.
-
-See [[internals/type-inference|type-inference]] and
-[[decisions/261206_single-pass-graph-hm|single-pass graph HM]].
+[[invariants/a-weak-type-beneath-a-thunk-does-not-cross-units|a-weak-type-beneath-a-thunk-does-not-cross-units]], [[internals/type-inference|type-inference]], [[map/core/ty|ty]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]].

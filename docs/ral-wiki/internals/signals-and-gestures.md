@@ -1,0 +1,85 @@
+---
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, GESTURES]
+---
+
+# Signals and gestures
+
+**A signal or key only raises a cause on the one cancellation order; hosts forward ambient causes to the scopes they face, and only the third shutdown signal since the last acknowledgment forces exit.** What a cause does once raised is [[internals/cancellation|cancellation]]; this page is how a signal or key becomes one, and what each host does with it ([[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]], [[decisions/260706_signals-are-causes|signals-are-causes]]).
+
+## Ambient causes
+
+A signal handler holds no `Shell` and no scope and must not lock, so it raises one of two process-lifetime causes on a `static`, and a host thread hears it off signal context.
+
+- **Shutdown is absolute.** `request_root_cancel(cause)` is one `fetch_max` on the requested root cause, a `RootCause` (`Cancelled`, `Terminated` or `Aborted`, each encoded as its `CancelCause`, so the strongest is kept). Once raised it holds for every listener forever, so a SIGTERM delivered before a host listens still reaches it.
+- **An interrupt is temporal.** `request_interrupt()` ticks a counter; a listener hears only interrupts raised after it registered, which were aimed at the run in flight then.
+- **No scope folds either.** `forward_ambient` hands a host thread each cause as it lands, as an `Ambient` (`Interrupt` or `Root(cause)`); the handlers stay async-signal-safe and the reaper's wake runs the scan.
+- **A dispatch is born at an instant.** Forwarding lags the key, so the dispatch in flight when an interrupt arrives need not be the one in flight when it was struck. `ControlSender::aim` samples `interrupt_epoch` as each dispatch is sent, and `hear` strikes `Strike(id, Interrupted)` only if the epoch has moved since, so a Ctrl-C at an idle prompt never lands on the next line. A key-driven `interrupt()` names whatever is in flight now. The engine strikes only the id named, and foretells a strike that overtook its dispatch, so a late interrupt finds a stale id and strikes nothing.
+
+What each host does with an ambient cause:
+
+- **ral (REPL, batch):** one `ControlSender` per session hears every cause. A root cause becomes `Control::End(cause)`, which cancels the durable root; an interrupt becomes `Control::Strike(id, Interrupted)` for the dispatch in flight.
+- **exarch:** `signals::face` forwards an interrupt to every live root's current job and a root cause to the fleet's end, so every owner and dispatch observes the same cause.
+- **A wire engine** hears only its own process's shutdown; an interrupt is aimed by the front-end that sent the dispatch. A process hosting many engines, exarch or a test binary, therefore never has one signal reach them all.
+- **An idle Unix REPL** is woken after its root is cancelled: its forwarder calls `hear`, then ends the line editor's read, which returns through the session's normal cleanup. A user interrupt instead changes the logical prompt's epoch: the reader returns `Interrupted` and the frontend discards primary or continuation input at once, without ending the session ([[map/repl/frontend|frontend]]).
+
+## Dispositions
+
+`install(sig, Disposition)` is the only way a disposition changes; it first snapshots the inherited `SIG_IGN`s once, so children get them back (the nohup rule). SIGWINCH is never named: crossterm owns it.
+
+| `Disposition` | effect |
+|---|---|
+| `Interrupt` | raises an interrupt, whatever the signal; never touches the ladder |
+| `Shutdown` | raises what the signal asks and ticks the ladder |
+| `Abort` | raises what the signal asks; never touches the ladder |
+| `Ignore`, `Default` | `SIG_IGN`, `SIG_DFL` |
+
+What a signal asks is its key's cause, else (SIGTERM, no terminal's key) session termination. The `GESTURES` table is the one list of keys, also read for a lent terminal: SIGINT asks `Interrupted`, SIGQUIT `Aborted`, SIGHUP `Terminated`.
+
+- **ral REPL (Unix):** SIGINT `Interrupt`; SIGQUIT `Abort`; SIGTERM and SIGHUP `Shutdown`; SIGTSTP, SIGTTIN and SIGPIPE `Ignore`. The shell is never stopped itself, and a stop reaching one of its children is the reaper's to answer ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
+- **ral batch:** `Shutdown` on SIGINT, SIGTERM and SIGHUP.
+- **exarch:** batch's table, then SIGINT replaced by `Interrupt`, so a stray SIGINT cancels the exchange and cannot kill exarch.
+- **Windows:** batch's console handler counts events as the ladder does; the REPL's handler is non-escalating; exarch's handler claims Ctrl-C and Ctrl-Break first and reports them handled.
+
+**No disposition restarts a call it cuts.** Every disposition is installed without `SA_RESTART`, pinned by `no_disposition_restarts_a_syscall`. A signal lands on whichever thread does not block it, so any blocked call in the process may return `EINTR`, a child's exit included, and every blocked call ral makes retries it.
+
+- A poll slice retries against its slice's own deadline; a sliced read or write ends its slice unlanded; the reaper retries `waitpid`; a lent terminal's restoring `tcsetpgrp` and `tcsetattr` use `retry_on_intr`.
+- The minimal REPL reader relies on `EINTR` to hear a SIGINT at all.
+
+## The escalation ladder
+
+**Only a delivered shutdown signal walks the ladder.** `ESCALATION` counts `Shutdown` deliveries; the third calls `_exit` with the status of the cause the signal asks (130 for SIGINT, 143 for SIGTERM and SIGHUP), bypassing `atexit` hooks because the handler is async-signal context. It is a floor for a process whose cooperative delivery is wedged, so it is independent of the delivery it backstops: nothing else reads it for control. `clear()` resets it at acknowledgment boundaries, a fresh REPL prompt and each run's compile, and `escalation_pending()` exposes it for observation only.
+
+- On a Windows console the first two events interrupt and the third calls `ExitProcess` with 130.
+- Neither ladder signals a process: a child hears ral's teardown only from the scope that owns it.
+- **An interactive Ctrl-C cannot force exit.** The REPL's SIGINT is `Interrupt` and exarch's Ctrl-C is a job stop, neither of which touches the ladder; repeated presses rewrite the same cause with `fetch_max`. The floor serves batch scripts and SIGTERM or SIGHUP delivered to any host ([[invariants/an-interactive-interrupt-never-escalates|an-interactive-interrupt-never-escalates]]).
+
+## Gestures per host
+
+### ral
+
+| gesture | situation | effect |
+|---|---|---|
+| Ctrl-C | REPL, mid-evaluation, terminal not lent | SIGINT, `Interrupt`: `request_interrupt`, forwarded as `Strike(_, Interrupted)`; no ladder |
+| Ctrl-C | REPL, idle, line editor | read as a byte; abandons the partial buffer; nothing is sent |
+| Ctrl-C | REPL, idle minimal prompt | the tty drops the line and raises SIGINT; the changed prompt epoch wakes a fresh prompt and discards continuation input; no later dispatch is struck |
+| Ctrl-`\` | REPL, terminal not lent | SIGQUIT, `Abort`: `request_root_cancel(Aborted)`, forwarded as `End(Aborted)`; reaps the foreground and every worker, and the REPL loop exits |
+| Ctrl-C, Ctrl-`\`, hangup | any ral host, terminal lent to a command or pipeline | the tty signals the tenant's group; the loan hears it back and strikes `Interrupted`, `Aborted` or `Terminated` on the run's node: the job stops, no `try` sees it, the session lives |
+| Ctrl-C | batch, `-c` | SIGINT, `Shutdown`: forwarded as `Strike(_, Interrupted)`, ladder +1 |
+| SIGTERM, SIGHUP | any ral host | `Shutdown`: `request_root_cancel(Terminated)`, forwarded as `End(Terminated)`; externals are torn down SIGTERM-first, exit 143; ladder +1 |
+| Ctrl-C, Ctrl-Break | ral on a Windows console | `request_interrupt`; batch counts the ladder; no console event is sent to any group, since the struck run's teardown breaks the groups it owns |
+
+### exarch
+
+| gesture | situation | effect |
+|---|---|---|
+| Ctrl-C, Esc | TUI, focused tab has an open job | stops that job and recalls its queued human text; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
+| Ctrl-C | TUI, focused tab has no open job | nothing; only `/quit` ends exarch |
+| Esc | TUI, focused tab has no open job | an edit key for the prompt |
+| Ctrl-C, Ctrl-D, Esc | TUI overlay | closes the overlay; no job stop |
+| SIGINT | exarch process | `Interrupt`, forwarded by `signals::face` to every live root's current job |
+| SIGTERM, SIGHUP | exarch process | `Shutdown`, forwarded as the fleet's end with `Terminated`; ladder +1 |
+| Ctrl-C, Ctrl-Break | exarch on a Windows console | exarch's handler requests an interrupt and reports it handled, so ral's ladder never sees it; `face` forwards it |
+
+An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]; the lent terminal's return of the key is [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]].

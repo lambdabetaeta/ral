@@ -1,0 +1,62 @@
+# A provider is a service reached with an account
+
+**A provider is a service reached with an account: availability follows from a credential being present, the selection is per-project state, cost is the service's billing alone, and configuration only declares unusual endpoints.** Nothing about a service or its models is written down twice; the one table of services and the live model listing are the sources.
+
+## Identity is a product
+
+- A *service* is where bytes go: endpoint, wire adapter, billing, meter, hosted-search form and how it authenticates (key, sign-in, or nothing). An *account* is who asks: an id, a credential and a handle.
+- One service owns many accounts. A key-bearing service owns exactly one, named by the service; a sign-in service owns one per identity the issuer returns, never one per email.
+- A declared endpoint is the same service row as a built-in one. Provenance is not a type, and behaviour that differs by service (routing, billing, metering) is a field of the row, never a comparison against its name.
+- **An account id is rendered and compared, never parsed.** A service name holds no colon, so `service` and `service:issued` are injective, and every consumer (the saved selection, the model cache, the record, `--provider`) matches a rendering against the renderings of the accounts present. A declared name equal to a built-in is refused at load, because an account id is a service name.
+- A handle is derived from one credential alone (the email, else the issued identity), so admitting an account needs no set. The name a person reads is computed against the accounts present and stored nowhere; a stored label cannot be reconciled when a sibling arrives. The session record holds a label only as the snapshot of what the account was called when the session began.
+
+## Cost is billing alone
+
+- The service's billing alone decides whether a turn costs money. A subscription turn reports tokens and never a cost.
+- A meter is a separate fact: whether the account publishes what is left of its allowance. A metered service may publish none (a declared local endpoint) and a flat-rate one may publish windows (Codex), so every service row states both.
+- What a meter reads is one value, an `Allowance`: a quantity consumed against a bound, with a typed scope and reset. Warnings and the `/limits` card read that value and do no budget arithmetic of their own.
+
+## Credentials
+
+- **A provider is available when its credential is present**: the conventional `NAME_API_KEY` variable, a key in the vault, or a signed-in account. No declaration is needed for a built-in service.
+- **The environment key outranks the vault key, and the vault key is kept beneath it.** A variable set for one run is the narrower act; the account screen shows both and which is in force.
+- The vault is the computer's credential manager, reached by one entry per `(app, account id)`. Where none exists, an owner-only file beside the app's state holds the key, and the screen says where secrets actually land. A blank or control-bearing key reads as no key on every route.
+- Keys from the environment are read once, single-threaded, and scrubbed ([[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]]); the files that hold credentials are denied to every restricted grant ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]).
+- A product changes its keys and declarations through one wallet, which checks everything before writing anything and applies the change to the live store and catalog together. Each product keeps its own vault entries and declarations file; the shared library holds the machinery ([[decisions/260807_synod-keeps-its-own-accounts|synod-keeps-its-own-accounts]]).
+- The OAuth token store is the one credential store both products share, and it is written whole, owner-private and atomically.
+
+## Sign-ins
+
+`openai-chatgpt`, `openai-codex` and `xai-grok` are explicit sign-ins, each a separate service with its own account identity ([[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]]). A signed-in credential has one owner per account and process, and these rules govern its refresh:
+
+- Every model attempt prepares its account after any retry wait and before the request is built. A preparation failure sends no model request, reports no usage, and is not retried by the model retry budget.
+- A store lease (a process gate plus a lock file) serialises refresh, attachment, sign-in and removal across both products and all processes. The predecessor is reread under the lease, so a refresh never uses a token a peer has already rotated.
+- A refresh failure is typed by whether the issuer may have rotated the token. `NotSubmitted` (provably unsent) and `Rejected` (a 4xx) restore the account to `Ready`, so the next preparation retries. `Ambiguous` (a timeout, a dropped connection, a 5xx, an unusable success body) leaves it `Uncertain`, and an uncertain credential is never replayed in its process.
+- A failed write retains the fresh token with its disk predecessor; a later preparation retries that write only. A removed or changed disk account wins over any process-local state.
+- The caller's 30-second deadline bounds the lease and the decision to submit; a submitted exchange runs under its own 30-second budget, so lock contention cannot cause an unresolved outcome. Cancellation ends the caller's wait and never abandons an exchange already submitted.
+- Uncertain and unsaved outcomes are process-local, so after ambiguity, failed persistence or process death the user may have to sign in again: rotation is not crash-atomic with the issuer.
+
+## Models are listed, never tabulated
+
+- **An account's own listing is the authority on what it serves.** The picker offers only listed models, a bare `--model` resolves to the one account whose listing names it, and the bureau refuses any other choice, so no account is asked for a model it does not list.
+- Listings are fetched on demand and cached per account. Context windows come from the listing, else the OpenRouter catalog, else are unknown.
+- A selection is an account, a model and, on a routing service, an ordered `Via` of upstreams sent with fallbacks off.
+- The selection persists per project in the XDG state home, outside the working tree. It holds account, model and via; tuning is never replayed, since a remembered effort can be one the new model rejects. A restore that no longer resolves opens the picker.
+- The transcript keeps reasoning whole; genai owns the per-adapter policy for sending it back.
+
+## Configuration declares endpoints
+
+- **`config.ral` declares only what exarch cannot know**: a self-hosted or non-built-in endpoint's address, wire protocol (`completions`, `responses` or `anthropic`), and `` key: `none `` for a server that checks no key. A key written there is refused without being echoed.
+- It lives in the XDG config home, never the working tree, and runs under a deny-all grant ([[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]). A redirected endpoint points the agent's own traffic at an arbitrary server, so whoever can write the file can exfiltrate; with exec denied there is no route to the network during evaluation, and the in-process guard is enough ([[design/two-enforcers|two-enforcers]]).
+- The file is source a program writes back and a person can still edit, which is why declarations are `.ral` and not an opaque blob.
+- Placement of the config home is [[design/exarch-config-dir|exarch-config-dir]]'s.
+
+## Rejected
+
+- A model table in configuration or code: it goes stale; the provider is the source of truth.
+- A cost derived from the sign-in kind: a future metered sign-in would be reported free.
+- A stored account label: it cannot follow the set it was computed against.
+
+## See also
+
+[[map/exarch/provider|provider map]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[decisions/260625_shared-transport|shared-transport]], [[design/exarch-architecture|exarch-architecture]].

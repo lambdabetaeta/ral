@@ -1,135 +1,48 @@
 ---
 status: active
+amended_by: [decisions/261029_an-agent-is-a-thread]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [CancelCause, ScopeNode::cancel, RootCause, request_interrupt, request_root_cancel, forward_ambient, ControlSender::hear, ESCALATION, Disposition, KeyAction]
 ---
 
-# Signals are causes: one delivery mechanism, one escalation ladder
+# Signals are causes
 
-**A delivered termination signal is translated, at the handler, into a
-[`CancelCause`] on the published cancel slots — the same cooperative delivery
-every other cancellation already uses — and the old counter survives only as
-the force-exit ladder it always secretly was.** SIGINT interrupts the
-foreground turn; SIGTERM/SIGHUP terminate the durable root with a new cause,
-`Terminate`, at exit 143. `process::check` polls only the scope tree. There is
-no longer a second, parallel signal-delivery mechanism for a wait loop to
-forget to consult.
+**A signal or key only raises a cause; a scope's cancellation is the join of the causes over its ancestors on one total order; hosts forward ambient causes to the scopes they face; a key stops only the focused job.**
 
-> The *substrate* this rides on — the published `AtomicPtr` slots — is
-> superseded by [[decisions/260726_cancel-is-a-join|cancel-is-a-join]]: a
-> handler now contributes a cause to two process-lifetime cells that facing
-> scopes fold. The translation thesis is untouched, the rejection of
-> session-lifetime root publication below is dissolved (nothing is published),
-> and the Residual's idle-SIGTERM case is closed — the root cell is never
-> spent, so an idle delivery latches and the REPL reads it at its next prompt
-> boundary.
+## Context
 
-> The blocked-read part of the Residual is closed by the Unix
-> [[map/repl/frontend|frontend input wake]]: the host first cancels the root,
-> then wakes the reader, which returns through the session's normal cleanup.
+A signal handler holds no scope and may do only async-signal-safe work, yet a blocked external, a parked enquiry and a worker thread must all stop for it. Three questions follow. What does a handler write? Which scopes hear it? What forces an exit when cooperative delivery is itself wedged?
 
-This closes issue #3 of the 2026-07-05 core audit: *signals can't preempt a
-blocked standalone external; SIGTERM never cancels*. The audit deferred the
-issue believing the fix needed a new signal→wait-loop bridge (a self-pipe /
-eventfd every wait selects on). It didn't: the bridge already existed.
+## Decision
 
-## The hole
+- **Causes are one total order.** `CancelCause` is `ReaderGone < Interrupted < Cancelled < TimedOut < Terminated < Aborted`. A node records its cause with `fetch_max`, so cancellation is one-way and a weaker cause never lowers a stronger one ([[invariants/cancellation-is-monotone|cancellation is monotone]]).
+- **A scope's cancellation is the join over its chain.** A node's own flag joins every ancestor's; the chain is walked, never flattened, so a subscope keeps its own flag and still sees its parents. The cause names the outermost node that attains the join, and that node is the stop's owner ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters are handlers for poll]]). A shield masks the chain above it for a bounded grace ([[invariants/a-strike-buys-one-grace|a strike buys one grace]]).
+- **A handler raises one of two ambient causes and nothing else** ([[invariants/a-signal-only-raises-a-cause|a signal only raises a cause]]). An interrupt bumps a counter; a shutdown request is a `RootCause` joined into one process cell. No scope folds either cell.
+- **A host forwards them.** `forward_ambient` hands each ambient cause to a host callback on a thread of its own, and the host delivers it to the scopes it faces. A ral front-end sends `Control::Strike(dispatch, Interrupted)` for the dispatch in flight and `Control::End(cause)` for the session root; the wire engine process hears only shutdown; exarch stops the current exchange of each human-facing root for an interrupt and ends the fleet for a shutdown.
+- **The two causes differ in time.** A shutdown request is absolute: once raised it reaches every listener, including one registered later. An interrupt is aimed at what ran when the key was struck: a listener registered after it never hears it, and a front-end strikes only a dispatch sent before the interrupt was raised, so a Ctrl-C at an idle prompt does not unwind the next line.
+- **A loose worker is spared an interrupt by the shape of the tree.** A run's frame and a loose worker are siblings under the session root, so an interrupt on the frame misses the worker and a shutdown on the root reaches both ([[invariants/a-cancel-reaches-what-its-target-started|a cancel reaches what its target started]]).
+- **Escalation is a separate counter.** `Disposition::Shutdown` increments `ESCALATION` on every delivery; the third `_exit`s with the status of the cause the signal asks (130, 143). Nothing delivers through it, so it still works when cooperative delivery is wedged. Interrupt and abort never touch it ([[invariants/an-interactive-interrupt-never-escalates|an interactive interrupt never escalates]]). Handlers are installed without `SA_RESTART`, so every blocked call retries `EINTR` itself and a signal can end a wait.
+- **A key stops one job.** Esc and Ctrl-C are `KeyAction::Cancel` and `Stop`; both call `port().stop(focused, job)`. The focused agent stays alive and steerable, helpers keep working, and no key ends an agent ([[invariants/a-key-stops-a-job-never-an-agent|a key stops a job, never an agent]]).
 
-Batch mode's `handler` (SIGINT/SIGTERM/SIGHUP) bumped `SIGNAL_COUNT` and
-forwarded to the pipeline relay slots — nothing else. `SIGNAL_COUNT` was read
-by `process::check` at the evaluator's poll points, but `RunningChild::wait`'s
-poll loop watched only its `CancelScope`. So with the evaluator parked inside
-a standalone external's wait:
+## Rejected
 
-- **Ctrl-C / SIGINT in batch** left ral blocked and the child running; the
-  third signal `_exit(130)`ed ral and orphaned the child alive (a
-  `NewSession` child gets no terminal signal from the kernel either).
-- **SIGTERM / SIGHUP** were worse: `term_handler` cancelled no scope in *any*
-  mode, so a `timeout(1)`- or systemd-style SIGTERM could not stop a running
-  external at all.
+- **A self-pipe or fd every wait selects on.** It buys sub-slice latency at the price of a per-platform wait design; sliced waits that re-read the scope every 10 ms already serve every timeout kill.
+- **Published `AtomicPtr` slots aliasing a run's flag.** A handler loaded the pointer at one instant and dereferenced it at another, and a process-directed signal lands on any thread, so the run frame could die between the two. Publication also needed a one-publisher rule and LIFO restore that nothing enforced.
+- **Scope-folded ambient cells** (a scope reads a cell iff minted facing it). Routing by constructor needed spend-on-entry bookkeeping and a facing/hearing distinction for the REPL's hook shell. Forwarding makes each host name the scopes it faces.
+- **A key that ends the agent**, or one that cascades to a subtree. Interrupting a turn and ending an agent are different acts; only explicit lifecycle commands end one.
 
-Meanwhile the substrate for the fix was already shipped:
-[[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]]'s
-signal-reachable slots (`request_foreground_cancel` / `request_root_cancel` —
-a lock-free slot load plus `fetch_max`, async-signal-safe by construction),
-published every turn by the turn doors, and already driven by the interactive
-SIGINT relay and the SIGQUIT root-abort. Only the batch/term handler never
-used them. And the wait loop was never blocked in a syscall — it polls its
-scope at 5–100 ms backoff. Nothing selects on an fd; nothing needed to.
+## Consequences
 
-## The decision
+- Nested runs share an interrupt: a Ctrl-C during a nested run unwinds the nest when the outer run resumes, as in a POSIX shell.
+- A signal landing while no host listens reaches only the ladder. A shutdown request stands for a later listener; an interrupt is lost.
 
-Four moves, each deleting a parallelism rather than adding a mechanism:
+## Where
 
-1. **Translate at the handler.** `handler` now delivers SIGINT as
-   `request_foreground_cancel(Interrupt)` (exactly what the relay does) and
-   SIGTERM/SIGHUP as `request_root_cancel(Terminate)`. A shutdown request
-   lands on the *root* — detached workers are part of the session being shut
-   down — and its externals are torn down SIGTERM-first by
-   `terminate_group`'s existing ladder, so a well-behaved tree receives the
-   very signal the supervisor sent ral. Windows' console-control handler
-   makes the same foreground-`Interrupt` translation.
+- `core/src/process/cancel.rs`: `CancelCause`, `ScopeNode::cancel`, `RootCause`, `request_interrupt`, `request_root_cancel`, `forward_ambient`; the module header states that no scope folds the ambient causes.
+- `core/src/carrier.rs`: `ControlSender::hear`, `forward_signals`.
+- `core/src/process/signal.rs`, `signal/unix.rs`, `signal/windows.rs`: `ESCALATION`, `Disposition`, the handlers.
+- `exarch/src/signals.rs` (`face`) and `exarch/src/tui/app.rs` (`KeyAction`).
+- Pinned by `a_worker_is_spared_the_interrupt_and_hears_the_shutdown` (cancel.rs), `interrupt_and_abort_never_escalate` (signal/unix.rs), `a_delivered_signal_reaches_the_faced_trunk_without_escalating` (exarch/src/signals.rs).
 
-2. **`Terminate` joins the cause order** — `Interrupt < Explicit < Deadline <
-   Terminate < RootAbort` — with message `"terminated"` and exit **143**
-   (`128 + SIGTERM`). The cause→message/exit vocabulary moves onto
-   `CancelCause::message` / `CancelCause::exit_code`, deleting the duplicate
-   match in the engine's enquiry desk.
-
-3. **`check` is scope-only; the counter is demoted to `ESCALATION`.** The
-   ladder's one job is the third-delivery `_exit(128 + sig)` — the last
-   resort for a process whose cooperative delivery is wedged, which is
-   precisely why it must stay independent of the thing it backstops.
-   `clear()` resets it at acknowledgment boundaries; `escalation_pending()`
-   is an observability probe; `interrupt()` / `is_interrupted()` are deleted
-   (delivery goes through the scopes, as
-   [[decisions/260608_esc-non-escalating-interrupt|esc-non-escalating-interrupt]]
-   already did for Esc).
-
-4. **One wait loop.** `RunningChild::wait` no longer skips the cancel-aware
-   poll when `park_on_stop` is set — parking is a *classification* of a
-   stopped child, not a reason to block in `waitpid` with no poll. This also
-   closes a hole the audit didn't list: the blocking path was
-   SA_RESTART-proofed against signals, so SIGTERM couldn't preempt even an
-   interactive foreground external (vim under the REPL).
-
-One consequence made visible by the fix: a root cancel is one-way, so the
-REPL loop now observes the durable root at the prompt boundary and exits with
-the cause's code — a SIGTERM'd REPL exits 143, and a Ctrl-\ root abort ends
-the session instead of dealing an unusable prompt whose every turn says
-"aborted".
-
-## What was rejected
-
-- **The self-pipe / eventfd.** The audit's original Diamond sketch. It buys
-  sub-100 ms cancel latency over the existing poll loop at the price of a
-  per-platform fd-wait design (pidfd, kqueue `EVFILT_PROC`, Windows handles).
-  The conceptual unification — signals translated once, into the one cancel
-  tree — does not need it, and the poll loop is the mechanism every exarch
-  tool-timeout kill already trusts.
-- **Session-lifetime root-slot publication.** Publishing the durable root at
-  boot (instead of per-turn) would let an idle-time SIGTERM latch. But the
-  slot guards' save/restore discipline is LIFO on one thread
-  ([[decisions/260726_cancel-is-a-join|cancel-is-a-join]]);
-  construction-time publication would put every concurrently-constructed
-  `Shell` (every test) into the slots and turn out-of-order drops into a
-  dangling flag pointer. Per-turn publication stays.
-
-## Residual
-
-A signal landing when no turn is published — the batch parse window
-(milliseconds), or a REPL parked in its line-editor read — reaches only the
-ladder: cooperative delivery has nowhere to land, and `SA_RESTART` means the
-read does not return. Three deliveries still `_exit`. Making a *single* idle
-SIGTERM end the REPL read would need the frontend's read loop to observe the
-root; deliberately out of scope here.
-
-## See also
-
-- [[internals/cancellation|cancellation]] — the updated map.
-- [[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]] — the slots
-  this rides on.
-- [[decisions/260608_esc-non-escalating-interrupt|esc-non-escalating-interrupt]]
-  — the same discipline for the user-facing interrupt.
-- `core/src/process/signal.rs`, `core/src/process/signal/unix.rs`,
-  `core/src/shell/exec/command/child.rs`, `ral/src/repl/session.rs`.
-
-**Amended 2026-11-07.** `CancelCause` names its causes `ReaderGone < Interrupted < Cancelled < TimedOut < Terminated < Aborted` (`core/src/process/cancel.rs`): `Interrupt` is `Interrupted`, `Explicit` is `Cancelled`, `Deadline` is `TimedOut`, `Terminate` is `Terminated`, `RootAbort` is `Aborted`. The handlers are the `Disposition`s `Interrupt`, `Shutdown` and `Abort` (`core/src/process/signal/unix.rs`), replacing `handler` and `term_handler`; the interrupt calls `request_interrupt`, the others raise a `RootCause`. `RunningChild::wait` is the reaper's.
+See [[internals/cancellation|cancellation]] and [[internals/signals-and-gestures|signals and gestures]].

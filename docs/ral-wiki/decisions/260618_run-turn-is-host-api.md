@@ -1,165 +1,49 @@
 ---
 status: active
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Shell::run, RunRequest, RunReport, Mooring, IoLoan, SurfaceSink, EventSink, SessionState, LocalState]
 ---
 
-# The turn entry is the host API; frame and outcome mirrors collapse
+# A run is one synchronous call; hosts supply policy and own their concurrency
 
-**`Shell::run_turn(src, TurnRequest) -> TurnReport` is the only host-facing
-evaluation seam. `TurnFrame`, `IoFrame`, `TurnOutcome`, and public `eval_turn`
-disappear as host-visible names; core materialises a request directly into the
-existing `TurnState`/`Io` machinery and returns one report.** The split that
-remains is semantic: hosts describe *policy* (`TurnRequest`, `TurnIo`,
-`SurfaceSink`, lifecycle hooks), while core owns *resources* (`Sink`, `Source`,
-`TurnState`, guards, buffers, signal slots). A second vocabulary is allowed only
-when it enforces a different invariant. A mirror type is deleted.
+**A run is one synchronous call into core with one host-facing entry: hosts supply policy in the request, core materialises the resources, and the host owns its concurrency.**
 
 ## Context
 
-[[decisions/260618_run-turn-host-loop|run-turn-host-loop]] fixes the daemon-task
-hang by making turn completion explicit: the turn call returns, or the host's
-worker sends a done value. That decision introduces the right host seam, but it
-also raises a naming question: should there be public request/report types and
-internal frame/outcome types with nearly the same shape?
-
-The current source exposes the intermediate layer. `ral_core` publicly re-exports
-`IoFrame`, `TurnFrame`, `TurnOutcome`, and `eval_turn`; the REPL and exarch import
-those names and assemble frames themselves. That was the useful bridge for
-[[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]], but it is not
-the final seam. If it remains public after `run_turn` lands, the repository has
-two host APIs: the clean one and the old one.
-
-The cutover rule is simple: **policy crosses the host boundary; materialisation
-stays in core.**
+- Hosts differ only in policy: byte regime, wall, capability ceiling, lifecycle. Two top-level evaluators driving one persistent `Shell` diverge on more than policy, and the divergence is a bug: swapping the foreground cancel scope for one run kills background workers.
+- A host that decides a run is over when its event channel disconnects hangs: the surface sink holds a clone of the sender, a session worker inherits it, and a worker that never ends (a server, a watch) keeps the channel open after the run is done.
+- The fault is the completion signal, not the surface: any design in which a run's end waits for every event sender to drop hangs as soon as an agent starts a long-lived worker.
 
 ## Decision
 
-### 1. The public turn API is one layer
+- **One entry.** `Shell::run(RunRequest) -> RunReport` is the only host-facing entry for a program. A run is over when the call returns. The phrase-level evaluator behind it is crate-private; a host builtin applies a value through the public `evaluator::apply` under the mooring of the run that called it.
+- **Policy crosses, resources stay.** The `RunRequest` is the protocol's `Run` (serialisable policy: program, byte regime, wall, grace, worker limits, terminal request, trail) plus the live handles a wire cannot carry (surface sink, deferred sink, enquiry desk). Core builds the `Sink`, `Source`, guards, buffers and scopes from it. `RunReport` is `Static` (never reached evaluation), `Checked`, or `Ran` with an ending, captured bytes and the trail. A second vocabulary is allowed only where it enforces a different invariant; a type that mirrors the request or the report is deleted.
+- **State is partitioned by lifetime.** `env` and `context` persist and cross evaluation boundaries; `io` and the current cancel scope belong to one run; `SessionState` survives every run; `LocalState` is host scratch whose members carry their own rule. What a run fixes once is a `Mooring`, an owned local on the run's stack lent as `&Mooring`, disjoint from `&mut Shell`. What a run changes is taken on loan through `IoLoan` and restored on `Drop` ([[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]]).
+- **The surface is run-scoped.** The sink lives on the `Mooring`, is installed only by a run, and holds no liveness role. Same-thread children inherit it; a deferred worker gets a bounded buffer instead and delivers once at completion ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
+- **Core is synchronous.** The seam is a synchronous `EventSink` that takes first-order data; core names no async runtime and no host arms a process lifetime ([[invariants/ral-core-is-synchronous|ral-core-is-synchronous]]). A host that wants an animated UI runs the call on its own thread.
+- **Every host is a request supplier.** The REPL, batch and exarch build a `Run`, dispatch it and render the `Report` ([[internals/a-run-end-to-end|a-run-end-to-end]], [[design/engine-protocol|engine-protocol]]).
 
-Hosts may name these turn types:
+## Rejected
 
-```rust
-impl Shell {
-    pub fn run_turn(&mut self, src: &str, req: TurnRequest<'_>) -> TurnReport;
-}
-
-pub struct TurnRequest<'a> {
-    pub script_name: &'a str,
-    pub caps: Capabilities,
-    pub turn_limit: Option<Duration>,
-    pub detached_limit: Option<Duration>,
-    pub io: TurnIo,
-    pub surface: Option<SurfaceSink>,
-    pub lifecycle: Box<dyn TurnLifecycle + 'a>,
-}
-
-pub enum TurnIo { Inherit, Capture }
-
-pub enum TurnReport {
-    Static { diagnostics: StaticDiagnostics },
-    Ran {
-        result: Settled<Value>,
-        status: i32,
-        single_command: bool,
-        captured: Option<Captured>,
-        timed_out: bool,
-    },
-}
-```
-
-`SurfaceSink`, `EventSink`, `TurnLifecycle`, `Captured`, and
-`StaticDiagnostics` are part of the same public seam because hosts supply or
-render them. `Sink`, `Source`, `Io`, `TurnState`, signal slots, guard types,
-`arm_lifetime`, and evaluation helpers are not.
-
-### 2. `TurnFrame` and `IoFrame` collapse
-
-`TurnRequest` replaces `TurnFrame` as the host policy object. Core consumes the
-request and builds the installed turn directly:
-
-- `TurnIo::Inherit` clones the ambient `shell.turn.io` streams.
-- `TurnIo::Capture` mints private stdout/stderr buffers and remembers them in a
-  private `CaptureBuffers` holder for the final `TurnReport`.
-- `surface` is installed on the new `TurnState` for same-thread children; the
-  detached path receives bounded deferred storage instead.
-- foreground scope, detached ceiling, source cursor, and lifecycle hooks are
-  installed by `run_turn`, not by the host.
-
-No public `IoFrame` remains. No long-lived internal `IoFrame` is needed either:
-`TurnIo` is intent, `Io` is the materialised resource. A small private helper
-struct is permitted only if it names resources (`MaterializedIo`,
-`CaptureBuffers`, `TurnInstall`), not if it mirrors the host request.
-
-### 3. `TurnOutcome` collapses into `TurnReport`
-
-`TurnOutcome` exists today because `eval_turn` stops before capture and timeout
-classification. After `run_turn` owns frame construction, capture buffers, and
-limit arming, that distinction stops carrying its own invariant.
-
-`run_turn` returns `TurnReport` directly:
-
-- parse/type failure becomes `TurnReport::Static`;
-- runtime completion becomes `TurnReport::Ran`;
-- `status`, `single_command`, `captured`, and `timed_out` are computed once, in
-  the same function that owns the relevant state.
-
-Internal helpers may return ordinary `Result`/tuples while factoring the code,
-but there is no named core `TurnOutcome` type. The exarch `session::TurnOutcome`
-for provider-message outcomes is a different layer and remains outside this
-cutover.
-
-### 4. `eval_turn` stops being a host function
-
-`eval_turn` is inlined into `run_turn` or made `pub(crate)` under a name that
-does not read as a host API, such as `eval_compiled_turn`. Tests that need the
-real host seam call `run_turn`; tests that need guard mechanics live in core and
-use private helpers.
-
-`core/src/lib.rs` no longer re-exports `TurnFrame`, `IoFrame`, `TurnOutcome`, or
-`eval_turn`.
-
-## Implementation plan
-
-1. Add the public seam in `core/src/host.rs`: `TurnRequest`, `TurnIo`,
-   `TurnReport`, `Captured`, `EventSink`, `SurfaceSink`, and `Shell::run_turn`.
-2. Move compile/typecheck, frame install, lifecycle, eval, status classification,
-   timeout classification, and capture draining behind `run_turn`.
-3. Delete `IoFrame` and `TurnFrame`; replace their construction sites with
-   private materialisation helpers that return `Io`, `CaptureBuffers`, and the
-   installed `TurnState` guard.
-4. Delete core `TurnOutcome`; return `TurnReport` from `run_turn` and adapt tests
-   to match it.
-5. Stop exporting `eval_turn`; make any remaining evaluator helper `pub(crate)`.
-6. Migrate `ral/src/repl/exec.rs`, `ral/src/main.rs`, and
-   `exarch/src/shell_eval.rs` to build `TurnRequest` and render `TurnReport`.
-7. Add grep guards: hosts must not name `TurnFrame`, `IoFrame`, `eval_turn`,
-   `arm_lifetime`, or core `TurnOutcome`; `ral_core` must not name `tokio`,
-   `spawn_blocking`, `mpsc`, or `select`.
+- **An async run entry driven by `tokio::select!` with a one-shot done future.** The evaluator is CPU-bound, so async on a reactor starves the UI it is meant to keep live, and colouring the evaluator async is a large rewrite for negative benefit. The done future buys no correctness the synchronous return lacks, and a `select!` input arm adds a second owner of terminal input.
+- **A per-turn pump whose loop ends on a completion sentinel through the event channel.** It works but keeps a bespoke completion contract in the host.
+- **A `!Send` surface (`Rc`), so that moving it into a session worker is a compile error.** It makes `Shell` `!Send`, pins evaluation to the driver thread, and guards thread confinement when the bug is a surface outliving its run.
+- **Clearing the surface when a worker is spawned and keeping the channel-as-completion loop.** It fixes the instance and leaves the footgun.
+- **Eval and render on one thread with no channel.** It kills the bug and gives up live animation during a blocking tool call.
+- **One evaluator entry with boolean flags** (buffered, timeout, ceiling). Flags do not carry the sinks or the foreground scope, the axes that differ; the request carries policy as data.
+- **Ending every worker at the run boundary.** `spawn` exists for work that outlives a run; only a run's own stages die with it, so the run's foreground scope is a child of the session's.
+- **Host-visible or private mirrors of the request and report** (a frame beside the request, an outcome beside the report). A mirror invites drift, and exposing the materialised streams to hosts reopens the frame-construction API under another name.
 
 ## Consequences
 
-- There is one host API, not a clean API beside a legacy frame API.
-- Capture and timeout classification live beside the state that proves them.
-- `shell_eval.rs`, `repl/exec.rs`, and `main.rs` become request builders and
-  report renderers.
-- `TurnState` remains the only installed dynamic frame; `Io` remains the only
-  materialised byte-resource bundle.
-- `TurnIo` is small because it is intent. `Io` is rich because it owns resources.
-- The name `TurnOutcome` is freed from `ral_core`, reducing confusion with
-  exarch's provider-level `session::TurnOutcome`.
+- A host's evaluation code is a request builder and a report renderer.
+- Capture, timeout classification and status are computed once, beside the state that proves them.
+- A scan pins the boundary: `ral_core` names no async runtime and hosts do not arm lifetimes.
 
-## Alternatives considered
+## Where
 
-- **Keep `TurnFrame`/`IoFrame` as private internal mirrors.** Rejected as the
-  default: private is better than public, but a mirror still invites drift. Use
-  private resource holders only when they name a real resource or guard.
-- **Keep `TurnOutcome` internal.** Rejected unless a future helper proves it owns
-  an invariant different from `TurnReport`. Today it is just the report before
-  the fields `run_turn` can now fill.
-- **Expose materialised IO to hosts.** Rejected: it leaks `Sink`/`Source` and
-  reopens the old frame-construction API under another name.
-
-See also [[decisions/260618_run-turn-host-loop|run-turn-host-loop]],
-[[decisions/260618_after-turn-api-simplifications|after-turn-api-simplifications]]
-(the follow-on cleanup draft), [[decisions/260616_unify-turn-evaluation|unify-turn-evaluation]],
-[[decisions/260610_host-embedding-api|host-embedding-api]], and
-[[decisions/260615_no-core-repr-leak-into-exarch|no-core-repr-leak-into-exarch]].
+- `core/src/shell/run.rs`: `Shell::run`, `RunRequest`, `RunReport`, `IoLoan`, `run_framed`.
+- `core/src/shell/runtime/mooring.rs`: `Mooring`, `EventSink`, `SurfaceSink`; `core/src/shell/runtime/state/mod.rs`: `SessionState`, `LocalState`.
+- `core/src/protocol.rs`: `Run`, `Program`.
+- `lint/tests/arch/seams.rs`: `ral_core_names_no_async_runtime`, `hosts_do_not_arm_process_lifetimes`.

@@ -1,70 +1,33 @@
----
-generated_at_commit: fc0c9fbb
----
-
 # exarch: an agent as a provider loop over one `ral` tool
 
-**exarch is a small LLM coding agent that embeds [[map/core|ral-core]] behind a
-deliberately thin architecture.** A model is given one `ral` tool, and every
-tool call is evaluated as a ral top-level run against a persistent in-process
-`Shell`. The `exarch-agents` and `find-files` surface is provided by ral builtins inside that
-call, not by additional provider tools. The agent loop is just provider
-round-trips, repeated until the model emits no tool call
-([[map/exarch/agent|agent]]):
+**exarch is a provider loop whose only tool evaluates ral in one persistent session under host-installed grant layers, so the language supplies abstraction, confinement and audit.**
 
-- render the transcript;
-- stream a reply;
-- dispatch any tool calls;
-- append the results.
+- **One tool.** The model is offered a single `ral` tool; each call is one top-level run against the agent's persistent shell. exarch's builtins (`exarch-agents`, `find-files` and the rest) run inside that run ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]], [[map/exarch/builtins|builtins]]).
+- **The loop is provider round-trips**: render the context, stream a reply, run its tool calls, append the results; repeat until a reply has no tool call.
+- **An agent is its log**: every enduring fact about it is a fold of its record ([[design/agents|agents]]).
 
-**Every enduring agent fact is a fold of its log.** The owner holds the
-transcript's `Context`; the cell holds head-seeded `Mail`, `Schedules` and
-`Model` under one lock. The immutable client and unlocked timers are resources
-made from those facts, not rival authorities; timers ring and the owner fires.
-See [[design/agents|agents]].
+## The sandbox is ral's
 
-**The sandbox is not invented; it is ral's.** The engine's session holds the
-profile's layers, pushed once by the host at boot, and every run evaluates
-beneath them. The safety boundary *is* the [[design/grant|grant]] mechanism
-— authority attenuated by intersection. There is no source-level `grant { …
-}` the model could escape: the host installs the session layers, and
-external commands route through the same OS sandbox ral uses. Capability
-composition (`base ∨ extend ⊓ restrict`) and the bake-in profiles are
-[[map/exarch/policy|policy]].
+- The host pushes the profile's layers onto the engine's session once, at boot; every run evaluates beneath them. No source-level `grant { … }` can widen them.
+- The boundary is the [[design/grant|grant]], authority attenuated by meet. External commands meet the same OS sandbox ral uses ([[design/two-enforcers|two-enforcers]]).
+- exarch builds its layers from core's public grant values and shows them to the model in core's own `grant` rendering; it never destructures core's representation, so core may change it freely ([[map/exarch/policy|policy]]).
 
-**The session is one continuous evaluation context, not independent
-shell-outs.** The top-level contract installs each run's post-run state onto the
-shell, so `let`, `cd`, and env persist across tool calls. Three mechanisms keep
-that context bounded and isolated:
+## The session is one evaluation context
 
-- **persistence.** `let`, `cd`, and env carry across tool calls;
-- **eviction.** Long autonomous runs stay bounded — when the context fills,
-  its older half leaves at the next **turn**
-  boundary with an eviction standing in its place, and stays readable in the log through `exarch-transcript`
-  ([[decisions/260906_context-rollover|context-rollover]],
-  [[decisions/260907_the-turn-is-the-atom|the-turn-is-the-atom]]); a nudge
-  policy decides whether to stop or loop with a synthetic next prompt;
-- **sub-agent isolation.** A sub-agent forks a value-snapshot of the parent's
-  shell context; its mutations do not propagate back, mirroring the subshell
-  isolation of a [[design/pipelines|byte-pipeline stage]].
+- `let`, `cd` and environment persist across tool calls: each run's final state is installed onto the shell.
+- Eviction bounds a long session without summarising it ([[design/context|context]]).
+- A sub-agent starts from a snapshot of its parent's shell, and its changes never flow back ([[design/agents|agents]]).
 
-**Why this shape works.** The language already supplies what an agent needs, so
-exarch adds only LLM transport and exchange orchestration:
+## Why the shape works
 
-- the abstraction — the [[design/cbpv|block]];
-- the confinement — grant;
-- the structural [[design/audit|audit trail]].
+The language already supplies what an agent needs, so exarch adds only provider transport and exchange orchestration:
 
-Crucially, the agent's "shell" is a real typed language, not string-splicing:
-because data is never re-lexed, split, or globbed once captured, the collapse of
-data / command name / re-lexable source that makes shell-driving agents fragile
-simply does not arise.
+- abstraction: the [[design/cbpv|block]];
+- confinement: the [[design/grant|grant]];
+- audit: the structural [[design/audit|trail]].
 
-See also [[design/grant|grant]], [[design/cbpv|cbpv]], [[design/audit|audit]],
-[[design/hash-addressed-editing|hash-addressed-editing]].
+Captured data is never re-lexed, split or globbed, so a model driving the shell cannot confuse data, command name and source.
 
-**Realised in** [[internals/a-turn-end-to-end|a run, end to end]].
+## See also
 
-Code maps: [[map/exarch|exarch]] hub, [[map/exarch/agent|agent]],
-[[map/exarch/shell-eval|shell-eval]], [[map/exarch/policy|policy]]. Human docs:
-`exarch/README.md`, `exarch/PROFILES.md`.
+[[design/hash-addressed-editing|hash-addressed-editing]], [[internals/a-run-end-to-end|a run, end to end]], [[map/exarch|exarch]].

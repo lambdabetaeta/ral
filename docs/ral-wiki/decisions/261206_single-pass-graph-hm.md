@@ -1,177 +1,44 @@
 ---
 status: active
-generated_at_commit: 25924ab9
-verified_at_commit: 6ba9cadd
-verified_at_date: 2026-12-07
-anchors: [Unifier, Generator, SchemeId, Graph, Scheme, Site, SiteMap, comp_in, generalizing, show, typecheck]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteMap, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]
 ---
-
-> **Amended 2026-12-07 — bidirectional joins, one typed graph, one renderer.**
-> Review of the landing commit corrected the decision below in five places.
->
-> - **Checking runs through tail positions** (`comp_in`, `Expected`): a
->   `let` or sequence hands its expected type to its rest, and each join's
->   arms meet the context's type (or a fresh one) as soon as each is checked.
->   A `let` in a later arm therefore sees an earlier arm's `Command`, and the
->   left-to-right trade-off below narrows to constraints that truly come later
->   in the program. Its refusal now cites the committing `let`
->   (`TypeError.committed`), and calling a returned block has its own reason
->   (`CallsReturnedBlock`) whose hint gives both explicit spellings.
->   Regions exist only inside `generalizing`, which generalises as each
->   closes.
-> - **One checked graph.** `Closed` and `check_graph` are gone: a `Scheme`
->   is a `Graph`, value and computation nodes live in two arrays under
->   `ValIx`/`CompIx`, and `Graph::new`, the only constructor, also refuses a
->   variable described twice and a cycle through no data; height is
->   unbounded, so every walker loops or grows its stack. `Site` is a graph and a `UnitId`, sealed through
->   `ir::SiteMap`. A free grade stays quantified in snapshots, weak or not: it
->   sits over a payload admitting `Unit`, so each use may choose its grade.
-> - **One renderer.** Diagnostics carry multi-root graph snapshots, not
->   `Ty` trees, so shared variables share names; `ty::show` names them in
->   order of appearance and brackets a μ in an arrow's domain.
-> - **The cost claim was false.** Union-before-recurse terminates without
->   pair tables, but each bind and merge walks the structure involved, so a
->   step is linear in it; `find` is amortised inverse-Ackermann only since
->   classes unite by size.
-> - **The data guard runs at merges too.** Two non-data constructors merging
->   can close a cycle with no variable bind, so `refuse_data_free_merge`
->   checks both directions before they merge.
 
 # Single-pass Algorithm J over a ranked graph unifier
 
-**Type inference is one syntax-directed pass over a first-order union-find type
-graph, with plain CBPV application and eager binding-mode selection.**
-The previous three-phase architecture (pending `Inferring` IR, suspended
-`bound`/`apply` matches in `Solver`, and `Readback`) plus hash-consed term
-handles (`intern.rs`), co-inductive obligation tables (`Pairs` and one-sided
-structural keys), and separate μ-equation tables (`Role::Mu`) paid high
-structural complexity for two features — returned-thunk call splitting and
-deferred binding-mode order-independence — that do not pay for the extra IR
-phase, holes, and dual representations they demanded.
+**Type inference is one syntax-directed pass over a ranked first-order union-find graph, with plain CBPV application and eager binding-mode selection.**
 
-This decision supersedes
-[[decisions/261110_elaboration-is-decided-by-suspended-matches|elaboration is decided by suspended matches]]
-and
-[[decisions/260606_unify-one-sided-obligations|one-sided obligations]].
+## Context
+
+Inference must choose two things that change the checked program: whether a `let` captures its right-hand side's output, and whether a call must first force a returned thunk. Deciding them lazily needs an inferring IR phase, suspended matches and a readback pass. A single pass decides them when the head is known and accepts a left-to-right discipline in return.
 
 ## Decision
 
-### 1. First-order graph union-find and shared flat type graphs
+- **One graph.** Value types, computation types, rows and grades are ranked slots in one union-find arena. A rank orders `Weak < Region(n) < Generic`: unification keeps the lower rank and lowers everything reachable, and a failed unification rolls back every slot write ([[invariants/a-failed-equation-leaves-the-graph-clean|a failed equation leaves the graph clean]]).
+- **Union before recursion.** Compound constructors merge their roots before they unify their children, so the equi-recursive types a program writes terminate without pair tables. A value-anchored and a computation-anchored stream are one regular tree and unify by root merging. A cycle must pass through data, checked at a bind and at a merge of two non-data constructors; row spines stay finite.
+- **A scheme is a graph.** `Scheme` and `Site` share one node-graph representation: free nodes carry `kind`, `deep` and `weak` inline, and cycles are back-edges. `generalize` marks every reachable node in a deeper region `Generic`; `instantiate` copies only the `Generic` subgraph at the current rank and shares the rest; `import_scheme` allocates `weak` nodes at `Weak` and every other node at `Generic`; `snapshot_scheme` closes a scheme through `Graph::new` ([[invariants/schemes-leave-closed|schemes leave closed]]). A free grade stays quantified, weak or not.
+- **Application is plain CBPV `C-App`.** `M v₁ … vₙ` equates `M` with `A₁ → … → Aₙ → C`. A computation returning a block is never forced at a call: the caller binds or forces it (`let h = make 1; h 2`, or `!{make 1} 2`), and applying it is refused with both spellings in the hint. Non-block arguments are checked before literal block arguments, so siblings guide a block's parameter types.
+- **One pass builds checked IR.** `Generator` owns `Unifier` and returns each node with its type; there is no inferring phase and no hole. Checking runs through tail positions (`comp_in`, `Expected`): a `let` or sequence hands its expected type to its rest, and each arm of a join meets the join target as soon as it is checked.
+- **The binding mode is chosen eagerly.** `bind_rhs` reads the right-hand side's resolved head when a `let` or a `guard`'s acquisition closes, and nothing later ([[design/capture|capture]]): a function is boxed and run, `F^w Unit` is wrapped in capture and decode and binds a `String`, `F^p A` runs and binds `A`, a free grade is fixed to `p`, and an undescribed computation is unified with `F^p α` for fresh `α`.
+- **A unit seals at its end.** After the pass, `Generator::finish` checks the deferred argv gates and sorts diagnostics by span. For a module, `undecided_exports` refuses any public export that reaches a weak node. Only on success does `typecheck` snapshot each `Define` scheme, replace every boundary call's placeholder site with a snapshot under one fresh `UnitId` through `SiteMap`, and record the residual uses a later unit readmits.
 
-**Every type node in `Unifier` — both variables and constructors across value
-types, computation types, rows, and grades — is a ranked slot in one union-find
-arena.**
+## Rejected
 
-- **Ranks govern sharing and generalisation.** Rank `0` is weak/unit-level,
-  `1..` is region depth, and `GENERIC` (`u32::MAX`) marks generalised subgraphs.
-  Unification keeps the lower rank and lowers reachable nodes; an atomic undo
-  trail rolls back slot mutations and grade watchers on `Err`.
-- **Hopcroft–Karp / Huet union-before-recurse terminates all data-guarded
-  cycles in `O(α(n))`.** Compound constructors (`List`, `Map`, `Handle`,
-  `Thunk`, `Return`, `Fun`, and `Record`/`Variant` wrappers before `unify_row`)
-  union their roots before recursing on children. Because both value-anchored
-  and computation-anchored representations of the same regular tree unify
-  directly by root merging, the co-inductive `Pairs` table, one-sided
-  structural keys, and global hash-consing table (`intern.rs`) are retired.
-  Data-guarded recursion (`refuse_data_free_cycle`), finite row spines
-  (one-pass Leijen `unify_row`), kind narrowing, and `grade_watchers` for
-  `F^w A ⇒ A = Unit` remain enforced on the graph directly.
-- **`Scheme` (`Closed`) and `Site` share one flat node-graph representation
-  (`Arc<[Node]>` + `root: Id`).** Free nodes carry inline `kind`, `deep`, and
-  `weak` (`rank == 0`) metadata, and cycles are direct `Id` back-edges rather
-  than separate `Role::Mu` tables. Open schemes are unrepresentable:
-  `Closed::new` validates every node index via `check_graph` (`DanglingNode`),
-  retiring `OpenScheme`.
-- **Generalisation and instantiation operate directly on the graph, typed by
-  `SchemeId`.** `generalize`, `monomorphic`, and `import_closed` mint `SchemeId`
-  handles; `generalize` marks reachable nodes with `rank > current_rank` as
-  `GENERIC`, and `instantiate` copies only the `GENERIC` subgraph at the current
-  rank (registering fresh grade watchers) while sharing `rank <= current_rank`
-  nodes directly. `import_closed` allocates `weak` nodes at rank `0` and
-  quantified nodes at `GENERIC`, retiring `settle_weak`, `reseed_weak`,
-  `subst.rs`, and `generalize.rs`.
+- **Suspended-match elaboration.** Generation emits `bound` and `apply` matches that wait for a known head, defaults them at region close and decides them in a separate solver and readback over an inferring IR with holes. It buys order-independent binding modes and implicit call splitting at the price of an extra IR phase, hole annotations and a conflicting-defaults error.
+- **One-sided obligations.** Pair tables and structural keys over variable-versus-structure obligations, with a global hash-consing table, make a co-inductive guard complete. Union before recursion terminates the same cycles with none of them.
 
-### 2. Plain CBPV `C-App` (no returned-thunk call splitting)
+## Consequences
 
-**Application `M v₁ … vₙ` always equates `M` directly with `A₁ → … → Aₙ → C`.**
-
-- A computation returning a block (`F^p (U (A → C))`) is never forced
-  implicitly at a call site. Callers bind or force the returned block
-  explicitly (`let h = make 1; h 2` or `!{make 1} 2`).
-- Non-block arguments are still checked before literal `{ … }` block arguments
-  so sibling arguments guide block parameter types, while the arrow chain
-  itself stays left-to-right.
-- Retiring implicit splitting deletes `CallHole`, `CompKind::BindingCall`,
-  `ConflictingDefaults` (`T0080`), and `defaulted_at` provenance.
-
-### 3. Single-pass Algorithm J
-
-**`Generator` owns `Unifier` directly and constructs checked `Comp` in one
-pass.**
-
-- **One IR phase.** The `Phase` trait, `Serial`, `Explicit`, `Inferring`,
-  `BindHole`, `Solver`, `Solution`, and `Readback` are retired. IR types are
-  parameterised only by `<D: IrData = RuntimeData>` (plus `Phrase`'s scheme
-  parameter `S`).
-- **Eager binding-mode selection (`bind_rhs`).** At exit of a `let` right-hand
-  side (and `guard`'s acquisition), `bind_rhs` inspects the resolved computation
-  head (`CompHead`) immediately:
-  - `Fun(..)` boxes the residual lambda (`U C`, run);
-  - `Return(Output, Unit)` wraps the RHS immediately in `Capture + Decode`
-    (`captured_string`) and binds `String`;
-  - `Return(Value, A)` runs and binds `A`;
-  - `Return(Free(g), A)` fixes `g := Value`, runs, and binds `A` (note: any
-    non-unit `A` already fixed `g := Value` via `grade_watchers`);
-  - `Free` unifies the computation with `F^p α` for fresh `α`, runs, and binds
-    `α`.
-- **Demanding `String` from the bound name afterwards never selects capture.**
-  An unconstrained computation variable committed to `F^p α` by an earlier
-  `let` will disagree with a later `Command` join on the same variable; putting
-  the constraining use first establishes `Command` before `bind_rhs` runs.
-- **End-of-unit finalisation.** After the pass walks all phrases (checking any
-  host-file options inline), `Generator::finish` checks deferred argv `gates`,
-  attaches `unit_reads` notes on error, and sorts errors stably by span. For
-  `Unit::Module`, `undecided_exports` refuses any public export reaching a
-  rank-zero weak node. Only on success does `typecheck` snapshot `Define`
-  schemes (`snapshot_closed`), build `Toplevel.admits` (`snapshot_site`), and
-  — when `pending_sites` is non-empty — run `SiteSealer` to replace each
-  boundary `Exec`'s `Site::placeholder()` allocation (matched by `Arc::ptr_eq`)
-  with a sealed `Site` under one fresh `UnitId`.
-
-## Trade-offs accepted
-
-- **Left-to-right sensitivity at `let` on unconstrained parameters.** A block
-  like `{ |f| let y = !$f; if true { !$f } else { echo a } }` commits `f` to
-  `Returns α` at `let y` and then refuses the `if` join, whereas placing the
-  `if` before `let y` captures. Accepting this mild left-to-right discipline
-  eliminates the entire suspended-match solver, pending IR phase, and readback
-  pass.
-- **Explicit force of returned blocks.** Calling a computation that produces a
-  function requires `!{make 1} 2` or `let h = make 1; h 2`, matching CBPV's
-  explicit `force` discipline with no silent coercion at call sites.
+- **A `let` on an unconstrained parameter is left-to-right.** `{ |f| let y = !$f; if true { !$f } else { echo a } }` commits `f` to `Returns α` at `let y` and refuses the join; writing the `if` first captures. The refusal cites the committing `let`.
+- **A returned block is forced explicitly,** as CBPV's `force` requires, with no silent coercion at a call.
+- **A unification step is linear in the structure it walks:** each bind and merge runs its cycle, depth and kind checks over it; `find` is near-constant by union by size and path compression.
 
 ## Where
 
-- `core/src/ty/site.rs`: `Node`, `ValShape`, `CompShape`, `GradeShape`,
-  `Fields`, `Tail`, `Nodes`, `Graph` (`Graph::new`), `Site`
-  (`Site::placeholder`, `Site::new`), `UnitId`.
-- `core/src/ty/scheme.rs`: `Scheme`, `Binders`.
-- `core/src/ty/fmt.rs`: `show` and `Display for Scheme`, the one renderer.
-- `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, ranked union-find arena,
-  undo trail, Hopcroft–Karp / Huet unification, `grade_watchers`, `monomorphic`,
-  `generalize`, `instantiate`.
-- `core/src/typecheck/unify/graph.rs`: `import_scheme`, `snapshot_scheme`,
-  `snapshot_site`, `show_tys`, `show_comps`.
-- `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`:
-  single-pass `Generator`, `comp_in`, `generalizing`, `bind_rhs`,
-  `apply_args`, `join_arms`, `finish`.
-- `core/src/typecheck.rs`: `typecheck`, `undecided_exports`,
-  `arm_stands_in`, `binding_value_scheme`.
-- `core/src/ir.rs`: phase-free CBPV IR parameterised only by `IrData`;
-  `SiteMap`.
+- `core/src/ty/site.rs`: `Graph` (`Graph::new`), `Site`, `UnitId`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
+- `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, `generalize`, `instantiate`, `monomorphic`, `unify_producers`; `unify/store.rs`: `Rank`, the arena and its undo trail; `unify/graph.rs`: `import_scheme`, `snapshot_scheme`, `snapshot_site`.
+- `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_arms`.
+- `core/src/typecheck.rs`: `typecheck`, `undecided_exports`. `core/src/ir.rs`: `SiteMap`.
 
-See [[internals/type-inference|type inference]],
-[[internals/compilation-ladder|the compilation ladder]],
-[[design/capture|grades and capture]],
-[[invariants/schemes-leave-closed|schemes leave closed]], and
-`docs/SPEC.md` §§17.3–17.9.
+See [[internals/type-inference|type inference]], [[internals/compilation-ladder|the compilation ladder]] and `docs/SPEC.md` §§17.3–17.9.

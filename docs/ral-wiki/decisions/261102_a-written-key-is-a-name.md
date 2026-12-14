@@ -1,103 +1,43 @@
 ---
-status: accepted
-generated_at_commit: 1dc7c6e715426917bb7a648cf6e67ea5945065b0
-amended_by: "[[261102_the-checked-ir-is-the-calculus|the checked IR is the calculus]]"
+status: active
+amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [IndexKey, Key, Prim::Index, nth, BOUNDARY_BUILTINS]
 ---
 
 # A written key is a name
 
-> **Amended 2026-11-12 — Linked modules.** The boundary set below loses
-> `use`: a written module path is linked at check time, and its decided public
-> schemes instantiate in the importer. It is not an undecided-shape boundary.
-> The closed set is `from-json`, `from-jsonl`, `from-json-at`, `from-csv`,
-> `env`, `exarch-agents`, `exarch-pins`, `exarch-transcript` and `_ed-state`.
-> `env` and `from-csv` remain checked boundaries; the key-form rules stand.
-> See [[decisions/260606_cacheless-module-loader|cacheless module loader]].
+**How a key is written decides what it reads: a written name reads a record field, a whole number a list element, a computed string a map value; quotes never decide a type.**
 
-> **Amended 2026-11-02:**
-> [[261102_the-checked-ir-is-the-calculus|the checked IR is the calculus]]
-> expresses the three reads as value-only `Prim::Index` operations, not
-> separate computation constructors. Their typing rules and surface key
-> forms stand.
+## Context
 
-**How a key is written decides what it reads. Quotes never decide a type.**
-A written name reads a record field, a whole number a list element, and a
-computed string a map value. Data arriving from outside takes the type the
-script uses, checked at the door.
+- A read whose typing rule is a disjunction (record field, list element or map value) must be resolved from later uses, which costs principal types: it needs deferred obligations, shape defaults and index-made weak variables.
+- Data arriving from outside has no record-or-map shape of its own; the script's use decides.
 
-## What was decided
+## Decision
 
-- **One rule per read.** `$r[host]`, `$r['user name']`, `$r["user name"]`
-  and `$r[true]` require `[label: α | ρ]`. `$xs[0]` requires `[α]`.
-  `$m[$k]`, `$m["k$i"]`, `$m[!{f}]` and `$m[$[…]]` require `Map α` and a
-  `String` key. Each unifies immediately; none defers, defaults a shape or
-  marks a variable weak.
-- **Computed list positions use `nth`.** `nth : ∀α. Int → [α] → F α`,
-  written `nth $i $xs`, shares the list-index runtime checks. Written
-  positions are whole numbers from zero; negative or fractional numerals are
-  parse errors with a hint to quote a numeric field name. Paths and tilde
-  words must be quoted as names too; a tag keys nothing.
-- **Literals and patterns share the alphabet.** Words and constant quoted
-  strings name fields, so `[a: 1, "b c": 2, 'd': 3]` is a record. Any
-  computed key makes the literal a map, its written keys becoming data.
-  `[:]` is the empty map; `[:, a: 1, b: 2]` explicitly builds a map on
-  written keys, with spreads permitted. Unkeyed entries and `[:,]` are
-  refused. Patterns accept written keys only; a spliced one is refused.
-- **Options and contracts follow suit.** A constant `"dir":` names a
-  `within` or `grant` option; computed names remain refused.
-  `return ["edit-mode": 'vi']` is a record checked against the rc table,
-  as quoted fields are against manifest and profile tables.
-- **`env : ∀α. F α` is a boundary.** `!{env}[HOME]` checks the named field
-  at that call; `keys !{env}` or `has !{env} X` uses a map. Every call has
-  its own site. Values remain text.
-- **`from-csv : ∀α. F [α]` is a boundary.** Label reads use record rows,
-  computed reads map rows. Cells remain text; numeric use fails at decode,
-  naming the column and line of use.
-- **`to-csv : ∀α:data. [α] → writes` accepts record or map rows.** Every
-  row uses the same runtime carrier with the first row's keys. Cells are
-  `String`, `Int`, `Float` or `Bool`, rendered as `str` renders them.
-  Any other cell is refused with its zero-based row index and key, before
-  any bytes are written.
-- **The boundary set is closed:** `from-json`, `from-jsonl`, `from-json-at`,
-  `from-csv`, `env`, `use`, `exarch-agents`, `exarch-pins`,
-  `exarch-transcript` and `_ed-state`.
-- **Key form is represented, not rediscovered.** `IndexKey` in the AST and
-  `Key` in the IR are `Label`, `Position` or `Data`. Only `Data` contains an
-  expression to traverse. Read errors are ordinary unification failures;
-  their reasons and the heads found select the help, including `nth` for a
-  computed list position ([[design/records-and-maps|records and maps]]).
-
-## Why
-
-A read with one typing rule preserves principal types. A record helper stays
-row-polymorphic and a map helper element-polymorphic, whether its body is
-inline or named. No disjunct must be chosen from later uses, so no index-made
-weakness or value-shape default is needed.
-
-A boundary already knows both the incoming value and the type its script
-needs. Checking there preserves typed decoding before downstream effects
-without asking outside data to choose records or maps in advance.
+- **One typing rule per read, unified at once.** `$r[host]`, `$r['user name']`, `$r["user name"]` and `$r[true]` require `[label: α | ρ]`; `$xs[0]` requires `[α]`; `$m[$k]`, `$m["k$i"]`, `$m[!{f}]` and `$m[$[…]]` require `Map α` with a `String` key. None defers, defaults a shape or marks a variable weak.
+- **A computed list position uses `nth : ∀α. Int → [α] → F α`.** A written position is a whole number from zero; a negative or fractional numeral is a parse error with a hint to quote a numeric field name. A path or tilde word must be quoted to be a name; a tag keys nothing.
+- **Literals and patterns share the alphabet.** Words and constant quoted strings name fields, so `[a: 1, "b c": 2, 'd': 3]` is a record; any computed key makes the literal a map. `[:]` is the empty map and `[:, a: 1]` a map on written keys. Patterns accept written keys only.
+- **Options and contracts follow suit:** a constant `"dir":` names a `within` or `grant` option, and a quoted field is checked against the rc, manifest and profile tables like a bare one.
+- **A boundary takes the type its script uses**, checked at the call: `!{env}[HOME]` checks a field, `keys !{env}` uses a map; `from-csv` rows are records under label reads and maps under computed ones, cells staying text. `to-csv` accepts record or map rows and refuses a non-scalar cell by row and key before writing. The boundary set is closed: `from-json`, `from-jsonl`, `from-json-at`, `from-csv`, `env`, and the host boundaries `exarch-agents`, `exarch-pins`, `exarch-transcript` and `_ed-state`.
+- **Key form is represented, not rediscovered.** `IndexKey` in the AST and `Key` in the IR are `Label`, `Position` or `Data`; only `Data` holds an expression. The three reads are value-only `Prim::Index` operations ([[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]]). A failed read is an ordinary unification failure whose reason selects the help, including `nth` for a computed position ([[design/records-and-maps|records-and-maps]]).
 
 ## Rejected
 
-- **An opaque `Json` type:** loses typed decoding before effects; exarch
-  replies use `FOValue`, which also carries variants.
+- **An opaque `Json` type:** loses typed decoding before effects.
 - **`$r.host`:** collides with interpolation such as `"$f.txt"`.
-- **Quotes marking data:** makes `$x["HOME"]` differ from `$x[HOME]` for no
-  useful reason.
-- **Keeping `Idx` for computed list positions:** retains weak variables to
-  serve four call sites; `nth` expresses the operation directly.
+- **Quotes marking data:** makes `$x["HOME"]` differ from `$x[HOME]` for no use.
+- **An `Idx` constraint for computed list positions:** keeps weak variables to serve a handful of call sites; `nth` states the operation.
 
-## Effect on earlier decisions
+## Consequences
 
-This supersedes the `Lbl` and `Idx` clauses and the CSV-row refusal of
-[[decisions/260930_operators-are-kinded|operators are kinded]], and the
-index-made weakness and pending-label clauses of
-[[decisions/260930_a-let-generalises-what-is-not-weak|a let generalises what is not weak]].
-It amends the closed set of
-[[decisions/260930_a-boundary-is-checked-against-its-type|a boundary is checked against its type]]
-and the `env` scheme of
-[[decisions/261005_ambient-reads-are-builtins|ambient reads are builtins]].
-The kind discipline and boundary weakness remain unchanged.
+- A record helper stays row-polymorphic and a map helper element-polymorphic, inline or named.
+- `use` is not a boundary: a module path is linked at check time and its public schemes instantiate in the importer ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
 
-Cite: `docs/SPEC.md` §4.5–4.7, §7.3, §17.3.
+## Where
+
+- `IndexKey` (`core/src/syntax/ast.rs`); `Key` and `Prim::Index` (`core/src/ir.rs`).
+- `nth` and `BOUNDARY_BUILTINS` (`core/src/shell/builtins.rs`); the host boundaries are registered by exarch (`exarch/src/shell_eval/builtins/harness.rs`) and ral's editor plugin (`ral/src/repl/plugin/ed_builtins.rs`).
+- `docs/SPEC.md` §4.5–4.7, §7.3, §17.3.

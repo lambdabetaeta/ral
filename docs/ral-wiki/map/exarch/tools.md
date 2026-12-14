@@ -1,90 +1,23 @@
 ---
-generated_at_commit: 96e103a5
-generated_at_date: 2026-11-01
-covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/provider/tools.rs, exarch/src/agent/spawn.rs]
+generated_at_commit: 41a1ca7e
+generated_at_date: 2026-12-13
+covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/desk.rs, exarch/src/agent/desk/]
 ---
 
 # Map: exarch / tools
 
-**`ral` is exarch's tool.** Every other harness affordance — spawning,
-messaging, stopping, dismissing, scheduling, replying, and reading a reply — is a ral
-builtin, not a provider-advertised `Tool`, reached by writing ral inside
-`ral` itself, per the
-[[decisions/260702_agent-tool-to-exarch-builtin|agent-tool-to-exarch-builtin]]
-migration; see [[map/exarch/builtins|builtins]] for the verbs and
-[[map/core/engine-protocol|engine-protocol]] for the desk they speak
-through.
+**`ral` is exarch's one provider tool, with `thinking` beside it under a hidden flag; `provider/tools.rs` advertises, `agent/tools.rs` dispatches and `agent/spawn.rs` launches.** Every other harness affordance is a ral builtin reached by writing ral inside `ral` ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]], [[map/exarch/builtins|builtins]]).
 
-Two files hold the seam that makes this parametric. `provider/tools.rs` is the
-wire half: a `ToolSpec` is a static record — name, description, schema `fn` —
-(`RAL`, `THINKING`; `RAL_TOOL` names the one every agent is offered), and
-`Toolset` is a `Copy` slice of them: `Toolset::offered(thinking)` is `ral`
-alone or `ral` plus `thinking`; `Toolset::default()` is empty (`--chat`).
-`agent/tools.rs` is the dispatch half: `dispatch` matches a name to its
-module. The fleet's `Launch` carries one `Toolset`, and both `provider.complete`
-(which puts `Toolset::wire()` on the request) and `Agent::invoke` (which asks
-`Toolset::contains` before it dispatches) read it, so what was advertised and
-what is recognised cannot disagree; an unadvertised name earns `unknown tool` and a `Forensic::Error`.
-Every fork and desk spawn inherits its parent's set verbatim. Malformed input is
-answered through the shared `required_str`/`input_error` (`agent/tools.rs`), in the same words
-for every tool; a missing field is answered with the fields the call did carry, so the model
-can see what it sent.
+- `provider/tools.rs`: `ToolSpec` (name, description, schema function) with the statics `RAL` and `THINKING`; `RAL_TOOL` names the tool every agent is offered. `Toolset` is a `Copy` slice of specs: `Toolset::offered(thinking)` is `ral`, plus `thinking` when asked, and `Toolset::default()` is empty (`--chat`). Also `CALL_TIMEOUT_SECS` (60), the default of `ral`'s optional `timeout_secs`, and `DESCRIPTION_MAX`.
+- `agent/tools.rs`: `dispatch` matches a name to its module and answers `None` for any other; `required_str` and `input_error` word every malformed input the same way.
+- `agent/tools/ral.rs`: the `ral` call. Its input is a required `command` and a required one-line `description`; `timeout_secs` is optional. It evaluates through `Agent::ral` and [[map/exarch/shell-eval|run_shell]], and emits a `Display::ToolCall` and a `Display::Verdict` addressed by the call's `BlockId` ([[map/exarch/tui|tui]] draws them).
+- `agent/tools/thinking.rs`: offered only under `--thinking-tool`; records its one field, `thought`, as a `Display::Thinking` and answers `relayed`.
+- `agent/spawn.rs`: `Agent::launch` gives one agent its own joined thread, and `human_child` births the human's `/new` and `/branch` children through `Agent::born`. The desk's `` exarch-agents `start `` launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
+- **The advertised toolset is the dispatched set.** The fleet's `Launch` carries one `Toolset`; the provider request puts `Toolset::wire()` on the wire and `Agent::invoke` asks `Toolset::contains` before it dispatches, so an unadvertised name is answered `unknown tool` and noted. Pinned by `an_unoffered_tool_is_answered_as_unknown_and_noted` (`agent/deliberate/tests/unoffered.rs`).
 
-- **`ral`** (`agent/tools/ral.rs`) — the one call that crosses the provider
-  boundary: evaluate ral source against the session shell, synchronously,
-  through `Agent::ral` and [[map/exarch/shell-eval|`run_shell`]]. Its input is a required `command`
-  (the ral source) and a required one-line `description` (shown on the
-  [[map/exarch/frontend|rail]]; the full `command` opens in the collapsible
-  tool-call block; oversize descriptions are truncated, never rejected). An
-  optional `timeout_secs` bounds the call, defaulting to `CALL_TIMEOUT_SECS`
-  (60s) — a default, not a cap: raise it for a command known to run long,
-  rather than spawn-then-wait, and keep `spawn` for work the model can
-  overlap. A call the wall cuts short keeps what landed before it, so its
-  stderr carries the engine's span, the remedy, an audit of what already
-  stands, and the `spawn`ed workers still present in the registry past the wall, each named
-  `#id (title)` ([[map/exarch/shell-eval|shell-eval]]).
-  Every accepted or malformed call emits a `Display::ToolCall` followed by a
-  `Display::Verdict` addressed by the call's `BlockId`, so a verdict never has to
-  search backward for its tool row. `Verdict::of(content, failed)` is the result's
-  line count and `failed` — rejected, raised, nonzero, or severed — which the
-  view fold settles onto the call, and the TUI draws a failed call's script in
-  solid red; the result text itself is recorded once, in `Transcript::ToolResults`.
-  Malformed JSON uses `<invalid input>` as the
-  call label but still gets a paired diagnostic verdict; if the call row itself
-  cannot be appended, the seam reports a transient fault and cannot invent a
-  verdict target.
-- **`thinking`** (`agent/tools/thinking.rs`) — offered only under the
-  hidden `--thinking-tool` flag: a relay whose one field, `thought`, is recorded
-  as a single `Display::Thinking` — the same lane the provider's own reasoning
-  commits on, so a thought wears the `∴` rail, the drained ink, and the
-  `/thinking` dial (newline-terminated, since the view fold grows one thinking
-  block by every thinking record that follows) — and answered with the
-  bare `relayed`. Nothing else happens — no call row, no model-view twin — so a
-  model may narrate between calls without ending its turn. A record failure is
-  a seam fault, not a tool error: the model still gets its acknowledgement.
-- **`agent/spawn.rs`** — not a tool module but the launch spine every agent
-  shares: `Agent::launch` gives one agent its own joined thread, and
-  `human_child` hatches the human's `/new` and `/branch` children through
-  `Agent::born(Parent::Human, …)`. The desk's `` exarch-agents `start `` handler
-  launches helpers through the same `launch`, so a human's child and a
-  harness-spawned child run one mechanism
-  ([[design/agents|agents]], [[map/exarch/agent|agent]]).
+## The desk
 
-The harness verbs are answered by the `ExarchDesk` (`exarch/src/agent/desk.rs`),
-installed per `ral` call and reached through `shell.enquire(...)` from the
-builtin's body; acting verbs emit `Display::HarnessCall`/`Forensic::HarnessResult` and, on
-the arm where the act genuinely landed, file it in the call's act ledger for the
-audit every raise owes the model ([[map/exarch/shell-eval|shell-eval]]).
-They are rendered as **acts** — verb, subject, payload rows that never fold into
-an observation run
-([[decisions/260720_harness-calls-are-acts|harness-calls-are-acts]]; spawns
-additionally derive a child tab) — while listings stay silent since
-their value *is* the returned record, the whole read-only
-`` `exarch-transcript `` family among them. There is no `Gate`/`tools_for` axis any
-more — a fresh model never even sees a verb the desk would certainly refuse:
-`agents` is dropped from the per-agent builtin index when the agent neither
-spawns nor returns (its `` `reply `` needs only a returning role, so a fuelless
-returning leaf keeps the verb), and the
-self-wakeup family when the agent lacks the schedule grant (`agent/index.rs`'s
-`BuiltinIndex`, resolved once against the boot shell), while authority
-itself is still enforced only at the desk, never by omission.
+- `agent/desk.rs`: `Agent::ral` builds one `RunHost { desk, apply }` per call; `ExarchDesk` reaches the agent's `Body` only through its loan, and `handle` decodes a request, dispatches it and syncs the record before answering. Verbs live in `desk/{agents,context,pins,schedules}.rs`.
+- `Call` holds the call's committed `DeskAct`s: `commit_act` emits a `Display::HarnessCall` for every attempt and files a landed act for `Call::audit`, the sentence a failed run owes the model ([[map/exarch/shell-eval|shell-eval]]). Listings and reads commit none.
+- Acts render as acts, not observations ([[design/transcript-graphic|transcript-graphic]]).
+- `agent/index.rs`'s `BuiltinIndex` withholds from the prompt the verbs an agent can never use; the desk still refuses by authority.

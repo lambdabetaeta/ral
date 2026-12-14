@@ -318,7 +318,7 @@ hostile agent while the project and `.git` stay writable: the sandbox bounds
 what a session does while it runs, not code it leaves in the project, such as
 `.git/config`, hooks or build outputs, that you later run unconfined. Only
 reviewing its work, or confining your own builds, closes that (wiki:
-`design/grant` §Concessions). So every cache a session writes lives in the
+`design/sandbox-limits`). So every cache a session writes lives in the
 directory named by the environment variable `EXARCH_SCRATCH`, which is deleted
 when the session ends, and builds start cold. Read the variable in ral with
 `env`. `reasonable`, `edit-only` and `read-only` still read `` `xdg-cache ``

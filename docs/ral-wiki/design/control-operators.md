@@ -1,62 +1,43 @@
 # Control flow is library; eight operators are syntax
 
-**ral reserves eight named operators: seven scope a runtime extent; `use`
-links a module at check time.** The seven are `within`, `grant`, `try`,
-`guard`, `audit`, `spawn`, and `gather`: each needs a machine frame or worker
-across an operand's whole dynamic extent. Ordinary Hindley–Milner typing is
-no criterion: `try`, `guard` and `gather` have HM types.
+**Eight forms are syntax because each needs a machine frame or worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Seven scope a runtime extent: `within`, `grant`, `try`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
 
 - `try` intercepts errors and passes the error record to its handler.
-- `guard ACQUIRE BODY RELEASE` shields acquisition, installs release before
-  the body's first poll, then releases with the resource and ending. Release
-  observes but cannot consume that ending; its own halt pre-empts it
-  ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
-- `within`, `grant` and `audit` scope handlers and context, capabilities and
-  observation ownership respectively, persisting across tail calls.
-- `spawn` runs a block on an owned worker. Its optional title is a syntactic
-  operand, not a function's optional argument
-  ([[invariants/fixed-arity|fixed-arity]]).
-- `gather` owns births over its body's extent: join on return, cancel and
-  drain on halt ([[decisions/261020_gather|gather]]).
-- `use` links a written path under Σ during checking; its linked body runs
-  when evaluated ([[decisions/260606_cacheless-module-loader|module linking]]).
+- `guard ACQUIRE BODY RELEASE` shields acquisition, installs release before the body's first poll, then releases with the resource and the body's ending. Release observes that ending but cannot consume it; its own halt pre-empts it ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- `within`, `grant` and `audit` scope handlers and context, capabilities and observation ownership, persisting across tail calls.
+- `spawn` runs a block on an owned worker. Its optional title is a syntactic operand, not a function's optional argument ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
+- `gather` owns the births under its body's extent: join on return, cancel and drain on halt ([[decisions/261020_gather|gather]]).
+- `use` links a written path under Σ during checking; the linked body runs when evaluated ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
 
-**Functions over thunks remain functions.** `map`, `for`, `retry`, `attempt`
-and `with-temp-*` compose the existing operators without needing a frame of
-their own. A native attempting to implement a runtime-extent operator must
-instead enter `machine::apply`: a nested machine loses tail position and meets
-`NESTED_MACHINE_LIMIT`.
+**Functions over thunks remain functions.** `map`, `for`, `retry`, `attempt`, `par` and `with-temp-*` are prelude or builtin code over the eight; none needs a frame of its own. A Rust builtin cannot implement a runtime-extent operator: it would run its operand in a nested machine, which loses tail position and has bounded depth.
 
-**`gather` cannot be written over `guard`, because a release sees only what
-was bound when it was installed.** ral has no mutable cell, so a worker born
-later reaches a release only through a frame of its own.
+**`gather` cannot be written over `guard`, because a release sees only what was bound when it was installed.** ral has no mutable cell, so a worker born later reaches a release only through a frame of its own.
 
-- `par`'s live set is a sliding window: it is threaded through the
-  scheduler's accumulator, and every birth and every settle changes it.
-- A frame per birth puts the scheduler's recursive call out of tail
-  position, so nesting depth grows with the item count.
-- A *brood* has a lexical lifetime and a membership that grows at run time,
-  i.e. it is a scoped mutable cell specialised to handles. One `gather` frame
-  holds it, and the scheduler recurses in tail position beneath it. Haskell's
-  `ResourceT` has the same shape
-  ([[related/structured-concurrency|structured-concurrency]]).
+- `par`'s live set is a sliding window threaded through the scheduler's accumulator; every birth and every settle changes it.
+- A frame per birth puts the scheduler's recursive call out of tail position, so nesting depth grows with the item count.
+- A *brood* has a lexical lifetime and a membership that grows at run time: a scoped mutable cell specialised to handles. One `gather` frame holds it, and the scheduler recurses in tail position beneath it ([[related/structured-concurrency|structured-concurrency]]).
 
-The obstruction is conjecturally a lower bound: with lexical brackets as the
-only cleanup construct and no mutable state, guaranteed cleanup of a
-FIFO-shaped live set of n resources needs nesting of depth Ω(n). A nursery
-would then not be macro-expressible (Felleisen 1991) from brackets. The
-conjecture is unproved.
+Capture `!{…}` and redirection scope a frame too, but they belong to command and block notation, not to the named forms. `if` and `case` are syntax because their alternatives are syntax, not one ordinary value ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]); `?` elaborates to nested `try`.
 
-Capture `!{…}` and redirection scope `Frame::Capture` and `Frame::Redirect`,
-but are not named forms: they belong to command and block notation. `if`,
-`case` and `?` are syntax for another reason: their alternatives are syntax,
-not a single ordinary value
-([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]).
+## Which construct consumes which signal
 
-Audit ownership is detailed in [[design/audit|audit]]: `audit` hands a trail
-back as data, paired with the body's outcome; the other operators are
-transparent to its collection.
+A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming the scope that owns it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]). A panic is a defect: it passes every row and unwinds to the machine's base.
 
-See [[design/failure|failure]], [[design/scoping|scoping]],
-[[design/effects-handlers|effects-handlers]], [[design/grant|grant]].
-Cite: RATIONALE §"The grammar is the residue"; `docs/SPEC.md` §3.6, §8.
+| construct | failure | `exit` | stop |
+|---|---|---|---|
+| `try`, `?`, `attempt`, `retry`, `succeeds` | consumes | passes | passes |
+| `audit` | consumes into an `` `err `` outcome | passes, trail dropped | passes, trail dropped |
+| `guard` | runs release shielded, then passes | same | same |
+| capture `!{…}` | passes, noting the bytes it discarded | passes | passes |
+| `within`, `grant`, redirect | undo, pass | undo, pass | undo, pass |
+| `gather` | cancels and drains its children, passes | same | same |
+| pipeline collector | folds into its verdict | tears the siblings down, folds | naming one of its stages: consumes; foreign: tears the siblings down, folds |
+| `await`, `race` | re-raises | re-raises | a cancel or timeout struck in the session: the awaiter's failure; any other stop: re-raises |
+| `poll` | `` `err `` record | re-raises | as `await`: `` `err `` for the converted stop, otherwise re-raises |
+| the top of a run | `Err` ending | `Exited` ending | `Stopped` ending |
+
+- A `guard` release that halts replaces the halt it ran under; one that returns restores it.
+- A worker's base performs the conversion `await` and `poll` report; it consumes any `cancelled` or `timed out` stop not owned by the session root ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
+- `exit` is consumed by nothing but the host. A stop in force at the step before an `exit` wins, because the poll fires first. A worker's `exit` reaches the run that observes the worker and no further.
+
+See also [[design/failure|failure]], [[design/endings|endings]], [[design/scoping|scoping]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/audit|audit]]; `docs/SPEC.md` §3.6, §8.

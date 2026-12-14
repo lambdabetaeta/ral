@@ -1,47 +1,18 @@
 # Exarch's modules form a DAG
 
-**Exarch's top-level modules form a directed acyclic graph: a `crate::` reference from a module to one that already reaches it, outside tests and comments, is a build break.**
+**Exarch's top-level modules form a directed acyclic graph, and the layered pairs fix which side of each boundary a module sits on.**
 
-The layers, leaves first: a module sits one above its deepest dependency, so
-modules on one line are unordered (see
-[[design/exarch-architecture|exarch-architecture]] and [[map/exarch|exarch]]):
+## Why
 
-- `app`, `card`, `clock`, `latch`, `library`, `site`, `skill`
-- `provider`
-- `config`, `policy`, `record`
-- `bus`, `net_policy`, `prompt`, `wallet`
-- `schedule`
-- `enquiry`
-- `shell_eval`
-- `agent`
-- `port`, `signals`
-- `boot`, `host`, `tui`
-- `headless`
-- `cli`, `lib`
+- `provider` below `record`: a provider speaks the wire and knows nothing of the durable log. `record` below `bus`: it publishes through its `Publish` trait, never to a concrete bus.
+- `bus` below `agent` and `schedule`: the bus owns the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
+- `agent` below `port`, `host`, `tui` and `headless`; `port` below `host`, `tui`, `headless` and `vm`: the host launches and joins roots, and the port addresses them without retaining their launch.
+- Frontends reach agents only through `port`: `tui` and `headless` name none of `agent`, `bus` or `host`, and `vm` names neither `agent` nor `bus` ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). Only `lib` depends on `vm`.
 
-Each boundary says what the lower layer is spared:
+## Where
 
-- `provider` knows no `record`: a provider speaks the wire and nothing of the session's durable log.
-- `record` knows no `bus`: it publishes through its `Publish` trait, never to a concrete bus.
-- `bus` knows no `agent`: it owns `AgentMailbox` / `AgentAddress` and uses
-  ral scopes for life/exchange cancellation. `schedule` and `shell_eval`
-  reach that mailbox without depending on its agent owner.
-- `agent` knows no `port` or `host`: `agent` and `bus` sit below `port`,
-  which sits below `host`, `tui` and `headless`. The host launches and joins
-  roots; the port addresses them without retaining their launch.
-- Frontends reach agents through `port`: `tui` names neither `agent`, `bus`
-  nor `host`; `headless` names neither `agent` nor `bus` (it may observe its
-  host's feed). Outside the crate, only `host` and `port` reach agents
-  ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]).
-- `shell_eval` knows no `agent`: the desk is reached through `ral_core::carrier::Host`.
-- `prompt` and `enquiry` know no `agent`: both are read by the agent, never the converse.
+`lint/tests/arch/exarch_layering.rs`, over every production `crate::` reference between top-level modules (`main` counts as `lib`; test scaffolding is skipped): `exarch_modules_form_a_dag` rejects a cycle and every violated `LAYERED` pair; `frontends_reach_agents_through_the_port` pins the frontend reach and the `vm` rule. The full layering is on [[map/exarch|exarch]].
 
-Pinned by `exarch/tests/layering.rs::{exarch_modules_form_a_dag,
-frontends_reach_agents_through_the_port}`. The graph is every production
-`crate::` reference between top-level modules, `main.rs` counting as `lib`; the
-first test rejects a cycle and each ordered pair of `LAYERED`
-(`provider < record`, `record < bus`, `bus < agent`, `agent < port`,
-`port < host`, `port < tui` and the rest), and the layers above are the graph as
-it stands, not an order the test fixes beyond those pairs.
-`control_commits_belong_to_record_and_bus` keeps control commits in `record/`
-and `bus/`.
+## See also
+
+[[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]], [[design/exarch-architecture|exarch-architecture]].

@@ -1,56 +1,17 @@
 ---
-generated_at_commit: 63a7d5a4
-generated_at_date: 2026-11-12
+generated_at_commit: 41a1ca7e
+generated_at_date: 2026-12-13
 covers_paths: [core/src/shell/prelude.ral]
 ---
 
-# Map: core / shell / prelude
+# Map: core / prelude
 
-`core/src/shell/prelude.ral` is the standard library, written in ral and baked into the
-binary at build time. `build.rs` reads it once, scanning its top-level `let`
-bindings into `PRELUDE_EXPORTS` and the `##` summary above each into
-`PRELUDE_DOCS` — the table `help` and `explain` print from
-([[map/core/builtins|builtins]]), since only values and schemes survive the
-bake — and each host's build script serialises the annotated
-IR — typechecked by the `typecheck::bake_prelude` pass the runtime also uses,
-[[map/core/typecheck|typecheck]] — as a `postcard` blob via
-`shell::boot::bake_prelude`, which documents the schema hazard
-(`core/src/shell/boot.rs`). The host embeds it with `baked_prelude!`. It
-is evaluated once per bake, on a core-only shell, and its bindings are seated
-whole in every shell by `BakedPrelude::seat`: a prelude that fails to run
-panics rather than seating a partial one.
+**`core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.** Its exports are the top-level `let`s of the file and `docs/SPEC.md` §14; the `##` line above each is its `help` and `explain` text.
 
-The prelude holds the *library-level* surface: higher-order list and string
-combinators (`for`, `reduce`, `take-while`, `drop-while`, `take`, `drop`,
-`enumerate`, `flat-map`, `zip`, `cross`, `nub`, `group-by`, `median-by`,
-`words`, `from-words`, `indent`, `repeat`, `pad-left`, `pad-right`,
-`extension`, `max`, `min`, `maximum`, `minimum`, `map-lines`, `commands` (an `audit`
-report's `` `command `` facts, in trail order), `succeeded` (an `audit`
-report's outcome as a `Bool`), …) layered over the directly-registered Rust
-builtins (`each`, `map`, `filter`, `fold`, …), and the structured fan-out
-over the `gather` and `spawn` control operators: `par` (a bounded parallel
-map that keeps input order in bytes and values), `both` and `first-of`
-([[decisions/261020_gather|gather]]). These are ordinary
-[[design/cbpv|values]] of fixed arity ([[invariants/fixed-arity|fixed-arity]]).
-
-`with-temp-dir` and `with-temp-file` are lexical resource combinators over
-`guard { temp-dir }` / `guard { temp-file }`; release runs `rm -rf` / `rm -f`.
-The body receives the path; its value and grade are preserved. The path is
-removed when the body's extent ends, so workers using it belong inside a
-`gather` in that body. Bare `temp-*` remains available for caller-owned
-lifetimes ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
-Their `##` summaries are served by `explain`, like every prelude binding's.
-`ral/tests/integration/cli/guards.rs` checks release and body endings through
-actual `ral` processes, including the bundled `rm` child on musl.
-
-Structural equality is the `==` / `!=` expression operator; callbacks use
-ordinary lambdas such as `{ |a b| $[$a == $b] }`.
-
-The branching and exception forms `if`, `case`, and `try` are *not* prelude
-bindings — they are IR primitives (`CompKind::If` / `Case` / `Try`, see
-[[map/core/ir|ir]]) introduced by [[map/core/elaboration|elaboration]], alongside
-the seven reserved [[design/control-operators|control operators]]. The prelude
-adds the iteration and collection vocabulary on top of that primitive core.
-
-`docs/SPEC.md` §14 lists the prelude exports; a command name's head is classified once
-at the surface (`Head` in `core/src/syntax/ast.rs`, [[map/core/syntax|syntax]]).
+- `core/build.rs` scans the file once into `PRELUDE_EXPORTS` (the names the elaborator treats as bound) and `PRELUDE_DOCS` (what `help` prints, [[map/core/builtins|builtins]]); only values and schemes survive the bake, so the docs cannot be recovered from the blob.
+- `shell::boot::bake_prelude` returns the type-checked, annotated IR (`typecheck::bake_prelude` over core's own manifest, [[map/core/typecheck|typecheck]]), vets that every phrase is a `Define` of a value, and serialises it as a `postcard` blob; each host's build script writes it and `baked_prelude!` embeds it as a `BakedPrelude`.
+- `BakedPrelude::seat` evaluates the blob once, on a core-only shell, and installs the resulting map as the runtime's prelude tier; every shell of that runtime shares it. A prelude that fails to run panics rather than seat a partial one.
+- **Bake hazard.** `postcard` carries no schema, so a field added to `CompKind`, `Val`, `Pattern` or the scheme vocabulary would silently invalidate an old blob. The guard is that `ral-core` is a build-dependency of every host: any change to it reruns the host's build script and bakes afresh. A file the script reads without core compiling it needs its own rerun line.
+- The prelude holds the library surface: list and string combinators over the Rust builtins (`for`, `reduce`, `zip`, `words`, …), `audit` report readers (`commands`, `succeeded`), and fan-out over `gather` and `spawn` (`par`, `both`, `first-of`; [[decisions/261020_gather|gather]]). Each is an ordinary function of fixed arity ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
+- `with-temp-dir` and `with-temp-file` are `guard` over `temp-dir` / `temp-file`: the body receives the path, the path is removed when the body's extent ends, and the body's value and grade are preserved ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- `if`, `case` and `try` are not prelude bindings: they are IR forms ([[map/core/ir|ir]]), and `try` is one of the eight control operators ([[design/control-operators|control operators]]).

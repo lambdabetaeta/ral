@@ -1,60 +1,32 @@
 ---
 status: active
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [BakedPrelude, bake_prelude, boot_runtime, boot_shell, HostSurface, baked_prelude]
 ---
 
-# Hosting a Shell is a baked prelude plus one boot call
+# Hosting a shell is a baked prelude plus one boot call
 
-**Embedding `ral-core` is `static PRELUDE = baked_prelude!();
-boot_shell(terminal, &PRELUDE)` and the existing per-turn eval entries —
-the rest is host-specific.** The REPL host (`ral`), the agent host
-(`exarch`, [[design/exarch-architecture|exarch-architecture]]), and the
-test harnesses all spelled the same embedding ritual structurally: two
-`postcard` blobs behind two `OnceLock`s, then `Shell::new → seed env →
-register prelude → register type hints`. `core/src/host.rs` names the
-missing type and the one function that deduplicate it.
+**Embedding ral-core is a baked prelude plus one boot call; everything a host does differently happens around that call.**
 
-- **`BakedPrelude` is the missing type.** It holds the build-time IR and
-  scheme blobs and their once-decoded forms (`from_blobs` const,
-  lazy `comp()` / `schemes()`; the scheme blob was later retired, the schemes
-  being read off the IR: `from_blob`); `BakedPrelude::runtime()` bakes from the embedded
-  prelude source for test binaries, which have no build-time blob. The
-  `baked_prelude!()` macro expands `include_bytes!(OUT_DIR/…)` in the host
-  crate (each crate has its own `OUT_DIR`).
-- **`boot_shell(terminal, &BakedPrelude) -> Shell` is the kernel.**
-  Construct, seed default env, register the prelude, register its type
-  hints — everything a turn-evaluating host needs before its own
-  builtins, rc files, or capability frames. Per-turn evaluation reuses the
-  existing `compile_and_typecheck` / `session_schemes` / `eval_top_level`
-  entries unchanged.
-- **The bake moves into core, both halves.** `bake_prelude_to_out_dir()`
-  is the build-script half (parse → elaborate → bake → two blobs into
-  `OUT_DIR`, with rerun-if-changed on the shape-defining files); each
-  host's `build.rs` shrinks to one call. `postcard` leaves both hosts and
-  enters core once.
-- **The schema-evolution hazard collapses to one file.** The baked
-  prelude is a schema-less blob: a shape change to the IR or scheme types
-  silently corrupts a decode unless the rerun-if-changed list pins every
-  shape file. That contract had been spelled in three places that must
-  agree; with the only encode site and the only decode site in
-  `host.rs`, it is one list ([[internals/compilation-ladder|compilation-ladder]]).
-- **No builder, no config bag.** The API is exactly the missing type and
-  the one kernel function; the divergent steps — terminal handling, rc
-  sourcing, the agent watchdog and library, output capture — stay in the
-  hosts, interposed before and after the call.
+## Context
 
-One behavioural shift, verified inert: because `boot_shell` registers the
-prelude (which pushes the user scope) before the host binds `TERMINAL`,
-that binding now lands in the user scope rather than the prelude scope.
-Lookup, completion, and scheme seeding all walk every scope, so the result
-is identical; only `which`'s provenance label for `TERMINAL` shifts from
-`prelude` to `local`, which is the more accurate description of a
-host-injected runtime value ([[map/core|core]], [[map/repl|repl]]).
+Every host (the REPL, exarch, the test harnesses) must decode a build-time prelude blob, construct a shell, seed its environment and register the prelude and its type hints. Copies of that sequence must agree on a schema-less blob, so an IR shape change silently corrupts the decode in whichever copy is missed.
 
-> **Amended 2026-10-06.** No shell exists without choosing its surface:
-> `Shell::new` and `Default for Shell` are gone, and `Shell::root` (crate-private)
-> installs nothing. `HostSurface::shell(terminal)` is the scaffold door (core
-> plus the surface, no env, no prelude), the one a loader or a test dresses;
-> `boot_shell` is that plus the host env and the prelude, seated whole by
-> `BakedPrelude::seat`, which replaces `builtins::register`. One list serves
-> both halves, `CORE_SETS` then the host's sets, and `HostSurface::manifest`
-> hands the checker the same rows the runtime dispatches.
+## Decision
+
+- **The prelude is baked by the host's build script.** `bake_prelude` parses, elaborates and checks `prelude.ral` against core's manifest and returns a blob; the host's `build.rs` writes it to `OUT_DIR` and `baked_prelude!` embeds it as a `static BakedPrelude`. It is a macro because `include_bytes!` must expand against the host's own `OUT_DIR`. `ral-core` is a build-dependency of each host, so a change to the IR's shape recompiles and reruns the script.
+- **Every prelude phrase is a `Define` of a literal or a thunk.** A computed binding could close over facts of the baking process and differ between processes, and a wire child re-derives the prelude tier by name from its own bake instead of receiving it by value.
+- **`BakedPrelude::seat` installs it whole.** The prelude runs once per bake on a core-only shell; the resulting map, frozen, is the Σ prelude tier every shell seated from that bake starts from.
+- **One boot call.** `boot_runtime(terminal, &PRELUDE, &surface)` installs the host's `HostSurface` and then seats the prelude, so the checker and the runtime agree on the builtins by construction. `boot_shell` is that plus a root shell at a cwd with the host's environment seeded. Hosts call `boot_runtime` from their engine installer.
+- **No builder, no config bag.** The divergent steps (terminal handling, rc sourcing, grant layers, output capture, watchdogs) stay in the hosts, interposed around the call. A per-run entry is not part of embedding: evaluation goes through the engine protocol and `Shell::run` ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]).
+
+## Rejected
+
+- A builder or configuration struct for the boot call: the only variation is the surface and the terminal, and both are arguments.
+
+## Where
+
+- `core/src/shell/boot.rs`: `BakedPrelude`, `BakedPrelude::seat`, `bake_prelude`, `baked_prelude!`, `HostSurface`, `boot_runtime`, `boot_shell`.
+- `ral/build.rs`, `exarch/build.rs`: the build-script half. `ral/src/startup.rs`, `exarch/src/boot.rs`: the callers of `boot_runtime`.
+- See [[design/exarch-architecture|exarch-architecture]] and [[internals/compilation-ladder|compilation-ladder]].

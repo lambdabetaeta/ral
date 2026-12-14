@@ -1884,7 +1884,7 @@ fn an_abort_passes_a_cleanup() {
     assert!(!*marked.lock().unwrap());
 }
 
-/// The shield is cooperative (ADR 261016_a-cleanup-is-shielded-within-its-grace): a signalled child is a failure `try`
+/// The shield is cooperative (wiki: `decisions/261111_a-guard-acquires`): a signalled child is a failure `try`
 /// catches, the current scope carrying no cause to attribute it to.
 #[cfg(unix)]
 #[test]

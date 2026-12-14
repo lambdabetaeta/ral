@@ -1,0 +1,46 @@
+---
+generated_at_commit: 41a1ca7e
+generated_at_date: 2026-12-13
+covers_paths: [core/src/process/, core/src/process.rs]
+---
+
+# Map: core / process
+
+**`process/` launches, groups, reaps, jails and cancels children; this page points at its files.** `process.rs` re-exports the surface. The flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/cancellation|cancellation]] and [[internals/confined-launch|confined-launch]]; the byte side is [[map/core/io|io]].
+
+## Launch and birth
+
+- `launch.rs` — `Launch`, the owned launch value, and its two births: `spawn` returns `Spawned<Group>`; `spawn_detached` (`cfg(unix)`) returns only a pid. `Ownership` is `Kept` or `Surrendered`. `born` is the one kept-birth body on every platform.
+  - `launch/landing.rs` — `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
+  - `launch/envelope.rs` (Linux) — `EnvelopedLaunch`, a confined payload's mandatory resources ([[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
+  - `launch/setup.rs` — the pre-exec hook's parent-owned context.
+  - the inline modules `windows` and `windows_args` — the raw `CreateProcessW` boundary ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
+- `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, and `reap`.
+- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `output` and `status` ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]]).
+- `report.rs` (Unix) — the report socket: `Witness` is the trampoline's end, `Testimony` the parent's ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
+- `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
+- `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU); entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]]).
+- `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session`, `Domain`, `News` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
+
+## Groups, children and reaping
+
+- `group.rs`, `group/` — `Pgid` (a label that signals nothing), `GroupHandle` and `LeaderGroup` (the capabilities that signal), `Group`, `Membership`, `Placement`. `group/pidfd.rs` (Linux) holds a payload group by pidfd; `group/windows.rs` is a Job Object; `group/unix.rs` is the `pre_exec` placement ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
+- `child.rs` — `ChildHandle` and `into_watch`, the one road to the reaper ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
+- `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch` ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]).
+- `outcome.rs` — `Signal` and `WaitOutcome`; `cancelled_by` names the cause a death carries ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
+
+## Cancellation and signals
+
+- `cancel.rs` — `Scope`, `ScopeNode`, `DurableRoot`, `CancelCause`, `Cancellation`, `forward_ambient`. Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
+- `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — platform handlers that only raise ambient causes, the escalation ladder, and `grace_signal`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
+- `deadline.rs` — one daemon over a heap of armed deadlines: `arm_lifetime`, `arm_callback`, `Deadline`.
+- `fatal.rs` — `Fatal<T>`, a failure latched once and bound to the life it ends.
+
+## Terminal
+
+- `terminal.rs`, `terminal/` — `terminal/lease.rs` (`TerminalLease`, `TerminalAccess`, `TerminalPermit`, public `RequestedTerminalAccess`), `terminal/job_control.rs` (`GroupOwner`, `Placement::command` and `input`), `terminal/loan.rs` and `loan/` (`PreparedTerminalLoan`, `TerminalHold`), `terminal/keys.rs` (key attribution) ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
+
+## Sites
+
+- `site.rs` — the declared launch, wait and jail syscall sites ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).
+- `slot.rs` (Unix) — `clobber_slot`, `dup2` onto a process-global fd for exarch's TUI stderr redirect.

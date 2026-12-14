@@ -1,10 +1,8 @@
 ---
 status: active
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
-verified_at_commit: 9290eb03
-verified_at_date: 2026-11-13
-anchors: [Val, CompKind::Builtin, Explicit, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, VClosRef::residual, VClosRef::block, ValClos::close, ValClos::thunk, ValClos::list, ValClos::map, ValClos::variant, ListRef::cons, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, Env::EMPTY, Node, IrData, admit_sorted_fields, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, CompClosure, Handle::Withheld, Marshalled, outcome_value, ErrorRecord::claim]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Val, CompKind::Builtin, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, ValClos::close, ValClos::thunk, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, Handle::Withheld, Marshalled, outcome_value]
 ---
 
 # Runtime values are value closures
@@ -70,7 +68,7 @@ variables bound in ρ.** A list is ⟨[x₀…xₙ], {xᵢ ↦ vᵢ}⟩, a map
   bind. There is no global counter, and the elaborator never writes the tag.
 - **Operations** (`ListRef`, called by the evaluator and builtins; none
   reimplements them):
-  - *cons, snoc* place one element in the list's own ρ: a persistent push and
+  - *snoc* places one element in the list's own ρ: a persistent push and
     at most one persistent `Env` insert, O(log n).
   - *concat* appends the nodes when both sides share ρ (pointer-equal);
     otherwise the larger side keeps its ρ and each element of the smaller is
@@ -98,15 +96,16 @@ variables bound in ρ.** A list is ⟨[x₀…xₙ], {xᵢ ↦ vᵢ}⟩, a map
 
 **An error is the 0-ary operation `error_r()`; it is never held.** In the
 machine it is `Err(e)`. Its handler (`try`, `poll`, `audit`, a `guard` release)
-turns it into the record `{frame, message, status, site}` (`ErrorFact::record`)
-and the error no longer exists. A caught failure is that record as plain data:
+turns it into the error record
+([[decisions/261105_the-error-record|the error record]], `ErrorFact::record`),
+which replaces the error. A caught failure is that record as plain data:
 `ValClos::from_datum`, closed syntax with ρ = ∅. No value form carries an
 `ErrorFact`.
 
 `raise r` therefore always decodes the record and raises it as the program's
-own claim (`ErrorRecord::claim`): frame, message, status and site are kept; the
-failure's internal typed reason is not. The record programs see is unchanged.
-A worker's failure crosses as an `ErrorFact`, which `await` re-raises live; it
+own claim (`raise` in `shell/builtins/misc.rs`): frame, message, status and
+site are kept; the failure's internal typed reason is not
+([[invariants/raise-makes-a-claim|raise makes a claim]]). A worker's failure crosses as an `ErrorFact`, which `await` re-raises live; it
 is never routed through a record value.
 
 ## Why η, not argument counting
@@ -135,8 +134,8 @@ shell and pass the result.
 
 Every child reads `Marshalled` bytes, which write each handle as its title
 and read it back withheld, so **no live handle is reachable in a child's
-inherited image** ([[map/core/transport|transport]],
-[[design/engine-protocol|the engine protocol]]).
+inherited image** ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]],
+[[map/core/transport|transport]], [[design/engine-protocol|the engine protocol]]).
 
 ## Representation boundaries
 
@@ -163,9 +162,8 @@ partitions.
 
 ## Where
 
-- `core/src/ir.rs`: `Val`, `Node`, `IrData` and its `Fields`, `CompKind::Builtin`,
-  the `Explicit` phase; it names `crate::builtin` and `crate::handle`, nothing
-  in `crate::shell`.
+- `core/src/ir.rs`: `Val`, `Node`, `IrData` and its `Fields`, `CompKind::Builtin`;
+  it names `crate::builtin` and `crate::handle`, nothing in `crate::shell`.
 - `core/src/ir/value.rs`: `ValClos`, `VClosRef`, `View`, the drop trampoline;
   `ir/value/list.rs`: `ListRef` and the list operations; `ir/value/map.rs`:
   `MapRef`, `ValClos::map`; `ir/value/first_order.rs`: `FOValue` conversions;
@@ -176,7 +174,7 @@ partitions.
   `BuiltinEntry::residual`.
 - `core/src/shell/evaluator/machine.rs`: `CompClosure`, `Next`,
   `Stack::settle`, `Stack::resume`, `Stack::unwind`;
-  `shell/evaluator/assemble.rs`: cons, snoc and concat for literals and argv;
+  `shell/evaluator/assemble.rs`: snoc and concat for literals and argv;
   `shell/runtime/error/record.rs`: `outcome_value`;
   `shell/builtins/misc.rs`: `raise`.
 - `core/src/handle.rs`: `Handle::Withheld`; `core/src/marshal.rs`,

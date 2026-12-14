@@ -1,49 +1,30 @@
 ---
 status: active
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [StageEval, STAGE_EVAL, PipeNode, Resolution, RedirectState]
 ---
 
-# evaluator/ is the calculus; runtime/ is the plumbing
+# The evaluator is the calculus; exec is the plumbing
 
-**The CBPV machine and the OS plumbing now live in separate module
-trees, so "the calculus is the cheap part" is a fact of the file layout
-rather than a claim about it.** `core/src/evaluator/` had grown to ~9.2k
-lines, over budget relative to the theory; inspection showed the actual
-machine — `comp`, `expr`, `val`, `call`, `case`, `pattern`, `scope`,
-`trampoline`, `capture`, redirect frames, `audit` — is ~2.6k, and the
-other ~6.6k was command/pipeline/transport machinery already coupled to
-it through clean seams. This relocates that machinery to
-`core/src/runtime/`.
+**The CBPV machine and the OS plumbing are separate module trees; the plumbing re-enters the machine only through the stage-evaluation entry.**
 
-- **`evaluator/` is exactly the machine now.** `command/`, `command.rs`,
-  `command_call.rs`, `pipeline/`, `pipeline.rs`, and `transport.rs` moved
-  to `runtime/`; `evaluator/` holds only the eleven machine modules. Zero
-  lines of logic changed — paths, `mod` declarations, and two visibility
-  modifiers only ([[internals/evaluator-machine|evaluator-machine]],
-  [[design/cbpv|cbpv]]).
-- **The up-seam is three verbs.** The runtime re-enters evaluation
-  through `call::invoke`, `eval_block`, and `absorb_tail` — the
-  designated re-entry points. It also reaches `comp::eval_comp`, `audit`,
-  `apply`, and `redirect`, each genuinely used elsewhere crate-wide
-  (builtins, the crate-root child-eval runner, hosts via re-exports), so
-  none narrows below `pub(crate)` without breaking a real caller. Rust's
-  `pub(crate)` cannot make privacy enforce a three-function seam while
-  those helpers serve other consumers; the seam is documented and as
-  narrow as the existing coupling allows.
-- **The down-seam is narrow, not singular.** The pipeline sub-seam is the
-  single call `comp → pipeline::run_pipeline`, as intended
-  ([[internals/pipeline-execution|pipeline-execution]]). Other
-  evaluator→runtime edges remain — `call → command_call::run_call` and
-  `command::EvalRedirect`, `runtime::redirect` (the redirect scope the
-  machine's `Frame::Redirect` enters, with the target-opening doors under it),
-  `evaluator → transport::dispatch` — pre-existing and not collapsible without
-  a logic change. `runtime.rs` names them rather than pretending one edge
-  exists.
-- **The mutual recursion is irreducible; the module edge is not.** A stage
-  body contains closures, so the stage runner must re-enter the evaluator;
-  the recursion cannot be cut. Amended: the evaluator hands the runtime the
-  re-entry as a parameter (`pipeline::StageEval`: `evaluate` and
-  `close_args`, passed to `PipeNode::launch`), `call_external` and the
-  redirect scope live in `runtime`, so `runtime` names no `evaluator` item.
+## Context
 
-Realistic end state, achieved: `evaluator/` at the machine size and
-`runtime/` holding the fd/pgid/signal floor that any Unix shell pays.
+The machine is the part that is theory: computation closures, application, case, patterns, scope. Command spawning, pipeline orchestration and redirect targets are several times its size and touch it only through narrow seams. In one module tree, "the calculus is the cheap part" is a claim; in two, it is a fact of the layout ([[internals/evaluator-machine|evaluator-machine]], [[design/cbpv|cbpv]]).
+
+## Decision
+
+- `core/src/shell/evaluator/` holds the machine and `run_phrases`, the phrase-level verb that threads a session or a `use` body over it.
+- `core/src/shell/exec/` holds command execution, pipeline orchestration, redirect scopes and capture: the fd, process-group and signal floor any Unix shell pays ([[internals/pipeline-execution|pipeline-execution]]).
+- **Down.** The machine enters exec at `PipeNode::run`, `Resolution::of`, `Command::run` and `RedirectState`.
+- **Up.** A stage body is a ral computation, so a stage thread must re-enter the machine; the recursion is irreducible but the module edge is not. The evaluator hands exec a `StageEval` (`run` and `close_argv`, one constant, `STAGE_EVAL`) as an argument of `PipeNode::run`, so production code under `exec` names no evaluator item.
+
+## Rejected
+
+- A privacy-enforced seam: `pub(crate)` cannot narrow helpers that builtins and hosts also use, so the seam is stated in module documentation and held by the `StageEval` parameter.
+
+## Where
+
+- `core/src/shell/exec.rs`: the seam statement. `core/src/shell/exec/pipeline.rs`: `StageEval`, `PipeNode`.
+- `core/src/shell/evaluator/machine.rs`: `STAGE_EVAL`, passed at the pipeline rule. Only exec's unit tests also name it, to build a stage runner.

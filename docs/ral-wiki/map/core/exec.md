@@ -1,0 +1,38 @@
+---
+generated_at_commit: 41a1ca7e
+generated_at_date: 2026-12-13
+covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
+---
+
+# Map: core / exec
+
+**`shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.** Running an external is ral's one effect operation ([[design/exec|exec]]); a pipeline is a positional byte wire ([[design/pipelines|pipelines]]); the flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/exec-judgment|exec-judgment]] and [[internals/pipeline-execution|pipeline-execution]].
+
+## The seam with the machine
+
+- Down: the [[map/core/evaluator|machine]] enters at `Resolution::of`, `Command::run`, `RedirectState` (held by `Frame::Redirect`) and `PipeNode::run`.
+- Up: a ral-written stage runs on a thread that re-enters the machine through `pipeline::StageEval` (`run`, `close_argv`); the machine supplies the value `STAGE_EVAL` (`shell/evaluator/machine.rs`), and `pipeline/thread.rs` builds every stage's `StageEval` from it ([[decisions/260610_evaluator-runtime-split|evaluator-runtime-split]]).
+
+## Files
+
+- `resolve.rs` — `Resolution::of` resolves a head to `Env`, `Handler` or `External` ([[design/name-resolution|name-resolution]], [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]]). Only the `External` arm is looked up and admitted by the grant ([[map/core/authority|authority]]).
+- `command.rs` — one external, as a typestate: `Command<Request>` (`from_name`), `Command<Lookup>` (`lookup`), `admit`, `prepare` to `Prepared`, `start` to `Started`; `StartFailure` owns what a failed start leaves; `ending` reads the child's exit. `Command::run` takes an admitted command alone through these; `Shell::run_external` is the entry for a host holding no syntax; `would_run` looks a name up without launching. `check_argv` is the runtime half of [[invariants/exec-argv-is-words|exec-argv-is-words]]. The launch and its failure blame are [[internals/an-external-end-to-end|an-external-end-to-end]].
+- `command/detach.rs` — the body of the `detach` native: the same lookup, admission and preparation with `Ownership::Surrendered`, then `Prepared::detach` ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
+- `record.rs` — `CommandRecord`, the one `Observed::Command` an external keeps, begun from an admitted `Command` and ended once.
+- `redirect.rs` — `RedirectState`, the one interpreter of a redirect list: `install`, then `commit`, `abort` or `abandon`; `with_redirects` brackets a synchronous call; `Shell::atomic_write` is the `>` recipe for host writes ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]], [[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]]).
+- `capture.rs` — `with_capture` (stdout into a buffer) and `with_audit_capture` (a tee), over one stream-swapping bracket; the audit buffer is capped by `AUDIT_BUFFER_CAP` (1 MiB per stream).
+
+## Pipelines (`pipeline.rs`, `pipeline/`)
+
+- `pipeline.rs` — `PipeNode::run` resolves the plan, prepares or joins the group, launches each stage onto the collector, rolls back a part-way failed launch, then joins.
+- `pipeline/resolve.rs` — `StageLaunch`, each stage's launch decision (`Direct` external or `Thread`), frozen once ([[decisions/260902_stages-are-threads|stages-are-threads]]).
+- `pipeline/route.rs` — `open_stage_routes` allocates the interior byte pipes from stage position alone; `HeldEdge` is the parent's duplicate of a read end.
+- `pipeline/launch.rs` — wires one stage's endpoints and starts it (`LaunchCx`).
+- `pipeline/thread.rs` — `launch_thread_stage` and `ThreadStage`.
+- `pipeline/stage.rs` — `StageHandle` over `External` or `Thread` stages: `cancel`, `cut`, `listen`.
+- `pipeline/group.rs` — `PipelineGroup` is `Owns(AnchorProcess)` or `Joins(Membership)`.
+- `pipeline/anchor.rs` — the `--ral-pipeline-anchor` child that holds the group's pgid open.
+- `pipeline/sentinel.rs` — the collector's reader on an interior edge, which hears the dead write ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
+- `pipeline/collect.rs`, `pipeline/collect/` — `CollectState`: one event channel, the pure `step` fold, `cancel_all`, `fold` ([[internals/pipeline-collector|pipeline-collector]], [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
+
+The process layer under these files is [[map/core/process|process]]; the byte layer is [[map/core/io|io]].

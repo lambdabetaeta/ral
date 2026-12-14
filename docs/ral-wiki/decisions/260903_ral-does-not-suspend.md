@@ -1,152 +1,47 @@
 ---
 status: active
-generated_at_commit: f1b0a4a4
+amended_by: [decisions/260905_one-delivery-path]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 ---
 
 # ral does not suspend
 
-**A stopped child is resumed, at once, by whoever waits on it: `Stopped →
-SIGCONT`, one rule, every role, every platform that has stops.** There is no
-park, no job table, no `fg`/`bg`/`jobs`/`disown`, no Ctrl-Z gate for stage
-threads, no stop witnessed by the anchor. Background work is `spawn`, which
-already returns a value where `bg` returned a line in `jobs`.
+**A stopped child is resumed at once by whoever waits on it: `Stopped → SIGCONT`, one rule, for every role on every platform that has stops.** ral has no job control: no park, no job table, no `fg`, `bg`, `jobs` or `disown`, and no Ctrl-Z gate for stage threads. Background work is `spawn`, which returns a value where `bg` gives a line in `jobs`.
 
-## Why
+## Context
 
-Stop/continue job control is the 1980 BSD answer to "I started something
-long in the foreground and want my prompt back" on a terminal you could not
-open another of. None of ral's three programs need that: exarch never
-suspends anything it runs, synod runs the shell in a VM, and a REPL user has
-`spawn`, a second window, and Ctrl-C. It was also, empirically, the single
-largest source of complexity and defects in ral's process layer — every
-review finding logged against the pipeline collector this year was a
-stop-tracking seam: a level with one edge, a stale edge after settlement, a
-`parked` latch that never cleared (see the "risks accepted" and "an early
-draft got exactly this line wrong" entries in
-[[decisions/260903_event-driven-pipeline-collector|event-driven-pipeline-collector]]).
+- Stop/continue job control answers "I started something long in the foreground and want my prompt back" on a terminal one could not open another of. exarch never suspends anything it runs, synod runs the shell in a VM, and a REPL user has `spawn`, a second window and Ctrl-C.
+- The cost lies in tracking a stop, not in resuming one: a state level per stage, a park, a table and a gate, whether or not `bg` and `fg` exist as commands. The design space is therefore binary: either stops are tracked, or they do not exist here.
 
-The record elsewhere agrees. fish implements job control in full, on one
-reaper and one job table, and it has been a perpetual defect source for
-expert maintainers (fish issue #3952: `SIGTTOU`/foreground-restore races),
-to the point of disabling job control outside interactive mode entirely
-(fish PR #8021). nushell shipped for years with none of it, and the failure
-mode of doing nothing — Ctrl-Z stops the foreground program with no way to
-resume it (elvish #988 is the identical bug) — eventually forced a minimal
-freeze/unfreeze in nushell 0.103 (PR #14883), which promptly grew demand for
-more (`#15196`, `#15202`: resume without refocusing, a `jobs` list). Nobody
-in this small sample has found a middle point that stays small.
+## Decision
 
-The design space this leaves is binary, not a dial. Either stops are
-tracked — which costs the gate, the levels, the park, and the table whether
-or not `bg`/`fg` exist as commands, because the expense is *tracking* a
-stop, not *resuming* one — or stops do not exist here at all. The second,
-done right, is one row of the collector's fold: an ownerless stop answered
-with `SIGCONT` and nothing else.
+- **Every stop is answered with `SIGCONT` by the reaper's own scan and posted to nobody** ([[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]). An outcome has no stop case, so no collector, pipeline or lone waiter can represent one.
+- **Ctrl-Z visibly does nothing.** Clearing `VSUSP` on the tty is not enough: `vim` reads a literal `^Z` and raises `SIGTSTP` on itself regardless of the terminal's special characters, so any rule that cancels the pipeline on a stop would kill the editor on a habitual keystroke. Answering every stop with `SIGCONT` stops it, resumes it within the same wait, and it redraws. `kill -STOP` from outside is undone the same way.
+- **The anchor ignores `SIGTSTP`, `SIGTTIN` and `SIGTTOU`**, so it never stops and needs no resuming.
+- **`SIGTTIN` cannot cycle** (stop, `CONT`, re-read, stop) while nothing ral launches reads the controlling terminal from a non-foreground group. The precondition is enforced where terminal input is routed, not where the signal lands: terminal input is withheld from a child placed in a fresh session, which has no terminal.
+- **No write outlives the frame that staged it.** Because no wait can stall on a stop, a redirect's staged write is committed or aborted when its redirect ends ([[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]]).
+- **Unaffected:** the terminal loan and `tcsetpgrp`, the terminal lease ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]), the anchor as pgid-keeper and Ctrl-C witness, cancellation with grace, thread stages ([[decisions/260902_stages-are-threads|stages-are-threads]]) and the collector's fold ([[internals/pipeline-execution|pipeline-execution]]).
 
-## The mechanism, and why it is the one chosen
+## Rejected
 
-Clearing `VSUSP` on the tty is not enough by itself: `vim` reads a literal
-`^Z` keystroke and calls `raise(SIGTSTP)` on itself regardless of the tty's
-special-character table, so a "stop cancels the pipeline" rule would kill
-the editor on a habitual keystroke — elvish's bug, with worse consequences,
-and exactly what drove nushell toward freeze/unfreeze instead.
-
-Answering every stop with `SIGCONT` is total, and that totality is the
-point: `vim` stops, is resumed within the same wait loop, and redraws —
-Ctrl-Z visibly does nothing, which is the honest message for a shell that
-does not park. `kill -STOP` sent from outside is undone the same way,
-correctly, for the same reason. `SIGTTIN` (a background process touching
-the controlling tty) would in principle cycle stop → `CONT` → re-read → stop
-again, but with no `bg` there are no backgrounded, tty-attached pipelines to
-begin with: a `spawn` worker never receives the tty (`boundary_stdin`
-gives it `Null`/`Empty` instead), so the cycle's precondition cannot arise.
-The invariant lives where the routing decision is made, not where the signal
-would land.
-
-The anchor goes one step further and ignores `SIGTSTP`/`SIGTTIN`/`SIGTTOU`
-outright (`core/src/runtime/pipeline/group.rs`), so it essentially never
-stops and never needs resuming — one fewer party the one rule has to reach.
-
-**Correction, 2026-09-04:** what remains of "stop" in the code is one arm,
-once, not two — `reaper::scan_one` (`core/src/process/reaper/unix.rs`)
-answers a stop with `SIGCONT` and posts nothing for it, so no subscriber,
-pipeline or standalone, ever sees one.
+- **Tracking stops** (a park, a job table, a gate): the cost above, paid whether or not `fg` exists.
+- **Freeze and unfreeze to the foreground** as a minimal `fg`: it buys back the gate and the levels. It stays the fallback shape if real use demands `fg`.
+- **Cancelling the pipeline on a stop:** it kills any program that stops itself on `^Z`.
 
 ## Consequences
 
-**Deferral goes with the park it existed for.** A write could formerly
-outlive the frame that staged it only because a stopped pipeline could sit
-parked, unresolved, for an arbitrary human-scale interval; once no wait can
-stall on a stop, no write can either. `WriteFate::Defer`,
-`WriteOutcome::Deferred` (and its wire word `"deferred"`), and `StagedWrite`
-are gone. `PendingWrite` (`core/src/runtime/command/redirect.rs:63`) now
-carries its own abandoning `Drop` — commit-by-value on an `Option<Staged>`,
-so the ordinary drop path is a no-op once `commit`/`abandon` has already
-emptied it, and the only remaining path is "nobody committed, so clean up
-the temp file."
+- A user who wants `fg` uses `spawn` for work meant to run in the background from the start, and Ctrl-C then a re-run under `spawn` for work that was not.
+- A program that must be stopped, such as a debugger target, is `spawn`ed and inspected from outside ral.
+- Windows has no stops and no process groups in the Unix sense, so several `cfg(unix)` branches have no Windows counterpart.
 
-**`GroupRole` collapses to a bool.** `Foreground` versus `Background` was a
-distinction job control drew — a background job doesn't own the terminal,
-so `fg` exists to promote it. With no promotion, the only question left is
-`owned: bool`, and terminal ownership itself moves to whichever site holds
-the `Placement` that decides it, rather than being read off the role.
+## Where
 
-**What stays, because it was never about stops.** `TerminalLoan` /
-`tcsetpgrp` — `vim` still needs the terminal, whether or not it can ever be
-stopped and resumed by a job table. `TerminalLease`. `PipelineRelay`
-(Ctrl-C). The anchor as pgid-keeper and Ctrl-C witness. `PgidPolicy`.
-`Placement::readable`. Cancellation with grace. Thread stages. The collector's
-fold itself, which shrank by exactly the rows this decision removed rather
-than being replaced.
+- `core/src/process/reaper/unix.rs`: `scan_one`.
+- `core/src/shell/exec/pipeline/anchor.rs`: the anchor's ignored signals.
+- `core/src/process/terminal/job_control.rs`: `Placement::input`.
+- `core/src/shell/exec/redirect.rs`: `PendingWrite`.
+- Pinned by `wait_revives_an_ownerless_sigstopped_child` in `core/src/shell/exec/pipeline/collect/tests.rs` and `a_sigstopped_watched_child_is_running_again_when_killed` in `reaper/unix.rs`.
 
-## Risks accepted
-
-- **A user who genuinely wants `fg`.** The answer today is `spawn` for work
-  meant to run in the background from the start, and Ctrl-C followed by a
-  re-run under `spawn` for work that was not. If this proves wrong in
-  practice, nushell's minimal freeze/unfreeze-to-foreground is the fallback
-  shape — but it buys back the gate and the levels, so it should be resisted
-  until real use, not speculation, demands it.
-- **A program that must be stopped** — a debugger target, `kill -STOP` for
-  inspection from outside. Not a shell's job under this decision: `spawn`
-  it, and inspect it from outside ral with the operating system's own
-  tools.
-- **`SIGTTIN` cycling** is impossible only as long as nothing ral launches
-  reads the controlling tty from a non-foreground process group.
-  `boundary_stdin` enforces that today, from `Placement::readable`; the
-  invariant is named here because it is the one precondition the whole
-  mechanism leans on, and it is enforced at the routing site, not the
-  signal site.
-- **Windows** has none of this — no `SIGTSTP`, no process groups in the
-  Unix sense — and loses nothing by the decision; several `cfg(unix)`
-  branches simply disappear rather than needing a Windows equivalent.
-
-## Non-goals
-
-- No per-command process groups, subreapers, or cgroups for an unconfined
-  run; a killed external's descendants remain the group owner's to end, as
-  in every POSIX shell.
-- No change to terminal ownership (`tcsetpgrp`), the terminal lease, or
-  Ctrl-C handling — those are the parts of "job control" that were never
-  about stop/continue.
-
-## Superseded and unamended
-
-Supersedes, in part,
-[[decisions/260820_a-stage-ral-stopped-has-no-failure|a-stage-ral-stopped-has-no-failure]]:
-its forgiven-death rule for a reader-gone kill is unchanged, but its two
-clauses describing a *parked* pipeline no longer hold — there is no park to
-abandon held read ends, and a stop no longer wedges a collector until `fg`.
-
-**Amended by** [[decisions/260905_one-delivery-path|one-delivery-path]]:
-`PipelineRelay` is gone from "What stays" — Ctrl-C reaches a pipeline's
-processes through the collector alone. The anchor stays, as pgid-keeper and
-as the witness of what the kernel already delivered to the group.
-
-See [[decisions/260902_stages-are-threads|stages-are-threads]],
-[[decisions/260903_event-driven-pipeline-collector|event-driven-pipeline-collector]],
-[[decisions/260613_terminal-foreground-ownership|terminal-foreground-ownership]],
-[[decisions/260619_terminal-lease|terminal-lease]],
-[[internals/pipeline-execution|pipeline-execution]],
-[[internals/cancellation|cancellation]], [[map/core/io-process|io-process]],
-[[map/repl|repl]]; `docs/SPEC.md` §11.6, §7.6.
+See [[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[internals/cancellation|cancellation]] and `docs/SPEC.md` §11.6.

@@ -1,75 +1,35 @@
 ---
 status: active
-verified_at_commit: 96e103a5
-verified_at_date: 2026-11-01
-anchors: [AgentMailbox::drain, AgentMailbox::next, answer, AgentLog::append_steering, AgentLog::append_tool_results]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [AgentMailbox::drain, AgentMailbox::next, Agent::answer, AgentLog::append_steering, AgentLog::append_tool_results]
 ---
 
 # Tool-boundary steering for the prompt queue
 
-A queued prompt belongs to the running turn as soon as the tool protocol reaches a safe boundary.
+**A queued prompt enters the transcript at the first whole tool-result batch boundary, never inside a batch.**
 
-## The decision
+## Context
 
-**The root TUI prompt queue drains at whole tool-call batch boundaries before
-the next assistant step, not inside the provider's pending `tool_use` block.**
+A human types while the agent works. The provider protocol requires every tool call of an assistant message to be answered before any user message follows, so input cannot land inside a pending batch. Waiting for the exchange to end wastes the steering, so the earliest safe point is the end of the batch.
 
-- `PromptQueue` is a shared `bus` object: `Tui::prompt_queue` gives `pump` the same queue `App::enqueue` writes and the pending strip renders. Default sinks expose an empty queue.
-- `Session::dispatch` stages the whole assistant tool-call batch under one
-  `thread::scope`. Same-batch `agent` calls spawn before the join phase, so
-  sibling agents overlap.
-- After every assistant-requested tool id has a real or cancelled `ToolResult`,
-  dispatch drains the root prompt queue. A drained prompt is appended as a
-  model-visible user message before the next provider request.
-- Sub-agents do not consume the root queue.
-- Any prompt not drained mid-turn still reaches the model at the exchange boundary (`Inbox::next_or_idle`), coalesced oldest-first.
-- A session *read* (`/branch`, `/context`, `/resources`) drains at the same
-  tool boundary and runs at its place in the typed order, each delivery
-  around it landing as a steering line of its own; a *rewrite* (`/clear`, `/evict`, `/rewind`, `/quit`) waits for the exchange
-  boundary and holds everything typed after it. The three command classes
-  are the [[map/exarch/frontend|frontend]] page's.
+## Decision
 
-## Why this shape
+- After every call of the assistant's batch has a real or cancelled result, the owner drains its mailbox and appends each queued prompt as a model-visible steering line before the next provider request ([[invariants/steering-lands-between-batches|steering-lands-between-batches]]).
+- Queued input steers the next assistant step; it does not stop the later calls of the batch the model already issued. The batch runs in order, each call answered synchronously (a `spawn` answers with a start receipt), so there is nothing to serialise.
+- Each agent drains its own mailbox; sub-agents never consume another agent's queue.
+- A prompt not drained mid-exchange reaches the model at the exchange boundary (`AgentMailbox::next`), oldest first.
+- A session read (`/new`, `/branch`, `/context`, `/resources`) drains at the same boundary and runs at its place in the typed order, each delivery around it landing as a steering line of its own. A rewrite (`/clear`, `/evict`, `/rewind`, `/close`) waits for the exchange boundary and holds everything typed after it.
+- The exchange still ends ready for the user ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 
-The queue may steer work already in motion without breaking provider protocol or
-serialising sibling agents:
+## Rejected
 
-- tool-call protocol stays closed: every assistant-requested tool id gets a `ToolResult` before any user prompt follows;
-- same-batch parallelism is preserved for forking tools such as `agent`;
-- queued input redirects the next assistant step, not tool calls the model
-  already issued in the current batch;
-- the pending strip is faithful because the worker drains the same queue the UI displays;
-- the turn still exits through `ReadyForUser` ([[invariants/turn-ends-ready|turn-ends-ready]]), so nudge and compaction gates keep their old shape.
-
-## Boundary
-
-The boundary is the assistant's whole pending tool-call batch. Draining earlier
-would let a queued prompt stop later calls in the same batch, but that would also
-serialise same-batch `agent` calls. The protocol does not require that: it only
-requires every assistant-requested tool id to receive a `ToolResult` before any
-user message is appended.
-
-So dispatch stages the whole batch, lets same-batch tools overlap where their
-tool implementation permits it, appends every result, then appends the queued
-prompt before the next provider request. The tradeoff is explicit: queued user
-input no longer prevents later calls in the already-issued batch from running;
-it steers the next assistant step.
+- **Drain inside the batch.** A prompt between a tool-call message and its results breaks the provider protocol; one that cancelled the batch's remaining calls would discard issued work.
+- **Drain only at the exchange boundary.** Steering would arrive after the work it was meant to redirect.
 
 ## Where
 
-- **`exarch/src/bus/mailbox.rs`** — `AgentMailbox::drain` (the tool-boundary drain: reads and deliveries in typed order, stopping at a rewrite) and `AgentMailbox::next` (the exchange boundary).
-- **`exarch/src/record/session.rs`** — `AgentLog::append_steering` admits a user message only while an assistant reply is awaited, one record per message; `AgentLog::append_tool_results` closes the batch first.
-- **`exarch/src/agent/deliberate.rs`** — `answer` appends the tool results, then walks the drained arrivals in order: a read runs, a delivery is appended as steering.
-
-## Covered
-
-- `deliberate::tests::a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` — a `/resources` and a prompt queued from inside a batch: the fold precedes the next assistant step, and the prompt lands as steering at that boundary.
-- `deliberate::tests::a_read_queued_after_a_prompt_runs_after_it_lands` — the reverse order holds too: the arrivals are taken as typed.
-- `deliberate::tests::a_prompt_queued_across_an_interrupt_opens_the_next_exchange_over_the_whole_context` — a cancelled batch admits nothing.
-- `bus::inbox::tests::inbox_mid_exchange_drain_takes_reads_in_order_and_holds_at_a_rewrite`.
-
-## The hard rule
-
-A queued prompt reaches the model at the first safe boundary: after all currently pending tool ids have results. It is never inserted between an assistant tool-call message and the required tool responses. A slash-shaped line that names no command is prompt text like any other.
-
-See also [[map/exarch/frontend|frontend]] and [[map/exarch/agent|agent]].
+- `exarch/src/bus/mailbox.rs`: `AgentMailbox::drain` takes reads and deliveries in typed order and stops at a rewrite; `AgentMailbox::next` is the exchange boundary.
+- `exarch/src/record/session.rs`: `AgentLog::append_steering` admits a message only while an assistant reply is awaited; `AgentLog::append_tool_results` closes the batch first.
+- `exarch/src/agent/deliberate.rs`: `Agent::answer` appends the results, returns on cancellation, then walks the drained arrivals in order, running a read and appending a delivery as steering.
+- Tests: `a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` and `a_read_queued_after_a_prompt_runs_after_it_lands` (`exarch/src/agent/deliberate/tests.rs`); `drain_takes_messages_batches_reads_and_wakeups_until_the_first_rewrite` (`exarch/src/bus/mailbox/tests/queue.rs`).

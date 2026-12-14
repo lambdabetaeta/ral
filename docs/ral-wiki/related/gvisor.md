@@ -1,61 +1,25 @@
 ---
-verified_at_commit: d9abfb52
-verified_at_date: 2026-09-11
-against: [design/two-enforcers, design/exec, decisions/260715_vm-workspaces-cross-by-copy]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+against: [design/two-enforcers, design/guest-machine, design/egress, decisions/260906_seccomp-is-a-typed-deny-set]
 ---
 
 # gVisor
 
-Google's `runsc`, Apache-2.0 (not vendored,
-not linked). **gVisor is a userspace reimplementation of the Linux syscall
-ABI, in Go: the Sentry intercepts every syscall a container makes and answers
-most of them itself**, with a second process — the Gofer — proxying the
-filesystem calls it does not serve directly. Both run under their own fixed
-seccomp allow-list, since each is one program whose syscall surface is known
-in advance.
+**gVisor answers a confined program's system calls by reimplementing the Linux kernel ABI in userspace; ral narrows what a program may ask the real kernel and leaves reimplementation-strength isolation to the synod guest machine.**
 
-**ral is not that.** ral is authority over effects composed from OS
-primitives — bwrap, Landlock, seccomp — under two enforcers, not a
-reimplementation of the kernel interface a confined program sees
-([[design/two-enforcers|two-enforcers]], [[design/exec|exec]]).
-A confined command still talks to the real kernel; ral narrows what it may
-ask for rather than answering on the kernel's behalf. Where ral asks "should
-this envelope run hostile code at all", the answer is
-[[decisions/260715_vm-workspaces-cross-by-copy|the VM boundary]]: the Sentry
-is gVisor's answer to the question ral assigns to a VM, not to bwrap.
+In Google's `runsc` the *Sentry*, written in Go, intercepts every system call a container makes and answers most itself; the *Gofer*, a second process, serves the filesystem calls the Sentry does not. Each runs under its own fixed seccomp allow-list, since each is one program whose syscall surface is known in advance.
 
-## What this change takes from it
+## Where ral stands
 
-- **Typed syscall rules.** `runsc`'s filter config
-  (`runsc/boot/filter`, `runsc/fsgofer/filter`) is Go structs naming a
-  syscall and its allowed argument shapes, compiled to BPF at startup — the
-  same shape [[decisions/260906_seccomp-is-a-typed-deny-set|our own deny-set]]
-  now takes, one level removed: theirs is the only program: an allow-list
-  each of these two processes owns outright; ours is a deny-set stacked over
-  whatever `exec` admits.
-- **Weakenings as first-class data.** `config.Warnings` computes what a
-  chosen configuration gives up and returns it as data, not a log line, for
-  the caller to print. `HostEnvelope` is ral's own version: a probed value
-  naming which invariant this host cannot hold, so the render is pure in it
-  rather than a gap a confined command discovers by failing silently.
-- **Confining the confiner.** The Gofer runs under its own, tighter
-  seccomp-BPF program — a process trusted with real filesystem access still
-  gets the narrowest surface its own job needs, not the Sentry's. ral's
-  bundled-tool child is the analogous case: a future tighter filter keyed on
-  *who* the payload is, once `Filter` has shown the deny-set composes. Not
-  in this change ([[decisions/260906_seccomp-is-a-typed-deny-set|the ADR's]]
-  "Not in this change").
+- **A confined command talks to the real kernel.** ral composes bwrap, Landlock and seccomp under two enforcers and narrows what the program may ask; it never answers on the kernel's behalf ([[design/two-enforcers|two-enforcers]]).
+- **The Sentry's job is the guest's.** Where hostile code needs a kernel of its own between it and the host, ral's boundary is the synod guest, a virtual machine whose kernel nothing on the host shares ([[design/guest-machine|guest-machine]]).
+- **ral's seccomp filter is a deny-set.** An allow-list suits one fixed program. An envelope runs whatever `exec` admits, so an allow-list would turn every unanticipated system call into an unattributable kill ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
+- **Network is a veto in the grant and a host list in the guest.** `grant`'s `net` axis withholds the network or leaves it; a guest's egress tunnels only to port 443 of exact allowed hostnames ([[design/egress|egress]]).
+- **No OCI.** `runsc` is a container runtime; ral has no image, bundle or `runc` shim.
 
-## What it does not
+## What ral borrows
 
-- **The Sentry itself.** Reimplementing the syscall ABI in userspace is a
-  different security boundary than ral's — closer to the VM workspace's job
-  ([[decisions/260715_vm-workspaces-cross-by-copy|vm-workspaces-cross-by-copy]])
-  than to an envelope around one external command.
-- **OCI plumbing.** `runsc`'s config surface is a container runtime's; ral
-  has no image, no bundle, no `runc` shim to be compatible with.
-
-One loose end noted in passing: `sandboxexec/proto` declares a
-`domain_allowlist` field (`sandbox_options.proto`) for network-domain
-filtering — this checkout of gVisor never reads it back out. Not a lead for
-ral; `net` stays a bit, not a list (decision 2 of the deny-set ADR).
+- **Typed syscall rules.** `runsc`'s filters are Go values naming a system call and its allowed argument shapes, compiled to BPF at startup. ral's deny-set is likewise a value that renders to BPF and names the denied call in a diagnostic, so enforcement and explanation cannot drift.
+- **Weakenings as data.** `runsc` returns what a configuration gives up as a value for the caller to print. ral probes which envelope invariants a host cannot hold into one value, so the envelope's rendering is pure in it and a confined command never meets a gap silently.
+- **Confining the confiner.** The Gofer, trusted with real filesystem access, runs under a tighter filter than the Sentry. ral applies one deny-set to every payload; a filter keyed on which payload runs, such as a bundled tool, would be the analogue.

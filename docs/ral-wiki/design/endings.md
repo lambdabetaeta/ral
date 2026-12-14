@@ -1,242 +1,95 @@
 # Endings
 
-**`Ending` describes every ending; `ExitCase` describes what a frame can
-observe.** A panic runs no release, so the latter is not an `Ending` projection.
-Lifetime and failure are independent obligations. A loose worker's ending is
-its own, not an implicit failure of the run or session that started it.
+**Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.** `Ending` describes every ending; `ExitCase` describes what a frame can observe, and a panic runs no frame.
 
 ## The type and its projections
 
 ```text
 Ending<V, F, S> = Ok(V) | Err(F) | Exited(u8) | Stopped(S) | Panic(String)
-End              = Ending<Value, Error, Stop>
-Done             = Ending<(), ErrorRecord, CancelCause>
-protocol::Ending = Ending<FOValue, ErrorFact, CancelCause>
-ExitCase<F>      = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
+End             = Ending<ValClos, Error, Stop>          the machine's own
+Done            = Ending<(), ErrorRecord, CancelCause>  worker events and listings
+wire Ending     = Ending<FOValue, ErrorFact, CancelCause>
+ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 ```
 
-`guard`'s release reads `ExitCase<ErrorRecord>`: no success value, no panic.
-It shares `Ending`'s tag table and four payload types; a unit test pins its
-closed type to `Done::ty()` without `panic`. The machine constructs it once
-from the borrowed body outcome and saves the
-outcome to restore after release. Observation cannot consume that outcome
-([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- `ExitCase` is what a `guard` release reads: no success value and no panic. It shares `Ending`'s tag table and four payload types; a unit test pins its closed type to `Done`'s without `panic`. The machine builds it from the borrowed body outcome and keeps that outcome to restore after the release ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- `Stop { cause, owner, at }` keeps the scope that may consume a stop and the location it unwound through. Errors and stops stay distinct types because observers consume them differently.
+- `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
+- One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data, checker labels and serde.
+- A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
+- A failure appears as `ErrorFact` on the wire, whose `message` and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle, block or function) ends `Err` with status 1.
+- `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
+- The wire and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 
-- `Stop { cause, owner: Option<ScopeId>, at: Option<Prov> }` retains the
-  scope that may consume a stop and the location it unwound through. Errors
-  and stops stay distinct because observers consume them differently.
-- `Settled<T> = Result<T, Break>` remains the machine's currency in flight,
-  not another ending. `End::into_settled` returns or raises; a panic resumes
-  its unwind. `Ending::outcome` separates the ok/err half from the halts,
-  typed `Ending<Infallible, Infallible, S>`; `widen` embeds them back.
-- One tag table names `ok`, `err`, `exited`, `stopped`, `panic` for data and
-  checker labels; serde gives the corresponding kebab-case variant names.
-- A caught run panic is `Ran { ending: Panic(text), … }`, status 101
-  (`PANIC_CODE`), with the checkpoint restored and capture and trail discarded.
-  `Report::Faulted` means only that the report was lost: what ran is unknown.
-- The wire error is the `ErrorFact` (`{frame, reason, site}`, a total site),
-  serialized through its first-order encoding with the typed reason. `Done`
-  carries its projection, the `ErrorRecord` a program reads: `[frame, message,
-  status, site]`, with `message` and `status` derived from the reason. A
-  non-data result (handle, block or function) becomes `Err`, code 1, completed
-  from the run's retained base and rendered with its reason-derived advice.
-  Exarch's exit tip reads the wire fact's `reason()`.
-- `Report::Ran(Ran { ending, rendered, single_command, captured, trail })`
-  holds rendering and run context outside the cases; hosts pass the `Ran`
-  whole. `Ok` has no redundant status; command-exit wording is derived.
-
-### Who consumes what
+## Who consumes what
 
 | Observer | `ok` | `err` | `exited` | `stopped` | `panic` |
 |---|---|---|---|---|---|
 | Run top (`End`) | value | error | byte | `Stop` | text |
-| Wire ending | `FOValue` or boundary `err` | record | byte | cause | text |
+| Wire ending | `FOValue`, or `err` if not data | record | byte | cause | text |
 | `poll`'s `ready.outcome` | data | record, including a converted own stop | re-raise | foreign: re-raise | resume unwind |
-| `audit B` | data | record | pass, drop trail | pass, drop trail | unwind |
+| `audit B` | data | record | passes, trail dropped | passes, trail dropped | unwind |
 | `guard` release (`ExitCase`) | Unit | record | byte | cause | no release |
-| `await`, `race` winner, brood join | return | raise | raise | raise | resume unwind |
-| `first-settled`, `is-done` | do not inspect ending | same | same | same | same |
+| `await`, `race` winner, gather join | return | raise | raise | raise | resume unwind |
 | Worker `done`, `workers` row (`Done`) | Unit | record | byte | cause | text |
-| Batch `--audit` | value | record | byte | cause | text |
-| Batch result | silent, 0 | rendered, failure code | silent, chosen code | rendered, cause code | rendered, 101 |
-| Batch loose-worker `done` | silent | silent | silent | silent | silent |
-| Last returning run's loose-worker join | drop | drop | drop | drop | drop |
-| REPL line | print value | rendered | end session | rendered | rendered |
-| REPL loose-worker `done` | next-prompt claim gate, `Done::said` | same | same | same | same |
-| Boot | `settled` settings or `capabilities-refused` diagnostic (host exit 2) | rc failure: rendered, derived code | code | rendered, code | rendered, 101 |
-| Exarch tool result | VALUE, 0 | rendered; exit tip iff reason is a process `Exited` | chosen code | rendered; timeout tip iff `TimedOut` | rendered + panic tip |
-| Exarch loose-worker `done` | admission claim gate: card and wake together | same | same | same | same |
-| Synod `Display::Done` | unnarrated | same | same | same | same |
-| Pipeline collector | last value | ranked verdict | tear siblings down, rank | forgive by stage name; foreign: tear down, rank | tear down, resume at fold |
+| Pipeline collector | last value | ranked verdict | tears siblings down, ranks | forgives by stage name; foreign: tears down, ranks | tears down, resumes at the fold |
+| Host exit | 0 | failure code | chosen byte | cause's code | 101 |
 
-A worker base converts an in-session `Cancelled`/`TimedOut` stop to its own
-error before these observations; foreign stops remain escapes
-([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
-The REPL hook `Outcome` remains a host coarsening of reports and transport
-loss, not a parallel ending: it folds errors, panics and lost reports into
-its hook-fault policy.
+`first-settled` and `is-done` never inspect an ending. A worker's base converts an in-session `cancelled` or `timed out` stop to its own error before these observations; every other stop remains an escape ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]], [[design/control-operators|control-operators]]). Hosts word and draw each ending in their own presentation, mapped in [[map/core/engine-protocol|engine-protocol]], [[map/exarch/cards|cards]] and [[map/repl/loop|loop]].
 
 ## One rendering, one status
 
-**`End::render` supplies the diagnostic; hosts print it verbatim.** One
-private `Diagnosis` feeds one renderer, borrowing the session's `ExitHints`,
-with error and stop constructors
-supplying fields rather than constructing an error just to draw a stop.
-`Ok`, `Exited` and reader-gone stops draw nothing; `Err` and other stops draw
-carets or compact reports; `Panic` draws spanless `run panicked: …`.
+**`Ending::render` supplies the diagnostic and hosts print it verbatim.** `Ok`, `Exited` and reader-gone stops draw nothing; `Err` and other stops draw carets or a compact report; `Panic` draws a spanless `run panicked: …`.
 
-**A failure that reports success is unrepresentable.** Two traits split the
-family by whether success is in range. `FailureCode::failure_code(&self) ->
-NonZeroU8` belongs to what can only fail: `CancelCause`, `Stop`,
-`Failure`, `Reason`, `Error`, `ErrorFact`, `ErrorRecord`.
-`ExitCode::code(&self) -> u8` belongs to what may succeed: an `Ending` (`0`,
-the failure's code, the chosen exit byte, the cause's code, or 101) and a
-`Break`. `Report::code` delegates for `Ran` and reads the nonzero status of
-`Static`/`Faulted`. The process edge is `std::process::ExitCode::from(u8)`.
+**A failure that reports success is unrepresentable.** Two traits split the family by whether success is in range. `FailureCode::failure_code` returns `NonZeroU8` for what can only fail: a cause, `Stop`, `Failure`, `Reason`, `Error`, `ErrorFact`, `ErrorRecord`. `ExitCode::code` returns `u8` for what may succeed: an `Ending` and a `Break`. `Report::code` delegates for a run and reads the stored `NonZeroU8` of a refused or faulted report. The process edge is `ExitCode::from(u8)`. Pinned by [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] and [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]].
 
-| Integer door | Rule |
-|---|---|
-| External failure | retain raw `i32` in `Failure::Exited`; `failure_byte` clamps into `1..=255` when deriving the failure code |
-| `exit n` | refuse outside `0..=255` |
-| `fail m` | `String`, reason `Raised(Claim { m, 1 })`, code 1 |
-| `raise e` | any record is a `Claim` with its own frame, message, status and site, refused at status 0 and above 255 |
+| Ending or reason | status |
+|---|---:|
+| `Ok` | 0 |
+| `exit n`, `n` in `0..=255` (anything else is refused) | `n` |
+| external `exited n` | `n` clamped into `1..=255` |
+| external `signaled s`, not a cancellation | `128 + s`, clamped into `1..=255` |
+| `not-found` | 127 |
+| `not-runnable` | 126 |
+| `raised` claim | the claim's status (1 for `fail`) |
+| `timed-out` reason, `TimedOut` stop | 124 |
+| `cancelled` reason, `Cancelled` stop | 143 |
+| `Interrupted` stop | 130 |
+| `Terminated` stop | 143 |
+| `Aborted` stop | 131 |
+| `ReaderGone` stop | 141 |
+| `denied`, `io`, `invalid`, `evaluation`, `state`, `compile`, `launch`, `protocol`, `host`, `invariant` | 1 |
+| `Panic` | 101 |
+| a run refused before evaluation | 2 for a parse failure, 1 for a type failure |
 
-- The clamp's floor is **1**, not 0: Windows `NTSTATUS` read as `i32` may be
-  negative, and a failed command must not become success. `Failure::Exited`
-  keeps its raw `i32` for the message and the denial/limit hints; those hints
-  read the raw reason, never `code`.
-- **One failure-code table lives on `Reason`.** `Error`, `ErrorFact` and
-  process failures delegate to it (`ErrorRecord` stores its status), `process` through `Failure`: `exited`
-  clamps, `signaled` gives 128+s, `not-found` 127, `not-runnable` 126,
-  `timed-out` 124, `cancelled` 143, `raised` its claim's status (1 for `fail`). Typed operational families
-  (`denied`, `io`, `invalid`, `evaluation`, `state`, `compile`, `launch`,
-  `protocol`, `host`) and `invariant` also give 1. `Reason::stopped` maps the two
-  causes a worker converts, `Cancelled` and `TimedOut`, onto their reasons, so
-  a converted stop takes its code and words from the table. A panic belongs to
-  the ending, code 101.
-- Stored host rejection statuses (`Rejection.status`, `Report::Static` and
-  `Faulted`) remain `NonZeroU8`. A desk refusal retains its typed `Reason`,
-  with no status field; `WireError` carries it separately from report context
-  and ordered stored hints. Serde and data's `NonZeroU8` decoder refuse 0;
-  data's `u8` decoder refuses integers outside `0..=255`. Neither is another clamp.
-- `exited n` is an ending (the computation ran `exit n`) and, separately, a
-  `Failure` of a process (`process [.., failure: exited n]`); it is not itself a
-  `Reason`. See [[decisions/261105_the-error-record|the error record]].
-- Command-audit `fact::Command.status` is `u8`, since a command can succeed;
-  the two command-audit observers read `Break`'s `code`.
-- Signal handlers call `failure_code` without allocation or locking, widening
-  only at `_exit`/`ExitProcess`. `Failure::Signaled` projects `128 + n` through
-  `failure_byte`; `Signal::of_status` decodes a status to a signal only where
-  a supervisor left no word
-  ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
-  The utility subprocess's own `i32` clamp in
-  `core/src/uutils.rs` is outside the shell ending family and is unchanged.
-
-## Unit and the two encodings
-
-**A Unit variant payload is absent.** It is enforced at the two doors:
-`datum::tag` (and `Value::variant`) writes it absent, and `datum::untag`, the
-one read door, reads an explicit Unit as absent. Nullary decoders therefore
-match absence alone; payload decoders read absence as Unit. Other payloads
-still must match their type. No decoder, `Ending`'s included, needs a Unit
-special case.
-
-- **Wire:** generic serde is externally tagged in kebab-case:
-  `{"exited":3}`, `{"stopped":"timed-out"}`. `Ending<(), …>::Ok(())`
-  serializes as `{"ok":null}`; the actual protocol alias carries `FOValue`,
-  so its Unit result is `{"ok":"unit"}`. An error carries the record.
-- **Data:** `Datum` gives payload-less `` `ok ``, `` `err record ``,
-  `` `exited 3 ``, `` `stopped cause `` and `` `panic text ``. `Display::Done`
-  stores core `Done` through `data::datum::as_datum`: serialize the encoded
-  `FOValue`, deserialize then `Done::decode`. For example its Unit outcome is
-  `{"variant":{"label":"ok","payload":null}}`, not serde's `{"ok":null}`.
-- Batch `--audit` projects the whole wire ending with `map` and `Datum`,
-  without re-decoding a record or inventing a fallback. Its legible JSON is
-  a separate presentation: `{"tag":"exited","payload":3}` and
-  `{"tag":"ok"}` for Unit. `audit B` still hands over only ok/err.
-
-No reader decodes one ending encoding as the other. Old wire and
-session-record shapes need not decode; no compatibility is owed.
+- A stop's code is the POSIX shell's for the signal its cause stands for: `128 +` SIGINT, SIGTERM (what `kill` sends), SIGQUIT or SIGPIPE; `TimedOut` is 124, as `timeout(1)`. A cause's code does not depend on whether it met a poll or a torn-down child.
+- The clamp's floor is 1, not 0: a Windows `NTSTATUS` read as `i32` may be negative, and a failed command must not become success. `Failure::Exited` keeps its raw `i32` for the message and the denial and limit hints.
+- `exit` refuses a number outside `0..=255` rather than clamping, which would silently change a chosen number. `fail` takes text and `raise` reports the record's own claim.
+- In code the table is `FailureCode for Reason` and `for CancelCause`, with `Error`, `ErrorFact` and process failures delegating and `ErrorRecord` storing its status. `Reason::stopped` maps the two causes a worker converts, `Cancelled` and `TimedOut`, to their reasons, so a converted stop takes its code and words from the table.
+- `exited n` is an ending (the computation ran `exit n`) and, separately, a `Failure` of a process (`process [.., failure: exited n]`); it is not a `Reason`.
+- Signal handlers call `failure_code`, which allocates and locks nothing; `Signal::of_status` decodes a status to a signal only where a supervisor left no word ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
+- A command-audit observation's status is `u8`, since a command can succeed.
 
 ## Three lifetimes
 
 | Work | Does its failure count? | When it stops |
 |---|---|---|
-| Brood: a gather or worker body's children | yes (I4) | owner joins on return, cancels and drains on halt |
-| Loose session `spawn`/`watch` | only explicit `await`, `race` or `poll` observes it | returning batch waits; halting session takes it down |
-| External `detach` | no | outlives the session |
+| Brood: a gather or worker body's children | yes | the owner joins on return, cancels and drains on halt |
+| Loose session `spawn` or `watch` | only an explicit `await`, `race` or `poll` observes it | a returning batch waits; a halting session takes it down |
+| Top-level `detach` | no | outlives the session |
 
-**Lifetime ⟂ failure.** `Run.last` puts the session's wait inside the run's
-frame, before its closing poll. Only a returning body enters it. `outlive`
-uses `claim_first` and `replay`, not a second wait loop: claim still-unclaimed
-session workers in birth order, write stdout then stderr, drop all five
-endings. The script retains its own value and status. Cancellation during
-the wait or a replay failure can still halt the run.
+**Lifetime is independent of failure.** A run that asks for it (`Run.last`, which batch sets) waits for its loose workers inside its own frame, before its closing poll. Only a returning body enters the wait: it claims each unclaimed session worker in birth order, writes its stdout then stderr, and drops all five endings. The script keeps its own value and status; cancellation during the wait or a failed replay can still halt the run ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
-Taking workers down on return makes `spawn { write-report }; echo done` a
-timing race with silent data loss. Waiting gives the written program a stable
-lifetime without making its independent workers an implicit success condition.
-A batch worker failure emits no failure notice or diagnostic and never changes
-the run's status; its written bytes are replayed. Halts (`exit`, uncaught
-failure, stop, panic) skip the wait; session teardown takes workers down
-silently in batch. REPL quit keeps its existing taking-down line. Exarch
-session end is also a halt.
+- Taking workers down on return would make `spawn { write-report }; echo done` a timing race with silent data loss. Waiting gives a program a stable lifetime without making its independent workers an implicit success condition.
+- A halt (`exit`, an uncaught failure, a stop, a panic) skips the wait, and session teardown takes the workers down.
+- The cost is explicit: a forgotten `spawn { serve }` holds a returning script open. Cancel it, halt the run, or `detach` an **external** meant to outlive the session; a ral block has no outlive form ([[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 
-The cost is explicit: a forgotten `spawn { serve }` holds a returning script
-open. Cancel work no longer needed, use `exit` or Ctrl-C to halt, or use Unix
-`detach` for an **external** meant to outlive the session. A ral block has no
-outlive form.
+## A notice observes claim state
 
-## A notice observes claim state, not future intent
+**A host announces a worker's `done` only if the worker is unclaimed at the instant it would announce.** A worker is unclaimed while `Running` or `Ready`; `Stopping` is claimed, and a consumed worker has no row.
 
-`WorkerState::unclaimed` is `Running | Ready(_)`. `Stopping` is claimed; a
-consumed worker has no row, so absence also means claimed. An announcing host
-requires a present unclaimed row **when it observes the notice**; the one gate
-is `DoneEvent::unclaimed_in(&rows)`:
+- A claim before the check suppresses the announcement; a later `await` cannot retract one already made.
+- The REPL checks at its next prompt and exarch at admission of the surfaced batch; batch, `-c` and stdin scripts announce nothing.
+- `Done::said` supplies every host's words. A worker is not a process, so its failure is not worded `exit N`.
 
-- REPL holds `DoneEvent`s until `Session::iterate` reaches the next prompt
-  (not inside prompt rendering), probes once, then prints one
-  faint `note: worker #id (title) …` per still-unclaimed result. A failed probe
-  announces nothing.
-- Exarch gates at batch admission: only an unclaimed result gets both the
-  `Display::Done` card and the model wake. A failed probe announces nothing.
-  Other surfaced values replay even when the `done` is suppressed.
-- Batch, `-c` and stdin scripts silently consume `done`; they announce none.
-
-A claim before that check suppresses the announcement. A later `await` cannot
-retract an announcement already made at an earlier prompt or admission.
-`Done::parts`/`said` supplies every host's words: `returned`, `failed: …`
-(the record's `message`), ``ran `exit 3` ``, the cause's message, or
-`panicked: …`. A worker is not a process; its failure is not worded `exit N`.
-
-## Shapes not taken
-
-- A concrete engine enum plus host enums, or `Settled` plus panic everywhere:
-  parallel copies survive; three payload parameters are sufficient.
-- Convert every stop to an error record: foreign stops would become data to
-  `try` or `poll`, erasing the consumption boundary.
-- A sixth wire-only non-data case: failure at the boundary is `err`.
-- Rendering inside each case, duplicate command-exit flags or an always-zero
-  success status: these are run context or derivable facts.
-- Batch `exit ↦ ok ()`, or treating panic as no ending: the report lies.
-- Replay every completion card but gate only the wake: a claimed result is
-  still spuriously announced.
-- A second dispatch for work that outlives its run: its report would need merging; the wait and
-  its bytes, cancellation and trail belong inside the last run.
-- A status newtype for the entire family: success is in range for an ending
-  and out of range for a failure, so `u8` and `NonZeroU8` behind two traits,
-  not one type. Keep no inherent or const `code`; enum matching is
-  signal-safe without it.
-- A separate wire `Failure { record, status }`: it stores the status twice and
-  re-decodes the record to read its reason.
-- Accept an explicit Unit payload in each nullary decoder: thirty copies of
-  one rule; `untag` is the door.
-- Clamp `exit`: silently changes a chosen number. Its door refuses.
-  `fail` takes text, not a number; `raise` reports the record's claim.
-
-## Where
-
-The code is mapped in [[map/core/engine-protocol|engine-protocol]],
-[[internals/a-turn-end-to-end|a run, end to end]],
-[[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]],
-[[map/exarch/cards|cards]] and `docs/SPEC.md` §8, §11, §13.4, §16.3.
+See also [[internals/a-run-end-to-end|a-run-end-to-end]], [[design/failure|failure]], [[internals/cancellation|cancellation]]; `docs/SPEC.md` §8, §11, §13.4, §16.3.

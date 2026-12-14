@@ -1,102 +1,58 @@
 ---
-generated_at_commit: d56977ff
-verified_at_commit: d56977ff
-verified_at_date: 2026-11-03
-against: [design/cbpv, design/types, design/pipelines, internals/evaluator-machine]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+against: [design/cbpv, design/capture, design/pipelines]
 ---
 
-# Call-by-push-value — the substrate, taken as surface design
+# Call-by-push-value, and its graded variant
 
-Levy, *Call-by-Push-Value: A Subsuming Paradigm*, TLCA 1999; the 2003 book
-*Call-by-Push-Value: A Functional/Imperative Synthesis*.
-
-**ral is CBPV in the wild: Levy's calculus is not just its IR but its surface
-design.** "A value *is*, a computation *does*" is realised as a user-facing
-discipline — data never executes, and only a forced command in head position
-touches the world ([[design/cbpv|cbpv]],
-[[invariants/ir-pure-cbpv|ir-pure-cbpv]]).
+**Levy's call-by-push-value is ral's surface design, not only its IR: values and computations are separate sorts the user writes with different syntax. ral's returner carries a producer grade rather than CBPVE's effect grade, the pipe sits outside the calculus, and computation products are dropped.** The ral side is [[design/cbpv|cbpv]] and [[design/types|types]].
 
 ## What ral takes whole
 
-- **The two sorts, surfaced as the two sigils.** Values vs computations is
-  Levy's split; ral exposes it as `$name` (dereference, never forces) against
-  head position (force). The thunk `{M}` is `U`; a command returning `A` is an
-  `F`; blocks are literally `U(A → B)` — the CBV image of functions, written
-  honestly.
-- **Sequencing is `to`, and it earns its keep in inference.** ral's `let` over
-  a command is Levy's `M to x. N`. Generalisation at `Bind` needs **no value
-  restriction** precisely because CBPV sequences the effect *before* binding —
-  the thing generalised is always a value whose effect has already happened
-  ([[design/types|types]]); the variables of data of an undecided shape are
-  weak instead, and a `let` leaves them alone. The substrate does real type-theoretic work.
-- **The subsumption is live, not historical.** Eager application is the
-  call-by-value image; passing a `{M}` thunk recovers a call-by-name call site
-  term-by-term. Both disciplines are expressible and neither is baked in —
-  which is Levy's theorem used as a language-design budget.
-- **The machine is the CK reading, now literally a CEK machine.** ral's
-  evaluator steps a focus ⟨M, E⟩ against a stack of frames, each frame
-  carrying the environment it resumes under
-  ([[internals/evaluator-machine|evaluator-machine]]). A call pushes one
-  `Arg` frame per argument; β consumes each on entry, binding its name in
-  the closure's environment. The body runs in tail position, so depth is
-  exactly `stack.len()`. That is Levy's jumping intuition, *calling a
-  procedure is a jump, and returning is also a jump*, with the stack
-  discipline enforced by the module's two doors,
-  `evaluate` and `apply`, rather than by a calculus of stacks.
+- **The two sorts are two sigils.** `$name` dereferences a value and never forces; a bare head forces. The thunk `{M}` is `U`, a command returning `A` is an `F`, and a block is `U(A → B)`.
+- **Sequencing is `to`.** `let` over a command is `M to x. N`. Because the computation runs before its result is bound, what a `let` generalises is a value, and no value restriction is needed ([[design/types|types]]).
+- **The subsumption is live.** Eager application is the call-by-value image; passing a thunk `{M}` is a call-by-name call site. Neither discipline is baked in.
+- **Evaluation is the CK reading of the calculus**, with an environment on each frame ([[internals/evaluator-machine|evaluator-machine]]).
 
-## Divergences (extensions, mostly)
+## Divergences
 
-- **`F` carries a grade, a producer kind; a command is `F^w Unit`.** ral's
-  returner is Levy's `F A` with an atomic annotation: `F^p A` produces a value
-  and `F^w Unit` produces output and nothing else. A command — an external, a
-  builtin that writes, a handler arm standing in for one — is the latter, so
-  `{ echo hi }` is `{Command}` and `{ 'hi' }` is `{Returns String}`. The grade
-  says how a result is produced, not whether anything is written, so
-  the body `echo pre; return 5` has type `F^ν Int` for a fresh ν, printed
-  `Returns Integer`. That `let x = hostname` binds the text
-  `hostname` writes is the one coercion `cap : F^w Unit ⇝ F^p String`, which the
-  checker inserts only where a `let` binds a command
-  ([[design/capture|grades and capture]], [[design/types|types]]). Levy's
-  adjunction is unchanged; grades are unified like type variables.
-- **The pipe is a new computation combinator, and it is not a typing fact.**
-  CBPV composes computations by sequencing and application only. ral adds `|`,
-  whose static rule says just that a stage feeds the next by writing — `Γ ⊢ M : F^ε Unit`
-  and `Γ ⊢ N : F^ε' B` give `Γ ⊢ M | N : F^ε' B`, the value the final stage's. What the
-  combinator *does* is operational: it connects `M`'s stdout to `N`'s stdin with an
-  operating-system pipe. A ral-written
-  stage runs its own CEK machine on an OS thread, in a child `Shell` seeded
-  from the parent's session; only an external command is a process, and
-  only externals are members of the pipeline's process group, which the
-  parent shell itself is not
-  ([[design/pipelines|pipelines]],
-  [[decisions/260902_stages-are-threads|stages-are-threads]]). It is not a
-  CBPV connective; it is exactly where ral is a shell rather than a
-  λ-calculus, and the honest
-  reading is that the shell's one composition operator lives outside the
-  calculus rather than being encoded into it.
-- **No computation products.** ral's computation types are `F A` and
-  `A → C`, full stop; Levy's `Πᵢ Bᵢ` is absent. Where it would be used, a
-  record of thunks — a value product of `U`s — serves.
-- **The effect interface is fixed.** Levy's calculus is effect-agnostic; ral
-  pins the operation signature at the external-command boundary
-  ([[design/exec|exec]]), the Plotkin–Power
-  layer over CBPV
-  ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
+- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. The one coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]).
+- **The pipe is outside the calculus.** CBPV composes computations by sequencing and application only. `|` is an added combinator whose static rule says only that a stage feeds the next by writing; its content, connecting stdout to stdin, is operational ([[design/pipelines|pipelines]]). It is where ral is a shell rather than a λ-calculus.
+- **No computation products.** Computation types are `F A` and `A → C`; Levy's `Πᵢ Bᵢ` is absent, and a record of thunks, a value product of `U`s, serves in its place.
+- **The effect interface is fixed.** Levy's calculus is effect-agnostic; ral pins one operation signature, external-command execution ([[design/exec|exec]]), the Plotkin–Power layer over CBPV ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
+
+## CBPVE: ral's grade is not an effect grade
+
+McDermott's CBPVE annotates the returner `F_e A` with a grade `e` from an **ordered monoid** `(E, ≤, 1, ·)`: `1` is no effect, `d·e` is running `d` then `e`, and `d ≤ e` means `e` is more permissive. ral's grade has none of the three:
+
+- **No `1`.** The grade says whether a computation's result is its output, not whether it writes: `echo pre; return 5` has type `F^ν Int` for a fresh ν. What a computation may do to the world is the grant's business, never its type.
+- **No `·`.** A sequence takes its tail's type. A union grade would need a least upper bound at every `;` and would reopen "value or output?" for `F^w Int`.
+- **No `≤`.** A grade variable binds only `p` or `w`, and arms meet by unification. A free unit producer unifies as a command; a `let`-fixed `p` producer does not.
+- **The bind applies no grade action.** CBPVE's `Γ ⊢ M to x.N : ⟨⟨d⟩⟩C` acts on the continuation's type so that the operand's behaviour survives a function-shaped tail. ral's bind returns `N`'s type untouched: a `p` operand's value is bound, a `w` operand's output captured.
+
+**An effect grade buys nothing in a shell.** A may-write grade is CBPVE's first example (`E` a powerset of operations, `·` union, `≤` inclusion). But a shell's effects are those of opaque children: whether an external reads its stdin, reads part of it or ignores it is unknowable, so the grade of most computations is a free variable that no rule reads. CBPVE's examples are languages whose operation set the type system owns; a shell's is not.
+
+**Coherence.** For a graded monadic semantics, coherence of implicitly graded terms fails in general: two grade derivations of one ungraded term need not denote the same thing. The paper's sufficient condition:
+
+> **Definition 11.** An ordered monoid `E` has *left-cancellative upper bounds* if, whenever `d·e₁ ≤ d′ ≥ d·e₂`, there exists `e′` with `e₁ ≤ e′ ≥ e₂` and `d·e′ ≤ d′`.
+>
+> **Theorem 12.** If `E` has left-cancellative upper bounds, coherence holds in every graded model.
+
+A monoid whose multiplication is its join satisfies it with `e′ = e₁ ⊔ e₂`, so a may-use analysis is coherent for free; one that counts writes or tracks order multiplies differently and must be rechecked. ral's grades form no monoid, so the theorem does not apply; it is the check a ral effect system would owe.
+
+**Where ral would narrow CBPVE** if it graded by effect:
+
+- **No subtyping.** CBPVE relates value types (`U C <: U D`, componentwise at products and sums) and makes the arrow contravariant in its domain. ral has no subtyping, so a thunk with slack cannot be re-typed and every arrow is invariant.
+- **One coercion, not a subtyping derivation.** CBPVE has `coerce_D M` over all of `<:`; ral has `cap`, written by the checker only at a binding.
 
 ## What ral could borrow
 
-- **The proof vocabulary, when SPEC §4 is formalised.** Levy's stack machine
-  and the adjunction models with stacks are the off-the-shelf framework in
-  which the frame stack and `Settled<Value>` become statements about stacks,
-  and the machine's correctness a simulation result — the jumping-semantics
-  paper is the bridge.
-- **The βη-theory for the pure fragment.** [[design/cbpv|cbpv]]'s "equational
-  reasoning in the pure fragment" can cite CBPV's equational theory verbatim
-  rather than re-deriving it.
+- **Levy's stack machine and the adjunction models with stacks**, in which the frame stack becomes a statement about stacks and the machine's correctness a simulation result.
+- **CBPV's βη-theory** for the pure fragment, which [[design/cbpv|cbpv]] can cite instead of re-deriving.
+- **CBPVE's graded-monad semantics** (`F_e A` as `e∗ F T⟦A⟧`) and its `⊤⊤`-lifting logical relation, should the shell want an effect discipline over its syscall signature.
 
-Cite: Levy, *Call-by-Push-Value: A Subsuming Paradigm* (TLCA 1999, Zotero
-`EBD23DBT`); *Call-by-Push-Value: A Functional/Imperative Synthesis* (2003,
-Zotero `GMGNPJTX`); *Jumping Semantics for Call-By-Push-Value* (Zotero
-`83ADMPBG`); *Adjunction Models for Call-By-Push-Value with Stacks* (Zotero
-`3JTC3NB8`). ral side: RATIONALE §"Values and commands"; `docs/SPEC.md` §2,
-§5.
+Cite:
+- Levy, *Call-by-Push-Value: A Subsuming Paradigm*, **TLCA** 1999, [doi:10.1007/3-540-48959-2_17](https://doi.org/10.1007/3-540-48959-2_17); *Call-by-Push-Value: A Functional/Imperative Synthesis*, Springer 2003, [doi:10.1007/978-94-007-0954-6](https://doi.org/10.1007/978-94-007-0954-6).
+- Levy, *Adjunction Models for Call-By-Push-Value with Stacks*, **Theory and Applications of Categories** 14, 2005.
+- McDermott, *Grading Call-By-Push-Value, Explicitly and Implicitly*, **FSCD** 2025 (LIPIcs 337), [doi:10.4230/LIPIcs.FSCD.2025.28](https://doi.org/10.4230/LIPIcs.FSCD.2025.28).

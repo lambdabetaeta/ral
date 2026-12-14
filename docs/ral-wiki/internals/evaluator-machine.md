@@ -1,18 +1,19 @@
 ---
-verified_at_commit: 9290eb03
-verified_at_date: 2026-11-13
-anchors: [Machine, Stack, Stack::step, Stack::settle, Stack::eval, Stack::eval_rules, Stack::resume, Stack::unwind, Stack::call, Stack::reserve, Stack::guard_release, CompClosure, Next, Frame, Frame::abandon, Frame::Gather, Frame::Acquire, Frame::Guard, Frame::Cleanup, ValClos, ValClos::close, ValClos::thunk, View, BuiltinEntry::eta, BuiltinEntry::residual, CompKind::Builtin, Node::new, Occ::of, Env, restrict, Signature, lookup, run_phrases, Phrase, evaluate, apply, NESTED_MACHINE_LIMIT, force, force_val, BroodGuard, exit_brood, exit_case, ExitCase]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Machine, Stack, Stack::step, Frame, Frame::abandon, CompClosure, Next, ValClos::close, ValClos::thunk, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
 # The evaluator: a CEK machine for CBPV
 
-**The machine steps a computation closure or unwinds a break; a produced
-value meets its continuation in the same step.** Lexical bindings travel with
-code; shell effects act on the caller's live state.
+**The evaluator is a CEK machine over checked CBPV: it steps a computation
+closure or unwinds a break, a produced value meets its continuation in the
+same step, and lexical bindings travel with code while shell effects act on
+the caller's live state.**
 
 - The rules below describe checked `Val` / `CompKind` IR, not surface ral
   ([[internals/compilation-ladder|compilation ladder]],
-  [[invariants/ir-pure-cbpv|IR invariant]]).
+  [[invariants/a-primitive-takes-only-values|IR invariant]]).
 - `Machine { cclos, stk }` is the configuration. `CompClosure =
   Settled<(Arc<Comp>, Env)>` is ⟨M, ρ⟩ or `Err(Break)`; there is no value
   register and no runtime `return V` node. `Stack` is K plus the run's
@@ -20,6 +21,14 @@ code; shell effects act on the caller's live state.
   methods, so `Machine::run` keeps ownership of every frame across a panic.
 - Value representation: [[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]].
   Symbol map: [[map/core/evaluator|evaluator]].
+
+## Why a CEK machine
+
+- **Extent is structural.** A binder's scope is the environment a frame carries, never an ambient scope pushed and popped around calls.
+- **Tail calls are structural.** β consumes its `Arg` frame and enters the body, so no call frame remains and no boundary must re-absorb an escaping tail call.
+- **Force is not a bracket.** Entering a thunk pushes nothing, so a store write in its body (`cd`) persists; `within` and `grant` are the scoped forms and their frames hold the undo.
+- **ρ is lexical, the store is not.** ρ is a persistent map captured by restriction ([[invariants/a-closure-keeps-only-what-it-mentions|a closure keeps only what it mentions]]); grants, handlers, overrides and cwd are the live store, read by policy code and changed only by frames that hold their undo.
+- **Depth is counted in frames, before the effect.** Only K grows, so recursion is bounded by the frame count, not the host stack; the cost is that a builtin applying a function nests a machine on the host stack, bounded separately.
 
 ## Notation
 
@@ -70,6 +79,8 @@ close(V,ρ,Σ) = ⟨V,ρ↾occ(V) + Σ's answers for missing direct names⟩    
   bounds: `Env ≤ 16`, `ValClos ≤ 48`, `Frame ≤ 128` bytes.
 - No sink, cwd, handler stack, worker ownership or lease enters a capture:
   forcing restores bindings, not shell state ([[design/scoping|scoping]]).
+- A same-thread block or function runs in the caller's shell, never a copy
+  ([[invariants/a-same-thread-body-runs-in-the-callers-shell|same-thread body]]).
 
 ## Application and force
 
@@ -164,9 +175,9 @@ unwind(Try(h),Escape(a),K;σ) = ⟨raise Escape(a) | K;σ⟩
 ```
 
 - The handler is closed and the body forced before `Try` is pushed; the popped
-  `Try` cannot catch its handler's failure. `record` is the plain
-  `[frame, message, status, site]` data, after which the error no longer
-  exists; a returned block runs later, outside the catch.
+  `Try` cannot catch its handler's failure. `record` is the plain error record
+  ([[decisions/261105_the-error-record|the error record]]), which replaces
+  the error; a returned block runs later, outside the catch.
 
 **`guard` shields acquisition and installs release before the body's first
 poll.** With `o ::= Ok(v) | Err(b)`, `restore(Ok(v)) = D(v)`,
@@ -293,14 +304,20 @@ continuation.**
 - β consumes its `Arg`, and force retains no consumed frame, so tail
   recursion needs bounded stack, not bounded data. Pending binds, cleanup and
   captures retain their work.
-- `Slot`, from `reserve`, guards every computational push against
-  `session.stack_limit` (default 100 000, `--recursion-limit`). The check
-  precedes installation; a refusal unwinds the stack as it stands.
+- **Every frame is counted against `session.stack_limit` before its effect.**
+  `Slot`, from `reserve`, guards every computational push (default 100 000,
+  `--recursion-limit`); only `CallSite` frames are exempt. The check precedes
+  installing a sink, redirect, grant or handler, so a refused push leaves the
+  shell as it stood and the stack unwinds as it stands. Pinned by
+  `stack_cap_refuses_and_leaves_stdout_untouched`.
 - Cancellation is cooperative at binds, sequences, application, β, recursion,
   guard entry and host poll points. No step promises constant work or one poll.
 - A builtin that applies a function nests a machine on the host stack;
-  `NESTED_MACHINE_LIMIT` bounds the nesting. Builtin bodies receive no caller
-  ρ, and no frame crosses a thread or marshalling boundary.
+  `NESTED_MACHINE_LIMIT` (24) bounds the nesting and `Machine::run` refuses
+  past it before any step. The value is calibrated so the nesting fits a
+  worker's stack (`nested_machines_fit_a_worker_stack`). Builtin bodies
+  receive no caller ρ, and no frame crosses a thread or marshalling boundary.
+- A value's depth costs no host stack: [[invariants/value-depth-costs-no-stack|value depth costs no stack]].
 
 **Provenance and panic undo are implementation work the equations erase.**
 

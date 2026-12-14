@@ -1,129 +1,56 @@
 ---
 status: active
-generated_at_commit: e536d55d
+amended_by: [decisions/261016_delimiters-are-handlers-for-poll]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cut, StageObservation::names, StageObservation::forgiven, Settlement::observe]
 ---
-
-> Amended 2026-10-16 by
-> [[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]:
-> the break at the write is a stop, `Break::stopped(ReaderGone, Some(stage))`,
-> naming the writing stage's node, and the collector forgives it by that name;
-> `DeadEdge` and `Error::cancelled(ReaderGone)` are gone.
 
 # The cut is at the write
 
-**An interior edge is dead once its reader stage has ended, and a stage feels
-that death at exactly one place — its next write to the dead edge — and
-nowhere else.** Everything a stage does before that write is its own account
-and runs to completion; nothing after it is promised. The forgiven death is
-unchanged from [[decisions/260820_a-stage-ral-stopped-has-no-failure|a-stage-ral-stopped-has-no-failure]]
-— only the moment of the cut moves, from the instant the reader is reaped to
-the writer's own next write.
+**A stage learns its reader is gone at its next write to the dead edge, and the pipeline forgives exactly that stop, by that stage's name; every other status is kept.**
+
+## Context
+
+- A non-final stage's output is owed to its reader. Once the reader has ended, further output is owed to nobody, so the producer must end, and that ending must not read as its failure.
+- ral holds a duplicate of each interior edge's read end until the writer is observed. EOF is a fact about the write end; SIGPIPE and EPIPE are facts about the read end, so with a second read end always open neither reaches the writer. A producer's own signal disposition never decides its pipeline's verdict.
+- The hold also removes a race. Without it a producer blocked in `write(2)` is woken by EPIPE the instant the last read end closes, before ral can act, and a producer that checks its write errors beats the kill.
+- The kill is `SIGKILL` (`TerminateProcess` with a distinctive code on Windows). Any catchable signal hands the verdict back to the producer's handler table.
+- A recorded exit status is never rewritten. The kill is sent only before the stage is waited, so it lands on a live process or a zombie, and a zombie's status cannot change.
+- Cancellation outranks forgiveness. A death attributed to a cancellation in force is kept even when the signal ral sent was `SIGKILL`: stages and children carry the strongest cause written on them, and a stronger cause displaces the reader-gone one.
+- The residual race is a producer that exits on its own account inside the kill's few microseconds. The race picks which event occurs, the exit or the kill; whichever status is recorded is kept.
 
 ## Decision
 
-- `crate::io::Edge` (`is_dead`/`mark_dead`) is one interior edge's fate: dead
-  once its reader stage has ended, independent of whether anything has
-  noticed yet.
-- A ral-written stage's own write to a dead edge raises the break directly —
-  `Sink::Pipe`'s `DeadEdge`, read back by `Shell::write_sink` as
-  `Error::cancelled(ReaderGone)`. An external's write ral cannot see, so ral
-  reads the edge in its place: once the reader is
-  gone, `pipeline/sentinel.rs::listen` reads the `route::HeldEdge`'s read end
-  it already holds, discards whatever bytes are pending (owed to a reader
-  that left), and takes the first byte written after them as the kill's cue
-  — SIGKILL on Unix, a distinctive-code `TerminateProcess` on Windows.
-- That break, and only that break, is the pipeline's one forgiven death.
-- Everything a stage does before its first dead write is its own account and
-  runs to completion — its stderr, its files, its children that never write
-  the edge, its own exit status if it never writes again. Nothing after that
-  write is promised.
-- A write blocked on a full pipe when the reader leaves is completed into
-  ral's own read and then judged dead: a write not complete when the edge
-  dies does not complete.
-- A stage whose root redirect diverts every byte of stdout to a file never
-  performs the write the cut watches for: `cmd > file | next` runs `cmd` to
-  completion as a corollary of the rule, not as an exemption from it. The
-  static exemption machinery — `feeds_pipe`, `resolve::diverts_stdout` — is
-  deleted.
-- Everything else from 260820 stands: the held read end, so no interior edge
-  ever delivers a broken-pipe signal or a write error to the stage that
-  writes it; SIGKILL/`TerminateProcess`, not a catchable signal; an exit
-  status once recorded is never overwritten; a cancellation already in force
-  outranks forgiveness; a producer that exits on its own account, without
-  writing again, keeps that status.
+- `Edge` is one interior edge's fate, dead once its reader stage has ended outside a teardown. Marking it dead changes nothing for a stage that is not writing.
+- A ral stage's write to a dead edge raises the stop itself. `Sink::Pipe` judges the edge after each chunk it lands, and a chunk that cannot land on a dead edge (pipe full, nobody draining) is the stop too. The stop is `Break::stopped(ReaderGone, Some(stage))`, naming the writing stage's own node, so no `try` in the stage sees it and its shielded cleanups run on the way out ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
+- An external's write is invisible to ral, so a sentinel reads the held read end in its place: it discards the bytes pending when the reader ended, which were owed to a reader that left, and takes the first byte written after them as the cue to kill the stage by pid.
+- A write in flight when the edge dies completes into ral's own read and is then judged dead.
+- The pipeline's one forgiven death is that stop, consumed by the collector by the stage's name: a thread stage's stop naming its own node, and an external's death by the cause the collector sent it. A stop naming any other node is forwarded.
+- Everything a stage does before its first dead write is its own account and runs to completion: its stderr, its files, its children that never write the edge, its own exit status if it never writes again.
+- A stage whose root redirect sends all of stdout to a file never performs the write the cut watches for, so `cmd > file | next` runs `cmd` to completion without a special case.
 
-## Rejected shapes
+## Rejected
 
-- **Keep the demand rule, document it.** The old rule cut a stage the instant
-  its reader was reaped, wherever the stage's thread happened to be —
-  before its first pipe write, even before its child was exec'd, whatever
-  the scheduler chose. That is lazy IO with concurrency: effects performed as
-  a side effect of demand, nondeterministically, and documenting it does not
-  make the cut point a fact about the stage rather than the scheduler.
-- **A hybrid — cut ral's own write, but kill a process the instant its reader
-  leaves.** Two rules where one now suffices, and it leaves the motivating
-  `sh -c 'echo world >&2; echo hello' | true` case exactly as racy as the old
-  rule left it.
-- **Close the held read end and let the process take `EPIPE`.** Reopens the
-  disposition-dependent verdict 260820 removed: a producer's own signal
-  handling, not the pipeline, would decide the verdict again.
-- **Drain the dead edge forever and let the process finish.** `yes | true`
-  never ends; a rule that buys exactness by giving up liveness is not the
-  rule this decision is after.
+- **The demand rule: cut a stage the instant its reader is reaped.** The cut then lands wherever the scheduler leaves the stage, before its first write or before its child is exec'd: lazy IO with concurrency. Measured over 20 runs each, `sh -c 'echo world >&2; echo hello' | true` lost `world` every time, `!{ sh -c 'echo hello; echo x > f' } | true` never created `f`, and `sh -c 'exit 3' | true` kept its 3 in no run, a genuine failure laundered into success.
+- **A hybrid: cut ral's own writes at the write, kill a process when its reader leaves.** Two rules where one suffices, and `sh -c 'echo world >&2; echo hello' | true` stays as racy.
+- **Close the held read end and let the process take EPIPE.** The verdict again depends on the producer's disposition.
+- **Drain the dead edge for ever and let the process finish.** `yes | true` never ends.
+- **The causal SIGPIPE rule: forgive exactly the death SIGPIPE caused.** `python3 -c "for i in range(10**7): print(0)" | head -1` fails with Python's own status, because Python ignores SIGPIPE, takes EPIPE from `write`, and exits on its own account: the same cause with the opposite verdict, decided by a disposition the author chose for other reasons. Rust's `std` ignores the signal the same way.
+- **A catchable stop signal.** The producer's handler chooses the exit status, which is the same dependence in a new shape.
+- **On Windows, `STATUS_PIPE_CLOSING` as SIGPIPE's analogue.** No process exits with it. A cut-short Windows producer exits with whatever its author chose: `0` for a bundled `yes`, `1` for a GNU-style tool, `3328` for the MSYS2 `yes.exe` (SIGPIPE's 13 in Cygwin's wait-status encoding). Any constant is a guess at a foreign convention.
+- **An exit-order clock: forgive a producer that exited after its reader.** Windows could read `GetProcessTimes`, but Unix records no exit instant; the only witness is when a reaping thread wakes. For `yes | head -1` the two deaths are one cascade microseconds apart and the stamps invert on a double-digit percentage of runs, reporting 141; `sh -c 'exit 1' | head -1` inverts the other way and turns a genuine failure into success. A probabilistic verdict is not a verdict.
 
 ## Consequences
 
-- `yes | head -1` → 0; `!{ yes ; exit 5 } | head -1` → 0, cut mid-`yes`;
-  `sh -c 'exit 3' | true` → 3, since it never writes and so is never cut;
-  `sh -c 'echo world >&2; echo hello' | true` prints `world` and exits 0;
-  `!{ echo x > f; echo hello } | !{ return () }` writes `f`.
-- A stage that never writes again is never cut: `sleep 1000 | true` waits for
-  the sleep, as in every shell — the stage was doing nothing for its reader,
-  and its remaining work is its own. `cat | head -1` at an interactive
-  terminal returns to the prompt only after the next typed line reaches
-  `cat`, exactly as in bash and for the same reason. The liveness the old
-  rule bought — a silent, never-writing producer ended by its reader's exit —
-  is given back; it was bought with the laundering below.
-- Measured on the old rule, 20 runs each: `sh -c 'echo world >&2; echo hello'
-  | true` loses `world` 20/20; `!{ sh -c 'echo hello; echo x > f' } | true`
-  never creates `f`; `!{ sleep 2; echo hi } | true` returns in 8 ms. Worse,
-  verdicts were laundered rather than merely raced: `sh -c 'exit 3' | true`
-  kept its 3 in 0/20 runs — a producer that never wrote anything was killed
-  before it could exit, and its genuine failure forgiven. 260820's own
-  `sh -c 'exit 1' | head -1` example kept its 1 only because `head` blocks
-  until EOF and so never triggers the early cut.
-- The old §7.6 redirect exemption argued that killing a stage mid-own-account
-  work "would sever whatever the stage was still doing on the redirect's own
-  account … and the forgiveness that follows would launder that loss into a
-  silent success" — exactly what was happening to every other own-account
-  effect. The exemption was a special case of a principle the general rule
-  violated; it is now the general rule, and the exemption is gone as a
-  clause because it follows from it.
-- A write is the one operation that touches the edge, so it is the one place
-  the reader's absence is a fact about the stage:
-  [[design/exec|write(edge) is an effect operation]], and "the
-  reader is gone" is its interpretation there. For a ral-written stage the
-  cut is exact; for a process it lands within the kill's few-microsecond
-  latency after the first dead write — the same race 260820 accepted,
-  confined now to after the write rather than open for the whole stage.
+- `yes | head -1` exits 0. `!{ yes; exit 5 } | head -1` exits 0, cut mid-`yes`, so the `exit` never runs. `sh -c 'exit 3' | true` exits 3, since it never writes and is never cut. `sh -c 'echo world >&2; echo hello' | true` prints `world` and exits 0. `!{ echo x > f; echo hello } | !{ return () }` writes `f`.
+- A stage that never writes again is never cut: `sleep 1000 | true` waits for the sleep, and `cat | head -1` at a terminal returns only after the next typed line reaches `cat`, as in every shell.
+- A producer cannot opt out of the cut by ignoring SIGPIPE; one that must run to completion is its own statement, or is spawned.
+- The cut is exact for a ral stage and lands within the kill's latency after the first dead write for a process. Stages are concurrent, so which write is first dead is a race; which other effects occur is not. This is SIGPIPE's cut point without its signal-dependent verdict.
 
-`pipes`, `conduit`, and iteratees replaced lazy IO's demand-driven effects
-with a coroutine cut at the producer's own `yield`, deterministic because the
-producer and consumer run synchronously on one stack. ral's stages are truly
-concurrent — processes, not coroutines — so it cannot buy that determinism the
-same way; it keeps the cut at the write instead and accepts a bounded race on
-*which write* is first dead, never on *which non-write effect* occurs. This is
-also SIGPIPE's own cut point, restored: what was wrong with SIGPIPE was never
-where it cut — a producer's next write to a reader-less pipe — but that the
-verdict it produced leaked the producer's own signal disposition
-([[decisions/260816_a-producer-that-outlived-its-reader|a-producer-that-outlived-its-reader]],
-[[decisions/260820_a-stage-ral-stopped-has-no-failure|a-stage-ral-stopped-has-no-failure]]).
-ral keeps SIGPIPE's cut point and discards its verdict.
+## Where
 
-See also [[design/pipelines|pipelines]],
-[[design/exec|exec]],
-[[design/failure|failure]],
-[[decisions/260816_a-producer-that-outlived-its-reader|a-producer-that-outlived-its-reader]],
-[[decisions/260820_a-stage-ral-stopped-has-no-failure|a-stage-ral-stopped-has-no-failure]],
-[[internals/pipeline-execution|pipeline-execution]],
-[[map/core/runtime|runtime]]; `docs/SPEC.md` §7.6.
+- `Edge`: `core/src/io/edge.rs`. `Sink::Pipe`, `write_sliced`: `core/src/io/sink.rs`; `Shell::write_sink`: `core/src/shell/runtime/state/mod.rs`.
+- `HeldEdge`: `core/src/shell/exec/pipeline/route.rs`. The sentinel `listen`: `core/src/shell/exec/pipeline/sentinel.rs`. `StageHandle::listen`, `cut`: `core/src/shell/exec/pipeline/stage.rs`.
+- Forgiveness: `StageObservation::names`, `forgiven`, `Settlement::observe`: `core/src/shell/exec/pipeline/collect.rs`.
+- Invariants: [[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]. Settlement: [[internals/pipeline-collector|pipeline-collector]]. Meaning of a pipeline: [[design/pipelines|pipelines]].

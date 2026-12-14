@@ -1,0 +1,19 @@
+# A cancel reaches what its target started
+
+**A cancel reaches everything born under the scope it strikes and nothing born elsewhere: cancelling a worker cancels its children, and a run's wall or interrupt never reaches a session worker.**
+
+## Why
+
+- Cancellation is read off a scope tree, so what a cancel reaches is fixed by where a birth hangs: under its cradle's `under`. A gather's children hang under the scope current at the gather's entry, a worker's children under the worker's own node, and a session worker under the durable session root, beside the anchor each run's frame nests under.
+- So `cancel $h` strikes `$h`'s node and reaches its children and theirs. A run's wall or foreground interrupt strikes the run's frame and reaches that run's gathers' children, never a session worker; a cancel of the root or of the worker's own node does.
+- A foreground stop that unwinds an `await` leaves the awaited worker running and still awaitable.
+
+## Where
+
+- `Cradle::owning` and `Cradle::loose` (`core/src/handle/brood.rs`); `spawn_child` (`core/src/shell/builtins/concurrency/birth.rs`).
+- The run's wall is `arm_lifetime` over the run's foreground scope (`core/src/process/deadline.rs`, armed in `core/src/shell/run.rs`); `DurableRoot` is the session root (`core/src/process/cancel.rs`).
+- Tests: `cancelling_a_worker_cancels_its_children`, `foreground_cancel_spares_worker`, `root_cancel_reaches_the_worker`, `await_unwinds_on_foreground_cancel_sparing_the_worker` (`core/src/shell/builtins/concurrency/tests.rs`); `the_wall_names_the_workers_that_survived_it` (`exarch/src/agent/shell/tests.rs`).
+
+## See also
+
+[[internals/cancellation|cancellation]], [[internals/workers|workers]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[decisions/260706_signals-are-causes|signals-are-causes]]; `docs/SPEC.md` §11.1.

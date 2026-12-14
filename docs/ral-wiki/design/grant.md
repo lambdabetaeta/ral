@@ -1,510 +1,61 @@
----
-generated_at_commit: c4bd558f
-generated_at_date: 2026-11-11
----
+# `grant`
 
-# Capabilities and `grant`
+**`grant` attenuates its body's dynamic authority by meet over independent axes, exclusion-wins, and never amplifies it.** `grant [exec: [...], fs: [...], net: `offline] { body }` narrows the programs, paths and network available to `body` and everything it calls. Authority is a dynamic context in the sense of [[design/scoping|scoping]]: like cwd and handlers it is scoped dynamically, and it nests by its own algebra, the meet.
 
-**`grant` is a dynamic-context operator that attenuates authority for its body by
-*intersection*.** `grant [exec: [...], fs: [...], net: `offline] { body }` narrows the
-commands, filesystem paths, and network access available to `body` and
-everything it calls. Authority is never amplified:
+- An axis the grant omits inherits the caller's authority; an axis it states only narrows it.
+- Nested grants compose by meet: each of `fs` and `exec` is a table of scoped rules denoting Belnap evidence, met pointwise ([[design/authority-tables|authority-tables]], [[related/access-control-algebra|access-control-algebra]]).
+- A pushed layer permits nothing the stack did not ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]), and no allowance reopens an exclusion ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
 
-- a dimension omitted from a grant inherits the ambient authority;
-- a dimension present can only narrow it;
-- nested grants compose by meet, exclusion-wins: each of `fs` and `exec` is a
-  table of scoped rules denoting a function from requests to Belnap evidence,
-  and the meet is the pointwise meet of evidence
-  ([[design/authority-tables|authority-tables]]), the algebra read against the
-  literature in [[related/access-control-algebra|access-control-algebra]];
-- an exclusion is anti-monotonic: further layers can add exclusions but never
-  reopen an excluded region, and no specificity does either: neither an exact
-  file nor a narrower directory, nor a carrier, the dynamic linker or ral's
-  own binary.
+## The axes
 
-**A deny's reach is the content, not the spelling.** "Never reopen a denied
-region" must hold for what a deny protects, not just the string naming it: a
-writable region is otherwise mutable end to end, so a confined child that
-renames or removes a directory on the path to a denied file can make its bytes
-resurface under a name no deny rule covers, without any layer ever re-granting
-the denied path itself. The invariant is sharper than "the literal path stays
-blocked": no confined child can cause a denied path's contents to become
-reachable under a name the deny does not cover. Enforcing it is not free —
-some name on the path to a denied file stops being renameable or removable,
-and what that costs differs by backend — see
-[[internals/holding-a-deny|holding-a-deny]] for the rendering
-and the per-backend price.
+There are six, each a separate field; omitting one is the meet identity `t`, never an implicit deny.
 
-**The axes are independent:** each is a separate field whose absence in a
-*policy* is `t`, the meet identity (`None` = inherit,
-[[map/core/shell-state|`Option<T>: Meet`]]).
+- **`exec`**: `allow` and `deny` lists of targets (`` `name git ``, a place, `` `dir ... ``), judged on the program, never its arguments.
+- **`fs`**: `read`, `write` and `deny` lists of places.
+- **`net`**: `` `offline `` or nothing. **`gpu`**: `` `withheld `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
+- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged by `fs` alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
 
-- **Restricting one axis does not restrict another.** `grant [fs: [...]] { … }`
-  narrows the filesystem but leaves `net`, `gpu`, `exec`, `editor`, and `shell` at the
-  caller's authority; a grant that means to confine network access must say
-  ``net: `offline`` itself.
-- **`net` has no in-process guard.** ral has no network primitives, so
-  ``net: `offline`` is enforced only by the OS sandbox — it fails closed where no
-  backend exists.
-- **`gpu` likewise has no in-process guard**: ``gpu: `withheld`` is the OS
-  sandbox's alone, and Windows cannot withhold it: there it confines nothing and
-  refuses nothing, and the grant exarch shows its agent says the GPU is in
-  reach.
-- **The process view is the envelope's, on every projection.** No axis names
-  it: a child confined for any reason sees and can signal only the envelope's
-  own processes, so `ps` and `kill` under any grant reach the envelope alone,
-  and a survivor `detach`ed under one grant is invisible from inside the next.
-  On Linux this is a pid namespace wherever the host can build one; where it
-  cannot, the launch runs and the host fact is reported
-  ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
+Restricting one axis restricts no other: ``grant [fs: [...]] { … }`` leaves the network open, and a grant that means to confine it says ``net: `offline`` itself. A layer is *restrictive* exactly where some axis does not denote `t`, so an exec table that runs every program and excludes nothing activates no launch hardening.
 
-This is a deliberate mental-model fact, recorded so omission is never mistaken
-for an implicit cross-axis deny: an omitted axis is `t`, the identity of `meet`.
-Activation reads what a policy *denotes*, not what it spells: a layer restricts
-exactly where some axis does not denote `t`, so an exec table holding every
-program and no exclusion, or an fs that writes the root and excludes nothing,
-restricts nothing and activates no launch hardening.
+## Roles
 
-## Selectors, refusals and the outward form
+**Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one fragment (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
 
-- **A selector is a set of locations, and the table is one file.** The names are
-  `path`, which reads `$PATH`, and `enum Toolchain` in
-  `core/src/authority/grant/toolchains.rs`: `system` and every package manager, each a
-  few rows of data (`Location { overrides, defaults }`), checked complete by one
-  exhaustive `match`. The rules below are stated here once; the table is the
-  data, and no page copies it. `FreezeCtx::selector` dispatches to it, and
-  system-read discovery walks the same rows, with each platform's listed
-  system reads (`LISTED`, `Location`s too) beside them, through the same
-  walker.
-- **Choose, then keep what exists.** A location's *overrides* are host
-  environment variables with an optional subpath (`$CARGO_HOME/bin`), tried in
-  order. The first usable one (non-empty and absolute under the host's rules;
-  an empty or relative value is skipped, as `path` skips a relative entry) is
-  all the location has; with none, every default is chosen. Then only
-  directories that exist are kept. An override that chose a missing directory
-  yields nothing and does not fall back to the defaults: the environment said
-  where the manager is, so falling back would grant a directory it disowned. An
-  absent manager expands to nothing, never an error. `GOPATH` alone holds a
-  list, and only its first entry counts.
-- **One classifier, one walker.** Every chosen directory, a `$PATH` entry
-  included, is held by `host_absolute` and walked by `GrantPath::walked`
-  (`toolchains::walked` for a set of locations). A choice absolute to the OS
-  that `` `absolute `` would refuse (a malformed or mixed two-separator head)
-  is a freeze error naming the variable or default, the selector and the
-  reason, never a silent skip: it is no path a grant can name, and a skip would
-  hide the broken variable. A relative value is no choice at all and is
-  skipped, as above.
-- **Overrides are the host's.** They are read from the host process
-  environment, as `path` reads `$PATH`, never from a session's variables and
-  never from a tool's own configuration files (cargo's `install.root`, an
-  `.npmrc` `prefix`; a user who relies on them writes `` `dir `absolute ``).
-  exarch redirects `CARGO_HOME` and `GOPATH` into the scratch inside a session;
-  that must not move a profile's grants. This is why the table lives in core and
-  not in helpers inside the profiles, which would read the shell's variables.
-  The home comes from the `FreezeCtx`; a home default with no bound home is
-  absent. A `‹config›`, `‹data›` or `‹cache›` default resolves as the matching
-  `xdg-*` place does (`resolve_xdg_in`). A default that is not absolute under the
-  host's rules belongs to the other platform and is skipped, so no row carries a
-  platform mark and one profile loads on both.
-- **A location names what runs, and holds no secret.** It is what a manager
-  installs and its shims dispatch into, and running reads make it readable, so
-  where a root also holds credentials or user data the location is the narrowest
-  subtree that holds what runs (`cargo` runs `bin`, not `credentials.toml`;
-  `stack` runs `programs`, not `upload/`). `~/.dotnet` is the one exception,
-  because .NET keeps private keys under `~/.dotnet/corefx` wherever it is
-  installed and its runnable parts include a file; `reasonable` excludes that
-  subtree. Caches and registries stay `fs` entries.
-- **No selected directory names the world.** Every kept directory, default or
-  override, is judged on its already-walked position before becoming an allowance
-  or exclusion. A filesystem root (a drive's or share's under Windows rules),
-  the home or an ancestor of it is a freeze error: running reads would make the
-  selector a read of everything, `~/.ssh` included. An override error names the
-  variable and asks whether it is set correctly; a default error names the
-  selector, default spelling and resolved position when different, and points
-  at the default directory or symlink and its HOME/XDG base. The check is on
-  the directory, not its base (`GOPATH=~` chooses `~/bin` and is fine); a narrow
-  tool directory outside HOME remains valid. `path` uses the same guard
-  (`refuse_the_world`, in `freeze.rs`): a `$PATH` entry naming the world is a
-  freeze error naming `PATH`, not a silent skip like a relative entry. What
-  counts as the world is one predicate, `the_world`, which system-read discovery
-  uses too. A Windows root is not universal authority over every drive.
-- **`system` is a row, and `homebrew` is another.** `system` is the platform's
-  own tool roots and no longer holds Homebrew. `` `dir `homebrew `` is
-  `HOMEBREW_PREFIX` when usable, else `/opt/homebrew` or Linuxbrew's
-  `/home/linuxbrew/.linuxbrew`, where they exist. Intel macOS's `/usr/local` is
-  reached only through `HOMEBREW_PREFIX`, since that prefix is shared with
-  everything else. The root is the whole prefix, so a formula's `bin` link and
-  the `Cellar` file it resolves to are both admitted, and readable by running.
-- **Four rows supply system reads.** `homebrew`, `macports`, `nix` and
-  `pkgsrc` are system-wide prefixes outside any home, world-readable trees of
-  the standing of `/usr`, and a program from one maps its libraries from its
-  prefix wherever its admission came from. They join the system reads constructed by `authority::grant`. No home-based
-  row does: a home tree is the user's, and reading it must be granted. An
-  override can still choose one (`HOMEBREW_PREFIX` on a home Linuxbrew), so the
-  baseline includes only chosen directories outside the process's home, using
-  the host environment rather than a `FreezeCtx`. A home prefix is readable
-  only where granted, including by running. A system-read directory that is
-  malformed (refused by `host_absolute`, the variable that chose it named) or
-  whose walk fails prevents boot, the error carrying its hint to the host's
-  message (`Runtime::bare` returns the `Error`); any selected directory
-  naming the world or lying in the home is dropped without error, defaults
-  included. A system read is what exists, a file included (Linux lists
-  `/etc/passwd`), where a selector keeps directories only.
-  System reads are ordinary allowances, rendered frozen, so a redirected root
-  shows nothing.
-  An exclusion means "not allowed", never "not included": a profile that merely
-  leaves something unlisted does not exclude it.
-- **A refusal says why, in one of a few shapes.** *Missing allowance* names the
-  permission (reading, writing or running) and, only where more than one layer
-  supplies the axis, says an enclosing grant may be the one withholding it and
-  that a nested grant cannot add authority its caller withholds; it never
-  suggests an allowance in the innermost grant would help. *Excluded* names the
-  witness and says that no allowance overrides it, and points at the policy that
-  imposes it, never at `--extend`. *Unreadable program* says the program may run
-  but what running reads is withheld, and for a bundled tool names ral's binary
-  and the exclusion covering it. *Redirected allowance* names the link and says an
-  allowance names what it named when granted, and how to grant the new target.
-  *Respelled* keeps the explanation for an exclusion reached through case, Unicode
-  or a filesystem alias.
-- **A grant has one outward form: its value.** Whatever shows a grant, the
-  prompt exarch and synod give their agent, `Probe::Grants`, a refusal citing
-  an exec exclusion, shows the grant value, printed by ral's one value
-  printer, and no second notation spells one. The form is `decode`'s inverse,
-  so the agent reads its authority in the syntax it writes a narrower grant
-  in ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- An extension never removes authority; only an exclusion does ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]). `--base dangerous --extend git.exarch.ral` is every request less the file's exclusions, not "only `git`".
+- No grant spells every program ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
 
-## Policy, extension and the six rules
+## What `grant` governs
 
-**Authority is a ceiling, extended once, then only restricted.** The ceiling is
-a base extended by at most one fragment (`--extend`, `B ◁ F`); every later
-layer (restrict files, credential layers, spawned children, `--capabilities`,
-`grant` blocks) restricts. Within ral there is no extension at all
-([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
+- **The body evaluates in process.** ral's own filesystem effects are judged on the object each path reaches ([[invariants/grants-judge-objects|grants-judge-objects]]); a child the body spawns, a bundled tool included, is confined by the projection ([[design/two-enforcers|two-enforcers]], [[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+- **A detached survivor is confined for life** by the projection of the frame that started it: no later frame can name the process to widen it.
+- **Running and writing read** ([[invariants/what-a-layer-lets-write-it-lets-read|what-a-layer-lets-write-it-lets-read]]). A bundled tool reads ral's binary, so an fs exclusion of it refuses every bundled tool and an exec exclusion of it leaves them alone ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
+- **Every axis gates authority; none gates recording.** With a trail open every denial is recorded and no admitted request is, so no inner grant hides from its caller's trail a denial the caller's authority produced ([[design/audit|audit]]).
+- **Process view.** No axis names it. On Linux a confined child sees and signals only the envelope's processes wherever the host can build a pid namespace ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
+- A stated write that covers a Unix socket admits connecting to it ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]).
+- exarch's sandbox is this boundary: each agent runs under a profile's layers on the same stack ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]], [[design/exarch-architecture|exarch-architecture]]).
+- What no enforcer holds is listed once, in [[design/sandbox-limits|sandbox-limits]].
 
-- **Roles are types.** An omitted axis denotes the identity of the role it
-  plays: `t` in a *policy* (a base, a restriction, the stack), `⊥` in an
-  *extension fragment*. `GrantLayer` is a policy; the loader returns a
-  `Fragment`, consumed only by `GrantLayer::extend` and never pushable onto a
-  stack. Reading an omission in the wrong role is a type error.
-- **No grant spells every program.** `Any` arises only by extending an omitted
-  exec axis, as `--extend` and exarch's carve-outs do
-  ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
-- **In the extension an allowance never removes authority; only an exclusion
-  does.** The extension invariant states it of policy denotations: where `F` has no negative
-  evidence at `s`, `B` permitting `s` implies `B ◁ F` permitting it; where `F`
-  excludes `s`, `B ◁ F` refuses it; and `B ◁ F` permits only what `B` or `F`
-  supports. An axis the base leaves unrestricted stays so, less the
-  fragment's exclusions: `--base dangerous --extend git.exarch.ral` is every
-  request less the file's exclusions, not "only `git`". Verbs join by union and
-  carry no exclusions, so a base cannot withhold a verb against a fragment.
-- **Minimal plus git.** `minimal` admits `system` and leaves Homebrew unlisted
-  (it is a selector, `` `dir `homebrew ``, not part of `system`); a fragment
-  that allows `` `name git ``, loaded with `--extend`, adds `git` and removes
-  nothing, and a Homebrew `git` is admitted by name with nothing in the way.
+## Syntax and values
 
-**Running and writing read.** A grant reads what it lets be written, in the
-layer that states it (writing reads), and what it, *and the grants enclosing
-it*, let run by path, directory or name (running reads, at the stack). A
-layer's read region joins its own read and write prefixes to the run places of
-the exec meet over itself and the layers beneath it; no layer makes anything
-readable for the layers beneath it, so pushing a layer never widens
-(restriction attenuates).
+- **The axes are syntax.** `grant` writes its axes in its own bracket, as `case` writes its arms. A misspelled axis is refused before the program runs; a bound bundle (`grant $o { … }`), a spread and a repeated axis are parse errors, since each hides which axes are written. `[]` is the empty grant.
+- **The values are typed data**: places and targets are tagged variants (`` `cwd src ``, `` `name git ``, `` `dir `system ``) and ordinary terms, so ``grant [fs: [read: $paths]]`` is a grant and a misspelled tag fails statically, naming the tags on offer ([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
+- **Every list is a set.** Repeats are idempotent; extension joins verb lists.
+- A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form decode through one decoder ([[design/capability-freeze|capability-freeze]]).
+- **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). An empty list is omitted, and a layer that runs every program shows as its base grant followed by the fragment that extends it.
 
-- A restrict file that reads only `` `cwd . `` leaves `cargo` in
-  `~/.cargo/bin` readable and runnable where the enclosing grant runs it; to
-  hide it, *exclude* it.
-- A nested grant never makes something readable by naming it in exec: under a
-  ceiling that reads nothing and omits exec, a nested `File(s)` makes `s`
-  neither readable nor runnable. Order matters: a layer that reads nothing,
-  beneath one that runs `File(s)` and omits fs, refuses `s`; the other way
-  round permits it.
-- A program that runs only through `every`, or with exec omitted, must be
-  readable under fs; an fs exclusion of a run place refuses running it, and the
-  refusal names the exclusion.
-- A bundled tool runs inside the confined child, which runs ral's own image, so
-  it reads ral's binary: an fs exclusion over ral's binary refuses every
-  bundled tool on every platform, and an exec exclusion of ral leaves them
-  alone.
+## Selectors
 
-**ral's binary is an ordinary host file.** It runs exactly where a grant
-admits it, by path, directory or name, in the guard and the kernel alike; nothing
-admits it beyond the policy, and nothing excludes it beyond the policy. A grant
-that admits the folder holding ral (`reasonable` admits `~/.cargo/bin/`, where
-a cargo install puts it) admits ral. A *nested ral* boots with a fresh stack and
-is confined by the kernel alone: whatever only the guard enforces, bundled-tool
-rules and verbs among it, does not bind it, so under an exec allow-list that
-admits ral, `ral -c 'mv a b'` runs the bundled `mv` the list omits. A grant whose
-guard-only rules must hold against a nested ral does not admit it.
+**A selector names a set of directories the host chooses; it is valid only under `dir` in an exec list, and the table of selectors is one file.** The names are `path` (the absolute entries of `$PATH`), `system`, and one per package manager (`cargo`, `rustup`, `go`, `nvm`, `homebrew`, …). A selector is not a place because its expansion has no containment guard: a write grant on one would plant programs where the user's own shell looks.
 
-**exarch's agent cannot start exarch as a process, wherever exec restricts.**
-In such a session exarch pushes as its last layer an exec exclusion of its own
-binary, by the path it was pinned from; spawned agents inherit it. It names
-that binary and nothing else, so another install of exarch or ral, in a folder
-a grant admits, runs. `dangerous` restricts nothing, so it gets no such layer
-and needs no OS sandbox: an exclusion there would make every launch sandboxed,
-and on Linux a host without bwrap would run no command at all.
+- **A location is overrides, then defaults.** An override is a host environment variable with an optional subpath (`$CARGO_HOME/bin`), tried in order. The first usable one, non-empty and absolute under the host's rules, is all the location has; an empty or relative value is skipped, as `path` skips a relative entry. With no usable override every default is chosen. A default is anchored at an absolute path, the home, or an XDG config, data or cache base ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]). A default under an unbound home is absent, and one not absolute under the host's rules belongs to the other platform and is skipped, so no row carries a platform mark and one profile loads on both.
+- **Choose, then keep what exists.** An override that chose a missing directory yields nothing and does not fall back: the environment said where the manager is, and falling back would grant a directory it disowned. An absent manager expands to nothing, never an error. Of `GOPATH`, a list, only the first entry counts.
+- **A malformed choice is an error.** A directory absolute to the OS that `` `absolute `` would refuse (a malformed or mixed-separator head) is a freeze error naming the variable or default, the selector and the reason; a skip would hide the broken variable.
+- **Overrides come from the anchor's environment** (the shell's overlay, then the host's), never from a tool's own configuration (cargo's `install.root`, an `.npmrc` `prefix`; who relies on those writes `` `dir `absolute ``). exarch freezes its profiles against an empty overlay, so its redirect of `CARGO_HOME` and `GOPATH` into the session scratch moves no profile grant.
+- **A location names what runs and holds no secret.** Running reads, so where a root also holds credentials the location is the narrowest subtree that holds what runs: `cargo` runs `bin`, not `credentials.toml`. `~/.dotnet` is the exception, since its runnable parts include a file; .NET keeps private keys under `~/.dotnet/corefx`, which `reasonable` excludes.
+- **No selected directory names the world.** A filesystem root, the home or an ancestor of it is a decode refusal for `path` entries, defaults and overrides alike ([[design/capability-freeze|capability-freeze]]). The check is on the directory, not its base, so `GOPATH=~` chooses `~/bin` and is fine.
+- **`system` is the platform's own tool roots and holds no Homebrew.** `` `dir `homebrew `` is `HOMEBREW_PREFIX` when usable, else `/opt/homebrew` or `/home/linuxbrew/.linuxbrew` where they exist; Intel macOS's `/usr/local` is reached only through `HOMEBREW_PREFIX`, since that prefix is shared with everything else. The root is the whole prefix, so a formula's `bin` link and the `Cellar` file it resolves to are both admitted.
+- **Four rows are also system reads.** `homebrew`, `macports`, `nix` and `pkgsrc` are system-wide, world-readable prefixes outside any home, of the standing of `/usr`, and a program from one maps its libraries from its prefix wherever its admission came from. They join the platform's listed system reads as the floor of every restricted read. No home-based row is one: a home tree is the user's, so reading it must be granted. Of what these rows choose, a directory naming the world or lying in the home is dropped, a malformed one or one whose walk fails prevents boot, and what exists is kept, a file included (Linux lists `/etc/passwd`).
 
-The cost of the condition: a spawn forks the parent's stack and pushes one
-layer without passing through `for_invocation`, so a `dangerous` parent's
-restricted child has no self layer, and can start exarch and so regain the
-parent's authority, which the parent holds anyway. Nothing the agent legitimately does re-execs
-exarch (its shell evaluates in exarch's process, bundled tools run in-process in
-the confined child, pipeline anchors are spawned unconfined by exarch itself), so
-the exclusion is exec only: an fs exclusion of exarch's binary would refuse every
-bundled tool. Costs: on Linux, a program created during a launch directly on the
-spine of exarch's binary (`~`, `~/.cargo`, `~/.cargo/bin` for a cargo install)
-runs from the next launch. Windows pays
-nothing: exec is enforced only in process and an exec-only restriction projects
-nothing there. synod builds its own stack and its guest holds no exarch binary,
-so it has no self layer. Like every exclusion it is a guardrail: it does not hold
-on Windows, against another install, against a copy in a folder both writable and
-runnable (`--ral-bundled-tool mv` runs there without any stack), the dynamic
-linker run on one, or, on Linux, a hard link to it at an admitted path.
+## See also
 
-**Allowances name what they named; exclusions follow their object.** An allowance
-keeps the position it was resolved to and is never resolved again, so a symlink
-put in its place later redirects nothing and both enforcers refuse a launch whose
-allowance now meets a link. An exclusion names the object its spelling reached
-when the grant was decoded, the link and its target where it was a link, under
-every name it has or gets and at the position it named, whatever is put there;
-it follows the object, not what is moved out of it. Where an exclusion lies is
-asked of the exclusion in one vocabulary, `Excluded::holds` for every position it
-holds and `Walked::followed` for where an access lands, never recomputed per
-backend ([[invariants/an-exclusion-is-located-in-one-vocabulary|an-exclusion-is-located-in-one-vocabulary]]). A bare program name is
-resolved where the grant is decoded.
-
-**Exclusions are guardrails, not walls, where writing meets running.** An
-exclusion names programs by path and name. A copy, a newly written program or a
-script fed to an interpreter is a different request. Support, the dynamic linker
-and the carriers a launch needs, joins as an allowance only where the author
-wrote none, and yields to every exclusion on either axis
-([[design/capability-carriers|capability-carriers]]).
-
-**Capability checks gate four dimensions:**
-
-- **exec** as allowance or exclusion of a target, regardless of its arguments
-  — more expressive than orthodox object-capability, since a base profile can
-  exclude a name a restrict file never mentions; `Any` is the one universal
-  allowance, which no grant spells and only an extension makes, never a key;
-- **fs** by read/write path prefix with exclusions;
-- **net** as `` `offline `` or nothing;
-- **gpu** as `` `withheld `` or nothing;
-- **editor** and **shell** as verb lists, where `detach` is the one verb that
-  gates a *verb* rather than an action on a resource, and the one that reaches
-  no OS profile: it decides
-  whether a process the session stops owning may be born at all, never what
-  that process may then do
-  ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
-
-**Every dimension gates authority; none gates recording.** A grant says what
-its body may do, never what may be written down about it: whenever a trail is
-open, a *denial* is recorded as a `` `check `` observation
-([[design/audit|audit]]) and an allowed check never is. There is no flag to set
-and none to clear, so no inner grant can hide from its caller's trail a denial
-that caller's authority produced.
-
-Filesystem checks are alias-aware and resolve symlinks, so a directory scoped by
-`within [dir: ...]` inside a grant cannot escape its policy. A
-bundled coreutil (`cp`, `mv`, `rm`, `mkdir`) is no bypass: it is a child like
-any external, `Image::Tool`, confined by the kernel under the same projection.
-
-The grant body evaluates locally. RAL-owned filesystem effects are checked in
-process through the fs door, `Shell::locate`, which judges the object it opens; each external or bundled child the
-body spawns is confined under the effective projection — per-command Seatbelt
-on macOS and bwrap on Linux, the projection's own AppContainer on Windows,
-whose token carries a capability SID per granted path
-([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
-A survivor `detach` births inside the body is confined the same way and then
-keeps that confinement for life: the projection is frozen at birth, since no
-later frame can name the process to widen it. Only the envelope's tie to this
-process's death is dropped, which is what makes it a survivor rather than a
-receipt for something already killed.
-
-**The dimensions are syntax, and the bracket is the form's.** `grant` takes
-its six dimensions written out in its own bracket, the way `case` writes its
-arms, and the checker holds each written one to its table. The declared table
-is never unified as a record type. A dimension that is not written is an absent
-premise, not a flag.
-A misspelled dimension is refused before the program runs, naming
-`grant` and its own six; a bundle bound elsewhere (`grant $o { … }`), a spread
-and a repeated dimension are parse errors, since each hides which dimensions
-are written; a map is no bundle either, a map's keys being data
-([[design/records-and-maps|records-and-maps]]); and `[]` is the empty grant
-rather than the empty list, the bracket being read by the form. The values are
-ordinary terms — ``grant [fs: [read: $paths], net: `offline]`` — and to grant a
-dimension only sometimes, lift the condition to the form.
-
-**The values are typed data.** Places and exec targets are tagged variants
-(`` `cwd src ``, `` `name git ``, `` `dir `system ``); `exec` and `fs` are
-nested records of lists, `net` is `` `offline ``, `gpu` is `` `withheld ``,
-`editor` and `shell` are verb lists. Nested tables are written records and
-checked key by key during generation, so their values constrain inference:
-a bare string where a place belongs, a misspelled tag or `net: true` fails
-before the program runs, naming the tags on offer. Every list is a set,
-with repeats idempotent; extension joins verb lists; a selector (`path`,
-`system` or a package manager) is valid only under `dir`; and there is no
-argument filter
-([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
-Unresolved field values still reach the runtime decoder, which judges the
-same vocabulary; grants received as data also retain runtime shape and
-keyset checks.
-
-Why it is shaped so: lists are homogeneous and a tag has one payload type, so
-every place is tagged and every anchor takes a subpath (`.` for the anchor), or
-a string could not sit beside a tag. A selector is a different type from a place
-because its expansion has no containment guard, so a write grant on one would
-plant programs where the user's own shell looks. An `absolute` payload is
-classified on the raw string, so a path rooted only on the other platform is a
-dead grant and one profile loads on both; the root is the raw `/`, tested before
-any classification, so it names everywhere on every host and no foreign spelling
-folds to it. Excluding it is refused: it holds no object to name, and a link to
-it is the root under another name. Nested tables are records (`()` stays
-the empty *profile*, and `exec: [allow: []]` the empty table). `chdir` gates
-`cd` while `within [dir: …]` is judged by `fs` alone. A path in `fs` can name a
-socket: a stated fs write covering its path admits connecting and binding,
-with an fs deny winning. An unrestricted fs projection admits no outside
-socket. macOS adds its resolver socket under `net`; Linux admits none and
-falls back to DNS over IP. See
-[[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]].
-
-A `.ral` profile writes `grant`'s options at its tail, with `()` for no
-restriction (SPEC §15.3); axes stay optional so fragments compose.
-The profile and inline `grant` options share generation-time checking and
-decode through the same walker into one resolved `GrantLayer`, not a second
-schema. That walker resolves every place as it decodes —
-[[design/capability-freeze|the freeze boundary]] — so no unresolved form ever
-reaches the stack.
-
-**A grant is decoded where it lands.** A grant crosses every boundary as a *grant
-value*, the record `grant` takes, and the receiving host decodes it with that
-same walker (`decode_grant`, `decode_fragment`, `Shell::decode_grant`): synod's
-ceiling, exarch's boot grant and carve-outs, and `GrantValue::deny_all` alike. A
-host spells the value only by encoding typed `Axes`, and `Capabilities` is a test
-builder over the same. A grant leaves as a value too: a layer shows itself as
-the record that decodes to it (above). One front-end means one set of refusals,
-which hold on every route:
-
-- a file key naming a directory (the root included), a path-shaped `` `name ``,
-  and an exclusion of the root are refused;
-- a spelling absolute only on another platform is a dead grant, dropped, so one
-  profile loads on both;
-- the ceiling is resolved against the engine's own anchor, so `cwd` and
-  `scratch` places work in it, in a guest as on the host
-  ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
-
-This is the boundary [[map/exarch|exarch]] reuses as its sandbox: each agent
-run evaluates under a profile's capabilities pushed onto this same stack.
-
-**Concessions.** These limits are part of the design:
-
-- **The sandbox bounds a running session, not what it leaves behind.** It
-  bounds what a session reads (credentials, `~/.ssh`), what it damages outside
-  the project, and what it runs. It does not stop a hostile session from
-  leaving code in the project that the user later runs unconfined:
-  `.git/config` (`core.fsmonitor` runs on the next `git status`;
-  `core.hooksPath`), `.git/hooks`, ignored build outputs (`node_modules/.bin`,
-  `.venv/bin`, `target/`) and build scripts. One such unconfined run reaches
-  the whole account. Against that attacker, write confinement only delays it;
-  only reviewing the session's work, or running one's own builds confined too,
-  closes the path. `.git/config` and `.git/hooks` stay writable because a
-  grant's `deny` forbids reads too and git reads its config on every command;
-  no write-only exclusion exists yet, which is an open gap.
-- **Bare command names are ambient.** A bare exec name like `` `name git `` resolves through
-  `PATH`, so it is not a strict object-capability; the mitigation is the base
-  profile's deny on shells together with the `fs` deny on writing `` `xdg-bin `` — the
-  names that matter are pinned, the rest rest on `PATH` integrity.
-- **TOCTOU on path resolution.** The resolver-form and bind-form checks share one
-  source, so the OS profile and the in-process check cannot disagree, but symlink
-  races inside the admitted set are a known surface, not a closed one.
-- **Builds start cold.** The five restrictive bundled profiles name no writes
-  to the user's tool caches.
-  This is hygiene, not a barrier against a hostile agent while the project and
-  `.git` stay writable: sessions never contaminate each other or the user's
-  caches (cargo's unpacked sources, Go's module and build caches, Maven's
-  repository, uv's wheels, Bun's cache), and a scratch dies with its session.
-  So every cache a session writes lives in its scratch, which is deleted when
-  the session ends, and `reasonable` and `minimal` do not write `xdg-cache`; a
-  cache shared between sessions was rejected because it grows without bound and
-  could not be emptied while another session ran. In-tree build outputs
-  (`target/`, `node_modules`, `.venv`) stay writable with `cwd`
-  ([[map/exarch|exarch]]'s `Scratch` lists the redirected tool homes).
-- **Exec admission is not containment; the projection is.** A prefix that is
-  both `exec`-admitted and `fs`-writable reads like an escape hatch — drop a
-  binary, the next call admits it — but inside one projection it escalates
-  nothing: whatever the confined process writes and then runs is spawned under
-  the very projection that admitted the write, so it can do only what its
-  author could already do. Copying a denied binary under a fresh name defeats
-  the name veto for the same reason and to the same small effect. The overlap
-  is therefore not merely tolerable but *required* — `cargo build &&
-  ./target/debug/app` is exactly this shape: `reasonable`, `minimal` and
-  `confined` make `` `cwd `` and `` `scratch `` both writable and
-  exec-admitted on purpose.
-  There is no write freeze: an exec allowance never withdraws write
-  authority, on any axis. A broad write that covers a run-admitted directory
-  (``write: [`home .]`` over `~/.cargo/bin`, or `edit-only` from `~` over
-  `~/.local/bin`) lets a child author programs there, and a bare-name veto
-  beneath a writable directory or `every` is advisory to descendants. That is a
-  declared limit, not a defence ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]
-  records what it costs). `authority::policy::deputy_prefixes` reports the folders that
-  stay both writable and runnable, into an `audit` trail only (read them with
-  `ral --audit --capabilities <profile> -c true`), and never denies; *no prefix is both* is not an invariant this design wants.
-
-  What does bite is **authority that outlives or exceeds the projection**: a
-  write escalates when whoever later treats those bytes as code is not confined
-  by the projection that admitted the write — running after the session ends
-  (*outlives*) or beside it with more authority (*exceeds*). `` `xdg-bin `` is the
-  case the base profiles decide correctly for the wrong stated reason. It must
-  stay unwritable not because `exec` also names it, but because a program left
-  on the human's `$PATH` is run tomorrow by the human, unconfined.
-
-- **Outside sockets require stated writes.** On macOS and Linux Landlock
-  ABI >= 9, connecting to a pathname socket outside the envelope requires a
-  stated write covering it; an unrestricted fs admits none. An fs deny wins.
-  macOS's resolver socket additionally rides `net`; Linux admits no resolver
-  socket and uses DNS over IP. **Below ABI 9 every pathname socket a bind
-  shows remains reachable, even offline**
-  ([[internals/linux-envelope#When ABI 9 is the floor|the ABI migration]]).
-- **A socket write admits its deputy.** Writing `~/.docker` reaches root
-  through docker.sock; writing `~/.gnupg` admits signing. This is the same
-  concession as writing meets running. The five restrictive bundled profiles
-  write only `cwd`, `gitdir` and `scratch`. A writable directory holding a foreign socket also
-  lets a child unlink it and bind its own, intercepting the user's later
-  clients. A server in one launch needs its socket under a stated write for
-  a sibling launch to reach it; the write normally also permits binding.
-- **Temp paths are session scratch.** exarch sets `$TMPDIR` to
-  `$EXARCH_SCRATCH/tmp`, which the five restrictive bundled profiles cover through `scratch`.
-  Hardcoded `/tmp` is discarded after each command on Linux and refused on
-  macOS; shared temp directories may hold other programs' sockets.
-
-**An open class: the unconfined reader.** Every dimension `grant` gates names
-what the *confined* process may do. One family of escalations has no such
-shape: a write into a region that some process the host runs later —
-unconfined — treats as code. A hook under `` `gitdir ``, a `core.pager` or an alias
-in `.git/config`, an `.envrc`, a `package.json` script, a `Makefile`. None is a
-binary, none is exec-admitted, and each runs with the user's full authority the
-moment the user reaches for the ordinary tool that reads it. The `exec`
-dimension cannot see this: a file that is never executed, only interpreted, is
-invisible to any check on execution. The default profiles make `` `cwd `` and
-`` `gitdir `` writable, so the class is live rather than hypothetical.
-
-Nothing in this vocabulary expresses it, because the question is not what the
-confined process may do but what an unconfined one does afterwards with what
-the confined one wrote. Perimeter sandboxes do not answer it either: `nono` and
-its kin draw the boundary at the confined process, which puts the later reader
-outside by construction. The only lever available today is an `fs` deny on the
-particular files, a defence at the name layer with the name layer's limits.
-Naming the class as open is worth more than pretending the `exec` dimension
-covers it.
-
-See also [[design/exec|exec]] (a capability is permission over the effect set),
-[[design/scoping|scoping]], [[design/control-operators|control-operators]],
-[[design/two-enforcers|two-enforcers]], [[related/system-c|system-c]] (the
-type-based pole of this calculus),
-[[related/access-control-algebra|access-control-algebra]] (the security-literature
-model this lattice instantiates: a fragment of Bruns and Huth's PBel over
-Belnap's FOUR), [[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]].
-
-**Realised in** [[internals/capability-enforcement|capability-enforcement]].
-
-Cite: RATIONALE §"`grant` attenuates authority",
-§"Lexical data, dynamic authority"; `docs/SPEC.md` §12.
+[[design/exec|exec]], [[design/control-operators|control-operators]], [[related/system-c|system-c]] (the type-based pole of this calculus), [[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]], [[internals/capability-enforcement|capability-enforcement]], SPEC §12.

@@ -1,0 +1,18 @@
+# A decoded record names exactly its fields
+
+**A ral record decoded into a fixed host shape has exactly that shape's keys; a missing, duplicate or unknown key is refused, with the nearest key or the expected ones.**
+
+## Why
+
+A host struct reads a fixed key set, and no row can say that an optional key is absent. A misspelt optional key would be read by nobody and silently change the call: a `grep` over the whole transcript where a narrowing was meant. Refusing every key the struct does not read keeps the keys a caller writes equal to the keys the host reads.
+
+The rule binds decoding into a fixed shape, not ral programs: a structural builtin observes every field a record has ([[design/records-and-maps|records-and-maps]]).
+
+## Where
+
+- `exact_keys` and the `record!` macro (`core/src/data/datum.rs`) refuse a record whose keys are not exactly the declared ones, each once. `DecodeCause::UnknownField` carries the offered keys, and its text names the nearest one or lists them (`core/src/fact/error/decode.rs`).
+- Pinned by `transcript_grep_refuses_a_field_it_does_not_read` (`exarch/src/agent/desk/tests/context.rs`).
+
+## See also
+
+[[invariants/absence-is-a-variant|absence-is-a-variant]], [[design/row-types|row-types]].

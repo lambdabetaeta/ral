@@ -1,105 +1,48 @@
 ---
-status: accepted
-generated_at_commit: 9c8aa5d9
-verified_at_commit: f52a58a9
-anchors: [ambient, require_home, CompKind::Tilde, variable_val, pure_int, pure_strs, pure_string_map]
+status: active
+amended_by: [decisions/261102_a-written-key-is-a-name]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [builtin_env, BOUNDARY_BUILTINS, seed_host_env, require_home, CompKind::Tilde, TildePath, scan_double_quoted, variable_val]
 ---
-
-> **Amended 2026-11-02** by
-> [[decisions/261102_a-written-key-is-a-name|a written key is a name]]:
-> `env : ∀α. F α` is a checked boundary, replacing its fixed map scheme
-> below. Each call admits its text values against the record or map the
-> script uses. The names, dynamic context and other ambient schemes stand.
 
 # Ambient reads are builtins
 
-**The shell's ambient state is read by six nullary builtins — `cwd`, `env`,
-`args`, `user`, `home`, `nproc` — and by nothing else. `$CWD`, `$ENV`,
-`$ARGS`, `$USER`, `$HOME` and `$NPROC` are gone, so `$NAME` once more means
-one thing: a lexical variable. `$SCRIPT` stays, a compile-time literal of the
-file and the one reserved name. `~` abbreviates `home`.**
+**Ambient state is read by builtins (`cwd`, `env`, `args`, `user`, `home`, `nproc`), `$NAME` is always a lexical variable, and `~` at a word's start abbreviates `home`.**
 
 ## Context
 
-`$CWD` and its five siblings were spelled as variables and were not. The
-elaborator hoisted each into `Observe(Register)`, a computation reading the
-dynamic `Context`, typed and total, exactly as it hoists `!{…}`: the right
-semantics — a store read is an effect, and `within [env: …]` was honoured —
-under the wrong syntax. `$` meant "look up in ρ" except for six capitalised
-strings told apart by a table (`reserved_register`); `$env` was an undefined
-variable while `$ENV` was a map, and the wiki wrote `$env` in five places;
-`let CWD = …` was refused. The set had no admission rule — one store cell,
-one dynamic map and two of its projections, one program constant, and
-`$NPROC`, a machine fact that is not in `Context` at all — and it churned:
-`$STATUS` admitted then cut, `$HOME` removed then readmitted, `$1` promised in
-SPEC §13 and never built. And `cwd` was already a builtin whose body was
-`Register::Cwd`'s, verbatim.
+The environment is ambient authority, not lexical data: it flows to children, `within [env: …]` overlays it over a body's whole dynamic extent, and a grant attenuates it. A lexical copy of `HOME` or `USER` is a second view that a `within [env: …]` overlay never updates, so the two drift.
 
-## What was decided
+Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) makes `$` mean "look up in the lexical environment" except for a table of reserved names, each of them really a store read the way `!{…}` is: the right semantics under the wrong syntax, and a set with no admission rule.
 
-- **Six natives, one each.** `cwd :: F String`, `env :: F (Map String)`,
-  `args :: F [String]`, `user :: F String`, `home :: F String`,
-  `nproc :: F Int`. Each is a computation: `let [a, b] = args` binds what it
-  returns; `!{env}[HOME]` and `"!{cwd}/x"` splice it. Their bodies are the
-  former `observe` arms, moved, so the meaning is unchanged: the effective
-  environment under any `within [env: …]` overlay, the logical working
-  directory, `PWD` and `OLDPWD` absent from `env`.
-- **Ordinary names.** They are natives like `cd` and `warn`: a lexical binding
-  of the same name shadows one in its scope, and `^env`, `^nproc` run the
-  coreutils programs. Shadowing those two is a replacement, not a collision —
-  the same name, a typed value instead of a line of text — and what
-  `/usr/bin/env` does that ral's `env` does not, `env VAR=x cmd`, is the idiom
-  `within [env: …]` exists to retire.
-- **`$NAME` is a variable, always.** `reserved_register` and the binding
-  refusal are deleted; ALL-CAPS names bind like any other.
-- **`$SCRIPT` is the one reserved name.** It is a literal the elaborator bakes
-  from the file it compiles — lexical by construction, nothing a builtin can
-  be. `let SCRIPT = …` is refused, which it was not before: `$SCRIPT` silently
-  ignored the binding.
-- **`~` keeps its own IR node.** `CompKind::Tilde(TildePath)` replaces
-  `Observe(Register)`: a value-position `~/x` is the home directory with the
-  suffix appended. It does not desugar to a call of the *name* `home`, which a
-  `let home = …` in scope would capture; a `~/bin/tool` head stays
-  `CommandName::TildePath`. One sentence names an unset `HOME`, shared by `~`
-  and `home`.
-- **No `$1`.** The positional forms do not exist and are not added;
-  `let [first, second] = args` is the destructuring.
+`~` needs one rule that holds in every position. Under the bash rules the quotes a path with spaces needs switch expansion off (`ls "~/To process at work"` passes a literal `~`), and a `~` reclassified by position runs the home directory as a program (`let h = ~`).
 
-## Alternatives considered
+## Decision
 
-- **Keep the names and make ALL-CAPS the sort** — a capitalised `$NAME`
-  always a store read and never bindable, on Harper's assignables-are-not-
-  variables. It keeps `"$CWD/x"` and turns the table into a definition, at the
-  price of a case rule and of every ALL-CAPS binder. Declined: the general
-  mechanism already present — a nullary native, spliced — answers the same
-  need with no rule at all.
-- **A shared prefix** (`shell-cwd`, `get-env`, …) to keep clear of `PATH`.
-  Declined: it taxes six names to avoid two deliberate replacements; core's
-  compounds are noun-verb (`to-json`, `abbreviate-home`), not a family
-  prefix; and `^name` already exists for a shadowed program.
-- **`environ` and `parallelism`** for the two colliders alone. Declined for
-  guessability: the obvious name is the one the model and the human type
-  first.
-- **Desugar `~` to `home`.** Unhygienic, as above.
+- **The environment has one home, the dynamic context.** Startup seeds the host's `HOME`, `USER`, `PATH` and the rest into it only; nothing is seeded into the lexical scope. An overlay is therefore seen identically by `env`, `home`, `~`, child processes and `PATH` search ([[design/scoping|scoping]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
+- **Six nullary builtins read ambient state.** `cwd`, `args`, `user`, `home` and `nproc` are natives; each is a computation, so `let [a, b] = args` binds what it returns and `"!{cwd}/x"` splices it. `env` is a boundary: each call admits the text variables against the record or map the script uses ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). `cwd` is the logical working directory; `PWD` and `OLDPWD` are absent from `env`.
+- **They are ordinary names.** A lexical binding of the same name shadows one, and `^env` and `^nproc` run the coreutils programs of those names.
+- **`$NAME` is a variable, always.** ALL-CAPS names bind like any other. `$SCRIPT` is the one reserved name: a literal the elaborator bakes from the file it compiles, which is lexical by construction.
+- **There is no `$1`.** `let [first, second] = args` destructures.
+- **`~` at the start of a word, a bare word or a double-quoted string, abbreviates `home`** when it stands alone or is followed by a path separator. Anywhere else `~` is text, so `~bob/x` and `foo~bar` are ordinary words. `'…'` is verbatim, and `\~` begins a double-quoted string with a literal `~`.
+- **`~` keeps its own IR node, `CompKind::Tilde`.** It does not elaborate to a call of the name `home`, which a `let home = …` in scope would capture. A `~/bin/tool` head stays a path head and runs the program; a bare `~`, a literal word and a `$[…]` block are value heads wherever they stand, so `~ foo` is a type error, not "command not found".
+- **An unset `HOME` is `~`'s only failure,** reported once, naming `HOME`, for `~` and `home` alike. Both show a Windows home `/`-separated ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]).
+- **Presentation is a builtin.** `abbreviate-home <path>` folds a leading home directory to `~`; `cwd` is never abbreviated.
 
-## What is deleted
+## Rejected
 
-`ir::Register`, `CompKind::Observe`, `evaluator/observe.rs` (its arms become
-`builtins/ambient.rs`), `reserved_register` and the reserved-name refusal,
-the typechecker's "`$ENV[FOO]`" hint (now "`!{env}[FOO]`"), and the `$1`
-sentences in SPEC §13 and on `Context`.
+- **`$HOME` as a register, and `$CWD` written by `cd`.** A reserved register is a second syntax for what a nullary builtin already says, and an ALL-CAPS rule that makes a capitalised `$NAME` unbindable costs a case rule and every ALL-CAPS binder.
+- **Seed `HOME` into the lexical scope.** A second copy of the one authority, and `within [env: …]` never updates it.
+- **A shared prefix** (`shell-cwd`, `get-env`) or renamed colliders (`environ`, `parallelism`). It taxes six names to avoid two deliberate shadows of programs, and the obvious name is the one a user types first.
+- **`~user`.** Another user's home is a timesharing convenience, unresolvable on Windows, and the reason `"~5 minutes"` could not stay literal under a uniform rule.
+- **A literal `"~"` in double quotes, on the bash precedent.** In bash double quotes suppress expansion; in ral they only stop spaces separating and allow splices, so a leading `~` losing its meaning inside them has no justification when `'…'` already spells the literal.
+- **`~` as a value in head position too, or a widened `$(~)`.** Either loses `~/bin/tool` for nothing `home` does not give, or adds a disjunction nobody would guess.
 
 ## Where
 
-`core/src/shell/builtins/ambient.rs`, `core/src/shell/builtins.rs`,
-`core/src/typecheck/builtins.rs` (`pure_int`, `pure_strs`,
-`pure_string_map`), `core/src/ir.rs` (`CompKind::Tilde`),
-`core/src/elaborator.rs` (`variable_val`), `core/src/shell/evaluator/machine.rs`,
-`core/src/typecheck/infer.rs`, `docs/SPEC.md` §10.1–10.2.
-
-Amends [[decisions/260531_env-is-dynamic-only|env-is-dynamic-only]] (the
-environment is read through `env`),
-[[decisions/261005_one-tilde-rule|one-tilde-rule]] (`$HOME` is not a
-register; `~` abbreviates `home`) and
-the [[map/core/evaluator|evaluator]]
-(the one store read left in the IR is `~`). See [[design/scoping|scoping]].
+- `core/src/shell/builtins/ambient.rs`: the reads, with `builtin_env`; `core/src/shell/builtins.rs`: `BOUNDARY_BUILTINS` holds `env`.
+- `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/context.rs`: `require_home`.
+- `core/src/ir.rs`: `CompKind::Tilde`; `core/src/path/tilde.rs`: `TildePath`.
+- `core/src/syntax/lexer.rs`: `scan_double_quoted` reads a leading `~` as a splice; `core/src/elaborator.rs`: `variable_val` bakes `$SCRIPT`.
+- `docs/SPEC.md` §3.5, §6.2 and §10.

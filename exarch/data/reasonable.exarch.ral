@@ -117,7 +117,7 @@ return [
     # not what it leaves behind: `cwd` and `gitdir` hold `.git/config`,
     # hooks, build scripts and outputs, which the user's unconfined tooling
     # later runs.  Only review, or confined builds, close that; see the
-    # wiki's `design/grant` §Concessions.
+    # wiki's `design/sandbox-limits`.
     write: [
       `cwd .,
       `scratch .,
@@ -162,8 +162,8 @@ return [
       # builds and runs what it built.  The fs and net grants are what
       # confine this profile; use `edit-only` or `read-only`, where no
       # admitted directory is writable, when the boundary has to hold
-      # against the agent rather than steer it (wiki: design/grant
-      # §Concessions).
+      # against the agent rather than steer it (wiki:
+      # design/sandbox-limits).
       `dir `cwd .,                    # scripts the agent drops into the project tree
       `dir `scratch .,                # the session's own scratch (`$EXARCH_SCRATCH`)
 

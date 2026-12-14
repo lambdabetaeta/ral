@@ -1,10 +1,6 @@
-# Pipelines: positional byte wires, values at boundaries
+# Pipelines are positional byte wires
 
-**`|` connects the left stage's stdout to the right stage's stdin: a stage
-feeds the next by writing.** Every interior edge is an operating-system byte
-pipe, allocated from stage position alone. Every stage but the last is a
-command whose value is unused (`F^ε Unit`, any grade); the pipeline's value is
-its final stage's.
+**`|` is a positional byte wire from a stage's stdout to the next stage's stdin: a stage feeds the next by writing, no value crosses an interior edge, and the pipeline's value is its last stage's.**
 
 ```text
 Γ ⊢ M : F^ε Unit       Γ ⊢ N : F^ε' B
@@ -12,12 +8,9 @@ its final stage's.
         Γ ⊢ M | N : F^ε' B
 ```
 
-Operationally: connect `stdout(M)` to `stdin(N)`, run the stages under the
-process-group discipline below, and take the pipeline's value from `N`.
-
-**This is not a value pipe.** No returned `Bytes`, `String`, record, or other
-value is ever serialised onto an interior edge; what crosses is what a stage
-writes. A consumer need not read, and an empty stream is still a byte stream:
+- Every interior edge is an operating-system pipe fixed by stage position alone. Whether a stage is a ral computation or an external program changes nothing about the wiring.
+- A returned value is never serialised onto an edge; only what a stage writes crosses. A stage that writes nothing gives its reader EOF, and a reader need not read.
+- The pipeline's value is the last stage's value; every other stage contributes its verdict and its audit trail.
 
 ```ral
 !{ return () } | cat              # cat reads EOF
@@ -26,127 +19,39 @@ echo hi | !{ return 5 }           # the consumer ignores stdin; the pipeline ret
 yes | !{ return 5 }               # terminates: yes's next write finds its reader gone
 ```
 
-**Three static rules, each about one stage.** A stage must have shape `F^ε A` — a
-computation ready to run, not a function still waiting for an argument;
-`echo hi | !{ |x| echo $x }` is a type error whose help says to apply it rather
-than pipe into it. A stage before the last must write: it is accepted at `Unit` in any grade, but
-a decoder (`from-*`, marked `BuiltinDiagnostic::Decoder`) is refused by its own
-mark (`stage_decoder`, `DecoderMidPipeline`, T0078: "a decoder ends the byte
-pipeline: `from-json` returns a value and writes nothing, so nothing reaches
-`cat`", with the help to bind the value first), and a value or block literal in
-stage position writes nothing to the pipe (`Reason::PipelineStageWrites`,
-T0011). `each { … } $xs | cat` is accepted: `each` streams what its body writes.
-And a stage after a `|` may not bind standard input at its
-own root: `a | b < f` and `a | b << w` are refused, because the feed answers
-every read `b` makes for the stage's whole run and leaves `a` writing for
-nobody — a producer that, concurrently, blocks for nothing until its next
-write finds its reader gone. Each rewrite keeps every command already written: drop the pipe, run the
-producer as its own statement, or `spawn` it.
+## Stage typing
 
-**The refusal reads the stage's root and nothing deeper**, which is the whole of
-what the pipeline rule can see, and the whole of what answers a stage's reads
-for its entire run. A read one level in — inside a block, or on one command
-among several — supplies that command alone, is not statically dead, and stays
-legal. A stage's own redirects never collide: a stream takes one binding, so
-`from-string < /dev/null << #'won'#` is refused at parse
-([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
+Each rule constrains one stage, never a pair of neighbours.
 
-The final stage carries no such rule, so one that *returns* a thunk is
-accepted: `cat f | { from-line }` typechecks, runs nothing, leaves `f` unread,
-and is the thunk. This footgun is admitted deliberately — a syntax-directed
-rejection is not stable under naming the subterm
-([[decisions/260809_pipes-are-positional-byte-wires|pipes-are-positional-byte-wires]]).
+- **A stage is ready to run.** It has shape `F A`, never a function awaiting an argument: `echo hi | !{ |x| echo $x }` is T0011, whose help says to apply the function rather than pipe into it.
+- **A non-final stage returns `Unit`,** in any grade: its contribution is what it writes. A value or block literal in that position writes nothing and is refused (T0011, "a stage feeds the next by writing"). `each { … } $xs | cat` is accepted: `each` streams what its body writes.
+- **A decoder stands only last.** `from-json` and the other `from-*` decoders return a value and write nothing, so a decoder before a `|` is T0078, with the help to bind the value first.
+- **A stage after `|` does not bind its own stdin.** `a | b < f` and `a | b << w` are T0070: the redirect would answer every read `b` makes and leave `a` writing for nobody. Drop the pipe, run the producer as its own statement, or `spawn` it. The check reads the stage's root command (the tail of any leading `let` or sequence) and nothing deeper, so a redirect on one command inside a block stays legal.
 
-Value composition is ordinary call-by-push-value composition: application passes
-a value to a function, `let` / `to` binds a computation's result. A decoder
-therefore ends a pipeline, and what it decodes is composed by binding:
+## The last stage
 
-```ral
-let document = cat data.json | from-json
-length $document
-```
+- A decoder is a legal last stage, so a decoded value is bound, not piped: `let document = cat data.json | from-json`. Values compose by application and `let`; the pipe is not a second way to compose them.
+- The last stage is otherwise unconstrained, so one that returns a thunk is accepted: `cat f | { from-line }` typechecks, reads nothing and yields the thunk.
+- A final stage wrapped in a binding is captured: its buffer takes what it writes ([[design/capture|capture]]).
 
-**A ral-written stage is a thread; only an external is a process.** Every
-multi-stage pipeline shares one process group:
+## Stages and their environment
 
-- a stage whose head resolves to ral runs its own CEK machine on an OS thread,
-  over a cloned `Shell`, wired to its neighbours by ordinary kernel pipes;
-- an external command is a process in the group, spawned directly when no
-  redirect or byte-capturing audit rules that out, else spawned from inside
-  the stage thread that hosts it;
-- operating-system pipes carry every interior edge, all of them alike, whether
-  the stage writing or reading one is a thread or a process;
-- the parent ral process is not a member of the group; a stable anchor process
-  holds the pgid joinable for the pipeline's whole life;
-- the final value is simply the last stage's thread returning it — no frame,
-  no wire, crosses back. A captured final stage (`let x = a | b`) is a
-  `Capture` node, so it runs as a thread stage whose stdin is the pipe and
-  whose buffer takes what `b` writes
-  ([[design/capture|grades and capture]]).
+- A stage is a subshell for mutation: its `cd`, environment, handler and module changes do not flow back. Only the bytes on the pipe, the last stage's value and the recorded audit cross out.
+- Stage 0 reads the shell's stdin. Where the terminal is lent to the pipeline (a prompt), an external stage 0 inherits it and a reading builtin in a ral stage refuses it ("standard input is a terminal"). Where it is withheld (exarch, a capture, a worker), stdin is empty: a ral reader gets EOF at once, an external reads `/dev/null`.
 
-**A command is a pipeline of one.** A standalone external is collected as the
-one stage of the group it landed in, by the same collector that waits on a
-multi-stage pipeline: there is a single waiter for every external, so a command
-and a pipeline stage are signalled, killed, settled and reaped by one rule, and
-differ only in where the child landed (a group of its own, its enclosing
-stage's, or ral's) and so in what the collector may address
-([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
+## Failure and the cut
 
-Only an external is ever isolated by a process boundary. A stage thread's panic
-is caught at the pipeline boundary and folded as that stage's own failure,
-carrying the stage's span, its own stack having none to attribute it to; a Rust
-stack overflow is not an unwind and still takes the whole shell.
+- A stage's failure propagates and cancels no sibling; the pipeline's verdict is the strongest halt among its stages. Recovery is `?` and `try`; branching is on `Bool` ([[design/failure|failure]]).
+- **A stage learns its reader is gone only at its next write to the dead edge, and the pipeline forgives exactly that stop; every other status is kept** ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 
-A stage is a subshell with respect to mutation regardless of whether it is a
-thread or a process: its `cd`, environment, handler, or module changes do not
-flow back to the parent, since a thread's cloned `Shell` is simply dropped at
-the stage's end. Only pipe contents, the final result, and recorded
-observations cross the boundary. This keeps terminal ownership coherent: a
-shell computation inside its own foreground process group cannot both own the
-terminal and remain the parent's session — and a thread in the parent's own
-process cannot read a terminal whose foreground belongs to the externals'
-group either, which is why a ral-written stage 0 with nothing else to read
-from is handed the terminal as a source that a reading builtin refuses with
-`no input` (`!{ from-line } | cat` at the prompt), rather than falling through
-to the controlling tty.
+## Rejected
 
-Failure is a separate axis. A pipeline propagates a stage's failure, but the
-pipe never reacts to it: recovering from failure is `?`'s and `try`'s job, and
-branching is on `Bool`, never on command success
-([[design/failure|failure]]). **The stage-feed refusal above is static; the
-cut it anticipates is dynamic, and lands at the write.** An interior edge is
-dead once its reader stage has ended, and a stage feels that death at exactly
-one place — its next write to the dead edge — and nowhere else: everything it
-did before that write, on its own account, runs to completion regardless.
-That break is the pipeline's only forgiven death — a stop naming the stage's
-own node, `Break::stopped(ReaderGone, Some(stage))`, consumed by the collector
-and seen by no `try` in the stage; every stop naming a stage's node is the
-collector's to consume, and a sibling's escape tears the pipeline down
-([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
-Every other exit status, whatever it is, is kept. A stage whose own redirect diverts every byte of its
-stdout to a file is a corollary of the same rule, not an exception to it: it
-never performs the write the cut watches for, so `cmd > file | next` runs
-`cmd`'s redirect to completion regardless of when `next` settles. Every
-semantic arrow in a pipeline already points tail-ward — value, report —
-and the cut points the same way: past a `|`, a stage speaks only while its
-reader is there to hear it, and is otherwise left to its own account
-([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
+- **A value edge** (`x | f` applying `f` to `x`'s value). It makes `|` two operators told apart by the value's shape and needs a typed channel between threads and processes; application and `let` already compose values.
+- **The pure-pipe equation `x | f = f !{x}`, with the pipe iterating step streams.** A runtime recogniser and the checker's mirror of it must agree on a value's shape, and they did not: the `` `done `` arm returned `Unit` where the checker had typed the element, and swallowed a payload-carrying `` `done ``. The pipe never inspects a value; streams are eliminated by explicit combinators.
+- **Interior edges typed by per-stage input and output modes.** A byte stream may be empty and a process may ignore its input; opaque externals make both unknowable, so such a contract is a false typing judgment.
+- **Rejecting a block literal in final position.** A syntactic rule gives `cat f | { from-line }` and `let s = { from-line }; cat f | $s` different verdicts for one denotation. A rule on the type needs the negative premise `A ≠ U C`, undecidable while `A` is a variable and unstable under instantiation. The only sound remedy is a non-blocking warning.
+- **Folding a sequence's non-final bytes into a binding** (a capture-all `!{ … }`). It conflates effect with value and makes the bound value disagree with its static type; a binding observes the sequence's final computation ([[design/capture|capture]]).
 
-The terminal-handoff and process-containment machinery is transport detail, not
-surface semantics. Unix uses process groups and a foreground guard claimed
-before any stage runs; ral does not suspend, so a stopped child — by
-`SIGTSTP`, `SIGTTIN`, `SIGTTOU`, or an external `kill -STOP` — is answered
-with `SIGCONT` at once by the reaper, the same rule for a
-direct external and a stage thread's own child alike
-([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]). Windows uses
-Job Objects and a creation-time launch path to close its handle-inheritance
-window. The moving parts live in the [[map/core/runtime|runtime]]'s
-`pipeline/` and [[map/core/io-process|process]] maps.
+## See also
 
-See also [[design/types|types]], [[design/cbpv|cbpv]],
-[[design/codecs|codecs]], [[design/scoping|scoping]].
-
-**Realised in** [[internals/pipeline-execution|pipeline-execution]].
-
-Cite: RATIONALE §"Pipelines follow their edges", §"Failure is not truth",
-§"Lexical data, dynamic authority"; `docs/SPEC.md` §7, §11, §17.4.
+[[internals/pipeline-execution|pipeline-execution]] (resolve, wire, anchor, start), [[internals/pipeline-collector|pipeline-collector]] (settling), [[decisions/260902_stages-are-threads|stages-are-threads]], [[design/types|types]], [[design/codecs|codecs]]; `docs/SPEC.md` §7, §17.4.

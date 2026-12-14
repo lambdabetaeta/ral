@@ -1,72 +1,37 @@
 ---
 status: active
-generated_at_commit: f1b0a4a4
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [DenyMask, DenyMask::of, an_absent_deny_is_never_mounted_over, building_an_envelope_never_creates_a_denied_name_on_the_host]
 ---
 
 # An envelope does not touch the host
 
-**Building a sandbox is the construction of a *view*, and a view that scratches
-the glass is broken: assembling the envelope must leave the host filesystem
-exactly as it found it.** On Linux that rules out one mask outright — a
-[[design/grant|grant]]'s `deny` of a name that does not exist — because bwrap
-can only mount over a name, and a name it has to create first, it creates on
-the host.
+**Building a sandbox constructs a view, so it must leave the host filesystem as it found it; on Linux a deny of an absent name therefore mounts nothing.** The rule is stated in [[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]].
 
-## The mount API cannot forbid a name
+## Context
 
-`bwrap` has no negative path rule, so `core/src/sandbox/linux.rs` realises a
-deny as a mount laid over the denied path. Every such mount needs a mountpoint,
-and bwrap creates one — a directory, or an empty file for a file mask — when
-the path is absent, inside the new mount namespace, whose writable binds are
-*identity* binds of real host directories. So that creation lands on disk:
-
-- under a **read-only** bind it fails with `EROFS` and kills the envelope
-  before the body execs — one deny of `xdg:config/gcloud` on a host that never
-  installed gcloud, and every external command under the grant died in sandbox
-  setup;
-- under a **writable** bind it succeeds, on the host, and the deny *creates the
-  very name it forbids* — `deny: ['cwd:/.env']` leaving an `.env` directory in
-  the user's project tree, which the user's own tools can then never write.
-
-Neither is a deny. The first trades the whole session for it; the second
-performs the act it was asked to prevent, permanently, outside the sandbox's
-lifetime.
+- bwrap has no negative path rule, so a deny is a mount laid over the denied name, and a mount needs a mountpoint, which bwrap creates when the name is absent.
+- The envelope's writable binds are identity binds of host directories, so that creation lands on the host:
+  - under a **read-only** bind it fails with `EROFS` and kills the envelope before the body runs: one deny of `xdg:config/gcloud` on a host without gcloud killed every external under the grant;
+  - under a **writable** bind it succeeds, and **the deny creates the very name it forbids**: `deny: ['cwd:/.env']` left an `.env` directory in the project that the user's own tools could never write.
 
 ## Decision
 
-- `DenyMask::of` chooses the mask from what stands at a name, and masks only a name that already exists: a directory takes
-  `--perms 0000 --tmpfs`, an existing non-directory takes `--ro-bind
-  /dev/null`, a symlink is masked at its resolved twin, and an absent name
-  takes nothing at all, whatever the binds around it.
-- Under a read-only bind the host can create the name during a launch, and
-  that launch reads it; the next one masks it. The child's writes are refused,
-  but the host's underlying directory remains writable.
-- Under a writable bind the child can also create the name, read and write
-  what it made, and leave it on the host. The next launch masks it. ral's
-  in-process guard refuses reads and creation throughout, but cannot see a
-  spawned child's own operations ([[design/two-enforcers|two enforcers]]).
-  The risk includes both a host-created secret leaking during the launch and
-  a child planting a file. It joins
-  [[decisions/260530_linux-exec-confinement|linux-exec-confinement]] as a seam,
-  not a solved case. macOS Seatbelt ranges over names and refuses both reads
-  and creation from the start. Windows carves around the excluded name, so a
-  name made in a carved directory during the launch stays unreadable
-  ([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
+- `DenyMask::of` chooses the mask from what stands at the name and masks only what exists: a directory takes an empty `0000` tmpfs, a non-directory a read-only bind of `/dev/null`, a symlink is masked at its resolved target, **an absent name takes nothing**.
+- An absent denied name is held by ral's in-process guard alone ([[internals/holding-a-deny|holding-a-deny]]). The guard cannot see a spawned child's own operations ([[design/two-enforcers|two-enforcers]]), so during one launch a child can read a name the host creates, or under a writable bind create the name itself and leave it on the host; the next launch masks it. This is a declared limit ([[design/sandbox-limits|sandbox-limits]]).
+- Seatbelt ranges over names and refuses reads and creation of an absent name from the start; Windows carves around the excluded name ([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
 
-## Where the directory mask stops
+## Rejected
 
-The `--tmpfs` mask over a denied directory is unreadable and unwritable — the
-missing permission bits refuse the owner as much as anyone, so a tool that
-writes there is refused, honestly, rather than told it succeeded. But the tmpfs
-belongs to the sandboxed uid, so a child that deliberately `chmod`s the bits
-back has private scratch space at that name: memory the host never sees, and
-never the denied directory. Only a *read-only mount* makes the mode immutable,
-and bwrap 0.11.2 refuses `--remount-ro` over a tmpfs it has just mounted —
-though the kernel accepts the same `MS_REMOUNT|MS_BIND|MS_RDONLY` from
-`mount(8)`, and bwrap's own `--ro-bind` performs it. So the read-only mount has
-to be a bind, and a bind needs an empty source directory this process holds for
-the life of the run. Whether the mask is worth that is open.
+- **Letting bwrap create the mountpoint:** the first failure mode trades the whole session for one deny; the second performs, permanently and outside the sandbox's lifetime, the act the deny prevents.
+- The mechanisms that might refuse exactly one new name, and why none does, are in [[internals/holding-a-deny|holding-a-deny]].
 
-The failure mode of every rule here is a sandbox that never launches or a mount
-that lies, and neither shows in an argv assertion, so each is pinned by a test
-that spawns the envelope for real (`sandbox::linux::tests`).
+## Consequences
+
+- The directory mask refuses its owner too, so a tool writing there is refused honestly. But the tmpfs is the sandboxed uid's, so a child that `chmod`s it back gets private scratch memory at that name, never the denied directory. An immutable mode needs a read-only mount; bwrap refuses `--remount-ro` over its own tmpfs and gives a read-only mount only as a bind, which needs an empty source directory held for the run. Whether the mask is worth that is open.
+
+## Where
+
+- `DenyMask::of` (`core/src/authority/sandbox/linux/shown.rs`): an absent name is `DenyMask::LeftAbsent`, which renders nothing.
+- An argv assertion cannot show a sandbox that never launches or a mount that lies, so the argv is pinned by `an_absent_deny_is_never_mounted_over` (`core/src/authority/sandbox/linux/tests/render.rs`) and the host by `building_an_envelope_never_creates_a_denied_name_on_the_host` (`core/src/authority/sandbox/linux/tests/spawn.rs`), which spawns a real envelope.

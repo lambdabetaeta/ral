@@ -124,8 +124,8 @@ pub(super) enum StageEnd {
 
 impl StageEnd {
     /// An external is settled under the cause [`drained`] reads; a key the
-    /// tty delivered is attributed through the scope or not at all (ADR
-    /// 261016_a-cleanup-is-shielded-within-its-grace).
+    /// tty delivered is attributed through the scope or not at all (wiki:
+    /// `internals/signals-and-gestures`).
     fn settle(self, shell: &Shell, window: Window<'_>) -> StageObservation {
         match self {
             Self::Thread { obs, stage } if obs.names(&stage) => obs.forgiven(),

@@ -1,43 +1,33 @@
 ---
 status: active
+verified_at_commit: b94ee5fd
+verified_at_date: 2026-12-14
+anchors: [GrantStack, check_exec, check_exec_name, check_flag, SandboxProjection, Admitted]
 ---
 
-# The reduced-authority witness collapses to free functions
+# No witness guards an authority decision
 
-[[decisions/260601_reduced-authority-witness|The witness]] made the capability
-chokepoint a type: `EffectiveGrant::reduce` yielded a `Reduced`, every decision
-hung off it, and so "a verdict is weighed against the whole folded stack" was a
-visibility fact rather than a convention. **The witness is removed, because it
-sealed an identity, not a fold.** `reduce` was identity on data — both
-`EffectiveGrant` and `Reduced` wrapped exactly `&Context` — and the property it
-was meant to guard already lives in the check bodies, each of which iterates
-`ctx.grants` and meets across every layer. A type that adds a construction step
-without adding a guarantee earns its removal.
+**No witness type guards an authority decision: a type that seals an identity adds no guarantee, so the check functions fold the whole grant stack themselves.** Authority is data, and the in-process guard and the OS projection are its two readers.
 
-The decisions are now free `pub(crate) fn`s over `&Context`:
+## Context
 
-- `admits_head`, the editor/shell bool gates, and the audit-bearing exec/fs
-  checks `check_exec_args` and `check_fs_op` in `enforce.rs`;
-- `sandbox_projection` and the projection builder in `sandbox.rs`
-  (*amended: the checks are now `guard::check_*`, the model is `capability`,
-  and the builder is `SandboxProjection::of`, which takes a `GrantStack` and
-  a `Resolver` and no `Context`: [[decisions/261006_capability-is-data|capability-is-data]]*);
-- `evaluate_exec` and `canonical_grant_paths` take `&Context`.
+The property to protect is that a verdict is weighed against the whole folded stack, never one un-intersected layer. A *reduced-authority witness*, a value yielded by a reduce step, constructible nowhere else and required by every decision, would make the chokepoint a visibility fact. But the reduce step is the identity on data: the witness wraps exactly what it is made from, and the property lives in the check bodies, each of which iterates every layer and meets across them. A type that adds a construction step and no guarantee does not earn its place.
 
-What the witness *named* survives unchanged as what the functions *do*: judging
-is live and folds the whole stack. The B5 concern that motivated the witness —
-no decision should read a single un-intersected frame — is now met by structure
-rather than typestate: one module, `capability`, whose `check_*(&Context, …)`
-entry points each fold `ctx.grants`, and nothing outside it decides authority.
-A module boundary, not a witness.
+## Decision
 
-The scope the witness deliberately left undone is untouched: the in-ral fold and
-the OS-renderable `SandboxProjection` stay two folds, not one
-([[decisions/260602_exec-authority-partitioned|exec-authority-partitioned]]),
-because the in-ral fold keeps the three-valued exec verdict, the per-layer
-short-circuit, and the host-vs-sandbox resolver distinction
-(`Context::resolver_for_check`) the projection does not carry.
+- **The checks are free functions over a `GrantStack`.** The in-process guard is `authority::guard`: `check_exec`, `check_exec_name` and `check_flag` fold every layer of the stack passed in, and the filesystem judgments are `GrantStack::judge` and `GrantStack::locate`. None takes a single layer.
+- **The chokepoint is a module boundary, not a type.** The model and its folds are `authority::policy`, and the guard words their verdicts; no other module decides authority. The boundary is held by review, not by the compiler.
+- **The model is data with two readers.** `authority::policy` reads no session and renders nothing. The guard judges each request against the live stack; `SandboxProjection::of` folds the same tables once at spawn, so the two cannot disagree about what a stack permits, only about when the fold ran ([[design/two-enforcers|two-enforcers]]).
+- **One mint for a judged launch.** Only `GrantStack::admit` makes an `Admitted`, the proof an exec was judged ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]).
 
-See also [[design/capability-carriers|capability-carriers]],
-[[internals/capability-enforcement|capability-enforcement]],
-[[map/core/capabilities|capabilities]].
+## Rejected
+
+- *A reduced-authority witness.* An identity wrapper: a construction step with no guarantee.
+- *A typestate for "the stack was folded".* Every check function folds, so there is no unfolded state for a type to exclude.
+- *Leaving the model, the guard and the projection in one module.* The projection would name the OS vocabulary and the model would stop being data the backends read.
+
+## Where
+
+- `core/src/authority/guard/enforce.rs`: `check_exec`, `check_exec_name`, `check_flag`.
+- `core/src/authority/policy/{lattice,exec,fs}.rs`: `GrantStack`, `GrantStack::admit`, `GrantStack::judge`, `Admitted`.
+- `core/src/authority/sandbox/projection.rs`: `SandboxProjection::of`.

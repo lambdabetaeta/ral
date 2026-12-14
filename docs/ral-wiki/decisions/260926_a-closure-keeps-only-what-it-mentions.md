@@ -1,132 +1,47 @@
 ---
-status: accepted
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
-verified_at_commit: 9290eb03
-verified_at_date: 2026-11-13
-anchors: [ValClos::close, ValClos::thunk, Env::restrict, Node::new, Node::occ, ListRef, MapRef]
-amended_by:
-  - "[[261102_the-checked-ir-is-the-calculus|the checked IR is the calculus]]"
-  - "[[261112_runtime-values-are-value-closures|runtime values are value closures]]"
+status: active
+amended_by: [decisions/261112_runtime-values-are-value-closures]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [ValClos::thunk, ValClos::close, Env::restrict, Env::EMPTY, Node::occ, Occ::of, ListRef::suffix]
 ---
 
 # A closure keeps only what it mentions
 
-> **Amended 2026-11-13:** a list's tail keeps its list's ρ, so `rest` in
-> `[x, ...rest]` holds the bindings of the elements it dropped until it dies.
-> This is the one exception to the law: restricting at every step would make a
-> loop over a list quadratic. A node built at run time computes its occurrence
-> set on first use, so only source literals pay for one at formation
-> ([[261112_runtime-values-are-value-closures|runtime values are value closures]]).
+**A thunk value is its term paired with the environment restricted to the names the term mentions, restricted at formation; computation closures stay unrestricted.** Written ⟨M, ρ|occ(M)⟩.
 
-> **Amended 2026-11-12 — Marshalling:**
-> [[design/engine-protocol|the engine protocol]]
-> writes each reached environment once, identified by allocation, in
-> dependencies-first rows. A closure retains its syntax and row; shared
-> captures stay shared. This replaces the
-> transfer scrub and quadratic root scan, not formation-time restriction.
+## Context
 
-> **Amended 2026-11-12:**
-> [[261112_runtime-values-are-value-closures|runtime values are value closures]]
-> places restriction at value formation: `ValClos::thunk` and `ValClos::close`
-> use occurrence sets, cached in each node. Closing data
-> additionally pulls every missing direct name's value from Σ into ρ;
-> names beneath a thunk still resolve ρ-then-Σ when it runs. Reading a
-> component V′ of ⟨V, ρ⟩ shares ρ without restriction or Σ lookup, so a
-> component may retain its siblings' names. Computation closures remain
-> transient and unrestricted except at explicit `Rec` formation. Empty
-> captures use refcount-free `Env::EMPTY`; nonempty restriction that drops
-> nothing preserves identity. The constructor and per-capture walk claims
-> below are historical, not requirements on observation.
+A top-level `let` stays bound for the life of a session. A closure formed afterwards that captured the whole session ρ would keep every earlier binding alive, whether or not its body ever reads it. A name expired by a [[internals/binding-leases|binding lease]] would stay resident in every closure formed while it was bound, and every closure's footprint would be the size of the session.
 
-> **Amended 2026-11-02:**
-> [[261102_the-checked-ir-is-the-calculus|the checked IR is the calculus]]
-> adds `Seq` beside `To` as a frame carrying a continuation environment;
-> argument frames are `Arg`, one per argument. The occurrence-set invariant
-> stands. Occurrence sets are cached by `Node::new` and read by
-> `Closure::new`, not recomputed on each capture.
+By the standard lemma ⟦M⟧ρ = ⟦M⟧(ρ|occ(M)), narrowing ρ changes nothing observable. It changes residency only.
 
-> Amended 2026-10-19 by [[decisions/261019_await-is-the-block-run-here|await-is-the-block-run-here]]: `service`
-> is deleted, so the workers that start from their creator's session are `spawn`,
-> `watch`, `par`/`all` children and a pipeline stage.
+## Decision
 
-**A thunk value is ⟨M, ρ|occ(M)⟩: its computation over just the session
-bindings its body mentions.** The law holds by construction: `Closure`'s
-fields are private and `Closure::new` is its one constructor, which narrows
-the environment it is handed (`Env::restrict`) to the names
-`ir::referenced_names` finds in `M` — the lease harvest's walk, exhaustive
-and binder-blind. By the standard lemma ⟦M⟧ρ = ⟦M⟧(ρ|occ(M)) nothing
-observable changes; what changes is *residency*: a closure formed after
-`let big = …` keeps `big` alive only if it mentions it.
+- **occ, not FV.** `occ(M)` is every name `M` mentions, bound or free: every variable, bare command head and `Rec` group member. The surplus over free variables (a session `x` that `M` rebinds before reading, a binding named like a `^name` head) is kept and never read. It costs bytes, never meaning. Only the session tier is narrowed; natives and prelude stay shared whole.
+- **Restriction happens at formation.** `ValClos::thunk` restricts to the body's occ; `ValClos::close` restricts the capture of a list, record or map literal likewise and pulls each missing direct name's value from Σ into the capture. Names beneath a thunk resolve ρ then Σ when it runs.
+- **occ is cached on the node.** A node's occurrence set is computed on first use and shared, so a nested node contributes its stored set rather than being walked again; a node built at run time pays only if something restricts to it.
+- **Restriction that drops nothing is the identity.** The allocation is shared, and every empty capture is `Env::EMPTY`, refcount-free. Marshalling identifies environments by allocation, so shared captures stay shared on the wire.
+- **Computation closures are transient and unrestricted.** The machine's ⟨M, ρ⟩ holds the whole environment `M` was reached in; it is never stored, sent, or kept alive by a binding. Scrubbing it per step would be Clinger's safe-for-space closure conversion, a cost per step this decision does not pay. A `Rec` group restricts once, at its unfolding.
+- **A derived value shares its parent's environment.** A list tail, `snoc` and `concat` results, and a component read off a list, record or map keep the parent's ρ, so `rest` in `[x, ...rest]` holds the bindings of the elements it dropped until it dies. Restricting at every step would make a loop over a list quadratic.
+- **U-β.** `Force(Thunk M)` puts `M` in focus under the current environment: a literal `!{ … }` closes nothing and walks nothing.
+- **A worker starts from its creator's session.** `spawn` and a pipeline stage seed the child's `shell.env` from the spawning shell, and the body's capture rides in its closure, so session reads inside a worker (`use`, `explain`) agree with the creator's.
 
-## What was decided
+The law is stated as an invariant in [[invariants/a-closure-keeps-only-what-it-mentions|a closure keeps only what it mentions]].
 
-- **occ, not FV.** The walk collects every name `M` mentions, bound or free:
-  every variable, every bare command head, every member of a `Rec` group. The
-  surplus over FV(M) — a session `x` that `M` rebinds before reading, a
-  binding named like a `^name` head, a sibling's session namesake — is kept
-  and never read: it costs bytes, never meaning. Only the session tier is
-  narrowed; the natives and prelude tiers stay shared whole.
-- **Narrowing that drops nothing is the identity, root included.**
-  `Rec`'s siblings keep an already restricted environment's allocation.
-  Marshalling identifies environments by that allocation; readback validates
-  direct names without restricting the row. Every empty capture is `Env::EMPTY`.
-- **The machine's ⟨M, ρ⟩ are computation closures, a type apart.**
-  `Focus::Eval { comp, env }` and `Terminal::Lambda { comp, env }` hold the
-  whole environment `M` was reached in. They are transient — never stored,
-  sent, or kept alive by a binding — and stay unscrubbed: scrubbing them too
-  is Clinger's S_sfs, a scrub per step, and not this decision.
-- **U-β.** `Force(Thunk M)` puts `M` in focus under the current environment:
-  a literal `!{ … }` closes nothing and walks nothing.
-- **No native reads a lexical environment.** `To` alone holds an `Env`, the
-  one frame with syntax to close over it; `Apply`, `Try` and `Guard` carry
-  none, and `BuiltinBody::Scoped` is gone.
-- **`explain` and `help` reflect on the session.** `explain name` answers for
-  the session's namespace — `shell.env` and the shell's registries. A
-  block-local or a lambda parameter is not a session name and never had a
-  scheme there.
-- **A worker starts from its creator's session and forces its thunk.**
-  `spawn`, `watch`, `service` and a pipeline stage seed the child's
-  `shell.env` from the spawning shell's session; the body's capture rides in
-  its closure. `use` and `explain` inside a worker read the session it was
-  born into, so `spawn { explain x }` and `!{ explain x }` agree.
-- **Restriction and wire sharing are separate laws.** Captures keep only
-  the names formation requires. Marshalling writes one row per reached
-  environment, preserving shared allocations rather than copying them per
-  closure. Code is written once per closure holding it.
+## Rejected
 
-## What it costs
+- Caching free variables on the `thunk` and `rec` nodes instead of occ: a memo of the same walk, at the price of two annotated IR structs.
+- Scrubbing at `close` alone: a law that holds by audit, not by construction.
+- A worker whose session is its capture: session reads would see only what the body mentions.
 
-At this decision, every thunk value walked its body, looked up each occurrence
-and built a small map where it once bumped an `Arc`: every thunk literal
-evaluated, every decoded and every scrubbed closure. Every recursive call
-built one sibling per group member, each walking the whole group. The caching
-amendment above qualifies those formation costs. Marshalling's identity table
-takes O(rows) bookkeeping, with one expansion per allocation. No benchmark
-gates it.
+## Consequences
 
-## Alternatives rejected
-
-- `FV` cached on the `thunk` and `rec` nodes — a memo of this walk: cheaper
-  closures, two annotated IR structs.
-- Scrubbing at `close` alone — a law that holds by audit, not construction.
-- `explain` as a special form.
-- `Scoped` over `shell.env` — dynamic scope in lexical clothes.
-- A worker whose session is its capture — session reads would see only what
-  the body mentions.
-
-Refines the [[map/core/evaluator|evaluator]]:
-its O(1) capture is a scrub, and what is in focus is a computation closure, a
-type apart from the thunk value.
-
-Narrative:
-[[internals/evaluator-machine|evaluator-machine]]; residency:
-[[internals/binding-leases|binding-leases]].
+- A closure's footprint is its mentions, so `big` can expire while `f`, which captured it, keeps working ([[internals/binding-leases|binding leases]]).
+- Formation walks nothing the node has already cached.
 
 ## Where
 
-- `core/src/ir/value.rs`: `ValClos::thunk`, `VClosRef::view`;
-  `core/src/shell/runtime/close.rs`: `ValClos::close`; `ir/value/list.rs`
-  and `map.rs`: `ListRef`, `MapRef`.
-- `core/src/ir/env.rs`: `Env::restrict`, `Env::EMPTY`;
-  `core/src/ir.rs`: `Node::occ` caches occurrences on first use.
+- `core/src/ir/value.rs`: `ValClos::thunk`; `core/src/shell/runtime/close.rs`: `ValClos::close`; `core/src/ir/value/list.rs`: `ListRef::suffix`.
+- `core/src/ir/env.rs`: `Env::restrict`, `Env::EMPTY`; `core/src/ir.rs`: `Node::occ`, `Occ::of`.
+- Narrative: [[internals/evaluator-machine|evaluator-machine]]; value representation: [[decisions/261112_runtime-values-are-value-closures|runtime values are value closures]].

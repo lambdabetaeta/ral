@@ -1,39 +1,23 @@
 # A process limit binds before the child runs
 
-**A grant's process budget is a property of the `Launch`, applied inside each
-platform's spawn, so a child under a grant never runs without it.**
-`Command::prepare` (`core/src/shell/exec/command.rs`) sets it behind
-one gate, `has_active_capabilities`, by `Launch::limit_resources`
-(`core/src/process/limits.rs`); nothing is applied to the child afterward.
+**A grant's process budget is part of the launch, applied where the child is born, and a budget that cannot be set refuses the launch.**
 
-- **macOS applies it in `pre_exec`.** The launch's one hook
-  (`ChildSetup::install`) applies the session's `ChildLimits` soft ceilings
-  first and the grant's after them, whatever order they were configured in;
-  the grant's set soft and hard together and so win. The budget is a fork
-  limit measured in the parent, in the child's `RLIMIT_NPROC` (Darwin compares
-  a process count with the *forking* process's own limit, so it refuses the
-  child's descendants and no other process of the user's); a budget that
-  cannot be measured refuses the launch at build.
-- **Linux sets no process budget.** `limit_resources` there turns core dumps
-  off and nothing else; the process budget is the other platforms'.
-- **Windows applies it in the suspended job assignment, under a lock of its
-  own.** The limit is set on the Job Object (a pipeline member's, or one made
-  for the child alone) before the child, created suspended, enters it and is
-  resumed, by `set_active_process_limit`, which holds a process-wide lock
-  across its read-modify-write of the job's one `LimitFlags` word, since
-  joiners cap their group's job concurrently. A write outside the lock could
-  strip `KILL_ON_JOB_CLOSE` off a group's job.
-- **A budget that cannot be set refuses the launch** (`unbudgeted`, an `Error`
-  of `unavailable`'s wording: "this command would run with no process budget"):
-  on macOS at build, on Windows at the spawn, as `Unstarted::Refused`. The
-  alternative is a command that runs with no budget while saying it has one.
+`Command::prepare` asks for it behind one gate, a shell with active capabilities, through `Launch::limit_resources`; nothing is applied to the child afterwards.
 
-**Why.** A limit applied after the spawn leaves a window in which the child
-runs uncapped, and it needs a second code path per platform to close it, each
-with its own failure to handle. A limit that is part of the launch is applied
-where the child is born, by the same code that makes it, and a failure to apply
-it is the launch's failure.
+- **macOS:** the launch's one pre-exec hook sets `RLIMIT_NPROC`, soft and hard, to the user's live process count plus the budget, measured in the parent. The grant's limit is applied after the session's soft ceilings and so wins. A count that cannot be measured refuses the launch at build.
+- **Windows:** `set_active_process_limit` caps the Job Object (the group's, or one made for the child alone) while the child is suspended, before it enters the job and resumes. The limit word is read-modified-written under a process-wide lock, since an unlocked write could strip `KILL_ON_JOB_CLOSE` from a group's job.
+- **Linux:** a grant sets no process budget; `limit_resources` there only turns core dumps off. Under a synod guest the jail writes `pids.max` into the command's cgroup, and a limit file that cannot be written refuses the launch ([[internals/the-guest|the-guest]]).
+- **Refusal:** a budget that cannot be set is `LaunchFailure::Budget(BudgetFailure::{CountProcesses, SetBudget})`, worded "refusing to start the command without a process budget"; the command does not run.
 
-See [[design/two-enforcers|two-enforcers]],
-[[invariants/a-child-lands-once|a-child-lands-once]] and
-[[internals/an-external-end-to-end|an-external-end-to-end]].
+## Why
+
+A limit applied after the spawn leaves a window in which the child runs uncapped, and needs a second code path per platform to close it, each with its own failure to handle. A limit that is part of the launch is applied by the code that makes the child, and a failure to apply it is the launch's failure, so a command never runs while claiming a budget it does not have.
+
+## Where
+
+- `Launch::limit_resources` and `ACTIVE_PROCESS_CAP` in `core/src/process/limits.rs`; the fork brake in `limits/fork_brake.rs`; `set_active_process_limit` in `core/src/process/group/windows.rs`; the refusal in `core/src/fact/error/launch.rs`.
+- Pinned on macOS by `a_limited_child_holds_the_limit_as_soft_and_hard` and `an_exhausted_child_cannot_fork_but_the_parent_still_can` (`limits/fork_brake.rs`); on every Unix the grant's precedence over session limits by `grant_limits_win_even_when_configured_before_session_limits` (`core/src/process/launch.rs`). No test pins the Windows cap or the refusal.
+
+## See also
+
+[[design/two-enforcers|two-enforcers]], [[invariants/a-child-lands-once|a-child-lands-once]], [[internals/an-external-end-to-end|an-external-end-to-end]].

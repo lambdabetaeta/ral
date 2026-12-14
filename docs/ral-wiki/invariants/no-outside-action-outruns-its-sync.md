@@ -1,0 +1,21 @@
+# No outside action outruns its sync
+
+**Nothing that acts outside the session's records (a provider request, a shell dispatch, a post's acknowledgement, a frontend's release of a result) happens until the commits it depends on are synced; a failed sync certifies nothing and ends the life.**
+
+## Why
+
+- A commit is provisional once appended: the bus carries it, but only `Signal::Synced` says its prefix survives a crash. An act with outside effects that precedes the sync could not be replayed from the record, so resume would disagree with what the world saw.
+- A sync is a watermark over a prefix, so it never waits on later appenders. A reopened writer starts at zero: surviving bytes prove no earlier sync.
+- Drawing is exempt. A screen may show a commit before it is synced; it may not act on it.
+- A post whose confirmation fails is `Refused::Unsynced`: queued and possibly read, never safe to resend automatically.
+
+## Where
+
+- `Log::sync` notes the last commit under the append lock, runs `sync_data` under a separate sync mutex, rechecks the latch, then publishes the watermark; a failure latches and certifies nothing (`exarch/src/record/log.rs`; `Emitter::sync` in `exarch/src/record/seam.rs`).
+- Syncs before the act: the provider request and every retry attempt (`exarch/src/agent/deliberate.rs`); shell dispatch (`agent/shell.rs`); enquiry answers (`agent/desk.rs`); command and model changes (`agent/command.rs`); each mailbox boundary (`agent/attend.rs`); completion (`agent/spawn.rs`); posts, commands, recall, stop and a report's `Status` before its parent's delivery (`exarch/src/bus/mailbox.rs`).
+- Frontends hold a result until `Signal::Synced` covers its commit: headless prints a reply only then (`headless.rs`); the TUI persists a model choice only then (`tui/app.rs`, `tui/model_picker.rs`); Synod's job gate releases only then (`desktop/src/assistant/gate.rs`).
+- Tests: `a_failed_sync_ends_life_and_never_certifies_its_commit` (`exarch/src/record/seam/tests.rs`); `sync_does_not_hold_the_append_lock_and_certifies_only_its_noted_prefix` (`exarch/src/record/log/tests.rs`); `dispatch_certifies_the_tool_call_and_refuses_on_sync_failure` (`exarch/src/agent/shell/tests.rs`); `report_syncs_its_status_before_parent_delivery_and_parent_sync` (`exarch/src/bus/mailbox/tests/sync.rs`).
+
+## See also
+
+[[internals/session-record|session-record]], [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]], [[decisions/260814_one-seam-one-log|one-seam-one-log]], [[internals/agent-lifecycle|agent-lifecycle]].

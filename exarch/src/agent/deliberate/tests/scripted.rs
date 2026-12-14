@@ -6,7 +6,7 @@
 //! steering, and continues until it reaches quiescence — the path
 //! `event.rs`'s unit tests never see.
 //!
-//! The transcript-admission invariant (every committed message
+//! The a-committed-message-is-admissible-to-every-provider invariant (every committed message
 //! serialises to a request every provider accepts) is asserted by
 //! round-tripping the committed messages through the same genai
 //! `ChatMessage` serialisation the live request uses.

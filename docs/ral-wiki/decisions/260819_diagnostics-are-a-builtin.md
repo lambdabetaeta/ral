@@ -1,67 +1,37 @@
 ---
 status: active
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [builtin_warn, redirect_refusal, stdout_onto_stderr_is_refused_for_warn]
 ---
 
 # Diagnostics are a builtin
 
-**`1>&2` leaves the surface. A message to the human is not standard output
-pointed somewhere else; it is its own act, and `warn` is the name for it.**
+**A message to the human is its own act, `warn`, not standard output pointed elsewhere, so `1>&2` is refused in the lexer.**
+
+## Context
+
+- `1>&2` has one use, a workaround: bash gives a script no way to say "this line is for the human", so it says "standard output, but over there", in two descriptor numbers and an ampersand.
+- **It moves the payload stream, not the line.** Every byte the command would hand its caller goes with it: inside a capture, the whole binding; inside a pipeline, the whole wire. It is safe only where nothing listens, a fact about the call site, not the redirect.
 
 ## Decision
 
-- `warn : String → F[Value] Unit` writes the string and one newline to the
-  shell's stderr sink and returns `()`. It is an ordinary table entry in
-  `builtin_registry!`, bodied in `core/src/builtins/misc.rs` beside `surface`,
-  whose plain-text sibling it is.
-- The route is `Value`, not `Bytes`. A diagnostic does not join the byte
-  channel, so a caller binding the computation's payload never picks the
-  message up — the property `1>&2` could not have, since it worked by making
-  the two streams one.
-- `1>&2`, and its short spelling `>&2`, are refused in the lexer
-  (`scan_redirect_gt`), which sees both descriptors and knows a bare `>` means
-  fd 1. The message names `warn`, and names `2>&1` as well, because a program
-  holding the exchange backwards means that one.
-- `2> f` and `2>&1` stay. An external command's stderr is not ral's to
-  re-author: it genuinely needs binding and filing.
-- The fd-target admission in `install_sink_redirects`
-  ([[map/core/evaluator|core evaluator]]) narrows with the surface, keeping the
-  2→1 direction and the two identity dups. `classify_redirects`, the external
-  path, already modelled `2>&1` alone.
+- `warn : String → F[Value] Unit` writes the string and one newline to the shell's stderr sink and returns `()`.
+- **Its route is `Value`, not `Bytes`**: a diagnostic never joins the byte channel, so a caller binding the payload never receives the message.
+- `1>&2` and its short spelling `>&2` are refused in the lexer, which sees both descriptors and knows a bare `>` means fd 1. The message names `warn`, and `2>&1` for a program holding the exchange backwards.
+- `2> f` and `2>&1` stay: an external's stderr is not ral's to re-author, and it needs binding and filing. The redirect set is owned by [[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]].
 
-## Why the redirect had to go
+## Rejected
 
-`1>&2` has exactly one honest use, and it is a workaround: bash gives a script
-no way to say "this line is for the human", so a script says "standard output,
-but over there". Everything about the spelling is machinery for that one
-sentence — two descriptor numbers, an ampersand, an order the reader must
-decode — and the sentence itself never appears.
-
-It also lies about what happens. `1>&2` does not mark a line as diagnostic; it
-moves the *payload* stream, so every byte the command was going to hand its
-caller goes with it. Inside a capture that is the whole binding; inside a
-pipeline, the whole wire. The idiom is only safe where nothing is listening,
-which is a fact about the call site, not about the redirect.
-
-The golden rule applies straightforwardly: fifty years of shells have taught
-people to write two-descriptor arithmetic where one verb would do.
+- **Keeping `1>&2` beside `warn`:** two spellings of one act, one of which silently steals the payload.
 
 ## Consequences
 
-- The corpus is swept: every `echo … 1>&2` in `examples/`, `tests/`,
-  `scripts/`, `exarch/data/` and `exarch/examples/` is a `warn`. The `.sh`
-  counterpart beside each example keeps `>&2` — it is bash, shown for
-  comparison, and bash has no `warn`.
-- `warn` takes *one* `String`, where `echo` took an argv, so a multi-argument
-  diagnostic becomes one interpolated string. That is the same trade `echo`
-  versus `to-line` already makes.
-- Reachability, not defence: with the lexer refusing, no `EvalRedirectV`
-  carrying fd 1 → fd 2 can be built from source, so the narrowed admission in
-  `install_sink_redirects` closes a case the surface no longer opens.
-- `docs/SPEC.md` §7.4 drops the table row and says why; §14.6 states `warn`'s
-  meaning beside `surface` and `ask`.
+- `warn` takes one `String` where `echo` takes an argv, so a multi-part diagnostic is one interpolated string.
+- No redirect of fd 1 onto fd 2 can be built from source, so no later stage need refuse one.
 
-See [[design/builtins|builtins]], [[internals/builtins-registry|builtins-registry]],
-[[design/capture|capture]],
-[[internals/output-capture-and-detachment|output-capture-and-detachment]],
-[[internals/surface-syntax|surface-syntax]] and
-[[map/core/evaluator|core evaluator]].
+## Where
+
+- `builtin_warn` (`core/src/shell/builtins/misc.rs`), the `Warn` row of the manifest in `core/src/shell/builtins.rs`.
+- `Lexer::redirect_refusal` (`core/src/syntax/lexer.rs`) words the refusal of `1>&2` and `>&2`; pinned by `stdout_onto_stderr_is_refused_for_warn` in the same file.
+- `docs/SPEC.md` §7.4, §14.6. See also [[design/builtins|builtins]], [[design/capture|capture]], [[internals/output-capture-and-detachment|output-capture-and-detachment]].

@@ -1,0 +1,21 @@
+# A returning agent returns only its reply
+
+**A returning agent's value is the argument of its `reply`, never prose scraped from a step; a finish without a reply is re-nudged up to a budget, then fails.**
+
+## Why
+
+- Prose is positional: the value would be whatever the last tool-free step said. A short sign-off after a final tool call would replace the report that preceded it.
+- Concatenating all prose returns scratch narration; taking the last contiguous run still loses a report separated from the sign-off by a tool call. Only an explicit argument is the value the agent constructed.
+- Forcing `tool_choice` is rejected: a call forced mid-confusion corrupts the payload. Insisting within the repair budget and then failing honestly does not.
+- Every returning agent owes it: a helper, and the headless root in both output formats. An interactive root converses and returns nothing.
+
+## Where
+
+- `ExarchDesk::agent_reply` stages the value on `Body::reply` and refuses an agent whose mail does not return; `Agent::answer` takes it after the batch's results are appended, and drops it if the exchange was cancelled (`exarch/src/agent/desk/agents.rs`, `exarch/src/agent/deliberate.rs`).
+- `Nudges::on_complete` re-nudges with `REPLY_MESSAGE` while `facts.must_reply` (the mail's `owes`) and the repair `BUDGET` remains; past it `agent_outcome` maps the finish to `HelperFailure::NoReply` (`exarch/src/agent/nudge.rs`, `exarch/src/agent/attend.rs`).
+- The headless root returns: `returns: headless` in `exarch/src/lib.rs`.
+- Tests: `no_reply_finish_re_nudges_up_to_budget_then_fails` (`exarch/src/agent/nudge/tests.rs`); `headless_no_reply_runs_through_the_host_feed_in_both_formats` (`exarch/src/headless/tests/host.rs`).
+
+## See also
+
+[[design/agents|agents]], [[internals/agent-lifecycle|agent-lifecycle]], [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]].

@@ -1,88 +1,46 @@
 # Row-typed records
 
-**ral records are open-row-polymorphic maps with scoped-label typing**
-([[related/scoped-labels|Leijen 2005]]), over plain Rémy rows: a slot is a
-label and a type, nothing else. `[host: String, port: Int]` has type
-`[host: String, port: Int | ρ]`, where the tail variable `ρ` stands for unknown
-further fields:
+**Records are open-row-polymorphic: a slot is a label and a type, a spread updates one base and adds no field, and absence is a variant's job.** `[host: String, port: Int]` has type `[host: String, port: Int | ρ]`, where the tail variable `ρ` stands for the unknown further fields.
+
+## Rows
 
 - **Field selection** unifies the target with `[label: α | ρ]` and returns `α`.
-- **Label order is free.** Unification pairs labels wherever they sit and
-  hands each open tail the other side's leftovers over one shared fresh tail:
-  the Rémy 1989 rewrite, computed in one pass.
-- **Open rows compose.** A block `{ |opts| ... }` accepts
-  `[host: String, port: Int | ρ]` and replaces fields without knowing the
-  tail, so record-passing composes.
+- **Label order is free.** Unification pairs labels wherever they sit and gives each open tail the other side's leftovers over one fresh tail.
+- **Open rows compose.** A block `{ |opts| … }` accepts `[host: String, port: Int | ρ]` and replaces fields without knowing the tail.
+- **`Empty` says every label off the spine is absent.** A field met against it is an error: *no field `l` in this record* or *this record needs `l`*, by which side lacks it. No slot may be missing.
+- **Equality of closed records ignores order:** `[a: 1, b: 2] == [b: 2, a: 1]`.
+- **Row spines are finite; field types may be recursive.** `ρ = x: Record(ρ)` denotes the finite row `x: T` with `T = μT. Record(x: T)`. A cycle through the tail, `ρ = x: A | ρ`, is refused; recursive types are governed by [[decisions/260930_recursion-is-guarded-by-data|data-guarded recursion]].
+- Rows type data only, never effects ([[related/rows-and-handlers|rows-and-handlers]]).
 
-**`Empty` says something.** It means *every label off the spine is absent*, so
-a field met against it is an error — *no field `l` in this record*, or *this
-record needs `l`*, by which side lacks it. There is no slot that may be
-missing: an optional field is a variant's job
-([[invariants/optionality-via-variants|optionality-via-variants]]), so the row
-algebra stays textbook: term rules state equations without observing a partial
-solution ([[decisions/260930_a-table-never-enters-the-unifier|a-table-never-enters-the-unifier]]).
+## Scoped labels, and the term rules that keep them unique
 
-- **Two label alphabets, one per type former** — `Label::Field` for `Record`,
-  `Label::Case` for `Variant` (`core/src/ty.rs`) — and the two never
-  unify. The alphabet is a constructor, not a character: a field named
-  `` '`dev' `` is `Field("`dev")` and no spelling of it reaches
-  `Case("dev")`. `unify_row` refuses a row whose spine carries both, which is
-  what stops a record row and a variant row meeting through a shared tail; the
-  backtick is added when a label is shown.
-- **Structural equality of closed records is order-insensitive:**
-  `[a: 1, b: 2] == [b: 2, a: 1]`.
+- The unifier's row unification is scoped-label (Leijen): the *i*-th occurrence of a label pairs with the *i*-th on the other side, and duplicate labels in a row are tolerated ([[related/extensible-records|extensible-records]]).
+- **No ral term builds a duplicate label.** A literal that writes a key twice is refused (T0022), and an update keeps its base's label set. On the rows programs can write, row unification is therefore plain Rémy unification.
+- **Field and case labels never meet in one row.** A record's labels and a variant's are different alphabets, and a row whose spine carries both is refused, so a record row and a variant row cannot meet through a shared tail. Pinned by `scoped_label_rows_handle_permutations_duplicates_mixed_and_recursive_fields`.
+- A `case` closes a variant row at its written arms, so coverage is always decided there ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]). An open scrutinee absorbs an arm label it has not been seen to construct: `` let v = `ok 5 `` and a `case` with an `` `err `` arm typecheck, because the row records what the program has shown.
 
-**A record literal with a spread is an update of one base.** `[...b, l̄: v̄]`
-demands of `b` a slot at each written label — `Record(l̄: β̄ ; ρ)` with payloads
-and tail fresh, nothing imposed on the payloads — and yields
-`Record(l̄: τ̄ ; ρ)` over that same tail. A field may change its type, and the
-result is *flat*: `[...[x: "old"], x: 1]` is `[x: 1]` in the type as it always
-was at run time. A spread never adds a field: naming one the base lacks is the
-error *`$b` has no field `l` to update*, which offers the nearest spelling or
-else the three idioms — a field the record has from the start, a nested record,
-a map. Elm's `{ r | k = v }` is the whole feature.
+## A spread is an update of one base
 
-**The spread comes first, and there is one.** A spread after a field, and a
-second spread, are parse errors against the bracket's *final* classification: a
-computed key makes the bracket a map, whose spreads are entries and never
-bases, and a list's spreads never were. Two bases would be a merge, and which
-of two unknown remainders wins is a question a literal cannot answer —
-selecting on how much the store happens to know is exactly how a verdict comes
-to depend on where a statement was written. "The base's value here, or this
-default if it lacks one" over a record whose fields are not known here is not
-sayable; over an unknown record, absence travels as a variant, and a record
-that exists to be merged should be a block, where the merge is application.
+**`[...b, l̄: v̄]` demands of `b` a slot at each written label and yields a record over the same tail.** Concretely, `b : Record(l̄: β̄ ; ρ)` with payloads and tail fresh, and the result is `Record(l̄: τ̄ ; ρ)`.
 
-**A `case` closes a variant row, and the syntax is what lets it.** The arms are
-written out at the `case`, so the label set is known when the rule fires: the
-scrutinee's row unifies with exactly that set, and coverage is decided there,
-always ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]).
-An *open* scrutinee row absorbs an arm label it has not been seen to construct
-— `` let v = `ok 5 `` then a `case` with an `` `err `` arm typechecks — which is
-principal row inference and not a gap in the proof: the row records what the
-program has shown, and the `case` is one more such showing.
+- A field may change its type, and the result is flat: `[...[x: "old"], x: 1]` is `[x: 1]`.
+- A spread never adds a field. Naming one the base lacks is the error *`$b` has no field `l` to update*, which offers the nearest spelling, or else the three idioms: give the record the field from the start, nest it, or make it a map.
+- The spread comes first and there is one. A later spread, or a spread after a field, is a parse error against the bracket's final classification: a computed key makes the bracket a map, whose spreads are entries and never bases.
+- Rule and enforcement: [[invariants/a-record-spread-adds-no-field|a-record-spread-adds-no-field]].
 
-**Row spines are finite; field types may be recursive.** Following fields and
-tail bindings ends at `Empty` or a free tail. A cycle through a field's type is
-not a cycle in that spine: `ρ = x: Record(ρ)` denotes the finite row `x: T`,
-where `T = μT. Record(x: T)`. A tail cycle such as `ρ = x: A | ρ` is refused.
-The [[decisions/260930_recursion-is-guarded-by-data|data guard]] governs recursive
-types; it does not prohibit a productive record in its own field. Because every
-node in the graph unifier is a union-find root and schemes and sites are flat
-node graphs, field-type cycles are direct node edges without row μ-binders
-([[internals/type-inference|type inference]]).
+## Absence is a variant
 
-**Variants share the machinery.** The same finite-spine rule and recursion
-guards apply to variants; a variant's payload may itself be a record.
+- No term asks whether a field is there, so a field that may be absent over a record not known where it is read cannot be typed by a row. It travels as a variant: [[invariants/absence-is-a-variant|absence-is-a-variant]].
+- Where the records in hand are known, a default is an update. Over an unknown record a default is application: a block that takes the record.
+- Structural builtins observe a record whole, including fields no row names: [[design/records-and-maps|records-and-maps]].
 
-Scoped labels and the update rule are how ral expresses defaults at the level
-of data rather than argument lists, wherever the records in hand are known;
-where they are not, optionality is a variant's job — see
-[[invariants/optionality-via-variants|optionality-via-variants]],
-[[invariants/fields-are-reached-by-name|fields-are-reached-by-name]] and [[invariants/fixed-arity|fixed-arity]].
-Rows type data only, never effects — that refusal is argued against the
-literature in [[related/rows-and-handlers|rows-and-handlers]].
+## Rejected
 
-**Realised in** [[internals/type-inference|type-inference]] (row unification by the Rémy rewrite).
+- **Record concatenation** (`[...a, ...b]`, or an open spread with fields behind it). It has no most general unifier, so unification would stop being unitary and schemes would need a predicate slot (Wand; Gaster–Jones): [[related/extensible-records|extensible-records]].
+- **An open spread must come last.** The rule that refused entries behind an open spread existed only to make concatenation sound; with one base there is no last part.
+- **Presence flags per field** (Rémy's `Pre`/`Abs`). They would type a partial table as a record, but option tables are written, not unified ([[design/records-and-maps|records-and-maps]]); flags would add a unifier sort and a confinement obligation on every term rule for nothing else.
+- **Map-pattern defaults** (`[port: p = 8080]`). A pattern computes nothing; a default is an update where the record is known and a variant where it is not.
 
-Cite: RATIONALE §"Structured values cross once"; `docs/SPEC.md` §4, §4.5.
+## See also
+
+[[internals/type-inference|type-inference]] (row unification), [[design/types|types]], [[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]. Formal rules: `docs/SPEC.md` §4, §4.5.

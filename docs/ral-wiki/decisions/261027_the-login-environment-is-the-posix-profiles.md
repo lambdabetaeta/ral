@@ -1,39 +1,35 @@
 ---
 status: active
-generated_at_commit: 6281520c58de152afc0b1ed99b94ade98c21551e
-generated_at_date: 2026-10-27
-verified_at_commit: 6281520c58de152afc0b1ed99b94ade98c21551e
-verified_at_date: 2026-10-27
-anchors: [adopt_posix_profile, adopts_login_env, EnvReport, collect, ChildLimits]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [adopt_posix_profile, adopts_login_env, Role::EnvReport, collect, ChildLimits]
 ---
 
 # The login environment is the POSIX profiles
 
-A Unix interactive login adopts the environment `/bin/sh -l` builds from
-`/etc/profile` and `~/.profile`, then sources the rc. ral has no profile of
-its own: `/etc/ral/profile` and `~/.ral_profile` would split environment setup
-between ral and the POSIX file other programs already use. ral-specific
-configuration belongs in `$XDG_CONFIG_HOME/ral/rc` or `~/.ralrc`.
+**A Unix interactive login adopts the environment `/bin/sh -l` builds from `/etc/profile` and `~/.profile`, then sources the rc; ral has no profile of its own.**
 
-Adoption runs a helper rather than replacing ral. A broken, exiting, or
-missing profile helper must never leave a user without a shell: any failure
-warns and preserves the environment ral started with. New and changed
-variables are set, removed variables unset; `SHLVL`, `PWD`, `OLDPWD`, `_`
-remain ral's bookkeeping. `--norc`/`--noprofile` skips adoption and the rc;
-batch runs and Windows adopt nothing.
+## Context
 
-The helper execs this same binary as `--ral-env-report` by
-its own canonicalised path (`login_env::collect`), bypassing a `ral-sh` symlink. Reporter
-and collector share one NUL-delimited format in `host::login_env`. The report
-is an unnamed file on fd 3, read after the helper exits, so a background job
-inheriting that descriptor cannot hold ral waiting for EOF. ral ignores
-SIGINT and SIGQUIT while waiting and restores its dispositions afterward;
-the helper resets both to their defaults. Adoption precedes every thread.
+- A login shell must inherit the environment the user's other programs see, and that environment is written in the POSIX profiles.
+- ral-specific configuration already has a home: `$XDG_CONFIG_HOME/ral/rc` or `~/.ralrc`.
 
-This does not read `~/.zprofile` or `~/.bashrc`. A `umask` or resource limit
-set in `~/.profile` belongs only to the helper: use the rc's `umask:` and
-`limits:`. The mask governs ral's creates and its children; limits govern
-children only and a grant's limits still win. The rc's `env:` sets environment
-entries only, with lexical values under `bindings:`. An rc's `exit N` ends
-the session with N. The POSIX bridge remains unchanged: its ral branch
-reaches the same adoption in `run`.
+## Decision
+
+- **Adoption runs a helper and diffs the result.** New and changed variables are set, removed ones unset; `SHLVL`, `PWD`, `OLDPWD` and `_` stay ral's own.
+- **A failing helper never leaves the user without a shell**: a broken, exiting or missing profile warns and keeps the environment ral started with.
+- The helper is `/bin/sh -l` exec'ing this binary, by its canonical path (bypassing a `ral-sh` link), in the role `--ral-env-report`. The report goes to an unnamed file on fd 3, read after the helper exits, so a background job inheriting the descriptor cannot hold ral waiting for end of file. ral ignores SIGINT and SIGQUIT while waiting; the helper resets both. Adoption precedes every thread.
+- It runs only for an interactive login with the rc enabled: `--norc` or `--noprofile` skips adoption and the rc, and batch runs and Windows adopt nothing.
+- **Only the environment crosses.** A `umask` or resource limit set in `~/.profile` dies with the helper; the rc's `umask:` and `limits:` set them for ral (`limits:` governs children only, and a grant's limits still win). The rc's `env:` sets environment entries only, with lexical values under `bindings:`.
+
+## Rejected
+
+- **`/etc/ral/profile` and `~/.ral_profile`:** split environment setup between ral and the POSIX file every other program already reads.
+- **Reading `~/.zprofile` or `~/.bashrc`:** those belong to other shells.
+- **Replacing ral with the helper:** a broken profile would leave no shell.
+
+## Where
+
+- `adopt_posix_profile` (`ral/src/login.rs`) applies the diff; `InteractiveOpts::adopts_login_env` (`ral/src/cli.rs`) decides when it runs.
+- `collect` and the shared NUL-delimited report format: `core/src/host/login_env.rs`; the helper's role is `Role::EnvReport` (`core/src/role.rs`).
+- `ChildLimits` (`core/src/process/limits.rs`) is what the rc's `limits:` sets.

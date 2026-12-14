@@ -1,146 +1,66 @@
----
-generated_at_commit: 30a5ec5f
-generated_at_date: 2026-12-09
----
-
 # Records and maps
 
-**A written key is a name; a computed key is data.** Records carry a type per
-named field, maps one type for all their values. Quotes never choose between
-them. [[decisions/261102_a-written-key-is-a-name|A written key is a name]]
-fixes the surface and its three read rules.
+**A written key is a name and a computed key is data: records type labels, maps type data, the parser classifies, and the two types never unify; a partial table is written, a total table is a closed record type.** Quotes never choose between them ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]] fixes the surface and its three read rules).
 
 ## One carrier, two types
 
-Both use `Value::Map`, an ordered collection of `String → Value` pairs
-(`core/src/ir/value/map.rs`). The static types never unify:
+Both are one runtime carrier, an ordered collection of `String → Value` pairs. The static types never unify:
 
-- **Record** `[l₁: A₁, …, lₙ: Aₙ | ρ]`: known labels, heterogeneous fields,
-  an open row for further fields ([[design/row-types|row types]]).
-- **Map** `Map α`: a runtime keyset, homogeneous values, no promise that a
-  particular key is present.
+- **Record** `[l₁: A₁, …, lₙ: Aₙ | ρ]`: known labels, heterogeneous fields, an open row for further fields ([[design/row-types|row-types]]).
+- **Map** `Map α`: a runtime keyset, homogeneous values, no promise that a key is present.
+- There is no record-to-map coercion: an equation between them would also run backwards and invent record fields.
+- Both iterate sorted by key; written order is not data. Ordered data is a list. A set is `Map Unit`.
+- `handlers:` and `env:` are maps because their keys, command and variable names, are data.
 
-Both iterate sorted by key; written order is not data. Ordered data belongs
-in a list. A set is `Map Unit`, as in `[:, alice: (), bob: ()]`.
-`handlers:` and `env:` are maps because their keys, command and variable
-names, are data, not labels.
+## The parser classifies
 
-## The alphabet is shared
-
-A bare word, a single-quoted word, or a double-quoted string without a splice
-is a written label. `true` and `false` name fields too. `$k`, `"k$i"`,
-`!{f}` and `$[…]` are computed keys and must produce `String`. A tag names
-a constructor, never a field or key.
+A bare word, a single-quoted word, or a double-quoted string without a splice is a written label (`true` and `false` name fields too). `$k`, `"k$i"`, `!{f}` and `$[…]` are computed keys and must produce `String`. A tag names a constructor, never a field or key.
 
 - **All written keys give a record:** `[a: 1, "b c": 2, 'd': 3]`.
-- **Any computed key gives a map:** `[$k: 1, b: 2]`; the written keys become
-  data too, and every value has one type.
-- **`[:, …]` explicitly builds a map:** `[:, a: 1, b: 2]`, or
-  `[:, ...$m, a: 1]`. Unkeyed entries are refused; `[:,]` is refused with
-  `write [:] for the empty map`.
-- **`[:]` is the empty map; `[]` is the empty list.** Spreads alone give a
-  list, and there is no empty-record literal.
-- **Patterns take written keys only:** `let ["user name": u] = $r`.
-  A spliced key is refused: `a pattern's key is written out; "…$x…" is computed`.
-- **Options name their fields:** `within ["dir": $d] { … }` is valid;
-  computed names in `within` and `grant` remain refused.
-
-Classification happens in the parser, not in inference. `infer_record_val`
-and `infer_map_val` then apply their respective rules. A record spread is an
-update of one base: it comes first, replaces existing fields at their written
-types, and adds none. A map spread must be a map. Explicit map entries beat
-all spreads; the first spread wins among spreads.
+- **Any computed key gives a map:** `[$k: 1, b: 2]`; the written keys become data too and every value has one type.
+- **`[:, …]` builds a map explicitly:** `[:, a: 1]` or `[:, ...$m, a: 1]`. Unkeyed entries are refused. `[:]` is the empty map, `[]` the empty list; there is no empty-record literal.
+- **Patterns take written keys only:** `let ["user name": u] = $r`; a spliced key is refused.
+- A map spread must be a map. Explicit entries beat spreads, and the first spread wins among spreads. A record spread is an update of one base ([[design/row-types|row-types]]).
 
 ## A read has one rule
 
-| Key | Reads | Immediate constraint |
+| key | reads | constraint |
 |---|---|---|
-| `$r[host]`, `$r['user name']`, `$r["user name"]`, `$r[true]` | record field | `r = [label: α \| ρ]` |
+| `$r[host]`, `$r['user name']`, `$r[true]` | record field | `r = [label: α \| ρ]` |
 | `$xs[0]` | list element | `xs = [α]` |
-| `$m[$k]`, `$m["k$i"]`, `$m[!{f}]`, `$m[$[…]]` | map value | `m = Map α`, key `String` |
+| `$m[$k]`, `$m["k$i"]`, `$m[!{f}]` | map value | `m = Map α`, key `String` |
 
-A written position is a whole number from zero. Negative or fractional
-numerals are parse errors, with a hint to quote a numeric field name:
-`$r['1.5']`. A path or tilde word must also be quoted, as in `$r['a/b']`.
-A computed list position uses **`nth : ∀α ν. Integer → [α] → Command[ν] α`**, written
-`nth $i $xs`, with the same runtime checks as a written position.
+- A written position is a whole number from zero; a numeric field name is quoted, `$r['0']`. A computed list position is `nth $i $xs`.
+- The AST and IR carry the form (`Label`, `Position`, `Data`); no pass recovers it from a value's shape.
+- Each read unifies at once, with no deferred read constraint and no index-made weak variable, so `let lookup = { |m k| $m[$k] }` generalises over map element types.
+- A refused read is explained from the read's `Reason` and the head it met: the message says which kind of key the value needs and the spelling that fits ([[map/core/typecheck|typecheck]] locates the help).
 
-The AST's `IndexKey` and IR's `Key` carry `Label`, `Position` or `Data`.
-No pass recovers the form from a value's shape. Only `Data` is traversed by
-freeze and name collection. Each read unifies at once: no disjunction,
-shape default, deferred read constraint or index-made weak variable.
-`let lookup = { |m k| $m[$k] }` therefore generalises over map element types.
+## Structural builtins see the whole record
+
+A record's type names the fields a program may read, not the fields a value has. `to-json`, `to-string`, `to-line`, `to-csv` and `==` are `∀α:data`, so a record reaches them at any open row and they observe **every field it has, including those outside the row's named labels**: `let f = { |r| to-json $r; echo $r[a] }` applied to `[a: 'x', secret: 'y']` writes both fields. Compare and encode whole; read by name. Only a boundary that decodes a record into a fixed Rust shape refuses extra keys ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
+
+## Tables
+
+A *table* is the key set of a form's options. Each key has a type, a closed rule instantiated at each occurrence as a builtin's scheme is, so a key's type may be polymorphic.
+
+- **A total table is a closed record type**, with every key present, and unifies as such. The rc is total: its tail is any expression of the table's type, checked through binds, sequences and join arms; a record literal there is checked key by key, which changes blame and not acceptance; a clash is worded by the key that clashed. Its nested `limits:` and `theme:` are total too.
+- **A partial table is written.** `within`, `grant`, `exec:`, `fs:` and a capability profile give an absent key a meaning a row slot cannot say, so they have no type: the options are written in the form's own bracket and checked key by key.
+- **Option names are written.** In `within` and `grant` the parser refuses a spread, a computed key, a bound bundle and a repeated name. In a host file, a tail that is not a written record (a bound, spread, map or computed value) is T0077, a nested partial table that is not a written record is T0079, and the missing keys of a total table are one T0081.
+- **A key whose keys are data is a map; a key whose keys are a closed vocabulary is a table.** `handlers:` and `env:` are maps. `hooks:` is a list of the hook-event vocabulary, each event fixing its handler's type, and an event listed twice is refused before the rc commits.
+- One instance types every element of a list, so the plugin manifest has a type ground up to grades.
+- `()` is empty options for a partial table, not for the rc.
+
+Why a table is not always a record: a row slot is a label and a type and nothing else, so a table whose every key is present is typed exactly by plain rows, while a table whose absent keys mean something would need a presence flag per field, which [[design/row-types|row-types]] rejects. The checking procedure is in [[internals/type-inference|type-inference]]; the rc's loading is in [[map/repl/loop|loop]].
 
 ## Data is checked where it enters
 
-`from-json`, `from-csv` and `env` take the shape the script uses, checked at
-that call ([[decisions/260930_a-boundary-is-checked-against-its-type|checked boundaries]]).
+`from-json`, `from-csv` and `env` take the shape the script uses, checked at that call ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]], [[design/codecs|codecs]]).
 
-- `env : ∀α. Returns α`: `!{env}[HOME]` uses a record and checks that field is
-  present; `keys !{env}` and `has !{env} X` use maps. Each call is checked
-  on its own. Values remain text, so a numeric use fails there.
-- `from-csv : ∀α. Returns [α]`: label reads make rows records, computed reads make
-  them maps. Cells remain text; a numeric use fails at decode, naming the
-  column and the line of use.
-- `to-csv : ∀α:data. [α] → writes`: rows may be records or maps, one runtime
-  carrier. Every row has the first row's keys, and cells are text, numbers or
-  booleans, rendered as `str` renders them. A refusal names the row index and
-  key before any bytes are written ([[design/codecs|codecs]]).
-
-**A total table is a record type; a partial table is written as a record**
-(SPEC §15.3, [[design/types|types]]). The rc may compute its record, and its
-`limits:` and `theme:`; a written one is checked key by key. A capability
-profile's options, and `exec:` and `fs:`, are written; a map, spread or bound
-record cannot stand for them. `"edit-mode": 'vi'` names a field just as an
-unquoted key does. `()` denotes empty options only for a partial table, not
-the rc.
-**A key whose keys are data is a map; a key whose keys are a closed
-vocabulary is a table.** `handlers:` (command names) and `env:` (variable
-names, each value a string) are maps, written `[:, ll: …]`; `limits:` and
-`theme:` are tables. `hooks:` is a list of the hook-event vocabulary,
-`` [`chpwd $h] ``, not a table: each event fixes its handler's type, and an
-event listed twice is refused before the rc commits. `[]` remains a list,
-not an empty record.
-
-## Refusals explain the key
-
-The unifier's message stays primary; `explain.rs` adds help by the read's
-`Reason` and the head it found:
-
-- Written key on a map: `a key written out, like HOME, names a record field,
-  and this is a map, whose keys are data: read it with a computed key
-  ($m[$k]) or with get $m HOME default`.
-- Written key on a list: `a list is read by position: $xs[0], or nth $i $xs
-  for a computed one`.
-- Computed key on a record: `a computed key reads a map, and this is a record,
-  whose fields have names: write the name, as in $r[host]`.
-- Computed key on a list: `a computed key reads a map; for a list element at
-  a computed position, write nth $i $xs`.
-- Position on a record or map: `a whole number reads a list element; a field
-  whose name is digits is written quoted, as in $r['0']`.
-- Computed `Int` key: `a computed key reads a map, whose keys are Strings;
-  for a list position, write nth $i $xs`.
-- A thunk needs forcing; a scalar gets `only records, lists and maps are
-  read with […]`.
-
-For a record/map mismatch the general help is: `if these keys are data,
-build a map: [$k: v], [:, a: 1, b: 2] for keys written out, and [:] for the
-empty one`. `keys [a: 1]` is refused; `keys [:, a: 1]` expresses the map.
-There is no implicit record-to-map coercion: an equality in the unifier would
-also run backwards and invent record fields.
+- `env : ∀α:data. Returns α`: `!{env}[HOME]` uses a record and checks the field is present; `keys !{env}` uses a map. Values are text, so a numeric use fails at that call.
+- `from-csv : ∀α:data. Returns [α]`: label reads make rows records, computed reads make them maps. Cells are text; a numeric use fails at decode and names the column and the line of use.
 
 ## Evaluation order
 
-**All operands run before assembly validates the keys.** Elaboration hoists
-map operands into binds in written order: each key, then its value, with a
-spread in place. An operand failure stops the remaining operands; a repeated
-computed key is refused by `Prim::Map` only after every operand has run.
-Explicit entries beat spreads, and the first spread wins.
+All operands run before assembly validates the keys. Map operands are hoisted into binds in written order, each key then its value, a spread in place. An operand failure stops the rest, and a repeated computed key is refused only after every operand has run. Assembly is a primitive on values ([[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]]).
 
-Assembly is a primitive on values; operand effects are represented by the
-surrounding binds, not by assembly transitions.
-See [[decisions/261102_the-checked-ir-is-the-calculus|the checked IR is the calculus]].
-
-See [[internals/type-inference|type inference]], [[design/row-types|row types]],
-[[invariants/fields-are-reached-by-name|fields are reached by name]].
-Cite: `docs/SPEC.md` §4.5–4.7, §7.3; `core/src/{syntax/parser,ir,typecheck/infer}.rs`.
+See also [[design/types|types]]. Formal rules: `docs/SPEC.md` §4.5–4.7, §15.3.

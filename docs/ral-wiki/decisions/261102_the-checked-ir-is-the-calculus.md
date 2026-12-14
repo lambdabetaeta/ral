@@ -1,96 +1,40 @@
 ---
 status: active
-generated_at_commit: 9290eb03
-generated_at_date: 2026-11-13
-verified_at_commit: 6ba9cadd
-verified_at_date: 2026-12-07
-anchors: [CompKind, CompKind::Builtin, CompKind::Use, Prim, Val, ValClos, BuiltinEntry::eta, Stack::settle, Frame, Generator::bind_rhs, Generator::apply_args, SiteMap, captured_string]
+verified_at_commit: 41a1ca7e
+verified_at_date: 2026-12-13
+anchors: [CompKind, Prim, Val, ValClos, eval_prim, BuiltinEntry::eta, Generator::bind_rhs]
 ---
 
 # The checked IR is the calculus
 
-**The checked Rust IR has the CBPV partition: control is syntax, operations
-on values are primitives, and shell interpretation is a separate layer.**
-Every new IR form is classified into one of the three.
+**The checked IR has the CBPV partition: control is syntax, value operations are primitives, and shell interpretation is a separate layer.**
+
+## Context
+
+The checked tree is what the evaluator runs and what the checker types. If operations on values were computations that could run other computations or consult shell state, the evaluator would need sub-evaluation inside an operation, and the checker's typing of an operation would not be the calculus's typing of it.
 
 ## Decision
 
-- **Control:** `Return`, `Force`, `Lam`, `App`, `Bind`, `Seq`, `Rec`, `If`,
-  `Case`, `Try`, `Guard`, `Capture`. Failure is the machine's `Err(Break)`
-  state, not a computation. `App` pushes one argument frame per argument and
-  forces; a λ consumes arguments, and a residual function is boxed when none
-  remain. Every `let` runs its RHS.
-- **Primitives:** `Binary`, `Negate`, `Not`, `Render`, `Concat`, `Decode`,
-  `Index`, `Update`, `List`, `Map`. Operands are values; no primitive runs a
-  computation, resolves a name or consults shell state. It may fail.
-- **Shell:** `Exec`, `Pipeline`, `Redirect`, `Within`, `Grant`, `Spawn`,
-  `Gather`, `Audit`, `Tilde`, `Use`. `Use(Arc<Module>)` is a checked module
-  linked by elaboration from one written path; the checker instantiates its
-  decided public schemes, the evaluator runs it under Σ alone and returns its
-  public bindings as a record. Source reads, cycle and depth checks belong to
-  linking.
-- **Runtime-only δ:** `CompKind::Builtin` is a host-operation form, distinct
-  from the value-only `Prim`. The elaborator writes none; a builtin forces to
-  a λ-chain ending in δ, which reads its entry and arguments from ρ, and
-  `ValClos::block` keeps residuals out of rechecking
-  ([[261112_runtime-values-are-value-closures|runtime values are value closures]]).
-  Boundary builtins stay inference-expanded over `Exec`, keeping their per-use
-  checked site.
+- **Control** is the CBPV core: return and force, abstraction and application, bind and sequence, recursion, conditional and case, `try`, `guard` and `capture`. Failure is the machine's `Err(Break)` state, not a computation. Application pushes one argument frame per argument and runs the head; every `let` runs its right-hand side.
+- **Primitives** operate on values: every operand is a `Val`, and a primitive looks up no command and runs no computation. It may fail.
+- **Shell** forms interpret commands and scopes: execution, pipelines, redirects, `within`, `grant`, `spawn`, `gather`, `audit`, `~`, and `use`. A `use` holds a checked module linked at check time and run under the prelude alone.
+- **Every new IR form is classified into exactly one of the three.** The constructors are listed in [[map/core/ir|the IR map]]; the rule on primitives is [[invariants/a-primitive-takes-only-values|a primitive takes only values]].
+- **δ is runtime-only.** `CompKind::Builtin` is the one host-operation form that is none of the three: the elaborator writes none, a builtin forces to a λ-chain ending in δ, and δ reads its entry and arguments from the environment. A partial builtin is the boxed residual λ. A boundary builtin stays expanded over `Exec`, keeping its per-use checked site ([[decisions/260930_a-boundary-is-checked-against-its-type|a boundary is checked against its type]]).
 
-The machine state is ⟨M, ρ⟩ or `Err(e)`; `Stack::settle` passes values down
-without a register ([[map/core/evaluator|evaluator]],
-[[internals/evaluator-machine|the machine narrative]]).
+## Rejected
+
+- **A runtime rule that forces a returned block or converts a value producer to a command,** which makes the checked tree differ from what the checker typed.
 
 ## Consequences
 
-Elaboration and the checker write what would otherwise be evaluator
-mechanism: [[invariants/ir-pure-cbpv|the IR invariant]] states the resulting
-rules. Hoisting makes collection assembly pure: a repeated computed map key
-fails only after all operands have run. Interpolation is render binds then one
-concatenation. The checker writes binding captures
-(`Capture(M) to d. Prim::Decode(d)`) explicitly during single-pass inference
-([[260811_a-coercion-is-syntax|a coercion is syntax]],
-[[261206_single-pass-graph-hm|single-pass graph HM]]).
-
-- A bare tag carries `()`: `` `t `` and `` `t () `` are one value, in grant
-  decoding too.
-- Only a written sequence or `let` adds the abandoned-steps hint; synthetic
-  binds add none.
-- Destructuring parameters bind after the whole lambda chain; a later plain
-  name also gets a body bind when an earlier destructuring parameter binds it.
-- A spread into a written value head or a lexically bound head is an
-  elaboration refusal; builtin and session-binding heads refuse in the
-  checker (T0056).
-- A runtime destructuring-parameter mismatch points at the parameter, not the
-  call site.
-- Host-file and nested-table options are checked key by written key during
-  generation (SPEC §15.3). After `Generator::finish` succeeds, `typecheck`
-  snapshots schemes and seals boundary sites (SPEC §17.5).
-
-## Runtime boundaries
-
-- **Higher-order builtins** (`map`, `each`, …) run their function arguments in
-  a nested machine through `machine::apply`, a host function, not a machine
-  rule.
-- **Execution outside the machine:** `Pipeline` stages use nested `evaluate`,
-  `Spawn` bodies use `machine::apply` on a worker, session hooks use
-  `evaluator::apply`, and `Gather` joins its children.
-- **Errors and numbers:** errors are data records; numbers are checked `i64`
-  and finite `f64`.
-- `guard` acquires a resource and passes it to the body and the release; the
-  release also observes the body's ending
-  ([[261111_a-guard-acquires|a guard acquires]]).
+- **Primitives take only values,** so the checker's typing of a primitive is the calculus's: a value judgement with no effect, and the evaluator never needs a nested evaluation to compute one.
+- **The elaborator and the checker write what would otherwise be evaluator mechanism.** Computations an operation depends on are hoisted into binds in written order, so a repeated computed map key fails only after every operand has run; interpolation is render binds followed by one concatenation.
+- **The checker writes the one coercion.** A binding that captures a command's output is `Capture(M) to d. Decode(d)` in the tree, so no runtime rule forces implicitly or converts a producer to a command ([[decisions/260811_a-coercion-is-syntax|a coercion is syntax]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 ## Where
 
-- `core/src/ir.rs`: `CompKind`, `CompKind::Builtin`, `CompKind::Use`, `Prim`,
-  `Val`.
-- `core/src/typecheck/generate.rs` and `generate/call.rs`: `Generator::bind_rhs`
-  and `Generator::apply_args` decide binding captures and CBPV calls inline;
-  `captured_string` builds capture/decode, and `typecheck`
-  (`core/src/typecheck.rs`) seals boundary sites through `ir::SiteMap` after
-  `Generator::finish`
-  ([[internals/type-inference|type inference]]).
-- `core/src/shell/evaluator/machine.rs`: `Stack::settle`, `Frame`,
-  `CompClosure`, `Next`; `core/src/ir/value.rs`: `ValClos`;
-  `core/src/builtin.rs`: `BuiltinEntry::eta`.
+- `core/src/ir.rs`: `CompKind`, `Prim`, `Val`; `core/src/ir/value.rs`: `ValClos`.
+- `core/src/shell/evaluator/expr.rs`: `eval_prim`, the exhaustive match over `Prim`; `core/src/shell/evaluator/machine.rs`: the step over `CompKind`.
+- `core/src/builtin.rs`: `BuiltinEntry::eta`; `core/src/typecheck/generate.rs`: `Generator::bind_rhs`.
+
+See [[internals/evaluator-machine|the evaluator machine]] and [[internals/compilation-ladder|the compilation ladder]].
