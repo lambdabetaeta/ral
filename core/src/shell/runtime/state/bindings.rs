@@ -3,7 +3,7 @@
 //! lexical semantics untouched everywhere else.
 //!
 //! Deliberately unlocked, unlike the
-//! [`WorkerRegistry`](super::workers::WorkerRegistry) beside it on
+//! [`Roster`](crate::shell::concurrency::Roster) beside it on
 //! [`LocalState`](super::LocalState): every touch arrives through
 //! `&mut Shell` on the one thread driving that `Agent`'s attend loop — slash
 //! commands included, since they reach it as posts handled inside that loop
@@ -11,9 +11,9 @@
 //! `&mut Shell` for a live agent and this unlocked design is the first thing
 //! that must change.
 
-use crate::handle::pins_live_work;
 use crate::ir::Env;
 use crate::record;
+use crate::shell::concurrency::pins_live_work;
 use std::collections::{HashMap, HashSet};
 
 /// Host-stated per-agent policy.
@@ -340,10 +340,10 @@ mod tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod chokepoint_tests {
     use crate::RunIo;
-    use crate::handle::{Handle, Sample};
     use crate::ir::{VClosRef, ValClos, View};
     use crate::protocol::{Program, Run};
     use crate::shell::boot::BakedPrelude;
+    use crate::shell::concurrency::{Handle, Sample};
     use crate::shell::run::RunReport;
     use crate::shell::runtime::{Settled, Shell};
     use crate::source::SourceOrigin;
@@ -781,9 +781,9 @@ mod chokepoint_tests {
     /// (`consumed`), at which point pruning drops it.
     #[test]
     fn stopping_handle_pins_name_until_consumed() {
-        use crate::handle::HandleInner;
         use crate::io::Streams;
         use crate::process::DurableRoot;
+        use crate::shell::concurrency::HandleInner;
         use crate::shell::runtime::{End, WorkerId};
 
         let mut shell = armed_shell(2);

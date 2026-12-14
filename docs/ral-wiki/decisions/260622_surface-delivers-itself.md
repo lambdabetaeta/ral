@@ -40,9 +40,9 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 ## Where
 
 - `core/src/shell/runtime/mooring.rs`: `DeferredSink`, `Mooring::for_thread`.
-- `core/src/handle.rs`: `CompletionPermit`; `core/src/handle/surface.rs`: `DeferredSurface`.
-- `core/src/shell/runtime/state/workers.rs`: `DoneEvent`.
-- `core/src/shell/builtins/concurrency/birth.rs`: `spawn_child`, publishing the terminal state before the flush.
+- `core/src/shell/concurrency/handle.rs`: `CompletionPermit`; `core/src/shell/concurrency/surface.rs`: `DeferredSurface`.
+- `core/src/shell/concurrency/registry.rs`: `DoneEvent`.
+- `core/src/shell/concurrency/birth.rs`: `spawn_child`, publishing the terminal state before the flush.
 - `core/src/protocol.rs`: `SessionEvent::DeferredSurface`, carried by `core/src/carrier/wire/{serve,front}.rs`.
 - `exarch/src/shell_eval.rs`: `SurfacePoster`, which posts `Input::Surface` (`exarch/src/bus/mailbox.rs`) to the agent's address; `exarch/src/agent/arrival.rs`: `Agent::admit`; `exarch/src/bus/post.rs`: the completion notice.
 - Mechanism: [[internals/workers|workers]].

@@ -41,4 +41,4 @@ Launch every child with raw `CreateProcessW` and an extended startup attribute l
 
 ## Where
 
-`core/src/process/launch.rs`: the Windows module's `CreateProcessW` call, `AttributeList::update_handle_list`, `InheritableHandles`, `Created::enter` (`AssignProcessToJobObject` then `ResumeThread`), `reject_batch`, and the `windows_args` module. `core/src/process/spawn_lock.rs`: `lock_inheritance`. Pinned by `raw_launch_and_standard_spawn_serialize_inheritance_until_eof` and `failed_raw_creation_restores_inheritance_and_allows_subsequent_launches` (`core/src/process/launch/windows/tests/inheritance.rs`).
+`core/src/process/launch/windows.rs`: the `CreateProcessW` call, `AttributeList::update_handle_list`, `InheritableHandles`, `Created::enter` (`AssignProcessToJobObject` then `ResumeThread`), `reject_batch`; `core/src/process/launch/windows_args.rs`: the command-line quoting. `core/src/process/spawn_lock.rs`: `lock_inheritance`. Pinned by `raw_launch_and_standard_spawn_serialize_inheritance_until_eof` and `failed_raw_creation_restores_inheritance_and_allows_subsequent_launches` (`core/src/process/launch/windows/tests/inheritance.rs`).

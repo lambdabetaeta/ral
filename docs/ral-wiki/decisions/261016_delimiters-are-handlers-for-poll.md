@@ -65,5 +65,5 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 - `core/src/shell/runtime/flow.rs`: `Escape`, `Stop`, `Break::stopped`, `Break::rank`, `final_poll`, `ExitCode for Break`.
 - `core/src/process/cancel.rs`: `Scope::poll`, `ScopeId`, `POLL_SLICE`; `core/src/shell/runtime/state/mod.rs`: `Shell::poll`, `Shell::shield`; `core/src/shell/runtime/mooring.rs`: `Mooring::home`.
 - `core/src/shell/evaluator/machine.rs`: `Frame::Try`, `Frame::Acquire`, `Frame::Cleanup`.
-- `core/src/shell/builtins/concurrency/birth.rs`: `convert_own_stop`; `core/src/shell/exec/pipeline/collect.rs`: `StageObservation::names`.
+- `core/src/shell/concurrency/birth.rs`: `convert_own_stop`; `core/src/shell/exec/pipeline/collect.rs`: `StageObservation::names`.
 - Pinned by `a_try_cannot_see_a_stop`, `a_fallback_passes_a_stop` (core/src/shell/run/tests.rs), `a_stop_naming_the_stage_is_consumed_whatever_its_cause` (collect/tests.rs), `sigint_is_not_caught_by_try`, `a_closed_stdout_is_a_stop` (ral/tests/integration/cli/signals.rs).

@@ -3,9 +3,9 @@
 //! recorded, neither drawn.
 
 use super::bindings::Pruned;
-use super::workers::ReapNotice;
 use crate::data::FOValue;
 use crate::data::datum::{Datum, tag, untag};
+use crate::shell::concurrency::ReapNotice;
 use crate::variant;
 
 /// A `` `notice `` event's body: `` `reap [id, title, cause] `` or

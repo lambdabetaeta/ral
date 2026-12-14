@@ -11,7 +11,6 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::builtin::BuiltinEntry;
-use crate::handle::brood::{BroodGuard, BroodOwner, Cradle};
 use crate::io::{self, Sink};
 use crate::ir::Name;
 use crate::ir::Redirects;
@@ -20,7 +19,9 @@ use crate::ir::{
     View, is_synthetic,
 };
 use crate::process::Scope;
-use crate::shell::builtins::concurrency::{self, legible_title};
+use crate::shell::concurrency::{
+    Birth, BroodGuard, BroodOwner, Cradle, exit_brood, legible_title, spawn_child,
+};
 use crate::shell::exec::command::LookupFailure;
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
@@ -28,7 +29,8 @@ use crate::shell::exec::resolve::Resolution;
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::{
     Break, CapturePolicy, DisplacedSite, Error, Escape, FrameHandle, FrameName, HandlerArity,
-    HandlerFrame, HandlerLookup, Mooring, Settled, Shell, Signature, TrailScope, report_value,
+    HandlerFrame, HandlerLookup, Mooring, Settled, Shell, Signature, TitlePolicy, TrailScope,
+    report_value,
 };
 use crate::source::{Span, Spanned};
 use crate::ty::Site;
@@ -737,7 +739,7 @@ impl<'m> Stack<'m> {
                     .map(|t| legible_title(&ValClos::close(&t.item, &env, &shell.sig)?, "spawn"))
                     .transpose()?;
                 let body = ValClos::close(body, &env, &shell.sig)?;
-                Either::Right(concurrency::spawn_form(title, &body, mooring, shell)?)
+                Either::Right(spawn(title, &body, mooring, shell)?)
             }
 
             CompKind::Gather { body } => {
@@ -962,7 +964,7 @@ impl<'m> Stack<'m> {
 
             Frame::Gather { owner, prev, span } => {
                 shell.local.cradle = prev;
-                let v = concurrency::exit_brood(&owner, Ok(boxed(t)), mooring.cleanup_grace, shell)
+                let v = exit_brood(&owner, Ok(boxed(t)), mooring.cleanup_grace, shell)
                     .map_err(|b| b.locate("gather", span, shell))?;
                 Ok(Either::Right(v))
             }
@@ -1126,6 +1128,32 @@ impl Machine<'_> {
             }
         }
     }
+}
+
+/// `spawn [TITLE] BODY`: run `body` on a worker of its own, as its own closed
+/// machine, and return its handle; the title names it to people.
+///
+/// Buffered: stdout/stderr accumulate in per-handle buffers, which `await`
+/// replays to the awaiter's own streams.  The worker's own `Shell` is the only
+/// one the body touches, so "blocks discard their state" falls out of the
+/// thread's lifecycle with no boundary ceremony.
+fn spawn(
+    title: Option<String>,
+    body: &ValClos,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<ValClos> {
+    if title.is_none() && mooring.worker_title == TitlePolicy::Required {
+        return Err(invalid("spawn", InvalidCause::TitleRequired).into());
+    }
+    let (comp, env) = body.expect_thunk("spawn")?;
+    let handle = spawn_child(
+        mooring,
+        shell,
+        Birth::Spawn { title },
+        move |mooring, child| evaluate(comp, env, mooring, child),
+    )?;
+    Ok(ValClos::handle(handle))
 }
 
 /// The initial configuration ⟨(M, ρ), ε⟩, run to an answer.

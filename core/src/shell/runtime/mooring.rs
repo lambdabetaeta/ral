@@ -219,7 +219,7 @@ impl Mooring {
 mod tests {
     use super::*;
     use crate::data::{FOValue, OPAQUE_TAG};
-    use crate::handle::idle_handle;
+    use crate::shell::concurrency::idle_handle;
     use std::sync::Mutex;
 
     #[derive(Default)]

@@ -14,7 +14,7 @@ use crate::authority::grant::value::LayerValue;
 use crate::authority::policy::{GrantLayer, GrantStack};
 use crate::data::datum::Datum;
 use crate::data::{Bytes, FOValue, Finite};
-use crate::handle::Sample;
+use crate::shell::concurrency::Sample;
 use crate::shell::runtime::{Done, Owner};
 use crate::ty::{Ty, Typed, closed_record};
 use crate::{memoized_ty, record, variant};

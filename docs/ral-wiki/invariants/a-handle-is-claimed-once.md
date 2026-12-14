@@ -11,8 +11,8 @@
 
 ## Where
 
-- `HandleInner::claim_ready` and `HandleInner::claim_and_stop` (`core/src/handle.rs`); `join`, `await_handle`, `builtin_race`, `builtin_first_settled` (`core/src/shell/builtins/concurrency/eliminate.rs`).
-- Tests: `competing_claimers_yield_exactly_one_winner` (`core/src/handle.rs`); `a_second_await_finds_the_result_claimed`, `claimers_remove_the_entry_and_poll_never_does`, `a_settled_poll_leaves_the_handle_to_await`, `is_done_reports_terminal_states_without_claiming_or_reraising`, `cancel_after_await_is_nothing` (`core/src/shell/builtins/concurrency/tests.rs`).
+- `HandleInner::claim_ready` and `HandleInner::claim_and_stop` (`core/src/shell/concurrency/handle.rs`); `join`, `await_handle`, `race`, `first_settled` (`core/src/shell/concurrency/join.rs`).
+- Tests: `competing_claimers_yield_exactly_one_winner` (`core/src/shell/concurrency/handle.rs`); `a_second_await_finds_the_result_claimed`, `claimers_remove_the_entry_and_poll_never_does`, `a_settled_poll_leaves_the_handle_to_await`, `is_done_reports_terminal_states_without_claiming_or_reraising`, `cancel_after_await_is_nothing` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also
 

@@ -10,11 +10,11 @@ use crate::builtin::BuiltinEntry;
 use crate::environ::EnvVars;
 use crate::environ::Reserved;
 use crate::fact::unix_secs;
-use crate::handle::Sample;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::process::{DurableRoot, GroupOwner, ScopeNode};
 use crate::protocol::probe::{WorkerRow, WorkerState};
+use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
 use crate::source::SourceDb;
@@ -146,7 +146,7 @@ impl Shell {
     /// Arm settled-worker retention, in ral calls — the boot call beside
     /// [`Self::arm_binding_lease`].  An entry whose unclaimed result has sat
     /// settled a full `retention` of calls expires with a
-    /// [`ReapCause::Retention`](super::workers::ReapCause::Retention) notice;
+    /// [`ReapCause::Retention`](crate::shell::concurrency::ReapCause::Retention) notice;
     /// a host that never arms (the REPL) keeps settled entries forever.
     pub fn arm_worker_retention(&mut self, retention: u64) {
         self.local.workers.arm_retention(retention);
@@ -374,9 +374,9 @@ mod tests {
     /// produce mixed rows.
     #[test]
     fn worker_row_is_coherent_across_running_stopping_ready_and_consumed() {
-        use crate::handle::HandleInner;
         use crate::io::Streams;
         use crate::ir::ValClos;
+        use crate::shell::concurrency::HandleInner;
         use crate::shell::runtime::{Done, End, Owner, WorkerId};
 
         let mut shell = crate::test_helper::core_shell();

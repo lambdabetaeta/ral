@@ -12,7 +12,7 @@ const DEFERRED_SURFACE_CAP: usize = 4096;
 
 /// A worker's surface: it may outlive the run that spawned it, so it
 /// buffers into a bounded vector rather than hold that run's live sink.  The
-/// buffer leaves once, after the worker's [`CompletionPermit`](super::CompletionPermit)
+/// buffer leaves once, after the worker's [`CompletionPermit`](super::handle::CompletionPermit)
 /// publishes its terminal state, through [`Self::flush`] to the [`DeferredSink`].
 pub(crate) struct DeferredSurface {
     buf: Mutex<Vec<FOValue>>,

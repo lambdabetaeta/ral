@@ -1,7 +1,7 @@
 ---
-generated_at_commit: decc891c
+generated_at_commit: 911705fe
 generated_at_date: 2026-12-14
-covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/handle.rs, core/src/handle/, core/src/uutils.rs]
+covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 
 # Map: core / builtins
@@ -31,14 +31,10 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 - `collections.rs` (list combinators, `range`, `nth`), `predicates.rs` (`keys`, `has`), `strings.rs` (string, regex and coercion), `math.rs` (rounding); equality and order are `ValClos::equals` and `ValClos::compare`.
 - `fs.rs` — the path predicates, `list-dir`, `file-info`, `glob`, `resolve-path`, `absolute-path`, `abbreviate-home`, `temp-dir`, `temp-file`; `with-temp-*` are the prelude's ([[map/core/prelude|prelude]]).
 - `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).
-- `concurrency.rs`, `concurrency/{birth,eliminate}.rs` — `spawn`'s body, `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`.
+- `concurrency.rs` — the rows `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`: each decodes its arguments, calls the verb in `shell::concurrency` and shapes the value. `spawn` is the machine's ([[map/core/shell-state|shell-state]]).
 - `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` is checked complete against the parser's keyword tables.
 - `print.rs` — `Printable` and `REPL_PRINT_PARAMS` over the one printer, `data/print.rs`.
 - `util.rs` — argument, IO and conversion helpers; `read_lines` is the one line reader.
-
-## Worker handles
-
-- `handle.rs` — a worker's handle state, published only by its sole completion permit. `handle/brood.rs` — where a birth hangs and who answers for it; `handle/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1); `handle/surface.rs` — a worker's surface, buffered until it settles, then handed once to the deferred sink. The lifecycle is [[internals/workers|workers]].
 
 ## Bundled tools (`uutils.rs`)
 

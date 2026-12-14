@@ -1,12 +1,12 @@
 //! A worker's birth, the one path `spawn` and `watch` share, and the exit
 //! rule a gather and a worker's base share: join the brood, or end it.
 
-use super::join;
+use super::brood::{BroodGuard, BroodOwner, Cradle, EnrolClosed};
+use super::handle::HandleInner;
+use super::join::join;
+use super::surface::DeferredSurface;
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure, Worker, WorkerCap};
-use crate::handle::HandleInner;
-use crate::handle::brood::{BroodGuard, BroodOwner, Cradle, EnrolClosed};
-use crate::handle::surface::DeferredSurface;
 use crate::io::{Sink, Streams, new_buffer};
 use crate::ir::ValClos;
 use crate::process::{DurableRoot, Scope};
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Which birth [`spawn_child`] is serving: the title and the byte wiring.
-pub(super) enum Birth {
+pub(crate) enum Birth {
     /// `spawn [TITLE] BODY`.
     Spawn { title: Option<String> },
     /// `watch LABEL BODY`: as `Spawn`, its lines streamed live.
@@ -30,7 +30,7 @@ pub(super) enum Birth {
 /// Under a frame with a `worker_cap` the seat is reserved before any thread or
 /// entry exists and released only into the `register` below, so a sibling birth
 /// racing on another thread never sees a seat mid-fill as free.
-pub(super) fn spawn_child<F>(
+pub(crate) fn spawn_child<F>(
     mooring: &Mooring,
     shell: &mut Shell,
     birth: Birth,
@@ -168,7 +168,7 @@ where
 /// timeout raised anywhere inside the session becomes the handle's error,
 /// carrying the stop's cause and caret.  A stop the host owns (a root cause,
 /// an interrupt) passes as the stop it is.
-pub(super) fn convert_own_stop(end: End, root: &DurableRoot) -> End {
+pub(crate) fn convert_own_stop(end: End, root: &DurableRoot) -> End {
     match end {
         End::Stopped(stop) if stop.owner.as_ref().is_some_and(|owner| *owner != root.id()) => {
             match Reason::stopped(stop.cause) {

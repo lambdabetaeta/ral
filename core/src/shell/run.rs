@@ -519,7 +519,7 @@ pub(crate) fn run_framed(
     let ending = shell.base(&mooring.home, |shell| {
         let result = body(mooring, shell);
         let result = if run.last {
-            result.and_then(|v| crate::shell::builtins::concurrency::outlive(shell).map(|()| v))
+            result.and_then(|v| crate::shell::concurrency::outlive(shell).map(|()| v))
         } else {
             result
         };

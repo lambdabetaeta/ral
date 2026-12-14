@@ -11,8 +11,8 @@
 
 ## Where
 
-- `Mooring::for_thread` and the `DeferredSink` trait (`core/src/shell/runtime/mooring.rs`); `spawn_child` picks the surface by owner (`core/src/shell/builtins/concurrency/birth.rs`); `DeferredSurface::flush` (`core/src/handle/surface.rs`).
-- Order: `CompletionPermit::finish` publishes the end, then `DeferredSurface::flush` delivers (`core/src/handle.rs`, `birth.rs`).
+- `Mooring::for_thread` and the `DeferredSink` trait (`core/src/shell/runtime/mooring.rs`); `spawn_child` picks the surface by owner (`core/src/shell/concurrency/birth.rs`); `DeferredSurface::flush` (`core/src/shell/concurrency/surface.rs`).
+- Order: `CompletionPermit::finish` publishes the end, then `DeferredSurface::flush` delivers (`core/src/shell/concurrency/handle.rs`, `birth.rs`).
 - Tests: `worker_flushes_done_to_deferred_sink`, `deferred_batch_carries_body_surface_before_done` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also

@@ -53,7 +53,7 @@ The model already declares "writing meets running" ([[design/sandbox-limits|sand
 
 - `core/src/authority/policy/exec.rs`: `Program`, `KernelRules::allowed_files`.
 - `core/src/shell/exec/command.rs`: `Command::prepare`.
-- `core/src/process/launch.rs`: `Confined`.
+- `core/src/process/launch/windows.rs`: `Confined`.
 - `core/src/authority/sandbox/linux/shown.rs`: `Binds::open`.
 - `core/src/authority/sandbox/linux/landlock.rs`: `build`, `admit_exec`.
 - Tests: `core/src/shell/exec/command/tests.rs`, `ral/tests/integration/assurance/script_name.rs`.

@@ -2,7 +2,7 @@
 //! worker (`spawn` and `watch`, a `gather`'s children included) spawned from
 //! it. Pure bookkeeping, never a policy itself.
 //!
-//! `spawn_child` in `builtins::concurrency` files an entry as it mints the
+//! [`spawn_child`](super::birth::spawn_child) files an entry as it mints the
 //! handle. An entry remains in the directory while it is `running`, `stopping`,
 //! or `ready`, and is pruned once it reaches `consumed` (its result has been
 //! claimed and its execution has ended). Directory reads prune consumed entries
@@ -12,18 +12,18 @@
 //! It leaves a [`ReapNotice`] the host drains at its ready boundaries, so a
 //! vanished job still has an answer in the transcript.
 //!
-//! **Flow rule.** [`Shell::spawn_worker`](super::Shell::spawn_worker) and
-//! [`Shell::spawn_stage`](super::Shell::spawn_stage) `Arc`-share the registry
+//! **Flow rule.** [`Shell::spawn_worker`](crate::shell::runtime::Shell::spawn_worker) and
+//! [`Shell::spawn_stage`](crate::shell::runtime::Shell::spawn_stage) `Arc`-share the registry
 //! into the new thread's `Shell`, so a nested `spawn` registers into the
 //! owning shell's directory; the other children of
-//! [`Shell::child`](super::Shell::child) do not, and a sub-agent fork starts
+//! [`Shell::child`](crate::shell::runtime::Shell::child) do not, and a sub-agent fork starts
 //! empty.
 
+use super::compacting::Compacting;
+use super::handle::{HandleInner, Sample};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, tag, untag};
 use crate::fact::{Done, WorkerId};
-use crate::handle::compacting::Compacting;
-use crate::handle::{HandleInner, Sample};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
 use crate::protocol::probe::WorkerRow;
 use crate::sync::LockExt as _;
@@ -472,8 +472,8 @@ impl WorkerRegistry {
 
     /// A live-thread ticket, held by the worker thread's own frame for as long
     /// as it runs. The one thread-spawn primitive behind
-    /// [`Shell::spawn_worker`](super::Shell::spawn_worker) and
-    /// [`Shell::spawn_stage`](super::Shell::spawn_stage) takes one per thread,
+    /// [`Shell::spawn_worker`](crate::shell::runtime::Shell::spawn_worker) and
+    /// [`Shell::spawn_stage`](crate::shell::runtime::Shell::spawn_stage) takes one per thread,
     /// so no spawn site can forget to.
     pub(crate) fn live_ticket(&self) -> Arc<()> {
         self.0.lock_ignore_poison().live.clone()
@@ -522,8 +522,8 @@ impl WorkerRegistry {
 
 #[cfg(test)]
 mod tests {
+    use super::super::compacting::MIN_SWEEP_AT;
     use super::*;
-    use crate::handle::compacting::MIN_SWEEP_AT;
     use crate::io::Streams;
     use crate::ir::ValClos;
     use crate::process::DurableRoot;

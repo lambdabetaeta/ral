@@ -1,5 +1,5 @@
 ---
-generated_at_commit: decc891c
+generated_at_commit: 911705fe
 generated_at_date: 2026-12-14
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -14,7 +14,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
   - `launch/landing.rs` — `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
   - `launch/envelope.rs` (Linux) — `EnvelopedLaunch`, a confined payload's mandatory resources ([[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.
-  - the inline modules `windows` and `windows_args` — the raw `CreateProcessW` boundary ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
+  - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
 - `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, and `reap`.
 - `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `output` and `status` ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]]).
 - `report.rs` (Unix) — the report socket: `Witness` is the trampoline's end, `Testimony` the parent's ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).

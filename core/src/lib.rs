@@ -27,7 +27,6 @@ pub mod environ;
 pub mod error;
 pub mod external_editor;
 pub mod fact;
-pub mod handle;
 pub mod host;
 pub mod invocation;
 pub mod io;
@@ -60,12 +59,12 @@ pub mod uutils;
 
 // The host surface. A host imports a run from here; it does not reach the
 // evaluator or syntax layers through the crate root.
-pub use handle::{Handle, HandleInner};
 pub use io::{Captured, Retained, RunIo, RunStdin, Streams};
 pub use ir::{ListRef, MapRef, VClosRef, ValClos, View};
 pub use process::RequestedTerminalAccess;
 pub use role::{Invocation, Role, classify};
 pub use shell::boot::HostSurface;
+pub use shell::concurrency::{Handle, HandleInner};
 pub use shell::grant::SpawnGrant;
 pub use shell::runtime::{
     Break, DefaultPolicy, Error, Escape, EventSink, HookName, HookSig, RegisterError, Runtime,

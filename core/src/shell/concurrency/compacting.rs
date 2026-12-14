@@ -2,7 +2,7 @@
 //! schedule: a sweep visits every entry, and the next waits until the list has
 //! doubled, so a push costs amortized O(1) handle samples.
 
-use super::{HandleInner, Sample};
+use super::handle::{HandleInner, Sample};
 use std::ops::Deref;
 
 /// Minimum and initial length at which a push sweeps.

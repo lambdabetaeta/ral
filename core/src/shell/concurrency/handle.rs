@@ -13,10 +13,6 @@ use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-pub(crate) mod brood;
-pub(crate) mod compacting;
-pub(crate) mod surface;
-
 /// One instant on both clocks: the monotonic one durations are measured on,
 /// the wall one a reader is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

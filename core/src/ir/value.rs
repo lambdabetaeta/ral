@@ -4,9 +4,9 @@ use crate::builtin::BuiltinEntry;
 use crate::data::print::tag_run;
 use crate::data::{Bytes, Finite, Str};
 use crate::fact::{Found, TextPreview, ValueShape};
-use crate::handle::{Handle, HandleInner};
 use crate::io::terminal::{InteractiveMode, TerminalState};
 use crate::ir::{Binding, Comp, CompKind, Env, Name, Node, Val};
+use crate::shell::concurrency::{Handle, HandleInner};
 use crate::ty::{Binders, Head, Scheme, Ty, closed_record};
 use either::Either;
 use std::fmt;
@@ -848,7 +848,7 @@ mod tests {
         assert!(!deep.equals(&other).unwrap());
         assert_eq!(deep.to_string().len(), text_len);
         assert_eq!(deep.shallow_size(), size);
-        assert!(!crate::handle::pins_live_work((&deep).into()));
+        assert!(!crate::shell::concurrency::pins_live_work((&deep).into()));
     }
 
     fn on_small_stack(work: impl FnOnce() + Send + 'static) {

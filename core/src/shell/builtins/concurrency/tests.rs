@@ -1,16 +1,18 @@
-use super::eliminate::{await_handle, first_ready};
 use super::*;
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::data::FOValue;
 use crate::fact::{ExitCode as _, FailureCode as _};
 use crate::fact::{InvalidCause, Multiline, OperationState, Reason, StateFailure, WorkerCap};
-use crate::handle::brood::{BroodGuard, BroodOwner, Cradle};
-use crate::handle::{HandleInner, Sample};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::ir::{MapRef, VClosRef, View};
 use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
+use crate::shell::concurrency::{
+    Birth, BroodGuard, BroodOwner, Cradle, HandleInner, Sample, await_handle, exit_brood,
+    first_ready, legible_title, spawn_child,
+};
 use crate::shell::runtime::{
-    Break, DeferredSink, End, Error, Escape, Owner, ReapCause, Stop, WatchEvent, WorkerId,
+    Break, DeferredSink, End, Error, Escape, Owner, ReapCause, Stop, TitlePolicy, WatchEvent,
+    WorkerId,
 };
 use crate::test_helper::SLEEP;
 use std::cell::Cell;
@@ -2135,7 +2137,7 @@ fn a_foreign_stop_is_reraised_by_await_and_poll() {
 /// included, is the worker's own error; a stop the host owns passes.
 #[test]
 fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
-    use super::birth::convert_own_stop;
+    use crate::shell::concurrency::convert_own_stop;
     let root = DurableRoot::default();
     let parent = root.child();
     let at = crate::shell::runtime::Prov::Resolved(Box::new((
@@ -2174,7 +2176,7 @@ fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
 /// attaining it, the worker's, so its switch converts a stop minted below.
 #[test]
 fn a_stage_inside_a_worker_names_the_worker() {
-    use super::birth::convert_own_stop;
+    use crate::shell::concurrency::convert_own_stop;
     let root = DurableRoot::default();
     let node = root.child();
     node.cancel(CancelCause::TimedOut);
@@ -2458,10 +2460,14 @@ fn a_spawn_is_named_by_its_title_or_its_line() {
 #[test]
 fn an_untitled_spawn_is_refused_where_titles_are_required() {
     let mut shell = crate::test_helper::core_shell();
-    let mut m = Mooring::adrift();
-    m.worker_title = TitlePolicy::Required;
-    let body = crate::ir::block_over(&shell.env);
-    match spawn_form(None, &body, &m, &mut shell) {
+    let run = crate::protocol::Run {
+        worker_title: TitlePolicy::Required,
+        ..crate::protocol::Run::captured(
+            "spawn { return 1 }",
+            crate::source::SourceOrigin::named("<test>"),
+        )
+    };
+    match run_framed(&mut shell, run.into()).0 {
         Err(Break::Error(e)) => {
             let Reason::Invalid(failure) = &e.reason else {
                 panic!("title refusal")

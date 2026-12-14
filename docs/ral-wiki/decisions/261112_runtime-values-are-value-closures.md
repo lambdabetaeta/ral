@@ -173,7 +173,8 @@ partitions.
 ## Where
 
 - `core/src/ir.rs`: `Val`, `Node`, `IrData` and its `Fields`, `CompKind::Builtin`;
-  it names `crate::builtin` and `crate::handle`, nothing in `crate::shell`.
+  it names `crate::builtin` and the `Handle` of `crate::shell::concurrency`, nothing else in
+  `crate::shell`.
 - `core/src/ir/value.rs`: `ValClos`, `VClosRef`, `View`, the drop trampoline;
   `ir/value/list.rs`: `ListRef` and the list operations; `ir/value/map.rs`:
   `MapRef`, `ValClos::map`; `ir/value/first_order.rs`: `FOValue` conversions;
@@ -188,7 +189,7 @@ partitions.
   `shell/evaluator/assemble.rs`: snoc and concat for literals and argv;
   `shell/runtime/error/record.rs`: `outcome_value`;
   `shell/builtins/misc.rs`: `raise`.
-- `core/src/handle.rs`: `Handle::Withheld`; `core/src/marshal.rs`,
+- `core/src/shell/concurrency/handle.rs`: `Handle::Withheld`; `core/src/marshal.rs`,
   `marshal/{wire,write,read}.rs`, `marshal/read/ir.rs`: `Marshalled`;
   `core/src/shell/runtime/state/construct.rs`: `Shell::marshal`,
   `Shell::child_of`; `exarch/src/shell_eval/builtins/harness.rs`: `` `start ``

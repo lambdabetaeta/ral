@@ -4,18 +4,17 @@
 
 use super::bindings::{BindingLease, BindingLedger};
 use super::hooks::HookTable;
-use super::workers::Roster;
 use super::{Context, DEFAULT_STACK_LIMIT, LocalState, SessionState, Shell};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
 use crate::environ::EnvVars;
 use crate::fact::{IoOperation, IoSubject, StandardStream};
-use crate::handle::brood::Cradle;
 use crate::io::terminal::TerminalState;
 use crate::io::{Io, Source, SourceReader};
 use crate::ir::{Env, ValClos};
 use crate::path::CwdPath;
 use crate::process::{DurableRoot, Scope, TerminalLease};
+use crate::shell::concurrency::{Cradle, Roster};
 use crate::shell::grant::{GrantNarrower, SpawnGrant};
 use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
 use crate::shell::runtime::{Audit, Convention, Error, ExitHints, Signature};

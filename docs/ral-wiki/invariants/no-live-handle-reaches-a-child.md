@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Handle::Withheld` and `Handle::live` (`core/src/handle.rs`); the writer sends a handle's title (`core/src/marshal/write.rs`) and the reader returns `ValClos::withheld` (`core/src/marshal/read.rs`).
+- `Handle::Withheld` and `Handle::live` (`core/src/shell/concurrency/handle.rs`); the writer sends a handle's title (`core/src/marshal/write.rs`) and the reader returns `ValClos::withheld` (`core/src/marshal/read.rs`).
 - Test: `live_handles_cross_withheld_in_every_value_position` (`core/src/marshal/tests/values.rs`).
 
 ## See also

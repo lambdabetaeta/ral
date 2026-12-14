@@ -6,8 +6,8 @@ use crate::fact::{
     CodecFailure, CodecFailureUtf8, Expected, Found, InvalidCause, InvalidFailure, Reason,
     ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
-use crate::handle::HandleInner;
 use crate::ir::{Comp, Env, ListRef, MapRef, VClosRef, ValClos, View};
+use crate::shell::concurrency::HandleInner;
 use std::sync::Arc;
 
 /// Each decoder fails with a bare `Error`: a shape mismatch is never an exit.

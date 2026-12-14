@@ -10,12 +10,11 @@
 //! whatever [`Mooring`] it later runs under.
 
 use super::bindings::BindingLedger;
-use super::workers::Roster;
 use super::{LocalState, Mooring, SessionState, Shell};
 use crate::fact::{IoOperation, IoSubject};
-use crate::handle::brood::Cradle;
 use crate::io::{Io, Sink, Source, Streams};
 use crate::process::{DurableRoot, Membership, Scope};
+use crate::shell::concurrency::{Cradle, Roster};
 use crate::shell::runtime::{Audit, Error};
 use std::sync::Arc;
 

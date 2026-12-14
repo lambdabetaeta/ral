@@ -106,7 +106,7 @@ fn binding_path(row: usize, entry: usize) -> Vec<DataStep> {
 
 #[test]
 fn live_handles_cross_withheld_in_every_value_position() {
-    use crate::handle::{Handle, idle_handle};
+    use crate::shell::concurrency::{Handle, idle_handle};
 
     // Neither handle here ever succeeds, so each has every handle type.
     let handle = |b: &mut Binders| Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)));

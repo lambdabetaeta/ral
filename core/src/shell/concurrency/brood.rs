@@ -1,7 +1,7 @@
 //! Where a birth hangs, and who answers for it.
 
-use super::HandleInner;
 use super::compacting::Compacting;
+use super::handle::HandleInner;
 use crate::fact::WorkerId;
 use crate::process::{Scope, wait_ended};
 use crate::shell::runtime::Owner;
@@ -204,10 +204,9 @@ fn all_ended(handles: &[HandleInner]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Sample;
     use super::super::compacting::MIN_SWEEP_AT;
+    use super::super::handle::{CompletionPermit, Sample};
     use super::*;
-    use crate::handle::CompletionPermit;
     use crate::io::Streams;
     use crate::ir::ValClos;
     use crate::process::DurableRoot;

@@ -24,8 +24,8 @@ pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
 use crate::builtin::BuiltinEntry;
 use crate::data::{Bytes, Finite, Str};
-use crate::handle::Handle;
 use crate::path::TildePath;
+use crate::shell::concurrency::Handle;
 use crate::source::{SourceOrigin, Span, Spanned};
 use crate::ty::Site;
 use serde::de::DeserializeOwned;

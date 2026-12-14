@@ -78,7 +78,9 @@ pub(crate) use state::json::RawContext;
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{Image, Terms};
 
-pub use state::workers::{DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry};
+pub use crate::shell::concurrency::{
+    DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry,
+};
 
 pub use state::bindings::{BindingLease, Pruned};
 pub use state::notice::Notice;
