@@ -37,18 +37,24 @@ impl Stamp {
 /// Pins live work through data, never descending a block's capture; a partial
 /// builtin's supplied arguments are data.
 pub(crate) fn pins_live_work(v: VClosRef<'_>) -> bool {
-    let (_, terminal) = v.peel_variants();
-    match terminal.view() {
-        View::Handle(Handle::Live(h)) => h.sample().is_live(),
-        View::List(items) => items.iter().any(|item| pins_live_work(item)),
-        View::Map(entries) => entries.iter().any(|(_, item)| pins_live_work(item)),
-        View::Thunk { env, .. } => terminal.residual().is_some_and(|(entry, _)| {
-            let (_, builtin) = entry.eta();
-            env.iter()
-                .any(|(name, binding)| name != builtin && pins_live_work((&binding.value).into()))
-        }),
-        _ => false,
+    let mut work = vec![v];
+    while let Some(value) = work.pop() {
+        let (_, terminal) = value.peel_variants();
+        match terminal.view() {
+            View::Handle(Handle::Live(h)) if h.sample().is_live() => return true,
+            View::List(items) => work.extend(items.iter().rev()),
+            View::Map(entries) => work.extend(entries.iter().rev().map(|(_, item)| item)),
+            View::Thunk { env, .. } => {
+                if let Some((entry, _)) = terminal.residual() {
+                    let (_, builtin) = entry.eta();
+                    let supplied = env.iter().filter(|(name, _)| *name != builtin);
+                    work.extend(supplied.map(|(_, binding)| VClosRef::from(&binding.value)));
+                }
+            }
+            _ => {}
+        }
     }
+    false
 }
 
 /// Live in its spawning shell, withheld in a marshalled parent.

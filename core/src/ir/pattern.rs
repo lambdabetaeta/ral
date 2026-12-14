@@ -1,6 +1,7 @@
 //! Binding patterns, shared by `let` and lambda parameters.
 
 use super::Name;
+use crate::syntax::quote::quote_label;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -62,26 +63,22 @@ impl Pattern {
     }
 }
 
-/// The pattern as written: `_`, `x`, `[a b ...rest]`, `[host port: p]`.
+/// The pattern as written: `_`, `x`, `[a, b, ...rest]`, `[host: h, port: p]`.
 impl fmt::Display for Pattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wildcard => f.write_str("_"),
-            Self::Name(n) => f.write_str(n),
-            Self::List { elems, rest } => {
-                let parts = elems
-                    .iter()
-                    .map(ToString::to_string)
-                    .chain(rest.iter().map(|r| format!("...{r}")));
-                write!(f, "[{}]", parts.collect::<Vec<_>>().join(" "))
-            }
-            Self::Record(entries) => {
-                let parts = entries.iter().map(|e| match &e.pattern {
-                    Self::Name(n) if **n == *e.key => e.key.clone(),
-                    p => format!("{}: {p}", e.key),
-                });
-                write!(f, "[{}]", parts.collect::<Vec<_>>().join(" "))
-            }
-        }
+        let items: Vec<String> = match self {
+            Self::Wildcard => return f.write_str("_"),
+            Self::Name(n) => return f.write_str(n),
+            Self::List { elems, rest } => elems
+                .iter()
+                .map(ToString::to_string)
+                .chain(rest.iter().map(|r| format!("...{r}")))
+                .collect(),
+            Self::Record(entries) => entries
+                .iter()
+                .map(|e| format!("{}: {}", quote_label(&e.key), e.pattern))
+                .collect(),
+        };
+        write!(f, "[{}]", items.join(", "))
     }
 }

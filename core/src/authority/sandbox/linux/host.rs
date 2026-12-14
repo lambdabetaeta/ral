@@ -17,7 +17,6 @@ use crate::path::RealPath;
 use crate::site::{Silent, site};
 use std::os::fd::AsFd;
 use std::process::Stdio;
-use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
@@ -49,23 +48,16 @@ pub(crate) enum Builds {
 }
 
 impl HostEnvelope {
-    /// 2–4 ms a spawn, and no answer changes under a running ral.
-    pub(crate) fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
-        static PROBED: OnceLock<HostEnvelope> = OnceLock::new();
-        PROBED
-            .get_or_init(|| {
-                let builds = |pieces: &[&str]| {
-                    bwrap_builds(bwrap, trampoline, pieces, Handoff::default()).is_ok()
-                };
-                Self {
-                    private_pids: builds(&["--unshare-pid", "--proc", "/proc"]),
-                    virtual_dev: builds(&["--dev", "/dev"]),
-                    private_cgroup: builds(&["--unshare-cgroup"]),
-                    landlock: Landlock::probe(),
-                    builds: Builds::probe(bwrap, trampoline),
-                }
-            })
-            .clone()
+    pub(super) fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
+        let builds =
+            |pieces: &[&str]| bwrap_builds(bwrap, trampoline, pieces, Handoff::default()).is_ok();
+        Self {
+            private_pids: builds(&["--unshare-pid", "--proc", "/proc"]),
+            virtual_dev: builds(&["--dev", "/dev"]),
+            private_cgroup: builds(&["--unshare-cgroup"]),
+            landlock: Landlock::probe(),
+            builds: Builds::probe(bwrap, trampoline),
+        }
     }
 }
 
@@ -304,6 +296,23 @@ mod tests {
                 outdated
             );
         }
+    }
+
+    /// The probe answers for the bwrap it is given, whatever it probed before.
+    #[test]
+    fn the_probe_answers_for_the_bwrap_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let builds = fake_bwrap(dir.path(), "builds", "exit 0\n");
+        let no_pid_namespace = fake_bwrap(
+            dir.path(),
+            "no-pid-namespace",
+            "case \"$*\" in\n*--unshare-pid*) exit 1;;\nesac\nexit 0\n",
+        );
+        let trampoline = trampoline();
+        let answer = |bwrap: &Pinned| HostEnvelope::probe(bwrap, &trampoline).private_pids;
+        assert!(answer(&builds));
+        assert!(!answer(&no_pid_namespace));
+        assert!(answer(&builds));
     }
 
     /// Only the refusal of the symlinked destination admits a bwrap.

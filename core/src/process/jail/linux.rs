@@ -151,8 +151,7 @@ impl Entry {
         net: Option<Net>,
         command: String,
     ) -> Result<(Option<Domain>, Self), crate::error::Error> {
-        let deny = crate::authority::sandbox::Filter::ENVELOPE
-            .programs()
+        let deny = crate::authority::sandbox::Filter::envelope_programs()
             .map_err(|e| refused(LaunchFailure::Filter(e.into())))?;
         let (domain, admission, cgroup) = admit(jail, ownership, command).map_err(refused)?;
         Ok((

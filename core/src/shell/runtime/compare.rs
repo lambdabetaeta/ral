@@ -18,14 +18,6 @@ fn cmp_int_float(i: i64, f: Finite) -> Ordering {
     i.cmp(&whole)
         .then_with(|| 0.0_f64.total_cmp(&(f.get() - f.get().trunc())))
 }
-fn all(pairs: impl Iterator<Item = Settled<bool>>) -> Settled<bool> {
-    for eq in pairs {
-        if !eq? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
 fn comparison_error(
     left: ValueShape,
     right: ValueShape,
@@ -54,57 +46,78 @@ impl VClosRef<'_> {
     /// # Errors
     /// Either side is a block, function or handle.
     pub(crate) fn equals(self, other: Self) -> Settled<bool> {
-        let (left_labels, left) = self.peel_variants();
-        let (right_labels, right) = other.peel_variants();
-        if left_labels.iter().zip(&right_labels).any(|(a, b)| a != b) {
-            return Ok(false);
+        // A pair carries whether its map entry's keys agree, a disagreement
+        // reported as the pair is reached: after the earlier entries, before
+        // this entry's values.
+        let mut work = vec![(true, self, other)];
+        while let Some((keys_agree, left, right)) = work.pop() {
+            if !keys_agree {
+                return Ok(false);
+            }
+            let (left_labels, left) = left.peel_variants();
+            let (right_labels, right) = right.peel_variants();
+            if left_labels.iter().zip(&right_labels).any(|(a, b)| a != b) {
+                return Ok(false);
+            }
+            let shapes = match left_labels.len().cmp(&right_labels.len()) {
+                Ordering::Less if left.opacity().is_some() => {
+                    Some((left.shape(), ValueShape::Variant))
+                }
+                Ordering::Greater if right.opacity().is_some() => {
+                    Some((ValueShape::Variant, right.shape()))
+                }
+                Ordering::Less | Ordering::Greater => return Ok(false),
+                Ordering::Equal => None,
+            };
+            if let Some((left, right)) = shapes {
+                return Err(
+                    comparison_error(left, right, "equality", EqualityOrOrder::Equality).into(),
+                );
+            }
+            // An absent tag payload short-circuits before inspecting the other payload.
+            if !left_labels.is_empty() && left.is_unit() != right.is_unit() {
+                return Ok(false);
+            }
+            let equal = match (left.view(), right.view()) {
+                (View::Unit, View::Unit) => true,
+                (View::Bool(a), View::Bool(b)) => a == b,
+                (View::Int(_) | View::Float(_), View::Int(_) | View::Float(_)) => {
+                    left.number_order(right) == Some(Ordering::Equal)
+                }
+                (View::String(a), View::String(b)) => a == b,
+                (View::Bytes(a), View::Bytes(b)) => a == b,
+                (View::List(a), View::List(b)) => {
+                    let same_len = a.len() == b.len();
+                    if same_len {
+                        let pairs = a.iter().zip(b.iter()).rev();
+                        work.extend(pairs.map(|(x, y)| (true, x, y)));
+                    }
+                    same_len
+                }
+                (View::Map(a), View::Map(b)) => {
+                    let same_len = a.len() == b.len();
+                    if same_len {
+                        let entries = a.iter().zip(b.iter()).rev();
+                        work.extend(entries.map(|((ka, x), (kb, y))| (ka == kb, x, y)));
+                    }
+                    same_len
+                }
+                _ if left.opacity().is_some() || right.opacity().is_some() => {
+                    return Err(comparison_error(
+                        left.shape(),
+                        right.shape(),
+                        "equality",
+                        EqualityOrOrder::Equality,
+                    )
+                    .into());
+                }
+                _ => false,
+            };
+            if !equal {
+                return Ok(false);
+            }
         }
-        let shapes = match left_labels.len().cmp(&right_labels.len()) {
-            Ordering::Less if left.opacity().is_some() => Some((left.shape(), ValueShape::Variant)),
-            Ordering::Greater if right.opacity().is_some() => {
-                Some((ValueShape::Variant, right.shape()))
-            }
-            Ordering::Less | Ordering::Greater => return Ok(false),
-            Ordering::Equal => None,
-        };
-        if let Some((left, right)) = shapes {
-            return Err(
-                comparison_error(left, right, "equality", EqualityOrOrder::Equality).into(),
-            );
-        }
-        // An absent tag payload short-circuits before inspecting the other payload.
-        if !left_labels.is_empty() && left.is_unit() != right.is_unit() {
-            return Ok(false);
-        }
-        Ok(match (left.view(), right.view()) {
-            (View::Unit, View::Unit) => true,
-            (View::Bool(a), View::Bool(b)) => a == b,
-            (View::Int(_) | View::Float(_), View::Int(_) | View::Float(_)) => {
-                left.number_order(right) == Some(Ordering::Equal)
-            }
-            (View::String(a), View::String(b)) => a == b,
-            (View::Bytes(a), View::Bytes(b)) => a == b,
-            (View::List(a), View::List(b)) => {
-                a.len() == b.len() && all(a.iter().zip(b.iter()).map(|(a, b)| a.equals(b)))?
-            }
-            (View::Map(a), View::Map(b)) => {
-                a.len() == b.len()
-                    && all(a
-                        .iter()
-                        .zip(b.iter())
-                        .map(|((ka, a), (kb, b))| Ok(ka == kb && a.equals(b)?)))?
-            }
-            _ if left.opacity().is_some() || right.opacity().is_some() => {
-                return Err(comparison_error(
-                    left.shape(),
-                    right.shape(),
-                    "equality",
-                    EqualityOrOrder::Equality,
-                )
-                .into());
-            }
-            _ => false,
-        })
+        Ok(true)
     }
     /// # Errors
     /// Anything but numbers or two strings.

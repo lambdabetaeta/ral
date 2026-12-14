@@ -63,3 +63,19 @@ fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
     assert_eq!(stop.cause, CancelCause::Cancelled);
     assert_eq!(stop.owner, Some(owner.id()));
 }
+
+#[test]
+fn at_site_restores_the_site_on_unwind() {
+    use crate::source::{SourceOrigin, Span};
+    let mut shell = crate::test_helper::core_shell();
+    let (file, _) = shell.register_root(&SourceOrigin::named("unwind.ral"), "let a = 1\nuse m");
+    let before = shell.call_site();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shell.at_site("use", Some(Span::new(file, 10, 15)), |shell| {
+            assert_eq!(shell.call_site().line, 2, "the site is entered");
+            panic!("a judgment panicked");
+        })
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(shell.call_site(), before);
+}

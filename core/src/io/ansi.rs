@@ -48,20 +48,25 @@ pub fn named_color(name: &str) -> Option<String> {
 
 // ── OSC sequence builders ────────────────────────────────────────────────
 
+/// `payload` without control characters (C0, DEL, C1), any of which can end
+/// an OSC string early.
+fn osc_payload(payload: &str) -> String {
+    payload.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// OSC 0 — set the terminal's window and icon title.
 ///
-/// Terminated with BEL rather than ST, which every terminal and multiplexer
-/// in practice accepts.
+/// Control characters are dropped from `title`. Terminated with BEL rather
+/// than ST, which every terminal and multiplexer in practice accepts.
 pub fn osc_set_title(title: &str) -> String {
-    format!("\x1b]0;{title}\x07")
+    format!("\x1b]0;{}\x07", osc_payload(title))
 }
 
 /// OSC 8 — wrap `text` in a hyperlink to `uri`, closed by an empty-URI OSC 8.
 ///
-/// An ESC byte in either argument ends the sequence early, so sanitise
-/// anything untrusted before calling.
+/// Control characters are dropped from `uri`; `text` is printed as given.
 pub fn osc8_link(uri: &str, text: &str) -> String {
-    format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\")
+    format!("\x1b]8;;{}\x1b\\{text}\x1b]8;;\x1b\\", osc_payload(uri))
 }
 
 // ── Escape-sequence scanning ───────────────────────────────────────────────
@@ -187,6 +192,22 @@ pub fn when(enabled: bool, code: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_cannot_end_its_own_sequence() {
+        assert_eq!(
+            osc_set_title("a\x07\x1b]52;c;eA==\x07b\u{9c}"),
+            "\x1b]0;a]52;c;eA==b\x07"
+        );
+    }
+
+    #[test]
+    fn a_link_uri_cannot_end_its_own_sequence() {
+        assert_eq!(
+            osc8_link("u\x07\x1b]52;c;eA==\x1b\\v\u{9c}", "text"),
+            "\x1b]8;;u]52;c;eA==\\v\x1b\\text\x1b]8;;\x1b\\"
+        );
+    }
 
     #[test]
     fn strip_drops_sgr_and_other_csi() {

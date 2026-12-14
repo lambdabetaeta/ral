@@ -371,9 +371,7 @@ fn linux_sandboxed_command(
     if ownership == Ownership::Kept {
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
     }
-    let bwrap = super::linux::envelope().map_err(|e| refused(LaunchFailure::Unavailable(e)))?;
-    let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
-    let env = Envelope::probe(bwrap, own);
+    let env = Envelope::of_process().map_err(refused)?;
     enveloped(&env, projection, image, args, Some(cwd), ownership)
 }
 

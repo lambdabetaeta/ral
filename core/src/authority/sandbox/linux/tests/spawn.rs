@@ -354,14 +354,13 @@ impl HostPty {
 fn an_owned_stdout_terminal_remains_the_envelopes_console() {
     use crate::process::{Placement, StdioSpec, WaitOutcome};
     pin_envelope();
-    let bwrap = match envelope() {
-        Ok(bwrap) => bwrap,
+    let env = match Envelope::of_process() {
+        Ok(env) => env,
         Err(why) => {
             skip(why.describe());
             return;
         }
     };
-    let env = Envelope::probe(bwrap, crate::authority::sandbox::reexec::own().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let policy = deny_within(dir.path(), &[]);
     let script = if env.host.virtual_dev {
@@ -414,10 +413,7 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let policy = deny_within(dir.path(), &[]);
     pin_envelope();
-    let mut env = Envelope::probe(
-        envelope().expect("confinement requires bwrap"),
-        crate::authority::sandbox::reexec::own().unwrap(),
-    );
+    let mut env = Envelope::of_process().expect("confinement requires bwrap");
     env.host.virtual_dev = false;
     let invoke = |args: &dyn Fn(&str) -> Vec<String>| -> Output {
         let program = admitted(Program::file(std::env::current_exe().unwrap()).unwrap());
@@ -765,17 +761,13 @@ fn a_confined_tools_exec_of_a_program_exiting_128_plus_n_is_an_exit() {
 /// not only when either the supervisor or bwrap finishes waiting.
 fn assert_program_releases_its_streams(program: &Admitted, prefix: &[&str]) {
     pin_envelope();
-    let bwrap = match envelope() {
-        Ok(bwrap) => bwrap,
+    let env = match Envelope::of_process() {
+        Ok(env) => env,
         Err(why) => {
             skip(why.describe());
             return;
         }
     };
-    let env = Envelope::probe(
-        bwrap,
-        crate::authority::sandbox::reexec::own().expect("ral pins itself"),
-    );
     // An installed envelope failing the control is a failure, not a skip
     // that could hide a broken stream handoff in these regressions.
     let control = run_confined(&env, &unrestricted(), "echo READY")

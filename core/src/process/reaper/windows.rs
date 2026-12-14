@@ -1,25 +1,21 @@
 //! Windows reaper: `RegisterWaitForSingleObject` per watched handle, no
 //! polling thread and no stops — job control has no Windows counterpart.
 //!
-//! `watch` opens a handle for the pid and registers a one-shot wait whose
-//! callback posts the exit. `reap`, and `Drop`, block on the same handle
+//! `watch` takes the child's own process handle and registers a one-shot wait
+//! whose callback posts the exit. `reap`, and `Drop`, block on the same handle
 //! themselves before unregistering: a process handle that has signalled
 //! stays signalled, so by the time either calls `UnregisterWaitEx` the
 //! thread-pool callback has already fired (or is finishing) and freed its
-//! context — never cancelled unfired, which would leak it. Compile-checked
-//! only (`just check`); the four real-child tests in `reaper::unix`
-//! are this plan's whole cross-platform question, and Windows has no stop
-//! to test.
+//! context — never cancelled unfired, which would leak it.
 
 use std::io;
+use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
-use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, RegisterWaitForSingleObject, TerminateProcess, UnregisterWaitEx,
+    GetExitCodeProcess, INFINITE, RegisterWaitForSingleObject, TerminateProcess, UnregisterWaitEx,
     WT_EXECUTEONLYONCE, WaitForSingleObject,
 };
 
@@ -28,6 +24,8 @@ use crate::process::outcome::{KILL_EXIT_CODE, WaitOutcome};
 use crate::sync::LockExt as _;
 
 struct CallbackCtx<E: Send + 'static> {
+    /// Borrowed from `Watch::handle`, which outlives the callback: `Drop`
+    /// waits the callback out before its fields drop.
     handle: HANDLE,
     tx: Sender<E>,
     f: Box<dyn FnOnce(WaitOutcome) -> E + Send>,
@@ -48,26 +46,15 @@ unsafe extern "system" fn wait_callback<E: Send + 'static>(
     let _ = ctx.tx.send((ctx.f)(outcome));
 }
 
-/// Deliver `pid`'s exit to `tx`, shaped by `f`, exactly once. `group` is the
-/// one `pid` leads, if any.
+/// Deliver the exit of `process` to `tx`, shaped by `f`, exactly once.
+/// `group` is the one `process` leads, if any.
 pub(crate) fn watch<E: Send + 'static>(
-    pid: u32,
+    process: OwnedHandle,
     group: Option<GroupHandle>,
     tx: Sender<E>,
     f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
 ) -> Watch {
-    let handle = unsafe {
-        OpenProcess(
-            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-            0,
-            pid,
-        )
-    };
-    assert!(
-        !handle.is_null(),
-        "OpenProcess for a watched pid must not fail"
-    );
-
+    let handle = raw(&process);
     let ctx = Box::into_raw(Box::new(CallbackCtx {
         handle,
         tx,
@@ -87,30 +74,32 @@ pub(crate) fn watch<E: Send + 'static>(
     if ok == 0 {
         // The callback will never run to reclaim `ctx`; reclaim it here.
         drop(unsafe { Box::from_raw(ctx) });
-        panic!("RegisterWaitForSingleObject for a watched pid must not fail");
+        panic!("RegisterWaitForSingleObject for a watched process must not fail");
     }
 
     Watch {
-        handle,
+        handle: process,
         wait_handle: Mutex::new(Some(wait_handle)),
         group,
     }
 }
 
-/// A subscription on one watched pid. Dropping it blocks for the child's
+/// A subscription on one watched process. Dropping it blocks for the child's
 /// exit and unregisters the callback, same as [`Self::reap`] with its
 /// outcome discarded.
 #[must_use]
 pub(crate) struct Watch {
-    handle: HANDLE,
+    /// Needs `SYNCHRONIZE`, `PROCESS_QUERY_LIMITED_INFORMATION` and
+    /// `PROCESS_TERMINATE`: a handle from creation has them all.
+    handle: OwnedHandle,
     wait_handle: Mutex<Option<HANDLE>>,
     /// Held past the wait in `drop`, so this handle never closes the Job
     /// before its leader has exited.
     group: Option<GroupHandle>,
 }
 
-// SAFETY: `HANDLE` is an opaque kernel object reference; Windows itself
-// requires no thread affinity to use one.
+// SAFETY: the wait's `HANDLE` is an opaque kernel object reference; Windows
+// itself requires no thread affinity to use one.
 unsafe impl Send for Watch {}
 unsafe impl Sync for Watch {}
 
@@ -119,7 +108,7 @@ impl Watch {
     /// termination, with ral's own kill exit code — Unix has signals,
     /// Windows has this.
     pub(crate) fn kill(&self) {
-        unsafe { TerminateProcess(self.handle, KILL_EXIT_CODE as u32) };
+        unsafe { TerminateProcess(raw(&self.handle), KILL_EXIT_CODE as u32) };
     }
 
     /// The group this child leads, if any.
@@ -134,10 +123,14 @@ impl Watch {
     /// # Errors
     /// Returns `Err` if the wait fails.
     pub(crate) fn reap(self) -> io::Result<()> {
-        block_until_exit(self.handle)
+        block_until_exit(raw(&self.handle))
         // `self` drops here: unregistering is then a formality, the
         // callback having already fired on the same signalled handle.
     }
+}
+
+fn raw(handle: &OwnedHandle) -> HANDLE {
+    handle.as_raw_handle() as HANDLE
 }
 
 /// A process handle that has signalled stays signalled, so this is safe to
@@ -153,7 +146,7 @@ fn block_until_exit(handle: HANDLE) -> io::Result<()> {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let _ = block_until_exit(self.handle);
+        let _ = block_until_exit(raw(&self.handle));
         // Taken before the `if let` rather than in its scrutinee: a guard
         // there would hold the lock across the whole body, including the
         // `UnregisterWaitEx` that waits a callback out.
@@ -166,6 +159,31 @@ impl Drop for Watch {
             // one unfired, which would leak its `ctx`.
             unsafe { UnregisterWaitEx(wh, INVALID_HANDLE_VALUE) };
         }
-        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use crate::process::ChildHandle;
+    use crate::process::outcome::WaitOutcome;
+
+    /// The watch waits on the child's own handle, with no reopen by pid.
+    #[test]
+    fn a_watched_childs_own_handle_delivers_its_exit() {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit 3"]);
+        let child = crate::process::spawn(&mut command).expect("spawn cmd");
+        let (tx, rx) = channel();
+        let watch = ChildHandle::from_std(child).into_watch(tx, std::convert::identity);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("exit within timeout"),
+            WaitOutcome::Exited(3)
+        );
+        watch.reap().expect("reap");
     }
 }

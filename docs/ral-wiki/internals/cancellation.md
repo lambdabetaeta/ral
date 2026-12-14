@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 5068104a
+verified_at_date: 2026-12-14
 anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
 ---
 
@@ -70,9 +70,9 @@ Settlement is not a new boundary: a produced value passes through frames at once
 - The operations are a pipe write and read, a child's wait and its pumps' drain, the collector's receive, the enquiry park, and the `await`, `race` and `first-settled` sweep. The sweep polls the caller's scope before inspecting any handle, so a pending cancellation is never lost to an already-ready worker.
 - The slice is a sampling period, not a bound: the latency to a stop is the slice plus the step in progress plus the scheduler.
 - **Teardown waits read no scope**, since the waiter's own may be what was cancelled. `wait_ended(deadline, ended)` re-reads a witness each slice: a brood's drain and `race`'s losers wait on published handles; the registry's `cancel_all` waits on live-thread tickets, which outlive the handle's publish.
-- On Windows a pipe cannot be waited on with a timeout, so a blocked thread stage or pump is interrupted (`CancelSynchronousIo`) and the aborted call re-reads its scope. An aborted read took nothing and is retried; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery.
+- On Windows a pipe cannot be waited on with a timeout, so a blocked thread stage or pump is interrupted (`CancelSynchronousIo`) and the aborted call re-reads its scope. An aborted read took nothing and is retried; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery. Any scoped read, `ask`'s terminal read included, ends on Windows only when something interrupts it.
 
-A computation that reaches neither a step nor a slice, a tight Rust loop inside one builtin or a host wait outside the sliced rule (a stopped tty, an inherited terminal stdin, `ask`, a file read), is not interruptible by this path: the contract is cooperative.
+A computation that reaches neither a step nor a slice, a tight Rust loop inside one builtin or a host wait outside the sliced rule (a stopped tty, an inherited terminal stdin, a file read), is not interruptible by this path: the contract is cooperative.
 
 ## Who consumes a stop
 

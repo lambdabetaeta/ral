@@ -282,7 +282,7 @@ impl StateFailure {
             Self::MissingAmbient(AmbientSetting::User) => vec!["set USER, e.g. `within [env: [:, USER: me]] { … }`".into()],
             Self::MissingAmbient(AmbientSetting::Home) => vec!["set HOME, or spell out an explicit path".into()],
             Self::WorkerCap(_) => vec!["wait for one to end (`workers` lists them), or cancel work you no longer need".into()],
-            Self::GatherClosed => vec!["the newly born worker was cancelled".into()],
+            Self::GatherClosed => vec!["no worker was started".into()],
             Self::HookRegistration(HookRegistrationFailure::NoSession) => vec!["did you mean to register it from the rc or the prompt itself?".into()],
             Self::Depth(DepthFailure { kind: DepthKind::EvalStack, .. }) => vec!["usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit".into()],
             Self::Depth(DepthFailure { kind: DepthKind::NativeReentry, .. }) => vec!["a builtin such as `map` applied a function that itself applied `map`, too deep: restructure with a tail-recursive loop".into()],

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 5068104a
+generated_at_date: 2026-12-14
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
 
@@ -30,7 +30,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 - `linux/shown.rs` — `Shown`, `Bind`, `Binds`, `Layer`, `Deny`: what the envelope shows, planned before anything is opened. `DenyMask` is one of `EmptyDir`, `UnopenableNode`, `OnItsTarget`, `LeftAbsent`.
 - `linux/landlock.rs` — `plan`, `build`, `Landlocked`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec and socket ruleset the payload enters inside the envelope ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
 - `linux/seccomp.rs` — `Filter`, `Programs`, `explain`: the typed syscall deny-set ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
-- `linux/host.rs` — `HostEnvelope`: what the host's bwrap can build, probed once; `linux/gpu.rs` — `GpuNodes`; `linux/payload.rs` — the envelope's host pids.
+- `linux/host.rs` — `HostEnvelope`: what the host's bwrap can build, probed once per process in `Envelope::of_process` from the boot pins; `linux/gpu.rs` — `GpuNodes`; `linux/payload.rs` — the envelope's host pids.
 
 ## macOS — [[internals/seatbelt-profile|seatbelt-profile]]
 

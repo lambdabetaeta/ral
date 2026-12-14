@@ -76,18 +76,10 @@ where
         ),
         Birth::Watch { label } => (label.clone(), Some(label)),
     };
+    let unheard = watched.is_some() && mooring.deferred.is_none();
     let (sinks, buffers) = match watched {
         None => Streams::both(new_buffer).unzip(),
         Some(label) => {
-            if mooring.deferred.is_none() {
-                let _ = shell.write_stderr(
-                    format!(
-                        "note: watch '{label}': this host installs no deferred sink, \
-                         so the worker's lines are dropped\n"
-                    )
-                    .as_bytes(),
-                );
-            }
             let watch = |label: String| {
                 let deferred = mooring.deferred.clone();
                 Sink::Watch {
@@ -112,34 +104,14 @@ where
 
     let id = WorkerId::mint();
     let (handle, permit) = HandleInner::new(id, title.as_str(), node, buffers);
-    let receipt = flushed.map(|surface| (handle.started, title.clone(), surface));
-    shell.spawn_worker(worker_mooring, sinks, move |mooring, child| {
-        let end = child.base(&mooring.home, |child| {
-            // A panic drops the owner and stops accepted children.
-            let owner = BroodGuard::new(BroodOwner::Worker(id));
-            child.local.cradle = Cradle::owning(Scope::clone(&mooring.home), owner.brood());
-            let body = work(mooring, child);
-            exit_brood(&owner, body, mooring.cleanup_grace, child)
-        });
-        let end = end.flush_streams(&mut child.io);
-        let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
-        let receipt = receipt.map(|(started, title, surface)| {
-            let outcome = end.done(child);
-            (started, title, outcome, surface)
-        });
-        let ended = permit.finish(end);
-        if let Some((started, title, outcome, surface)) = receipt {
-            let elapsed = ended.mono.saturating_duration_since(started.mono);
-            let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-            surface.flush(DoneEvent {
-                id,
-                title,
-                elapsed_ms,
-                outcome,
-            });
-        }
-    })?;
-
+    // A worker's row and enrolment exist before its thread does: a closed
+    // gather refuses the birth, and no `done` outruns its row. A birth is
+    // observed only once its thread has started.
+    if let Some(brood) = &gather {
+        brood.enrol(handle.clone()).map_err(|EnrolClosed| {
+            Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
+        })?;
+    }
     shell.local.workers.register(
         reservation,
         WorkerEntry {
@@ -148,13 +120,46 @@ where
             handle: handle.clone(),
         },
     );
-    match gather {
-        Some(brood) => brood.enrol(handle.clone()).map_err(|EnrolClosed| {
-            Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
-        })?,
-        // After the reservation, never before: a cap-refused spawn observes no
-        // birth, so no phantom worker reaches an orphan join.
-        None => shell.observe(mooring, Observed::Worker(Worker { id, title })),
+    let receipt = flushed.map(|surface| (handle.started, title.clone(), surface));
+    shell
+        .spawn_worker(worker_mooring, sinks, move |mooring, child| {
+            let end = child.base(&mooring.home, |child| {
+                // A panic drops the owner and stops accepted children.
+                let owner = BroodGuard::new(BroodOwner::Worker(id));
+                child.local.cradle = Cradle::owning(Scope::clone(&mooring.home), owner.brood());
+                let body = work(mooring, child);
+                exit_brood(&owner, body, mooring.cleanup_grace, child)
+            });
+            let end = end.flush_streams(&mut child.io);
+            let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
+            let receipt = receipt.map(|(started, title, surface)| {
+                let outcome = end.done(child);
+                (started, title, outcome, surface)
+            });
+            let ended = permit.finish(end);
+            if let Some((started, title, outcome, surface)) = receipt {
+                let elapsed = ended.mono.saturating_duration_since(started.mono);
+                let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+                surface.flush(DoneEvent {
+                    id,
+                    title,
+                    elapsed_ms,
+                    outcome,
+                });
+            }
+        })
+        .inspect_err(|_| handle.claim_and_stop())?;
+    if unheard {
+        let _ = shell.write_stderr(
+            format!(
+                "note: watch '{title}': this host installs no deferred sink, \
+                 so the worker's lines are dropped\n"
+            )
+            .as_bytes(),
+        );
+    }
+    if gather.is_none() {
+        shell.observe(mooring, Observed::Worker(Worker { id, title }));
     }
     Ok(handle)
 }

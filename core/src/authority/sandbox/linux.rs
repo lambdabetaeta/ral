@@ -114,15 +114,20 @@ pub(crate) struct Envelope<'a> {
     pub(crate) host: HostEnvelope,
 }
 
-impl<'a> Envelope<'a> {
-    /// `bwrap` running `trampoline`, on this host as probed.
-    pub(crate) fn probe(bwrap: &'a Pinned, trampoline: &'a Pinned) -> Self {
-        let host = HostEnvelope::probe(bwrap, trampoline);
-        Self {
+impl Envelope<'static> {
+    /// The boot-pinned bwrap running the boot-pinned trampoline, on this host
+    /// as probed.  The probe costs 2-4 ms a spawn and no answer changes under
+    /// a running ral, so it runs once: the pins are process-global.
+    pub(crate) fn of_process() -> Result<Self, LaunchFailure> {
+        static HOST: OnceLock<HostEnvelope> = OnceLock::new();
+        let bwrap = envelope().map_err(LaunchFailure::Unavailable)?;
+        let trampoline = super::reexec::own().map_err(LaunchFailure::Pin)?;
+        let host = HOST.get_or_init(|| HostEnvelope::probe(bwrap, trampoline));
+        Ok(Self {
             bwrap,
             trampoline,
-            host,
-        }
+            host: host.clone(),
+        })
     }
 }
 
@@ -352,8 +357,7 @@ pub(crate) fn bwrap_argv(
 pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     #[cfg(seccomp)]
     {
-        seccomp::Filter::ENVELOPE
-            .programs()
+        seccomp::Filter::envelope_programs()
             .map(|programs| programs.iter().map(serialise).collect())
             .map_err(FilterFailure::from)
     }

@@ -310,6 +310,13 @@ fn lambda_parameter_binds_preserve_written_shadowing() {
         &[(0, "[x]"), (1, "x"), (2, "x")],
     );
     check("_ x", &["_", "x"], &[]);
+    check(
+        "[a, [b, c], ...d] x",
+        &["_", "x"],
+        &[(0, "[a, [b, c], ...d]")],
+    );
+    check("[x: x, y: [z]] w", &["_", "w"], &[(0, "[x: x, y: [z]]")]);
+    check("['k k': v] w", &["_", "w"], &[(0, "['k k': v]")]);
 }
 
 #[test]

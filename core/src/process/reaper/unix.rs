@@ -28,7 +28,9 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSign
 use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus};
 
 use crate::process::outcome::{Signal, WaitOutcome};
+use crate::process::site::Silent;
 use crate::process::{LeaderGroup, Pgid, cloexec_pipe};
+use crate::site::site;
 use crate::sync::LockExt as _;
 
 struct Entry {
@@ -106,22 +108,32 @@ fn spawn_reaper_thread(reader: os_pipe::PipeReader) {
         .expect("spawn reaper thread");
 }
 
-/// `catch_unwind` as the second line of defence: a bug in one scan must not
-/// silently stop reaping every other watched pid.
-fn run_with_restart(mut reader: os_pipe::PipeReader) {
-    loop {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader)));
-    }
+/// Restart the loop after a panic: a bug in one scan must not silently stop
+/// reaping every other watched pid.  A failed wake read cannot be survived.
+fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
+    let failure = loop {
+        let run = std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader));
+        if let Ok(failure) = std::panic::catch_unwind(run) {
+            break failure;
+        }
+    };
+    crate::errln!(
+        "ral: the reaper's wake pipe failed ({failure}); no child can be reaped, and \
+         SIGCHLD now writes to a descriptor ral no longer owns"
+    );
+    site!(Silent::ReaperWakeLost, std::process::abort())
 }
 
-fn reaper_loop(reader: &mut os_pipe::PipeReader) -> ! {
+/// Only returns the read's failure.  The write end is leaked for the life of
+/// the process, so EOF means something closed it behind the reaper's back.
+fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
     let mut buf = [0u8; 64];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) => {}
+            Ok(0) => return io::ErrorKind::UnexpectedEof.into(),
             Ok(_) => scan_all(),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => {}
+            Err(e) => return e,
         }
     }
 }

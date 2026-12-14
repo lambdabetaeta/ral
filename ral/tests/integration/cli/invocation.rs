@@ -3,9 +3,10 @@
 //! diagnostics.  The unit tests in `ral/src/cli.rs` stop at the parsed `Mode`;
 //! these carry it through to evaluated output.
 
-use crate::common::{Output, fresh_tmp_path, ral_command};
+use crate::common::{Output, fresh_tmp_path, ral_command, rc_home};
+use ral_core::test_helper::rc_source;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Run `ral <path> [args…]` with an empty stdin.
@@ -23,7 +24,7 @@ fn run_script(path: &Path, args: &[&str]) -> Output {
     }
 }
 
-/// Run `ral [args…]` with `script` piped on stdin and no script positional.
+/// Run `ral -c <code>` with an empty stdin.
 fn run_c(code: &str) -> Output {
     let out = ral_command()
         .arg("-c")
@@ -38,8 +39,13 @@ fn run_c(code: &str) -> Output {
     }
 }
 
-fn run_stdin(args: &[&str], script: &str) -> Output {
-    let mut child = ral_command()
+/// Run `ral [args…]` under `envs` with `script` piped on stdin.
+fn run_stdin(envs: &[(&str, PathBuf)], args: &[&str], script: &str) -> Output {
+    let mut cmd = ral_command();
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -139,17 +145,31 @@ fn piped_stdin_runs_as_one_script() {
     // whole stdin as one script — not line by line at a prompt, and not
     // dropping its last line.
     for args in [&[][..], &["-s"][..]] {
-        let o = run_stdin(args, "let x = 2\necho $[$x + 1]\n");
+        let o = run_stdin(&[], args, "let x = 2\necho $[$x + 1]\n");
         assert_eq!(o.status, 0, "args {args:?}, stderr: {}", o.stderr);
         assert_eq!(o.stdout, "3\n", "args {args:?}");
     }
 }
 
 #[test]
+fn piped_stdin_never_starts_the_repl() {
+    // The REPL would run the rc's startup block; a script on stdin must not.
+    let (_dir, env) = rc_home(&rc_source(&[("startup", "`set { echo repl-started }")]));
+    let o = run_stdin(&env, &[], "echo piped\n");
+    assert_eq!(o.status, 0, "stderr: {}", o.stderr);
+    assert!(o.stdout.contains("piped"), "stdout: {}", o.stdout);
+    assert!(
+        !o.stdout.contains("repl-started"),
+        "the REPL started under piped stdin: {}",
+        o.stdout
+    );
+}
+
+#[test]
 fn stdin_script_errors_carry_a_stdin_location() {
     // The stdin source must be registered under a real name, so a runtime
     // error can point a caret at it.
-    let o = run_stdin(&["-s"], "echo hi\nfail nope\n");
+    let o = run_stdin(&[], &["-s"], "echo hi\nfail nope\n");
     assert_ne!(o.status, 0, "stderr: {}", o.stderr);
     assert_eq!(o.stdout, "hi\n");
     assert!(o.stderr.contains("nope"), "stderr: {}", o.stderr);

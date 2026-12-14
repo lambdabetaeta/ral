@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 5068104a
+verified_at_date: 2026-12-14
 anchors: [Val, CompKind::Builtin, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, ValClos::close, ValClos::thunk, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, Handle::Withheld, Marshalled, outcome_value]
 ---
 
@@ -61,8 +61,8 @@ variables bound in ρ.** A list is ⟨[x₀…xₙ], {xᵢ ↦ vᵢ}⟩, a map
   environment that could capture it, and a builtin, handle or η residual is
   never inline below a root. Inlining every name-free value would let
   `acc = [$acc]` in a loop build one deeply nested `Val`; with atoms only,
-  runtime nesting always goes through ρ, so marshalling (an explicit-stack
-  walk over environments) and drop stay iterative.
+  runtime nesting always goes through ρ, which every traversal walks in a loop
+  (see *Representation boundaries*).
 - **Fresh names are local.** A node built from scratch binds `%item0…%itemN`;
   adding to an existing ρ binds the first `%itemK`, K ≥ |ρ|, that ρ does not
   bind. There is no global counter, and the elaborator never writes the tag.
@@ -144,10 +144,12 @@ inherited image** ([[invariants/no-live-handle-reaches-a-child|no live handle re
   size. Compiled bounds: `Env ≤ 16`, `ValClos ≤ 48`, `Frame ≤ 128` bytes.
   Fused return avoids a per-result syntax allocation; larger values and η's
   binds remain real costs.
-- **Dropping is trampolined.** A dying value queues each environment and each
-  uniquely owned list, record or map node it alone owns, and a tag spine is
-  walked in a loop, so a value of any nesting drops in constant stack. Raw IR
-  owners claim no such safety.
+- **Every traversal of a value closure is a loop.** Dropping is trampolined: a
+  dying value queues each environment and each uniquely owned list, record or
+  map node it alone owns, and a tag spine is walked in a loop. Marshalling,
+  structural equality, ral's `==`, display, the size estimate and the
+  live-work check run over explicit stacks. A value of any nesting is
+  traversed in constant stack. Raw IR owners claim no such safety.
 - **The wire carries values as held.** One row kind remains, `Row::Env`. A
   value is `Value::Closure { tags, val, env }`, `Builtin` by name, `Residual`
   by name, row and count, or `Handle` by title; a built list or map is a

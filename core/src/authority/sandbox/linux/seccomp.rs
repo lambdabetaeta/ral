@@ -551,16 +551,16 @@ impl Verdict {
 
 #[cfg(seccomp)]
 impl Filter {
-    /// The compiled programs, including the x32 guard.
+    /// The compiled [`Filter::ENVELOPE`], including the x32 guard.
     /// Compiled once per process, on success.  A failure is not cached: it is
-    /// a static bug in [`Filter::ENVELOPE`], so each call recompiles and fails
+    /// a static bug in the deny-set, so each call recompiles and fails
     /// again, which spares `Error` a `Clone` bound.
-    pub(crate) fn programs(&self) -> Result<&'static Programs, FilterError> {
+    pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterError> {
         static PROGRAMS: std::sync::OnceLock<Programs> = std::sync::OnceLock::new();
         if let Some(programs) = PROGRAMS.get() {
             return Ok(programs);
         }
-        let compiled = self.compile()?;
+        let compiled = Self::ENVELOPE.compile()?;
         Ok(PROGRAMS.get_or_init(|| compiled))
     }
 

@@ -4,6 +4,7 @@
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
+use ral_core::fact::ReservedKeyAction;
 use ral_core::io::terminal;
 use ral_core::io::terminal::TerminalState;
 use ral_core::shell::runtime::HookName;
@@ -19,7 +20,8 @@ use super::super::complete::RalHelper;
 use super::super::cursor::{erase_drawn, partial_line_marker};
 use super::super::host::{Outcome, Printer, ReplHost};
 use super::super::keybinding::{KeybindingOutcome, dispatch_keybinding};
-use super::super::plugin::rustyline::{snapshot_history, sync_plugins};
+use super::super::plugin::router::FRONTEND_KEYS;
+use super::super::plugin::rustyline::{key_seq, snapshot_history, sync_plugins};
 use super::super::plugin::{Keymap, lock, pop_buffer_stack, reset_editor_hooks};
 use super::super::prompt::PromptText;
 use super::{EditBuffer, Frontend, Read, report_invalid_utf8};
@@ -85,16 +87,6 @@ impl RustylineFrontend {
     }
 }
 
-fn bind_newlines(rl: &mut Editor<RalHelper, DefaultHistory>) {
-    for key in [
-        KeyEvent::ctrl('j'),
-        KeyEvent(KeyCode::Enter, Modifiers::SHIFT),
-        KeyEvent(KeyCode::Enter, Modifiers::ALT),
-    ] {
-        rl.bind_sequence(key, Cmd::Newline);
-    }
-}
-
 struct ExternalEditorKey(Arc<Mutex<Option<usize>>>);
 
 impl rustyline::ConditionalEventHandler for ExternalEditorKey {
@@ -153,17 +145,24 @@ impl Frontend for RustylineFrontend {
         }
         let runtime = &self.host.runtime;
         sync_plugins(runtime, &mut self.rl, &mut self.bound);
-        // Reserved editing gestures cannot become plugin submissions.
-        bind_newlines(&mut self.rl);
         let external_editor = Arc::new(Mutex::new(None));
-        for event in [
-            Event::from(KeyEvent::ctrl('g')),
-            Event::KeySeq(vec![KeyEvent::ctrl('x'), KeyEvent::ctrl('e')]),
-        ] {
-            self.rl.bind_sequence(
-                event,
-                EventHandler::Conditional(Box::new(ExternalEditorKey(external_editor.clone()))),
-            );
+        for (chords, action) in FRONTEND_KEYS {
+            let event = key_seq(chords);
+            match action {
+                ReservedKeyAction::Newline => {
+                    self.rl.bind_sequence(event, Cmd::Newline);
+                }
+                ReservedKeyAction::ExternalEditor => {
+                    self.rl.bind_sequence(
+                        event,
+                        EventHandler::Conditional(Box::new(ExternalEditorKey(
+                            external_editor.clone(),
+                        ))),
+                    );
+                }
+                // The session's own; not in FRONTEND_KEYS.
+                ReservedKeyAction::Interrupt | ReservedKeyAction::EndOfFile => {}
+            }
         }
         snapshot_history(&self.rl, runtime);
         reset_editor_hooks(runtime, self.keymap);

@@ -3,7 +3,6 @@
 pub mod profile;
 
 use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
-use crate::error::Prov;
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
 use crate::ir::{Env, Module, Toplevel, ValClos};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
@@ -141,21 +140,17 @@ pub(crate) fn load_module(
             })?,
         None => resolver.resolve(written),
     };
-    let previous = shell.local.audit.enter_site(Prov::Live {
-        name: "use".into(),
-        span: at,
-    });
-    let located = shell.locate::<Reading>(&path);
-    shell.local.audit.restore_site(previous);
-    let located = located.map_err(|failure| {
-        let Break::Error(error) = failure else {
-            unreachable!("path judgment neither evaluates nor polls cancellation")
-        };
-        UseRefusal::Read {
-            path: path.as_path().to_path_buf(),
-            error: Box::new(error),
-        }
-    })?;
+    let located = shell
+        .at_site("use", Some(at), |shell| shell.locate::<Reading>(&path))
+        .map_err(|failure| {
+            let Break::Error(error) = failure else {
+                unreachable!("path judgment neither evaluates nor polls cancellation")
+            };
+            UseRefusal::Read {
+                path: path.as_path().to_path_buf(),
+                error: Box::new(error),
+            }
+        })?;
     let file = SourceFile::new(located.real().as_path().to_path_buf()).map_err(|error| {
         UseRefusal::Read {
             path: path.as_path().to_path_buf(),

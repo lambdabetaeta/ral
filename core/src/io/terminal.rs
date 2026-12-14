@@ -233,13 +233,26 @@ impl TerminalState {
 
 // ── isatty and ANSI gating ────────────────────────────────────────────────
 
+/// Whether stdin is a terminal (a console, on Windows) right now.
+pub fn stdin_is_terminal() -> bool {
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal()
+    }
+    #[cfg(windows)]
+    {
+        is_console(STD_INPUT_HANDLE)
+    }
+}
+
 /// `(stdin, stdout, stderr)` tty membership at process entry.
 fn probe_isatty() -> (bool, bool, bool) {
     #[cfg(unix)]
     {
         use std::io::IsTerminal;
         (
-            std::io::stdin().is_terminal(),
+            stdin_is_terminal(),
             std::io::stdout().is_terminal(),
             std::io::stderr().is_terminal(),
         )
@@ -247,7 +260,7 @@ fn probe_isatty() -> (bool, bool, bool) {
     #[cfg(windows)]
     {
         (
-            is_console(STD_INPUT_HANDLE),
+            stdin_is_terminal(),
             is_console(STD_OUTPUT_HANDLE),
             is_console(STD_ERROR_HANDLE),
         )

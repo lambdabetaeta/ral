@@ -71,7 +71,7 @@ impl KeySpec {
                 cause,
             })
         })?;
-        if let Some(action) = chords.iter().copied().find_map(reserved_action) {
+        if let Some(action) = reserved_action(&chords) {
             return Err(KeybindingFailure::ReservedAction(
                 KeybindingFailureReservedAction {
                     key: key.clone(),
@@ -376,10 +376,21 @@ mod tests {
         assert_eq!(out.len(), 1);
     }
 
-    /// Interrupt and EOF are reserved outright — a guard does not help.
+    /// Interrupt, EOF and the frontend's own keys, and sequences that extend
+    /// or are extended by them, are reserved outright — a guard does not help.
     #[test]
     fn reserved_chords_are_rejected_guard_or_not() {
-        for (key, guard) in [("ctrl-c", when(r"\S")), ("ctrl-d", Guard::Always)] {
+        for (key, guard) in [
+            ("ctrl-c", when(r"\S")),
+            ("ctrl-d", Guard::Always),
+            ("ctrl-g", Guard::Always),
+            ("ctrl-j", when(r"\S")),
+            ("shift-enter", Guard::Always),
+            ("alt-enter", when(r"\S")),
+            ("ctrl-x ctrl-e", Guard::Always),
+            ("ctrl-x", when(r"\S")),
+            ("ctrl-x ctrl-e ctrl-f", Guard::Always),
+        ] {
             let err = parse_entry(&keybinding_entry(key, guard))
                 .expect_err("reserved chord must be rejected");
             assert!(
@@ -394,7 +405,7 @@ mod tests {
     /// free; anything else is refused, guard or not.
     #[test]
     fn key_sequences_begin_with_ctrl_x() {
-        let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-e", Guard::Always)).unwrap();
+        let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-f", Guard::Always)).unwrap();
         assert_eq!(out.len(), 1);
         for key in ["escape escape", "ctrl-alt-x y"] {
             let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();

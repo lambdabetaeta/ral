@@ -53,12 +53,7 @@ pub(in crate::repl) struct KeyChord {
 }
 
 /// Plain ctrl-x, the prefix rustyline leaves free for key sequences.
-pub(in crate::repl) const CTRL_X: KeyChord = KeyChord {
-    name: KeyName::Char('x'),
-    ctrl: true,
-    alt: false,
-    shift: false,
-};
+pub(in crate::repl) const CTRL_X: KeyChord = ctrl('x');
 
 /// Parse a key notation into frontend-neutral [`KeyChord`]s, one per
 /// space-separated chord:
@@ -181,16 +176,60 @@ pub(in crate::repl) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, Ke
         .collect()
 }
 
-/// Why a chord is off-limits to plugins entirely: interrupt and EOF are the
-/// session's escape hatches, and a wedged handler on either would leave no
-/// way to stop it or leave the shell.  The installer refuses these before the
-/// rc commits, guard or not.
-pub(in crate::repl) fn reserved_action(chord: KeyChord) -> Option<ReservedKeyAction> {
-    match (chord.name, chord.ctrl && !(chord.alt || chord.shift)) {
+/// A plain ctrl chord on `c`.
+const fn ctrl(c: char) -> KeyChord {
+    KeyChord {
+        name: KeyName::Char(c),
+        ctrl: true,
+        alt: false,
+        shift: false,
+    }
+}
+
+/// The frontend's own keys, rebound after every plugin sync: the frontend
+/// binds exactly these, and [`reserved_action`] refuses them to plugins.
+pub(in crate::repl) const FRONTEND_KEYS: [(&[KeyChord], ReservedKeyAction); 5] = [
+    (&[ctrl('j')], ReservedKeyAction::Newline),
+    (
+        &[KeyChord {
+            name: KeyName::Enter,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        }],
+        ReservedKeyAction::Newline,
+    ),
+    (
+        &[KeyChord {
+            name: KeyName::Enter,
+            ctrl: false,
+            alt: true,
+            shift: false,
+        }],
+        ReservedKeyAction::Newline,
+    ),
+    (&[ctrl('g')], ReservedKeyAction::ExternalEditor),
+    (&[CTRL_X, ctrl('e')], ReservedKeyAction::ExternalEditor),
+];
+
+/// Why a key is off-limits to plugins entirely, guard or not; the installer
+/// refuses it before the rc commits.  Interrupt and EOF are the session's
+/// escape hatches: a wedged handler on either would leave no way to stop it or
+/// leave the shell.  A [`FRONTEND_KEYS`] sequence, or one that is a prefix of
+/// it or has it as a prefix, would never fire: rustyline's trie lets the
+/// shorter shadow the longer.
+pub(in crate::repl) fn reserved_action(chords: &[KeyChord]) -> Option<ReservedKeyAction> {
+    let escape = |chord: &KeyChord| match (chord.name, chord.ctrl && !(chord.alt || chord.shift)) {
         (KeyName::Char('c'), true) => Some(ReservedKeyAction::Interrupt),
         (KeyName::Char('d'), true) => Some(ReservedKeyAction::EndOfFile),
         _ => None,
-    }
+    };
+    chords.iter().find_map(escape).or_else(|| {
+        FRONTEND_KEYS
+            .iter()
+            .find(|(keys, _)| keys.starts_with(chords) || chords.starts_with(keys))
+            .map(|&(_, action)| action)
+    })
 }
 
 /// The ral-owned built-in action at the dispatch table's tail for `chord`,
@@ -512,15 +551,15 @@ mod tests {
     fn resolve_matches_whole_sequences() {
         let router = KeyRouter {
             entries: vec![
-                entry("a", 0, "ctrl-x ctrl-e", None),
+                entry("a", 0, "ctrl-x ctrl-t", None),
                 entry("b", 0, "ctrl-x ctrl-f", None),
             ],
         };
         let at = |s| router.resolve(&parse_key_notation(s).unwrap(), "", 0);
-        assert_eq!(at("ctrl-x ctrl-e"), claimed("a", 0));
+        assert_eq!(at("ctrl-x ctrl-t"), claimed("a", 0));
         assert_eq!(at("ctrl-x ctrl-f"), claimed("b", 0));
         assert_eq!(at("ctrl-x"), Resolution::Default);
-        assert_eq!(at("ctrl-x ctrl-e ctrl-f"), Resolution::Default);
+        assert_eq!(at("ctrl-x ctrl-t ctrl-f"), Resolution::Default);
     }
 
     /// `bound_keys` yields each sequence once, in first-appearance order —
@@ -532,12 +571,12 @@ mod tests {
                 entry("a", 0, "tab", Some("x")),
                 entry("b", 0, "ctrl-t", None),
                 entry("c", 0, "tab", Some("y")),
-                entry("d", 0, "ctrl-x ctrl-e", None),
+                entry("d", 0, "ctrl-x ctrl-f", None),
             ],
         };
         assert_eq!(
             router.bound_keys(),
-            ["tab", "ctrl-t", "ctrl-x ctrl-e"].map(|k| parse_key_notation(k).unwrap())
+            ["tab", "ctrl-t", "ctrl-x ctrl-f"].map(|k| parse_key_notation(k).unwrap())
         );
     }
 
@@ -574,9 +613,9 @@ mod tests {
         };
         let router = KeyRouter {
             entries: vec![
-                entry("a", 0, "ctrl-x ctrl-e", None),
-                entry("b", 0, "ctrl-x", None),
-                entry("c", 0, "ctrl-x ctrl-f", Some("y")),
+                entry("a", 0, "ctrl-x ctrl-f ctrl-t", None),
+                entry("b", 0, "ctrl-x ctrl-f", None),
+                entry("c", 0, "ctrl-x ctrl-f ctrl-u", Some("y")),
             ],
         };
         assert_eq!(
@@ -588,8 +627,8 @@ mod tests {
         );
         let router = KeyRouter {
             entries: vec![
-                entry("a", 0, "ctrl-x", Some("x")),
-                entry("b", 0, "ctrl-x ctrl-e", None),
+                entry("a", 0, "ctrl-x ctrl-f", Some("x")),
+                entry("b", 0, "ctrl-x ctrl-f ctrl-t", None),
             ],
         };
         assert_eq!(dead(&router), vec![]);

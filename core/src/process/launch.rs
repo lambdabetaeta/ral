@@ -2017,6 +2017,11 @@ mod windows {
             self.group.clone()
         }
 
+        /// The child's own handle, for the reaper to wait on.
+        pub(crate) fn into_process(self) -> OwnedHandle {
+            self.process
+        }
+
         pub(crate) fn raw_process_handle(&self) -> HANDLE {
             self.process.as_raw_handle() as HANDLE
         }

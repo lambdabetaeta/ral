@@ -6,7 +6,7 @@
 
 - A worker's body is a gather, so a worker ends only after the workers born inside it.
 - A block that starts workers has not finished until they have, so `await` of a worker stays its block run here ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]). Cancelling on return would silently lose `spawn "all" { spawn "a" {…}; spawn "b" {…} }`.
-- Enrolment closes before the join, so a late birth from a stage thread still unwinding is cancelled and refused; a panic cancels the children on `Drop`, without waiting.
+- Enrolment closes before the join, so a late birth from a stage thread still unwinding is refused; a panic cancels the children on `Drop`, without waiting.
 - The drain is cooperative: a child that ignores cancellation outlives its gather by at most the grace.
 
 ## Where

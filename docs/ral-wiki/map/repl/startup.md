@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 5068104a
+generated_at_date: 2026-12-14
 covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/host/login_env.rs, core/src/role.rs, core/src/invocation.rs, ral/src/startup.rs, ral/src/cli.rs, ral/src/batch.rs, ral/src/boot_builtin.rs, ral/src/platform.rs, ral/build.rs]
 ---
 
@@ -13,7 +13,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
   - `decide` is pure, over the arguments after argv[0]: any short cluster containing `c`, or any argument that is neither a short cluster nor `--login`, goes to `/bin/sh`; otherwise a cluster containing `l` or `i`, `--login`, or no arguments with stdin and stdout both terminals goes to ral, and anything else to `/bin/sh`. So `-l script.sh` reaches `/bin/sh` and `-l` alone reaches ral.
   - `/bin/sh` is a literal path, resolved through no environment; argv is forwarded as `OsString` untouched; a leading dash on argv[0] becomes `-sh`. The ral branch does not exec: the process continues as `ral`. The one exec is the silent site `Silent::RespawnPosixSh`.
 - `startup.rs` — `identify` serves a hidden role if argv names one, else reads argv as text (a non-UTF-8 argument is refused with status 2) and answers `Invocation::Shell(Mode)` or `Invocation::Exit(code)`. `engine::INSTALLERS` holds the two `EngineInstaller`s, `repl` and `batch`, whose surfaces are the batch surface (core, `watch`, `surface`, the boot builtin) and, for `repl`, the `_ed-*` and `_external-editor` builtins besides. Both installers refuse a child engine's grant (`no_child_engines`).
-- `cli.rs` — `Mode::from_argv` is the one entry through clap: `Interactive(InteractiveOpts)`, `Script`, or `Command`. Login is a flag on `InteractiveOpts`, so `-l -c …` and `-l script` still resolve to `Command` and `Script`. `reads_stdin_as_script` orders `-s`, then `-i`, then whether stdin is a terminal; `adopts_login_env` needs login, no `--norc`, and a REPL.
+- `cli.rs` — `Mode::from_argv` is the one entry through clap: `Interactive(InteractiveOpts)`, `Script`, or `Command`. Login is a flag on `InteractiveOpts`, so `-l -c …` and `-l script` still resolve to `Command` and `Script`. `reads_stdin_as_script` orders `-s`, then `-i`, then whether stdin is a terminal, which core's one probe (`stdin_is_terminal`, a console-handle check on Windows) answers; `adopts_login_env` needs login, no `--norc`, and a REPL.
 - `batch.rs` — `run_source` is the one place line endings are normalised. It boots an `IdentityTransport` from the `batch` installer, dispatches the boot builtin, then dispatches the script as `Program::Source` (`--check`: `Program::Check`; `--audit`: with a trail). The terminal is `Leased` only if the process started in the foreground. The exit status is `Report::code`.
 - `boot_builtin.rs` — `_ral-boot`, the first run of every session: it sources the rc unless `no-rc` (batch sets it), applies `--recursion-limit` and `--capabilities`, and answers `RcSettings`. `Boot::profiles` anchors each profile at the invocation cwd; `settle` maps the report to settings or an exit status (`--capabilities` failure is 2).
 - `platform.rs` — `probe_terminal`, `local_attach` (an in-process engine's `Attach` at this process's cwd and home), `load_exit_hints`.

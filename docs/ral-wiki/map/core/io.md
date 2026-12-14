@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 5068104a
+generated_at_date: 2026-12-14
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
 
@@ -19,8 +19,8 @@ covers_paths: [core/src/io/, core/src/io.rs]
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.
 - `frame.rs` — length-prefixed JSON frames for the engine wire ([[map/core/transport|transport]]).
-- `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed once at start (isatty, colour, hyperlinks, mode) and seated by each frontend; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
-- `ansi.rs` — escape vocabulary only; whether a sequence may be emitted is `terminal`'s decision.
+- `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed once at start (isatty, colour, hyperlinks, mode) and seated by each frontend; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
+- `ansi.rs` — escape vocabulary only; whether a sequence may be emitted is `terminal`'s decision. Its OSC builders strip control characters from their payloads.
 - `io.rs` — facade; `io::failure` classifies an `io::Error` into an `IoCause`.
 
 ## Caps

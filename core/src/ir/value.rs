@@ -502,22 +502,30 @@ impl<'a> VClosRef<'a> {
     }
     /// Estimate data bytes; never descends a capture or a handle's buffers.
     pub(crate) fn shallow_size(self) -> usize {
-        let (labels, terminal) = self.peel_variants();
-        labels.into_iter().map(|label| label.len()).sum::<usize>()
-            + match terminal.view() {
+        let mut size = 0;
+        let mut work = vec![self];
+        while let Some(value) = work.pop() {
+            let (labels, terminal) = value.peel_variants();
+            size += labels.into_iter().map(|label| label.len()).sum::<usize>();
+            size += match terminal.view() {
                 View::Unit => 0,
                 View::Bool(_) => 1,
                 View::Int(_) | View::Float(_) => 8,
                 View::String(s) => s.len(),
                 View::Bytes(b) => b.len(),
-                View::List(items) => items.iter().map(Self::shallow_size).sum(),
-                View::Map(entries) => entries
-                    .iter()
-                    .map(|(k, v)| k.len() + v.shallow_size())
-                    .sum(),
+                View::List(items) => {
+                    work.extend(items.iter());
+                    0
+                }
+                View::Map(entries) => {
+                    work.extend(entries.iter().map(|(_, v)| v));
+                    entries.keys().map(str::len).sum::<usize>()
+                }
                 View::Variant { .. } => unreachable!("the tag spine was peeled above"),
                 View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => 32,
-            }
+            };
+        }
+        size
     }
 }
 
@@ -525,22 +533,42 @@ impl<'a> VClosRef<'a> {
 /// ral's `==` refuses them instead.
 impl PartialEq for VClosRef<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let (left_labels, left) = self.peel_variants();
-        let (right_labels, right) = other.peel_variants();
-        if left_labels != right_labels {
-            return false;
+        let mut work = vec![(*self, *other)];
+        while let Some((left, right)) = work.pop() {
+            let (left_labels, left) = left.peel_variants();
+            let (right_labels, right) = right.peel_variants();
+            if left_labels != right_labels {
+                return false;
+            }
+            let equal = match (left.view(), right.view()) {
+                (View::Unit, View::Unit) => true,
+                (View::Bool(a), View::Bool(b)) => a == b,
+                (View::Int(a), View::Int(b)) => a == b,
+                (View::Float(a), View::Float(b)) => a == b,
+                (View::String(a), View::String(b)) => a == b,
+                (View::Bytes(a), View::Bytes(b)) => a == b,
+                (View::List(a), View::List(b)) => {
+                    let same_len = a.len() == b.len();
+                    if same_len {
+                        work.extend(a.iter().zip(b.iter()).rev());
+                    }
+                    same_len
+                }
+                (View::Map(a), View::Map(b)) => {
+                    let same_keys = a.keys().eq(b.keys());
+                    if same_keys {
+                        let values = a.iter().zip(b.iter()).rev();
+                        work.extend(values.map(|((_, x), (_, y))| (x, y)));
+                    }
+                    same_keys
+                }
+                _ => false,
+            };
+            if !equal {
+                return false;
+            }
         }
-        match (left.view(), right.view()) {
-            (View::Unit, View::Unit) => true,
-            (View::Bool(a), View::Bool(b)) => a == b,
-            (View::Int(a), View::Int(b)) => a == b,
-            (View::Float(a), View::Float(b)) => a == b,
-            (View::String(a), View::String(b)) => a == b,
-            (View::Bytes(a), View::Bytes(b)) => a == b,
-            (View::List(a), View::List(b)) => a.iter().eq(b.iter()),
-            (View::Map(a), View::Map(b)) => a.len() == b.len() && a.iter().eq(b.iter()),
-            _ => false,
-        }
+        true
     }
 }
 impl PartialEq for ValClos {
@@ -549,62 +577,90 @@ impl PartialEq for ValClos {
     }
 }
 
+/// A pending piece of `Display`'s output.
+enum Piece<'a> {
+    Value(VClosRef<'a>),
+    Text(&'static str),
+    Key(&'a str),
+}
+
 impl fmt::Display for VClosRef<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (labels, terminal) = self.peel_variants();
-        if !labels.is_empty() {
-            f.write_str(&tag_run(labels))?;
-            if matches!(terminal.view(), View::Unit) {
-                return Ok(());
+        let mut work = vec![Piece::Value(*self)];
+        while let Some(piece) = work.pop() {
+            match piece {
+                Piece::Text(text) => f.write_str(text)?,
+                Piece::Key(key) => write!(f, "{key}: ")?,
+                Piece::Value(value) => fmt_head(value, f, &mut work)?,
             }
-            write!(f, " ")?;
         }
-        if let Some((entry, remaining)) = terminal.residual() {
-            let arity = entry.decl.fixed_arity();
-            write!(f, "<native {}", entry.decl.name)?;
-            if remaining < arity {
-                write!(f, ", {} of {arity} arguments", arity - remaining)?;
-            }
-            return write!(f, ">");
+        Ok(())
+    }
+}
+
+/// Write what `value` shows before its children, and queue the children
+/// and the punctuation between them, last first.
+fn fmt_head<'a>(
+    value: VClosRef<'a>,
+    f: &mut fmt::Formatter<'_>,
+    work: &mut Vec<Piece<'a>>,
+) -> fmt::Result {
+    let (labels, terminal) = value.peel_variants();
+    if !labels.is_empty() {
+        f.write_str(&tag_run(labels))?;
+        if matches!(terminal.view(), View::Unit) {
+            return Ok(());
         }
-        match terminal.view() {
-            View::Unit => write!(f, "()"),
-            View::Bool(b) => write!(f, "{b}"),
-            View::Int(n) => write!(f, "{n}"),
-            View::Float(n) => write!(f, "{n}"),
-            View::String(s) => write!(f, "{s}"),
-            View::Bytes(b) => write!(f, "{}", String::from_utf8_lossy(b)),
-            View::List(items) => {
-                write!(f, "[")?;
-                for (i, v) in items.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                write!(f, "]")
-            }
-            View::Map(entries) => {
-                if entries.is_empty() {
-                    return write!(f, "[:]");
-                }
-                write!(f, "[")?;
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{k}: {v}")?;
-                }
-                write!(f, "]")
-            }
-            View::Variant { .. } => unreachable!("the tag spine was peeled above"),
-            View::Thunk { comp, .. } => match comp.lam() {
-                Some((param, body)) => write!(f, "{}", fmt_lambda(param, body)),
-                None => write!(f, "<block>"),
-            },
-            View::Builtin(_) => unreachable!("a builtin has a residual"),
-            View::Handle(h) => write!(f, "<handle:{}>", h.title()),
+        write!(f, " ")?;
+    }
+    if let Some((entry, remaining)) = terminal.residual() {
+        let arity = entry.decl.fixed_arity();
+        write!(f, "<native {}", entry.decl.name)?;
+        if remaining < arity {
+            write!(f, ", {} of {arity} arguments", arity - remaining)?;
         }
+        return write!(f, ">");
+    }
+    match terminal.view() {
+        View::Unit => write!(f, "()"),
+        View::Bool(b) => write!(f, "{b}"),
+        View::Int(n) => write!(f, "{n}"),
+        View::Float(n) => write!(f, "{n}"),
+        View::String(s) => write!(f, "{s}"),
+        View::Bytes(b) => write!(f, "{}", String::from_utf8_lossy(b)),
+        View::List(items) => {
+            write!(f, "[")?;
+            work.push(Piece::Text("]"));
+            for (i, item) in items.iter().enumerate().rev() {
+                work.push(Piece::Value(item));
+                if i > 0 {
+                    work.push(Piece::Text(", "));
+                }
+            }
+            Ok(())
+        }
+        View::Map(entries) => {
+            if entries.is_empty() {
+                return write!(f, "[:]");
+            }
+            write!(f, "[")?;
+            work.push(Piece::Text("]"));
+            for (i, (key, item)) in entries.iter().enumerate().rev() {
+                work.push(Piece::Value(item));
+                work.push(Piece::Key(key));
+                if i > 0 {
+                    work.push(Piece::Text(", "));
+                }
+            }
+            Ok(())
+        }
+        View::Variant { .. } => unreachable!("the tag spine was peeled above"),
+        View::Thunk { comp, .. } => match comp.lam() {
+            Some((param, body)) => write!(f, "{}", fmt_lambda(param, body)),
+            None => write!(f, "<block>"),
+        },
+        View::Builtin(_) => unreachable!("a builtin has a residual"),
+        View::Handle(h) => write!(f, "<handle:{}>", h.title()),
     }
 }
 impl fmt::Display for ValClos {
@@ -769,6 +825,31 @@ pub(crate) fn deep_list_chain(n: usize, foot: ValClos) -> ValClos {
 mod tests {
     use super::*;
     use crate::source::Spanned;
+
+    /// `n` tags over `foot`, in one spine.
+    fn deep_tag_chain(n: usize, foot: ValClos) -> ValClos {
+        (0..n).fold(foot, |inner, _| ValClos::variant("t", Some(inner)))
+    }
+    /// Every traversal of a value closure, on the default test stack.
+    fn traversals_hold_in_constant_stack(
+        build: fn(ValClos) -> ValClos,
+        text_len: usize,
+        size: usize,
+    ) {
+        let (deep, twin, other) = (
+            build(ValClos::int(0)),
+            build(ValClos::int(0)),
+            build(ValClos::int(1)),
+        );
+        // Not `assert_eq!`: a failure would Debug-print the whole depth.
+        assert!(deep.eq(&twin));
+        assert!(deep.ne(&other));
+        assert!(deep.equals(&twin).unwrap());
+        assert!(!deep.equals(&other).unwrap());
+        assert_eq!(deep.to_string().len(), text_len);
+        assert_eq!(deep.shallow_size(), size);
+        assert!(!crate::handle::pins_live_work((&deep).into()));
+    }
 
     fn on_small_stack(work: impl FnOnce() + Send + 'static) {
         std::thread::Builder::new()
@@ -975,5 +1056,19 @@ mod tests {
             drop(list.clone());
             drop(list);
         });
+    }
+    #[test]
+    fn a_deep_list_chain_is_traversed_in_constant_stack() {
+        const DEPTH: usize = 200_000;
+        traversals_hold_in_constant_stack(|foot| deep_list_chain(DEPTH, foot), 2 * DEPTH + 1, 8);
+    }
+    #[test]
+    fn a_deep_tag_chain_is_traversed_in_constant_stack() {
+        const DEPTH: usize = 200_000;
+        traversals_hold_in_constant_stack(
+            |foot| deep_tag_chain(DEPTH, foot),
+            3 * DEPTH + 1,
+            DEPTH + 8,
+        );
     }
 }

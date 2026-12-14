@@ -2,7 +2,7 @@ use super::landlock::{Abi, Landlock, Landlocked};
 use super::shown::{Bind, CGROUP, open_object, own_cgroup};
 use super::{
     Binds, Builds, Envelope, GpuNodes, HostEnvelope, Layer, Pinned, Shown, bwrap_argv,
-    bwrap_command, envelope, pin_envelope,
+    bwrap_command, pin_envelope,
 };
 use crate::Role;
 use crate::authority::policy::{
@@ -256,15 +256,13 @@ fn run_after(
 /// stops, or fails where the sandbox is required.
 fn envelope_launches(policy: &SandboxProjection) -> Option<Envelope<'static>> {
     pin_envelope();
-    let bwrap = match envelope() {
-        Ok(bwrap) => bwrap,
+    let env = match Envelope::of_process() {
+        Ok(env) => env,
         Err(why) => {
             skip(why.describe());
             return None;
         }
     };
-    let own = crate::authority::sandbox::reexec::own().expect("ral pins itself");
-    let env = Envelope::probe(bwrap, own);
     let control = run_confined(&env, policy, "echo READY");
     if control
         .as_ref()

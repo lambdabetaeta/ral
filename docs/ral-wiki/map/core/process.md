@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 5068104a
+generated_at_date: 2026-12-14
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -26,7 +26,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 - `group.rs`, `group/` — `Pgid` (a label that signals nothing), `GroupHandle` and `LeaderGroup` (the capabilities that signal), `Group`, `Membership`, `Placement`. `group/pidfd.rs` (Linux) holds a payload group by pidfd; `group/windows.rs` is a Job Object; `group/unix.rs` is the `pre_exec` placement ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
 - `child.rs` — `ChildHandle` and `into_watch`, the one road to the reaper ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
-- `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch` ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]).
+- `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch`; the Windows watch waits on the child's own process handle, and the Unix reaper aborts the process if its wake pipe fails ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]).
 - `outcome.rs` — `Signal` and `WaitOutcome`; `cancelled_by` names the cause a death carries ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
 
 ## Cancellation and signals

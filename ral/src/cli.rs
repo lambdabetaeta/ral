@@ -75,7 +75,8 @@ impl InteractiveOpts {
     }
 
     pub(crate) fn reads_stdin_as_script(&self) -> bool {
-        self.force_stdin || (!self.force_interactive && !stdin_is_terminal())
+        self.force_stdin
+            || (!self.force_interactive && !ral_core::io::terminal::stdin_is_terminal())
     }
 }
 
@@ -323,17 +324,6 @@ fn is_login_shell_argv0() -> bool {
     std::env::args()
         .next()
         .is_some_and(|argv0| ral_core::path::basename(&argv0).starts_with('-'))
-}
-
-#[cfg(unix)]
-fn stdin_is_terminal() -> bool {
-    use std::io::IsTerminal as _;
-    std::io::stdin().is_terminal()
-}
-
-#[cfg(not(unix))]
-fn stdin_is_terminal() -> bool {
-    true
 }
 
 #[cfg(test)]

@@ -148,6 +148,8 @@ label!(KeyModifier);
 pub enum ReservedKeyAction {
     Interrupt,
     EndOfFile,
+    Newline,
+    ExternalEditor,
 }
 label!(ReservedKeyAction);
 

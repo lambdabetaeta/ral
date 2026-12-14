@@ -174,30 +174,22 @@ impl Shell {
         SandboxProjection::of(&self.context.grants, self.baseline(), None)
     }
 
-    /// Run `f` with `layer` pushed for its dynamic extent.  The single gate
-    /// into capability-checked code — `grant { … }` blocks and plugin hook /
-    /// keybinding / handler dispatch all funnel through here.  The push sits on
-    /// top of the caller's stack, so effective authority is always caller ∩
-    /// this layer.
+    /// Run `f` with `layer` pushed on the caller's stack, then pop it: `f`'s
+    /// authority is the caller's ∩ `layer`.  A `grant` block pushes the
+    /// machine's `Frame::Grant` instead.
     pub fn with_layer<R>(&mut self, layer: GrantLayer, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_pushed(vec![layer], f)
-    }
-
-    fn with_pushed<R>(&mut self, layers: Vec<GrantLayer>, f: impl FnOnce(&mut Self) -> R) -> R {
-        let (at, depth) = (self.context.grants.len(), layers.len());
-        for layer in layers {
-            self.context.grants.push(layer);
-        }
+        let at = self.context.grants.len();
+        self.context.grants.push(layer);
         self.audit_deputy_prefixes();
         let r = f(self);
-        self.context.grants.remove(at, depth);
+        self.context.grants.remove(at, 1);
         r
     }
 
     /// Push a layer with no paired pop: it survives to process exit.  Where
     /// `ral --capabilities <file.ral>`'s session-wide ceiling lands, above the
     /// [`GrantLayer::root`] layer [`Shell::root`] installs.  Lexical
-    /// attenuation (`grant {}`) wants [`Self::with_layer`].
+    /// attenuation (`grant {}`) is the machine's `Frame::Grant`.
     pub fn push_session_capabilities(&mut self, layer: GrantLayer) {
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();

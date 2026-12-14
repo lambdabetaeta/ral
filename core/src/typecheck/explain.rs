@@ -1522,8 +1522,8 @@ fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
         .any(|side| is_declared(nodes, side, &error_record))
     {
         return Some(
-            "`fail` takes a String; use `raise $e` to re-raise an error record, \
-             or `$e[message]` for its text"
+            "one side is an error record, the record `try` hands its handler, and the \
+             other is not: `raise $e` re-raises it, and `$e[message]` is its text"
                 .to_string(),
         );
     }
@@ -2214,7 +2214,7 @@ mod tests {
             (
                 ErrorRecord::ty(),
                 Ty::string(),
-                "use `raise $e` to re-raise an error record",
+                "the record `try` hands its handler",
             ),
             (Ty::bytes(), Ty::list(Ty::int()), "Bytes are not a list"),
         ];
@@ -2239,6 +2239,23 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_record_hint_names_no_builtin() {
+        let (error, int) = (ErrorRecord::ty(), Ty::int());
+        for (expected, actual) in [(&error, &int), (&int, &error)] {
+            for reason in [
+                Reason::Argument,
+                Reason::IfBranches,
+                Reason::CaseArms,
+                Reason::TryArms,
+            ] {
+                let hint = guidance(&mismatch(expected, actual), Some(&reason)).unwrap();
+                assert!(hint.contains("error record"), "{reason:?}: {hint}");
+                assert!(!hint.contains("`fail`"), "{reason:?}: {hint}");
             }
         }
     }

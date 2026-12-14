@@ -36,6 +36,12 @@ pub(in crate::process) enum Silent {
     /// Every other wait is the reaper's.  It raises no card: it observes no
     /// object a model named.
     ChildReap,
+    /// The reaper's abort when its wake pipe fails (Unix).  Crashing beats any
+    /// recovery: no child can be reaped any more, and `SIGCHLD` writes to a
+    /// descriptor ral no longer owns, so a restart would watch nothing.  It
+    /// raises no card: it observes no object a model named.
+    #[cfg(unix)]
+    ReaperWakeLost,
     /// A throwaway socket to bring up the jail's private loopback; no peer I/O.
     #[cfg(seccomp)]
     JailLoopbackSocket,

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 5068104a
+verified_at_date: 2026-12-14
 anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
 ---
 
@@ -36,7 +36,7 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::note_define,
   - absent from ρ (a rolled-back install): its entry is dropped silently;
   - its value reaches a live (`running` or `stopping`) handle by `pins_live_work`: kept and re-examined next boundary;
   - otherwise unset, value and scheme together, and reported as one `Notice::Prune` of `Pruned { name, idle_calls, kind }`.
-- `pins_live_work` recurses lists, maps, tag spines and a partial builtin's supplied arguments, never a block's capture. A `Handle::Withheld` pins nothing ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]]).
+- `pins_live_work` walks lists, maps, tag spines and a partial builtin's supplied arguments in a loop, never a block's capture. A `Handle::Withheld` pins nothing ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]]).
 - exarch records the notice as a forensic `Prune` row; the model is told nothing. Naming the name again is an ordinary static `undefined variable` error.
 - A run's panic checkpoint is taken at run entry, after any earlier prune, so a rollback cannot restore a pruned name.
 

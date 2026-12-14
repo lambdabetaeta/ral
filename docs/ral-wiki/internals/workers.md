@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 5068104a
+verified_at_date: 2026-12-14
 anchors: [spawn_child, Cradle, BroodGuard, exit_brood, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistry, outlive]
 ---
 
@@ -14,9 +14,11 @@ anchors: [spawn_child, Cradle, BroodGuard, exit_brood, HandleInner, CompletionPe
 
 1. **A seat is reserved** before any thread or entry exists. The measure is the entries still `running` or `stopping` plus seats reserved by births in flight; `ready` and `consumed` entries hold none. A refusal names `workers` and `cancel`. The cap is the run's `worker_cap`: none in the ral hosts, `LIVE_WORKER_CAP` (64) under exarch.
 2. **The worker's scope node** is a child of its cradle's `under`.
-3. **The cradle decides the owner.** With a brood in scope the worker is the brood's child: owner `gather` or `worker N`, enrolled in the brood, writing to the run's live surface, unannounced. With none it is the session's: owner `session`, its surface buffered for the deferred sink, its birth announced.
-4. **A thread starts** over a child shell that inherits the parent's context (grant stack included) and shares its registry. Its stdin is empty; its stdout and stderr are per-handle byte buffers. A `watch` worker writes line-framed to the deferred sink instead, so its buffers stay empty and `poll` of one shows no bytes.
-5. **The entry is filed** in the registry, releasing the reservation in the same locked step, then enrolled in the brood. A birth refused by the cap is never announced.
+3. **The cradle decides the owner.** With a brood in scope the worker is the brood's child: owner `gather` or `worker N`, writing to the run's live surface, unannounced. With none it is the session's: owner `session`, its surface buffered for the deferred sink, its birth announced.
+4. **A brood enrols the worker** before any thread exists. A closed brood refuses the birth with `gather-closed`: no thread starts, no entry is filed, and the seat is freed.
+5. **The entry is filed** in the registry, releasing the reservation in the same locked step, so a worker's body finds its own row.
+6. **A thread starts** over a child shell that inherits the parent's context (grant stack included) and shares its registry. Its stdin is empty; its stdout and stderr are per-handle byte buffers. A `watch` worker writes line-framed to the deferred sink instead, so its buffers stay empty and `poll` of one shows no bytes. If the OS refuses the thread, the handle is claimed and the entry leaves the registry at its next read.
+7. **A session birth is announced** only after its thread started, so a birth refused by the cap, a closed brood or the OS is never announced.
 
 ## Cradle and brood
 
@@ -25,7 +27,7 @@ A shell's `Cradle` is where its births hang (`under`) and, inside a gather, the 
 - A run's cradle is loose under the session root: its births are the session's. A pipeline stage shares its parent's cradle.
 - A worker's body is an implicit gather: its cradle is owning, under the worker's own node. So a worker's children are `Owner::Worker` and a cancel of the worker reaches them ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
 - A `gather { … }` is owning under the scope current at its entry. A `within` in its body does not re-parent births, so the run's wall or interrupt reaches them.
-- The unique `BroodGuard` owns the brood. `exit_brood` is the one exit rule a gather and a worker's body share: join on return, cancel and drain on halt ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]). Closing enrolment first cancels any late birth from a stage thread still unwinding.
+- The unique `BroodGuard` owns the brood. `exit_brood` is the one exit rule a gather and a worker's body share: join on return, cancel and drain on halt ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]). Closing enrolment first makes the brood refuse any late birth from a stage thread still unwinding.
 
 ## The handle
 

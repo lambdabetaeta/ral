@@ -151,9 +151,9 @@ impl Elaborator<'_> {
     }
 }
 
-/// Sugar bare `exit` / `quit` into `exit 0` / `quit 0`.  The builtin tolerates
-/// zero args, but ral's fixed-arity rule gives it one `Int` slot; supplying the
-/// status here spares the typechecker a zero-arg special case.
+/// Sugar bare `exit` / `quit` into `exit 0` / `quit 0`.  ral's fixed-arity rule
+/// gives `exit` one `Int` slot; supplying the status here spares the
+/// typechecker a zero-arg special case.
 fn desugar_zero_arg_exit(name: &str, argv: Argv) -> Argv {
     if argv.is_empty() && (name == "exit" || name == "quit") {
         Argv::from(vec![ValListElem::Single(Spanned::synthetic(Val::Int(0)))])

@@ -381,7 +381,7 @@ pub(crate) fn denial_hint(
          filesystem access surfaces only as an access-denied error on the command, with no kernel \
          log naming the path, so the exact path cannot be shown here. If the command needs a file \
          or directory the active grant's fs allow-list does not admit, {}. {} {} A \
-         `` net: `offline` `` grant likewise withholds the network capability, so a command that \
+         `` net: `offline `` grant likewise withholds the network capability, so a command that \
          needs a socket will fail the same way.",
         remedy::add_to_fs("it", FsList::Either),
         written_as("grant [ fs: [read: [`absolute …]] ] { … }"),
@@ -606,7 +606,7 @@ fn service_remedy(services: &[&Inert]) -> String {
 }
 
 #[cfg(unix)]
-const NET_REMEDY: &str = "a socket was denied, so the active grant is `` net: `offline` ``; and that bit is the whole of \
+const NET_REMEDY: &str = "a socket was denied, so the active grant is `` net: `offline ``; and that bit is the whole of \
      it. No fs or exec widening opens a socket, and a hostname cannot carry bytes out as a \
      query label either: the resolver is closed at the same layer.";
 
@@ -876,7 +876,12 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        build_hint(&records)
+        let hint = build_hint(&records);
+        assert!(
+            !hint.contains("`offline`"),
+            "stray backtick after the tag: {hint:?}"
+        );
+        hint
     }
 
     /// Each class present answers for itself: the path is offered to the fs
@@ -958,7 +963,7 @@ mod tests {
         assert!(!hint.contains("fs.read"), "{hint}");
     }
 
-    /// `` net: `offline` `` is the whole remedy for a socket, and no fs wording
+    /// `` net: `offline `` is the whole remedy for a socket, and no fs wording
     /// belongs anywhere near it.
     #[cfg(target_os = "macos")]
     #[test]
@@ -967,7 +972,7 @@ mod tests {
                     network-outbound";
         let hint = hint(&[line]);
         assert!(
-            hint.contains("`` net: `offline` ``"),
+            hint.contains("`` net: `offline ``"),
             "a denied socket must name the net bit; got {hint:?}"
         );
         assert!(
@@ -993,7 +998,7 @@ mod tests {
         );
     }
 
-    /// A Unix socket is not the net bit's: `` net: `offline` `` is no cure when
+    /// A Unix socket is not the net bit's: `` net: `offline `` is no cure when
     /// the grant already has the network.
     #[cfg(target_os = "macos")]
     #[test]
@@ -1008,7 +1013,7 @@ mod tests {
             "a denied Unix socket must name the write grant and its limit; got {hint:?}"
         );
         assert!(
-            !hint.contains("`` net: `offline` ``"),
+            !hint.contains("`` net: `offline ``"),
             "a denied Unix socket must not be blamed on the net bit; got {hint:?}"
         );
     }
@@ -1036,7 +1041,8 @@ mod tests {
     fn the_denial_hint_reads_the_raw_exit_code() {
         let pids = HashSet::new();
         let since = Instant::now();
-        assert!(denial_hint(&pids, since, Some(0xC000_0022_u32.cast_signed())).is_some());
+        let hint = denial_hint(&pids, since, Some(0xC000_0022_u32.cast_signed()));
+        assert!(hint.is_some_and(|h| !h.contains("`offline`")));
         assert!(denial_hint(&pids, since, None).is_none());
         assert!(denial_hint(&pids, since, Some(1)).is_none());
     }

@@ -14,6 +14,7 @@ use crate::shell::runtime::{
 };
 use crate::test_helper::SLEEP;
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Release-on-drop gate guard so a panicking assertion never parks a worker
@@ -3318,17 +3319,19 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
     );
 }
 
-/// `spawn_child` on a closed brood cancels the child, keeps it registered
-/// while `Stopping`, suppresses session-owned birth/done announcements, and
-/// fails with `<form>: enclosing scope has already closed`.
+/// `spawn_child` on a closed brood refuses the birth before any thread exists:
+/// the body never runs, no row is filed, no birth or `done` is announced, and
+/// the error is `<form>: the gather scope is closed`.
 #[test]
-fn late_enrolment_on_closed_brood_cancels_and_reports_clean_error() {
-    // `spawn_child` for both `Birth::Spawn` and `Birth::Watch` against a closed brood.
-    for birth in [
-        spawned("<late-spawn>"),
-        Birth::Watch {
-            label: "late-watch".into(),
-        },
+fn a_birth_into_a_closed_brood_runs_nothing() {
+    for (birth, title) in [
+        (spawned("<late-spawn>"), "<late-spawn>"),
+        (
+            Birth::Watch {
+                label: "late-watch".into(),
+            },
+            "late-watch",
+        ),
     ] {
         let mut shell = crate::test_helper::core_shell();
         let owner = BroodGuard::new(BroodOwner::Gather);
@@ -3343,9 +3346,10 @@ fn late_enrolment_on_closed_brood_cancels_and_reports_clean_error() {
             .audit
             .open(crate::shell::runtime::CapturePolicy::default());
 
-        let (mut gate, gate_rx) = GateGuard::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
         let res = spawn_child(&m, &mut shell, birth, move |_, _| {
-            let _ = gate_rx.recv();
+            flag.store(true, Ordering::SeqCst);
             Ok(ValClos::UNIT)
         });
         let Break::Error(err) = res.expect_err("closed brood must refuse birth") else {
@@ -3356,19 +3360,22 @@ fn late_enrolment_on_closed_brood_cancels_and_reports_clean_error() {
             Reason::State(Box::new(StateFailure::GatherClosed))
         );
         assert_eq!(err.hints(), []);
-        assert!(err.reason.advice().join("\n").contains("cancelled"));
+        assert!(
+            err.reason
+                .advice()
+                .join("\n")
+                .contains("no worker was started")
+        );
 
-        // While gated, the rejected child is `Stopping` with cancellation
-        // signalled and remains in `WorkerRegistry` until its thread ends.
-        let snapshot = shell.local.workers.snapshot();
-        assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot[0].handle.sample(), Sample::Stopping);
-        assert!(snapshot[0].handle.home.is_cancelled());
-
-        gate.release();
-        wait_ended(&snapshot[0].handle);
-        assert_eq!(snapshot[0].handle.sample(), Sample::Consumed);
-        assert_eq!(shell.local.workers.count(), 0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!ran.load(Ordering::SeqCst), "a refused birth ran its body");
+        assert!(
+            shell
+                .workers()
+                .iter()
+                .all(|entry| entry.handle.title != title),
+            "a refused birth left a registry row"
+        );
 
         let observations = shell.local.audit.close(trail_scope);
         let has_birth = observations
@@ -3378,6 +3385,37 @@ fn late_enrolment_on_closed_brood_cancels_and_reports_clean_error() {
         assert!(
             batches.lock().unwrap().is_empty(),
             "closed-brood birth emits no deferred DoneEvent"
+        );
+    }
+}
+
+/// A worker's row is filed before its thread starts, so each body finds its
+/// own title in the registry.
+#[test]
+fn a_worker_finds_its_own_row() {
+    let mut shell = crate::test_helper::core_shell();
+    let m = Mooring::adrift();
+    let handles: Vec<_> = (0..200)
+        .map(|i| {
+            let title = format!("worker-{i}");
+            let own = title.clone();
+            spawn_child(&m, &mut shell, spawned(&title), move |_, child| {
+                let found = child
+                    .workers()
+                    .iter()
+                    .any(|entry| entry.handle.title == own);
+                Ok(ValClos::bool(found))
+            })
+            .unwrap()
+        })
+        .collect();
+    for handle in &handles {
+        let found = await_handle(handle, "await", &mut shell).unwrap();
+        assert_eq!(
+            found,
+            ValClos::bool(true),
+            "{} missed its row",
+            handle.title
         );
     }
 }

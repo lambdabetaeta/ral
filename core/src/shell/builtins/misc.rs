@@ -11,10 +11,14 @@ use crate::fact::{
     Reason, StateFailure, ValueShape,
 };
 use crate::fact::{ErrorFact, ErrorRecord};
+use crate::io::SourceReader;
 use crate::ir::{ValClos, View};
+use crate::process::Scope;
 use crate::shell::runtime::invalid;
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell};
 use crate::site::{Silent, site};
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader};
 
 const CLEAR_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 /// `ESC c` (RIS): a terminal reset that leaves stty modes untouched.
@@ -144,7 +148,7 @@ pub(super) fn builtin_warn(args: &[ValClos], shell: &mut Shell) -> Settled<ValCl
 
 // Opens the controlling terminal rather than using the shell's stdio, so the
 // prompt still reaches the user under redirection.
-pub(super) fn builtin_ask(args: &[ValClos]) -> Result<ValClos, Error> {
+pub(super) fn builtin_ask(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
     let prompt = args.first().ok_or_else(|| {
         invalid(
             "ask",
@@ -163,7 +167,7 @@ pub(super) fn builtin_ask(args: &[ValClos]) -> Result<ValClos, Error> {
     #[cfg(not(unix))]
     const CON_IN: &str = "CONIN$";
 
-    use std::io::{BufRead, Write};
+    use std::io::Write;
     let mut out = site!(
         Silent::AskTty,
         std::fs::OpenOptions::new().write(true) => open(CON_OUT)
@@ -174,17 +178,22 @@ pub(super) fn builtin_ask(args: &[ValClos]) -> Result<ValClos, Error> {
     drop(out);
     let inp = site!(Silent::AskTty, std::fs::File::open(CON_IN))
         .map_err(|e| Error::io(IoOperation::Open, IoSubject::Terminal, &e).with_context("ask"))?;
-    let mut line = String::new();
-    let n = std::io::BufReader::new(inp)
-        .read_line(&mut line)
+    let mut line = read_answer(inp, &shell.scope)
         .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
-    if n == 0 {
-        return Err(Error::new(Reason::State(Box::new(
-            StateFailure::TerminalEof,
-        ))));
+    // A cause on the scope ends the read as EOF, perhaps mid-line: it is that stop.
+    shell.poll()?;
+    if line.is_empty() {
+        return Err(Error::new(Reason::State(Box::new(StateFailure::TerminalEof))).into());
     }
     line.truncate(crate::io::without_terminator(line.as_bytes()).len());
     Ok(ValClos::string(line))
+}
+
+/// One line with its terminator; empty at EOF or once `scope` carries a cause.
+fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
+    let mut line = String::new();
+    BufReader::new(SourceReader::file(tty).interruptible(scope.clone())).read_line(&mut line)?;
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -434,8 +443,11 @@ mod tests {
             })
         ));
         assert!(matches!(
-            builtin_ask(&[]).unwrap_err().reason,
-            Reason::Invalid(_)
+            builtin_ask(&[], &crate::test_helper::core_shell()),
+            Err(Break::Error(Error {
+                reason: Reason::Invalid(_),
+                ..
+            }))
         ));
     }
     #[test]
@@ -477,5 +489,29 @@ mod tests {
                 .render(&db, Some(file), shell.exit_hints())
                 .contains(", use at ")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_wait_ends_with_the_scope() {
+        use crate::process::{CancelCause, DurableRoot};
+        use std::os::fd::OwnedFd;
+        use std::time::{Duration, Instant};
+
+        // The write end stays open: only the scope can end the wait.
+        let (r, _w) = crate::process::cloexec_pipe().expect("pipe");
+        let scope = DurableRoot::default().child();
+        let canceller = {
+            let scope = scope.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                scope.cancel(CancelCause::Interrupted);
+            })
+        };
+        let start = Instant::now();
+        let answer = read_answer(File::from(OwnedFd::from(r)), &scope).expect("read");
+        assert_eq!(answer, "");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        canceller.join().expect("cancel thread");
     }
 }

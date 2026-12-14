@@ -348,6 +348,11 @@ written two ways would be bound twice and fire once.
 - `ctrl-c` and `ctrl-d`, alone or in a sequence, are the session's escape
   hatches and cannot be bound. A wedged handler on either would leave no
   way to stop it or to leave the shell.
+- The line editor's own keys cannot be bound either: `ctrl-j`,
+  `shift-enter` and `alt-enter` insert a newline, and `ctrl-g` and
+  `ctrl-x ctrl-e` open the external editor. Nor can a sequence that one of
+  them begins or that begins one of them, such as `ctrl-x` alone: the
+  shorter would shadow the longer.
 - An unmodified key other than `f1` to `f12` carries a built-in editing
   action, so binding it requires a `` `when `` guard; otherwise the binding
   would shadow typing on every press. Modified chords and function keys may

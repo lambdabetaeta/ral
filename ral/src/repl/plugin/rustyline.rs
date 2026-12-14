@@ -84,8 +84,13 @@ impl ConditionalEventHandler for RouterKeyHandler {
     }
 }
 
+/// The rustyline event for a chord sequence, as both plugin sync and the
+/// frontend's own keys bind it.
+pub(in crate::repl) fn key_seq(chords: &[KeyChord]) -> Event {
+    Event::KeySeq(chords.iter().copied().map(chord_to_key_event).collect())
+}
+
 /// Adapt a [`KeyChord`] to the `KeyEvent` rustyline binds against.
-/// [`sync_plugins`] is the only caller.
 fn chord_to_key_event(chord: KeyChord) -> KeyEvent {
     let code = match chord.name {
         KeyName::Char(c) => KeyCode::Char(c),
@@ -139,7 +144,7 @@ pub(in crate::repl) fn sync_plugins(
     *bound = keys
         .into_iter()
         .map(|chords| {
-            let event = Event::KeySeq(chords.iter().map(|&c| chord_to_key_event(c)).collect());
+            let event = key_seq(&chords);
             rl.bind_sequence(
                 event.clone(),
                 rustyline::EventHandler::Conditional(Box::new(RouterKeyHandler {
@@ -168,4 +173,38 @@ pub(in crate::repl) fn snapshot_history(
         })
         .collect();
     lock(runtime).hooks.history = entries;
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::super::router::FRONTEND_KEYS;
+    use super::*;
+
+    /// The frontend binds exactly what it bound before `FRONTEND_KEYS`
+    /// existed, once rustyline normalizes the keys.
+    #[test]
+    fn frontend_keys_bind_the_events_the_frontend_always_bound() {
+        let expected = [
+            vec![KeyEvent::ctrl('j')],
+            vec![KeyEvent(KeyCode::Enter, Modifiers::SHIFT)],
+            vec![KeyEvent(KeyCode::Enter, Modifiers::ALT)],
+            vec![KeyEvent::ctrl('g')],
+            vec![KeyEvent::ctrl('x'), KeyEvent::ctrl('e')],
+        ];
+        let bound: Vec<Vec<KeyEvent>> = FRONTEND_KEYS
+            .iter()
+            .map(|(chords, _)| {
+                chords
+                    .iter()
+                    .map(|&c| KeyEvent::normalize(chord_to_key_event(c)))
+                    .collect()
+            })
+            .collect();
+        let expected: Vec<Vec<KeyEvent>> = expected
+            .into_iter()
+            .map(|keys| keys.into_iter().map(KeyEvent::normalize).collect())
+            .collect();
+        assert_eq!(bound, expected);
+    }
 }

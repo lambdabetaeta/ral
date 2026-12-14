@@ -283,7 +283,7 @@ builtin_registry! {
         call: |args, _mooring, shell| codecs::builtin_to_csv(args, shell), },
     Ask { names: ["ask"], ty: scheme::ask,
         doc: "ask <prompt>  — prompt for interactive input, return string.",
-        call: |args, _mooring, _shell| misc::builtin_ask(args).map_err(Break::from), },
+        call: |args, _mooring, shell| misc::builtin_ask(args, shell), },
     Cwd { names: ["cwd"], ty: scheme::pure_string,
         doc: "cwd  — the shell's working directory, absolute.",
         call: |_args, _mooring, shell| ambient::cwd(shell), },

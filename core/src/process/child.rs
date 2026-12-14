@@ -152,21 +152,29 @@ impl ChildHandle {
         tx: std::sync::mpsc::Sender<E>,
         f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
     ) -> Watch {
-        let pid = self.id();
-        #[cfg(target_os = "linux")]
-        let f = {
-            let testimony = self.testimony;
-            move |outcome| f(testimony.map_or(outcome, |testimony| testimony.amend(outcome)))
-        };
         #[cfg(unix)]
-        let watch = watch(pid, tx, f);
+        {
+            let pid = self.id();
+            #[cfg(target_os = "linux")]
+            let f = {
+                let testimony = self.testimony;
+                move |outcome| f(testimony.map_or(outcome, |testimony| testimony.amend(outcome)))
+            };
+            let watch = watch(pid, tx, f);
+            // Dropping a `std::process::Child` neither kills nor reaps.
+            drop(self.repr);
+            watch
+        }
         #[cfg(windows)]
-        let watch = watch(pid, self.group(), tx, f);
-        // Dropping a `std::process::Child` neither kills nor reaps on Unix,
-        // and on Windows only closes std's own handle — the watch opened its
-        // own while registering.
-        drop(self.repr);
-        watch
+        {
+            use std::os::windows::io::OwnedHandle;
+            let group = self.group();
+            let process = match self.repr {
+                ChildRepr::Std(child) => OwnedHandle::from(child),
+                ChildRepr::RawWindows(child) => child.into_process(),
+            };
+            watch(process, group, tx, f)
+        }
     }
 }
 

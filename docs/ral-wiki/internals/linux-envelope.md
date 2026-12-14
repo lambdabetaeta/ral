@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, HostEnvelope, render_dev, GpuNodes, cgroup_tree, Landlocked, payload_pids]
+verified_at_commit: 5068104a
+verified_at_date: 2026-12-14
+anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, HostEnvelope, Envelope::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked, payload_pids]
 ---
 
 # The Linux envelope
@@ -43,7 +43,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 ## Where the host refuses a mount
 
-**Some hosts refuse bwrap a mount it needs. The envelope then builds the same result by hand, or states what it cannot build.** `HostEnvelope` learns each with one probe spawn per process.
+**Some hosts refuse bwrap a mount it needs. The envelope then builds the same result by hand, or states what it cannot build.** `HostEnvelope` learns each with one probe spawn per process, in `Envelope::of_process`, from the boot pins.
 
 - **A fresh devpts.** A rootless container's mount layer refuses it, so `--dev` fails; `render_dev` lays out the same shape by hand: a tmpfs, the device nodes bound in and a fresh `/dev/shm`, with no devpts. The child keeps the terminals it inherits as descriptors and allocates none, since the host's devpts is shared and any view of it leaks host terminals.
 - **A fresh procfs.** A runtime that masks `/proc` makes the kernel refuse the procfs a pid namespace needs; `--unshare-pid` is emitted only where the table can be hidden.

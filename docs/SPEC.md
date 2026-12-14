@@ -3311,10 +3311,8 @@ Each gather has a unique scope owner that survives frame pops and unwinding:
 - **Close.** As soon as the body finishes (whether normally, by failure or
   escape, or by panic), enrolment in the gather is closed monotonically. Any
   late `spawn` or `watch` that attempts to enrol in the closed gather (for
-  example from a concurrent pipeline stage) is rejected and cancelled before
-  enrolment returns, failing with
-  `spawn: the enclosing gather has ended; the new worker was cancelled` (or
-  `watch: …`).
+  example from a concurrent pipeline stage) is refused before its worker
+  starts, failing with `spawn: the gather scope is closed` (or `watch: …`).
 - **Return.** When the body returns, each accepted child still `` `running ``
   or `` `ready `` is claimed and awaited in birth order, as `await` would
   (§11.2): its output joins the gather's own, and the first failure, escape, or
@@ -5214,7 +5212,7 @@ let plugin = { |options| [
     handlers: [:, hi: { |args| echo 'hello' ...$args }],
     hooks: [`buffer-change $_change],
     keybindings: [[
-        key: !{get $options key ctrl-g},
+        key: !{get $options key ctrl-t},
         guard: `always,
         handler: { |_press| _ed-insert 'hello' },
     ]],
@@ -5282,7 +5280,7 @@ key with its empty value, and an unknown key with the nearest key.
 
 **Options are typed by application.** A plugin's parameter type is whatever
 its function infers, and the rc's application holds the options to it. A
-plugin that reads `get $options key ctrl-g` takes a map, so a record given to
+plugin that reads `get $options key ctrl-t` takes a map, so a record given to
 it is refused at the application. Options may hold blocks.
 
 **Errors are located as `use` locates them.** A manifest written inside a
@@ -5403,6 +5401,11 @@ character written as the key. Each refusal names the spelling to use. A
 sequence of several chords must begin with `ctrl-x`, the prefix the line editor
 leaves free for sequences. Ctrl-C and Ctrl-D, with
 no other modifier, are reserved and cannot be bound, alone or in a sequence.
+The line editor's own keys are reserved as well: `ctrl-j`, `shift-enter` and
+`alt-enter` insert a newline, and `ctrl-g` and `ctrl-x ctrl-e` open the
+external editor. A sequence that one of these begins, or that begins one of
+them, such as `ctrl-x` alone, is refused too, since the shorter would shadow
+the longer.
 
 Keybindings form one ordered table: plugin list order, then manifest order,
 then the frontend's built-in action. Every binding states its `guard`, and a
