@@ -32,7 +32,9 @@
 //! which seccompiler's arch prologue kills with `SECCOMP_RET_KILL_PROCESS`,
 //! so x32 alone needs the guard.
 
-use std::{fmt, io};
+#[cfg(seccomp)]
+use crate::process::seccomp::Programs;
+use std::fmt;
 
 /// A syscall number paired with its name: the only place the two meet.
 #[derive(Clone, Copy, Debug)]
@@ -396,40 +398,6 @@ impl fmt::Display for Denied<'_> {
     }
 }
 
-/// Compiled BPF programs: one per distinct [`Verdict`] in the deny-set,
-/// plus the x32 guard on x86-64.
-pub(crate) struct Programs {
-    /// One compiled program per distinct verdict, in order of first
-    /// appearance in [`Filter::ENVELOPE`] — `Kill`, then each distinct
-    /// `Errno`.
-    verdicts: Vec<(Verdict, seccompiler::BpfProgram)>,
-    /// The x32 guard (module doc): `Some` on x86-64 only.
-    abi_guard: Option<seccompiler::BpfProgram>,
-}
-
-impl Programs {
-    /// Every compiled program, in a fixed order — this order only numbers the
-    /// slots the envelope inherits them at; the kernel evaluates every stacked
-    /// filter independently and keeps the most severe result, so which
-    /// program lands on which fd carries no meaning.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = seccompiler::BpfProgramRef<'_>> {
-        self.verdicts
-            .iter()
-            .map(|(_, program)| program.as_slice())
-            .chain(self.abi_guard.as_deref())
-    }
-
-    /// Installs without allocating or locking, including after fork.
-    pub(crate) fn install(&self) -> io::Result<()> {
-        self.iter().try_for_each(|program| {
-            seccompiler::apply_filter(program).map_err(|error| match error {
-                seccompiler::Error::Prctl(error) | seccompiler::Error::Seccomp(error) => error,
-                _ => io::Error::from_raw_os_error(libc::EINVAL),
-            })
-        })
-    }
-}
-
 #[cfg(test)]
 pub(crate) use probe::in_child;
 
@@ -551,7 +519,8 @@ impl Verdict {
 
 #[cfg(seccomp)]
 impl Filter {
-    /// The compiled [`Filter::ENVELOPE`], including the x32 guard.
+    /// The compiled [`Filter::ENVELOPE`]: one program per distinct [`Verdict`],
+    /// then the x32 guard on x86-64.
     /// Compiled once per process, on success.  A failure is not cached: it is
     /// a static bug in the deny-set, so each call recompiles and fails
     /// again, which spares `Error` a `Clone` bound.
@@ -588,28 +557,22 @@ impl Filter {
             }
         }
 
-        let mut verdicts = Vec::with_capacity(grouped.len());
-        for (verdict, rules) in grouped {
-            let filter = seccompiler::SeccompFilter::new(
-                rules,
-                seccompiler::SeccompAction::Allow,
-                verdict.action(),
-                arch,
-            )
-            .map_err(FilterError::Compile)?;
-            let bpf: seccompiler::BpfProgram = filter.try_into().map_err(FilterError::Compile)?;
-            verdicts.push((verdict, bpf));
-        }
-
+        let mut programs = grouped
+            .into_iter()
+            .map(|(verdict, rules)| {
+                seccompiler::SeccompFilter::new(
+                    rules,
+                    seccompiler::SeccompAction::Allow,
+                    verdict.action(),
+                    arch,
+                )
+                .and_then(seccompiler::BpfProgram::try_from)
+                .map_err(FilterError::Compile)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         #[cfg(target_arch = "x86_64")]
-        let abi_guard = Some(x32_guard_program().to_vec());
-        #[cfg(not(target_arch = "x86_64"))]
-        let abi_guard = None;
-
-        Ok(Programs {
-            verdicts,
-            abi_guard,
-        })
+        programs.push(x32_guard_program().to_vec());
+        Ok(Programs::new(programs))
     }
 }
 

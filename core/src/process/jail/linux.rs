@@ -1,7 +1,6 @@
 //! The jail's Linux edge: budgets, network isolation, identity and seccomp.
 
-use super::{GuestJail, JailLimits};
-use crate::authority::{policy::Net, sandbox::Programs};
+use super::{GuestJail, JailLimits, Network};
 use crate::fact::{
     CgroupLimitFile, JailFailure, JailFailureLimit, JailFailureMembership, LaunchFailure,
     MembershipStep, OsFailure,
@@ -9,6 +8,7 @@ use crate::fact::{
 use crate::process::Ownership;
 use crate::process::domain::{Admission, Domain, cgroup_dir, cgroup_name, write_control};
 use crate::process::launch::refused;
+use crate::process::seccomp::Programs;
 use crate::process::site::Silent;
 use crate::site::site;
 use guest_abi::layout::GUEST_ID;
@@ -136,9 +136,9 @@ fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 
 /// Everything needed to enter a jail, prepared before fork.
 pub(in crate::process) struct Entry {
-    net: Option<Net>,
-    admission: Admission,
+    network: Network,
     deny: &'static Programs,
+    admission: Admission,
     /// The cgroup's name, for a membership step's failure.
     cgroup: String,
 }
@@ -148,18 +148,17 @@ impl Entry {
     pub(in crate::process) fn prepare(
         jail: GuestJail,
         ownership: Ownership,
-        net: Option<Net>,
+        network: Network,
+        deny: &'static Programs,
         command: String,
     ) -> Result<(Option<Domain>, Self), crate::error::Error> {
-        let deny = crate::authority::sandbox::Filter::envelope_programs()
-            .map_err(|e| refused(LaunchFailure::Filter(e.into())))?;
         let (domain, admission, cgroup) = admit(jail, ownership, command).map_err(refused)?;
         Ok((
             domain,
             Self {
-                net,
-                admission,
+                network,
                 deny,
+                admission,
                 cgroup,
             },
         ))
@@ -218,9 +217,9 @@ impl Entry {
         unsafe {
             write_pid(self.admission.as_fd().as_raw_fd(), libc::getpid())
                 .map_err(|e| (MembershipStep::WritePid, e))?;
-            match self.net {
-                Some(Net::Offline) => isolate_network()?,
-                None => (),
+            match self.network {
+                Network::Isolated => isolate_network()?,
+                Network::Shared => (),
             }
             if libc::setgroups(0, std::ptr::null()) < 0 {
                 return Err((MembershipStep::DropGroups, io::Error::last_os_error()));
@@ -289,6 +288,10 @@ fn mark_descriptors() -> io::Result<()> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+
+    fn deny() -> &'static Programs {
+        crate::authority::sandbox::Filter::envelope_programs().expect("the deny-set compiles")
+    }
 
     mod confinement {
         use super::*;
@@ -478,7 +481,8 @@ mod tests {
                 .apply_guest_jail(
                     jail,
                     Ownership::Surrendered,
-                    None,
+                    Network::Shared,
+                    deny(),
                     "/nonexistent/ral-jail-test".into(),
                 )
                 .unwrap();
@@ -490,7 +494,13 @@ mod tests {
             round_trip();
             let mut abandoned = crate::process::Launch::new("/bin/true");
             abandoned
-                .apply_guest_jail(jail, Ownership::Surrendered, None, "/bin/true".into())
+                .apply_guest_jail(
+                    jail,
+                    Ownership::Surrendered,
+                    Network::Shared,
+                    deny(),
+                    "/bin/true".into(),
+                )
                 .unwrap();
             drop(abandoned);
             round_trip();
@@ -515,7 +525,8 @@ mod tests {
                 .apply_guest_jail(
                     jail,
                     Ownership::Kept,
-                    None,
+                    Network::Shared,
+                    deny(),
                     "/nonexistent/ral-jail-test".into(),
                 )
                 .unwrap();
@@ -529,7 +540,13 @@ mod tests {
             );
             let mut abandoned = crate::process::Launch::new("/bin/true");
             abandoned
-                .apply_guest_jail(jail, Ownership::Kept, None, "/bin/true".into())
+                .apply_guest_jail(
+                    jail,
+                    Ownership::Kept,
+                    Network::Shared,
+                    deny(),
+                    "/bin/true".into(),
+                )
                 .unwrap();
             std::fs::write(tree.leaf(2).join("cgroup.procs"), member.0.id().to_string()).unwrap();
             drop(abandoned);
@@ -559,7 +576,8 @@ mod tests {
                 .apply_guest_jail(
                     tree.jail(JailLimits::default()),
                     Ownership::Kept,
-                    None,
+                    Network::Shared,
+                    deny(),
                     "never runs".into(),
                 )
                 .unwrap();
@@ -604,7 +622,7 @@ mod tests {
                     .stdout(StdioSpec::Null)
                     .stderr(StdioSpec::Null);
                 launch
-                    .apply_guest_jail(jail, ownership, None, command.into())
+                    .apply_guest_jail(jail, ownership, Network::Shared, deny(), command.into())
                     .unwrap();
                 launch
             };
@@ -676,7 +694,13 @@ mod tests {
             };
             let mut launch = crate::process::Launch::new("/bin/true");
             launch
-                .apply_guest_jail(jail, Ownership::Surrendered, None, "/bin/true".into())
+                .apply_guest_jail(
+                    jail,
+                    Ownership::Surrendered,
+                    Network::Shared,
+                    deny(),
+                    "/bin/true".into(),
+                )
                 .unwrap();
             let (mut cmd, _domain) = launch.installed();
             // SAFETY: the probe only makes raw syscalls after the installed setup.

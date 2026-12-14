@@ -33,6 +33,15 @@ impl Default for JailLimits {
     }
 }
 
+/// A jailed command's network: the guest's own, or a namespace of its own
+/// holding only loopback.
+#[cfg(seccomp)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Network {
+    Shared,
+    Isolated,
+}
+
 /// An engine's jail: where its commands go, and their budgets.
 #[cfg(seccomp)]
 #[derive(Clone, Copy)]

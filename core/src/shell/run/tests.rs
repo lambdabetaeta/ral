@@ -865,6 +865,63 @@ fn panicking_run_reports_panic_and_rolls_back() {
     );
 }
 
+/// A panicked run's queued large-binding notice and lease go with the
+/// binding they annotate: the next run's stderr never names it.
+#[test]
+fn a_panicked_run_leaves_no_large_binding_notice() {
+    let mut shell = panicking_shell();
+    shell.arm_binding_lease(crate::shell::runtime::BindingLease {
+        idle_calls: 64,
+        large_binding_bytes: 8,
+    });
+
+    let ending = shell
+        .run(Run::captured(
+            "let big = 'a string well over eight bytes long'\ncore-panic-now",
+            test_origin(),
+        ))
+        .expect_ran();
+    assert!(matches!(ending, End::Panic(_)), "{ending:?}");
+
+    let RunReport::Ran {
+        ending: End::Ok(_),
+        captured: Some(captured),
+        ..
+    } = shell.run(Run::captured("return 1", test_origin()))
+    else {
+        panic!("a plain run after a panic must succeed");
+    };
+    let stderr = String::from_utf8_lossy(&captured.stderr.bytes);
+    assert!(
+        !stderr.contains("large binding `big`"),
+        "a notice must not outlive its binding: {stderr}"
+    );
+    assert_eq!(
+        shell.session.bindings.leased_count(),
+        0,
+        "the panicked run's `big` must not stay leased"
+    );
+}
+
+/// A source run is a run on the ledger's clock even when it panics and is
+/// restored.
+#[test]
+fn a_panicked_source_run_still_ticks_the_clock() {
+    let mut shell = panicking_shell();
+    shell.arm_binding_lease(crate::shell::runtime::BindingLease {
+        idle_calls: 64,
+        large_binding_bytes: u64::MAX,
+    });
+    let before = shell.session.bindings.epoch();
+
+    let ending = shell
+        .run(Run::captured("core-panic-now", test_origin()))
+        .expect_ran();
+    assert!(matches!(ending, End::Panic(_)), "{ending:?}");
+
+    assert_eq!(shell.session.bindings.epoch(), before + 1);
+}
+
 /// A host-supplied handler panicking mid-enquiry unwinds back through the
 /// run, so `Shell::run` catches it like any other.
 struct PanickingDesk;

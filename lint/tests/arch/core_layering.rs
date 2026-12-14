@@ -1,7 +1,7 @@
 //! `docs/ral-wiki/invariants/core-below-shell.md` is the prose of this
 //! invariant: the low modules of core name no `crate::shell` path, nor an item
 //! `lib.rs` re-exports from `shell::`, directly or through `super::`, in
-//! production code.
+//! production code; and `process` names no `authority` path either.
 
 use ral_lint::{module_path, production_code, root_refs, rust_files, workspace_root};
 use regex::Regex;
@@ -82,6 +82,32 @@ fn core_below_shell_names_no_shell_path() {
         scanned.iter().all(|n| *n > 0),
         "no source found for some module of {BELOW_SHELL:?}: {scanned:?}"
     );
+}
+
+#[test]
+fn process_names_no_authority_path() {
+    let src = workspace_root().join("core/src");
+    let mut scanned = 0usize;
+    for file in &rust_files(&src) {
+        let module = module_path(&src, file);
+        if module[0] != "process" || module.iter().any(|m| m == "tests" || m.ends_with("_tests")) {
+            continue;
+        }
+        scanned += 1;
+        let code = production_code(&std::fs::read_to_string(file).unwrap());
+        let refs: Vec<_> = root_refs(&code, module.len())
+            .into_iter()
+            .filter(|r| r == "authority")
+            .collect();
+        assert!(
+            refs.is_empty(),
+            "{} reaches authority through {refs:?}: the sandbox lowers its decisions into \
+             process-level values (a jail's network, the compiled deny-set, an AppContainer \
+             token); see docs/ral-wiki/invariants/core-below-shell.md",
+            file.display()
+        );
+    }
+    assert!(scanned > 0, "no source found for module `process`");
 }
 
 #[test]

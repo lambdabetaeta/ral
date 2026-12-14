@@ -402,17 +402,18 @@ impl Launch {
     /// and prepare confinement, without installing child actions.
     ///
     /// # Errors
-    /// Seccomp compilation, admission, or a budget's write.
+    /// Admission, or a budget's write.
     #[cfg(seccomp)]
     pub(crate) fn apply_guest_jail(
         &mut self,
         jail: crate::process::jail::GuestJail,
         ownership: Ownership,
-        net: Option<crate::authority::policy::Net>,
+        network: crate::process::jail::Network,
+        deny: &'static crate::process::seccomp::Programs,
         command: String,
     ) -> Result<(), Error> {
         let (domain, entry) =
-            crate::process::jail::linux::Entry::prepare(jail, ownership, net, command)?;
+            crate::process::jail::linux::Entry::prepare(jail, ownership, network, deny, command)?;
         self.domain = domain;
         self.setup.guest_jail = Some(entry);
         Ok(())

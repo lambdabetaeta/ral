@@ -1,4 +1,5 @@
 use super::*;
+use std::io;
 
 fn probe_errno(result: io::Result<()>) -> Option<i32> {
     result.err().map(|error| {
@@ -385,8 +386,7 @@ fn the_cached_envelope_programs_are_a_fresh_compile_of_the_deny_set() {
 #[test]
 fn programs_compiles_one_program_per_distinct_verdict() {
     let programs = Filter::envelope_programs().expect("the deny-set compiles");
-    let compiled: Vec<_> = programs.verdicts.iter().map(|(v, _)| *v).collect();
-    let first_seen = Filter::ENVELOPE
+    let verdicts = Filter::ENVELOPE
         .0
         .iter()
         .fold(Vec::new(), |mut seen, rule| {
@@ -395,19 +395,10 @@ fn programs_compiles_one_program_per_distinct_verdict() {
             }
             seen
         });
-    assert_eq!(compiled, first_seen);
-    for (_, program) in &programs.verdicts {
+    let x32_guard = usize::from(cfg!(target_arch = "x86_64"));
+    assert_eq!(programs.iter().count(), verdicts.len() + x32_guard);
+    for program in programs.iter() {
         assert_ne!(program.len(), 0);
         assert!(program.len() <= usize::try_from(libc::BPF_MAXINSNS).unwrap());
     }
-    #[cfg(target_arch = "x86_64")]
-    assert!(
-        programs.abi_guard.is_some(),
-        "x86-64 must carry the x32 guard"
-    );
-    #[cfg(target_arch = "aarch64")]
-    assert!(
-        programs.abi_guard.is_none(),
-        "aarch64 shares its audit value with no other ABI"
-    );
 }

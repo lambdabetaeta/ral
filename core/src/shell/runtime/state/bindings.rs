@@ -2,6 +2,10 @@
 //! an agent host expire an idle top-level scratch name, leaving core's
 //! lexical semantics untouched everywhere else.
 //!
+//! The ledger leases exactly the names a session-mode `let` wrote since
+//! arming. A name a host bound directly belongs to the host and is never
+//! leased, as the names present at arming never are.
+//!
 //! Deliberately unlocked, unlike the
 //! [`Roster`](crate::shell::concurrency::Roster) beside it on
 //! [`SessionState`](super::SessionState): every touch arrives through
@@ -14,13 +18,14 @@
 use crate::ir::Env;
 use crate::record;
 use crate::shell::concurrency::pins_live_work;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Host-stated per-agent policy.
 ///
 /// A leased name expires after `idle_calls` epochs without use, an epoch
-/// being the shell's committed-run clock ([`Shell::run`](super::Shell::run)'s
-/// source-arm tick), never wall time.
+/// being the shell's committed-run clock (ticked once per source run at
+/// [`Shell::run`](super::Shell::run)'s entry), never wall time.
 ///
 /// `large_binding_bytes` is an orthogonal axis — residency, not lifetime:
 /// an install whose
@@ -72,6 +77,8 @@ impl std::fmt::Display for LargeBindingNotice {
 
 /// The armed half of a [`BindingLedger`]: present only once a host has
 /// called [`Shell::arm_binding_lease`](super::Shell::arm_binding_lease).
+/// Cloning is O(1): the run checkpoint holds a copy.
+#[derive(Clone)]
 struct Armed {
     lease: BindingLease,
     /// The committed-run clock. Ticks once per source run.
@@ -80,17 +87,17 @@ struct Armed {
     /// agent library, rc bindings, host seed vars — never a candidate. This
     /// covers shadows too: a model `let` over a prelude name is itself
     /// baseline-named, so pruning can never un-shadow an older meaning.
-    baseline: HashSet<String>,
+    baseline: Arc<HashSet<String>>,
     /// Leased candidates: name -> last-used epoch, one entry per non-baseline
     /// name installed at session scope since arming.
-    last_used: HashMap<String, u64>,
+    last_used: imbl::HashMap<String, u64>,
     large_bindings: Vec<LargeBindingNotice>,
 }
 
 /// Per-`Shell` binding-lease ledger. `Default` is the inert state: a host
 /// that never arms it (REPL, batch, worker shells, pipeline children) pays a
 /// branch per run and observes no expiry ever.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BindingLedger(Option<Armed>);
 
 impl BindingLedger {
@@ -100,8 +107,8 @@ impl BindingLedger {
         self.0 = Some(Armed {
             lease,
             epoch: 0,
-            baseline: baseline.into_iter().collect(),
-            last_used: HashMap::new(),
+            baseline: Arc::new(baseline.into_iter().collect()),
+            last_used: imbl::HashMap::new(),
             large_bindings: Vec::new(),
         });
     }
@@ -111,6 +118,11 @@ impl BindingLedger {
         self.0
             .as_ref()
             .is_some_and(|armed| armed.baseline.contains(name))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn epoch(&self) -> u64 {
+        self.0.as_ref().expect("armed").epoch
     }
 
     pub(crate) fn armed(&self) -> bool {
@@ -165,26 +177,6 @@ impl BindingLedger {
         out
     }
 
-    /// Drop `name`'s entry with no notice: the orphan path (an install a
-    /// panic rollback undid, leaving the entry behind on `SessionState`, which
-    /// the rollback does not restore) and the prune verb's own cleanup.
-    pub(crate) fn drop_entry(&mut self, name: &str) {
-        if let Some(armed) = &mut self.0 {
-            armed.last_used.remove(name);
-        }
-    }
-
-    /// Self-healing: a name neither baseline nor tracked starts a fresh lease
-    /// now, turning whatever a missed install path left behind from immortal
-    /// into leased-from-first-sighting. Never resets an existing lease.
-    pub(crate) fn adopt(&mut self, name: &str) {
-        let Some(armed) = &mut self.0 else { return };
-        if armed.baseline.contains(name) || armed.last_used.contains_key(name) {
-            return;
-        }
-        armed.last_used.insert(name.to_string(), armed.epoch);
-    }
-
     /// The armed lease — read by `Shell::note_define` for its
     /// large-binding check.
     pub(crate) fn lease(&self) -> Option<BindingLease> {
@@ -210,28 +202,28 @@ impl BindingLedger {
 
     /// Prune every leased name idle past the armed lease's bound, from `env`.
     ///
-    /// One pass in sorted order: a name absent from `env` had its install
-    /// rolled back, so the orphan drops silently; a value that structurally
-    /// reaches a live (`running` or `stopping`) handle is pinned and
-    /// re-examined next boundary; the
-    /// rest are unset, scheme and all, since a `Binding` couples both.  The
-    /// adoption sweep afterwards runs even on a pass that prunes nothing, so a
-    /// name a missed install path left untracked is leased late, not immortal.
+    /// One pass in sorted order. A name absent from `env` was dropped by a host
+    /// that replaced the environment (as `Staged::publish` does), so its entry
+    /// goes without notice. A value that structurally reaches a live
+    /// (`running` or `stopping`) handle is pinned and re-examined next
+    /// boundary. The rest are unset, scheme and all, since a `Binding` couples
+    /// both.
     pub(crate) fn prune(&mut self, env: &mut Env) -> Vec<Pruned> {
-        if !self.armed() {
+        let expired = self.expired();
+        let Some(armed) = &mut self.0 else {
             return Vec::new();
-        }
+        };
         let mut pruned = Vec::new();
-        for (name, idle_calls) in self.expired() {
+        for (name, idle_calls) in expired {
             match env.get(&name) {
-                // Orphaned by a rollback: nothing to prune.
-                None => self.drop_entry(&name),
-                // Pinned: leave the entry exactly as it is.
+                None => {
+                    armed.last_used.remove(&name);
+                }
                 Some(value) if pins_live_work(value.into()) => {}
                 Some(value) => {
                     let kind = value.type_name().to_string();
                     env.unset(&name);
-                    self.drop_entry(&name);
+                    armed.last_used.remove(&name);
                     pruned.push(Pruned {
                         name,
                         idle_calls,
@@ -239,9 +231,6 @@ impl BindingLedger {
                     });
                 }
             }
-        }
-        for name in env.names() {
-            self.adopt(name);
         }
         pruned
     }
@@ -420,10 +409,6 @@ mod chokepoint_tests {
             .is_some_and(|armed| armed.baseline.contains(name))
     }
 
-    fn epoch(shell: &Shell) -> u64 {
-        shell.session.bindings.0.as_ref().expect("armed").epoch
-    }
-
     fn last_used_of(shell: &Shell, name: &str) -> u64 {
         shell.session.bindings.0.as_ref().expect("armed").last_used[name]
     }
@@ -542,11 +527,14 @@ mod chokepoint_tests {
         top_level(&mut shell, "let run_ref_x = 1").expect("define");
         idle_spin(&mut shell, 3);
         let stale = last_used_of(&shell, "run_ref_x");
-        assert!(stale < epoch(&shell), "must be stale before the reference");
+        assert!(
+            stale < shell.session.bindings.epoch(),
+            "must be stale before the reference"
+        );
         top_level(&mut shell, "return $[$run_ref_x + 1]").expect("reference");
         assert_eq!(
             last_used_of(&shell, "run_ref_x"),
-            epoch(&shell),
+            shell.session.bindings.epoch(),
             "a referencing run must renew to its own epoch"
         );
     }
@@ -558,7 +546,7 @@ mod chokepoint_tests {
         let mut shell = armed_shell(64);
         top_level(&mut shell, "let static_x = 1").expect("define");
         idle_spin(&mut shell, 3);
-        let epoch_before = epoch(&shell);
+        let epoch_before = shell.session.bindings.epoch();
         let stale = last_used_of(&shell, "static_x");
 
         match shell.run(Run::foreground(
@@ -573,7 +561,7 @@ mod chokepoint_tests {
         }
 
         assert_eq!(
-            epoch(&shell),
+            shell.session.bindings.epoch(),
             epoch_before + 1,
             "a failed run still ticks the clock"
         );
@@ -592,7 +580,7 @@ mod chokepoint_tests {
         top_level(&mut shell, "let hook_x = 1").expect("define");
         top_level(&mut shell, "let hook_thunk = { $hook_x }").expect("define the hook body");
         idle_spin(&mut shell, 3);
-        let epoch_before = epoch(&shell);
+        let epoch_before = shell.session.bindings.epoch();
         let stale = last_used_of(&shell, "hook_x");
 
         let thunk = shell
@@ -621,7 +609,7 @@ mod chokepoint_tests {
             .expect("the hook body must run");
 
         assert_eq!(
-            epoch(&shell),
+            shell.session.bindings.epoch(),
             epoch_before,
             "a hook must not tick the clock"
         );
@@ -671,14 +659,17 @@ mod chokepoint_tests {
         top_level(&mut shell, "let used_ref_x = 1").expect("define");
         idle_spin(&mut shell, 3);
         let stale = last_used_of(&shell, "used_ref_x");
-        assert!(stale < epoch(&shell), "must be stale before the use");
+        assert!(
+            stale < shell.session.bindings.epoch(),
+            "must be stale before the use"
+        );
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("module.ral");
         std::fs::write(&path, "let used_ref_x = 7\nlet used_helper = $used_ref_x\n")
             .expect("write temp module");
         let p = path.to_string_lossy().into_owned();
-        let epoch_before = epoch(&shell);
+        let epoch_before = shell.session.bindings.epoch();
         let module = top_level(&mut shell, &format!("use '{p}'")).expect("use");
         let View::Map(exports) = module.view() else {
             panic!("use must return the module's exports");
@@ -688,7 +679,11 @@ mod chokepoint_tests {
             Some(7)
         );
         assert_eq!(shell.scope_lookup("used_ref_x"), Some(&ValClos::int(1)));
-        assert_eq!(epoch(&shell), epoch_before + 1, "use still ages leases");
+        assert_eq!(
+            shell.session.bindings.epoch(),
+            epoch_before + 1,
+            "use still ages leases"
+        );
         assert_eq!(
             last_used_of(&shell, "used_ref_x"),
             stale,
@@ -703,11 +698,14 @@ mod chokepoint_tests {
         top_level(&mut shell, "let interp_x = 1").expect("define");
         idle_spin(&mut shell, 3);
         let stale = last_used_of(&shell, "interp_x");
-        assert!(stale < epoch(&shell), "must be stale before the reference");
+        assert!(
+            stale < shell.session.bindings.epoch(),
+            "must be stale before the reference"
+        );
         top_level(&mut shell, "return \"value is $interp_x\"").expect("interpolate");
         assert_eq!(
             last_used_of(&shell, "interp_x"),
-            epoch(&shell),
+            shell.session.bindings.epoch(),
             "an interpolated reference must renew"
         );
     }
@@ -840,63 +838,47 @@ mod chokepoint_tests {
         assert_eq!(notices[0].kind, "Handle");
     }
 
-    /// A ledger entry whose install a panic rollback undid — simulated with
-    /// the same env save/restore motion the run performs — is
-    /// dropped silently at the next prune: no notice, no error.
+    /// A leased name the host's environment replacement dropped has nothing
+    /// left to prune: its entry goes at the next pass, with no notice.
     #[test]
-    fn orphan_entry_dropped_silently() {
+    fn a_leased_name_absent_from_env_is_dropped_without_notice() {
         let mut shell = armed_shell(2);
         let pre_env = shell.env.clone();
-        top_level(&mut shell, "let orphan_x = 1").expect("define");
-        assert!(is_leased(&shell, "orphan_x"));
+        top_level(&mut shell, "let gone_x = 1").expect("define");
+        assert!(is_leased(&shell, "gone_x"));
 
         shell.env = pre_env;
-        assert!(
-            shell.scope_lookup("orphan_x").is_none(),
-            "the rollback must remove it from scope"
-        );
-        assert!(
-            is_leased(&shell, "orphan_x"),
-            "the ledger entry is not part of the rolled-back environment: it orphans"
-        );
+        assert!(shell.scope_lookup("gone_x").is_none());
+        assert!(is_leased(&shell, "gone_x"));
 
         idle_spin(&mut shell, 2);
         let result = shell.session.bindings.prune(&mut shell.env);
         assert!(
             result.is_empty(),
-            "an orphan-only sweep drops the entry silently and yields no notice"
+            "an absent name yields no notice: there was nothing to prune"
         );
-        assert!(!is_leased(&shell, "orphan_x"), "the orphan must be gone");
+        assert!(!is_leased(&shell, "gone_x"), "the entry must be gone");
     }
 
-    /// A name a host verb wrote directly, bypassing the install chokepoint
-    /// as every host verb does, is neither baseline nor tracked. The adoption
-    /// sweep runs on every prune pass, even one that prunes nothing, and
-    /// leases such a name from this sighting rather than leave it immortal.
+    /// A name a host verb wrote directly, bypassing the install chokepoint, is
+    /// neither baseline nor leased, and no prune pass starts leasing it.
     #[test]
-    fn stray_untracked_name_is_adopted_not_pruned() {
+    fn a_host_binding_is_never_leased() {
         let mut shell = armed_shell(2);
         shell.set_var(
-            "stray_y".into(),
+            "host_y".into(),
             ValClos::int(1),
             Binders::close(|_| Ty::int()),
         );
-        assert!(!is_leased(&shell, "stray_y"));
-        assert!(!is_baseline(&shell, "stray_y"));
+        assert!(!is_leased(&shell, "host_y"));
+        assert!(!is_baseline(&shell, "host_y"));
 
-        idle_spin(&mut shell, 1);
-        let epoch_at_sweep = epoch(&shell);
-        let _ = shell.session.bindings.prune(&mut shell.env);
+        idle_spin(&mut shell, 4);
+        let pruned = shell.session.bindings.prune(&mut shell.env);
 
-        assert!(
-            shell.scope_lookup("stray_y").is_some(),
-            "adoption must never prune: only start tracking"
-        );
-        assert_eq!(
-            last_used_of(&shell, "stray_y"),
-            epoch_at_sweep,
-            "adopted at the sweep's own epoch, a fresh lease starting now"
-        );
+        assert!(pruned.is_empty(), "nothing leased, so nothing to prune");
+        assert!(shell.scope_lookup("host_y").is_some());
+        assert!(!is_leased(&shell, "host_y"));
     }
 
     // ── the large-binding warning ───────────────────────────────────────────

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8596e910
+generated_at_commit: bb80a9e9
 generated_at_date: 2026-12-14
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -10,12 +10,12 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## The shell
 
-- `state/mod.rs` — `Shell` partitions its fields by lifetime: `env` and `context` cross evaluation boundaries and are what a run checkpoints, `io` and `scope` are a run's loan, `session` (`SessionState`) outlives every run and holds the worker roster and the binding ledger, and `local` (`LocalState`) is this thread's own: audit, cradle, machine depth, interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). Σ is `session.runtime.sig`, read through `Shell::sig`. Fields are `pub(crate)`; hosts use the verbs below.
+- `state/mod.rs` — `Shell` partitions its fields by lifetime: `env` and `context` cross evaluation boundaries and are what a run checkpoints, together with the binding ledger that annotates `env`; `io` and `scope` are a run's loan, `session` (`SessionState`) outlives every run and holds the worker roster and the binding ledger, and `local` (`LocalState`) is this thread's own: audit, cradle, machine depth, interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). Σ is `session.runtime.sig`, read through `Shell::sig`. Fields are `pub(crate)`; hosts use the verbs below.
 - `state/construct.rs` — `Runtime` (Σ, builtin table, base handler layer), `Image`, `Terms`, and `Shell::construct`, the one session literal; `Shell::root` and `Shell::child_of` use it.
 - `state/inherit.rs` — `Shell::child`, the one literal for thread children ([[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]]); what a marshalled child inherits is [[map/core/transport|transport]].
 - `state/host.rs`, `state/scope.rs`, `state/context.rs`, `state/cwd.rs` — the host verbs, scoped installs, env and `Resolver` verbs, and the cwd cell ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`, and `with_layer`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
-- `state/bindings.rs` — `BindingLedger`, the binding lease ([[internals/binding-leases|binding-leases]]).
+- `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
 - `state/hooks.rs` — the hook table, plugin ledger and the `hook_events!` rows shared with the checker ([[map/repl/plugins|plugins]]).
 - `state/notice.rs`, `state/json.rs` — ready-boundary notices; the serialized context.
 

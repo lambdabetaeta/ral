@@ -21,6 +21,8 @@ pub(crate) mod outcome;
 pub(crate) mod reaper;
 #[cfg(unix)]
 pub(crate) mod report;
+#[cfg(seccomp)]
+pub(crate) mod seccomp;
 pub(crate) mod signal;
 mod site;
 #[cfg(unix)]

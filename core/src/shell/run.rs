@@ -146,8 +146,10 @@ impl Shell {
     /// Completion is *this call returning*, never a channel disconnecting: a
     /// worker may hold a clone of the surface sink forever without keeping the
     /// run alive. It is also the durability boundary — a panic anywhere in the
-    /// run restores the `env`/`context` checkpointed at entry, so the shell
-    /// rolls itself back and no snapshot crosses the engine protocol.
+    /// run restores the checkpoint taken at entry (the environment, the
+    /// context, and the binding ledger that annotates the environment), so the
+    /// shell restores itself and no snapshot crosses the engine protocol. A
+    /// panicked source run still counts as a run on both session clocks.
     pub fn run(&mut self, req: impl Into<RunRequest>) -> RunReport {
         let anchor = self.session.anchor.clone();
         self.run_under(&anchor, req.into())
@@ -161,18 +163,31 @@ impl Shell {
     ///
     /// A dispatch that asks for a trail (`req.run.trail: Some`) gets its
     /// scope held *here*, outside the `catch_unwind` below: the checkpoint
-    /// `dispatch`'s panic arm rolls back does not cover `local.audit`
+    /// restored on a panic does not cover `local.audit`
     /// (`LocalState` partitions it deliberately), so only a scope the panic
     /// cannot skip keeps the opener's close law true at dispatch
     /// granularity. A panic is an ending, caught at the run's base or out
     /// here, and reported one way: the trail closes and is discarded, never
     /// attached.
+    ///
+    /// The checkpoint is the environment, the context, and the binding ledger.
+    /// The clocks tick first, outside it: a source run ages the ledgers'
+    /// scratch whether or not it compiles, panics, or is restored. Both no-op
+    /// when unarmed.
     pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest) -> RunReport {
         // A run is the extent of ral's picture of `PATH`: whatever happened to
         // the filesystem between runs is admitted here, and within a run a
         // walk is paid once per name.
         crate::path::forget_located_commands();
-        let checkpoint = (self.env.clone(), self.context.clone());
+        if matches!(req.run.program, Program::Source(_)) {
+            self.session.bindings.tick();
+            self.session.workers.tick_epoch();
+        }
+        let checkpoint = (
+            self.env.clone(),
+            self.context.clone(),
+            self.session.bindings.clone(),
+        );
         let base = resolved_base(&req.run);
         let scope: Option<TrailScope> = req.run.trail.map(|policy| self.local.audit.open(policy));
 
@@ -197,7 +212,7 @@ impl Shell {
             }
             Err(payload) => panic_text(payload.as_ref()),
         };
-        (self.env, self.context) = checkpoint;
+        (self.env, self.context, self.session.bindings) = checkpoint;
         RunReport::Ran {
             ending: End::Panic(text),
             base,
@@ -221,14 +236,6 @@ impl Shell {
 
         match req.run.program {
             Program::Source(ref src) | Program::Check(ref src) => {
-                // The two session ledgers' clock: one tick per source dispatch
-                // whether or not it goes on to compile, so a failed run ages
-                // their scratch without renewing it. Both no-op when unarmed.
-                if matches!(req.run.program, Program::Source(_)) {
-                    self.session.bindings.tick();
-                    self.session.workers.tick_epoch();
-                }
-
                 let (top, root) = match compile_run(self, src, &req.run.origin) {
                     Ok(parts) => parts,
                     Err(diagnostics) => {

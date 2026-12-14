@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 41a1ca7e
 verified_at_date: 2026-12-13
-anchors: [Filter::ENVELOPE, Filter::programs, Verdict, Programs, seccomp_programs, x32_guard_program]
+anchors: [Filter::ENVELOPE, Filter::envelope_programs, Verdict, Programs, seccomp_programs, x32_guard_program]
 ---
 
 # The seccomp filter is a typed deny-set
@@ -39,6 +39,6 @@ anchors: [Filter::ENVELOPE, Filter::programs, Verdict, Programs, seccomp_program
 
 ## Where
 
-- `Filter::ENVELOPE`, `Verdict`, `Programs`, `Filter::programs` and `x32_guard_program`: `core/src/authority/sandbox/linux/seccomp.rs`.
+- `Filter::ENVELOPE`, `Verdict`, `Filter::envelope_programs` and `x32_guard_program`: `core/src/authority/sandbox/linux/seccomp.rs`; the compiled `Programs` they build, and the jail installs, are `core/src/process/seccomp.rs`.
 - Read by launch through `seccomp_programs` (`core/src/authority/sandbox/linux.rs`) and by diagnosis through `Filter::explain` (`core/src/authority/sandbox/diag/linux.rs`).
 - See also [[decisions/260906_landlock-exec-layer|landlock-exec-layer]], `docs/SPEC.md` §12.11.

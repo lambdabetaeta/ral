@@ -474,7 +474,7 @@ mod guest {
     use crate::process::domain::tests::{
         Delegated, control, delegated_root, emptied, ended, pid, populated, said,
     };
-    use crate::process::jail::JailLimits;
+    use crate::process::jail::{JailLimits, Network};
     use crate::process::{DurableRoot, Launch, Ownership, StdioSpec};
     use crate::shell::run::{RunReport, RunRequest};
     use std::io::Write;
@@ -844,7 +844,14 @@ mod guest {
             .stdout(StdioSpec::Null)
             .stderr(StdioSpec::Null);
         launch
-            .apply_guest_jail(jail, Ownership::Kept, None, "test".into())
+            .apply_guest_jail(
+                jail,
+                Ownership::Kept,
+                Network::Shared,
+                crate::authority::sandbox::Filter::envelope_programs()
+                    .expect("the deny-set compiles"),
+                "test".into(),
+            )
             .unwrap_or_else(|why| panic!("jail: {why:?}"));
         launch
     }

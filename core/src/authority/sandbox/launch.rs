@@ -26,6 +26,8 @@ use super::linux::Envelope;
 #[cfg(unix)]
 use super::warrant::{Confinement as WarrantConfinement, Handoff, Slots, Warrant};
 use crate::Role;
+#[cfg(seccomp)]
+use crate::authority::policy::Net;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::error::Error;
 use crate::fact::{BinaryRole, LaunchFailure, PinCause, PinFailure, Reason};
@@ -35,6 +37,8 @@ use crate::fact::{ParcelRole, ParcelStep};
 
 use crate::path::{CwdPath, RealPath};
 use crate::process::Ownership;
+#[cfg(seccomp)]
+use crate::process::jail::Network;
 #[cfg(target_os = "linux")]
 use crate::process::launch::EnvelopedLaunch;
 #[cfg(unix)]
@@ -171,7 +175,7 @@ impl Confinement {
         &self,
         launch: &mut crate::process::Launch,
         ownership: Ownership,
-        net: Option<crate::authority::policy::Net>,
+        net: Option<Net>,
         shown: &str,
         args: &[Cow<'_, str>],
     ) -> Result<(), Error> {
@@ -182,7 +186,13 @@ impl Confinement {
                 .map(crate::syntax::quote::quote_word)
                 .collect::<Vec<_>>()
                 .join(" ");
-            launch.apply_guest_jail(*jail, ownership, net, command)?;
+            let network = match net {
+                None => Network::Shared,
+                Some(Net::Offline) => Network::Isolated,
+            };
+            let deny = super::Filter::envelope_programs()
+                .map_err(|e| refused(LaunchFailure::Filter(e.into())))?;
+            launch.apply_guest_jail(*jail, ownership, network, deny, command)?;
         }
         Ok(())
     }

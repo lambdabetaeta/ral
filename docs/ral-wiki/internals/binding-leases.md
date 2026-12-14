@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 5068104a
 verified_at_date: 2026-12-14
-anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
+anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, Shell::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
 ---
 
 # Binding leases
@@ -16,13 +16,13 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::note_define,
 - A child built from a marshalled parent arms from the parent's lease and seals every inherited name as baseline; it leases only names it writes itself.
 - A name only the signature Σ answers (a native, an unshadowed prelude function) is never a ρ entry, so it is never a candidate.
 - `Shell::note_define` is the one stamp, called for each name a top-level `let`, pattern or recursive group installs under `Mode::Session`. Bindings inside blocks, lambdas and `use` bodies are not session names.
-- Pruning ends with an adoption sweep: an untracked, non-baseline name gains a lease late rather than living forever.
+- A name a host binds directly (`set_var`, a host verb) was written by no session-mode `let`: it belongs to the host and is never leased.
 
 ## The clock and use
 
 **The clock counts source runs; use is read off program text.** The rule is stated in [[invariants/a-lease-is-renewed-by-mention-alone|a lease is renewed by mention alone]].
 
-- Each source dispatch ticks once before compiling, so a run that fails to parse or check ages leases without renewing them. A check-only run and a hook run neither tick nor renew. No wall clock exists.
+- `Shell::run_under` ticks once at a source run's entry, before the checkpoint and before compiling, so a run that fails to parse or check, or panics, ages leases without renewing them. A check-only run and a hook run neither tick nor renew. No wall clock exists.
 - After a successful compile, `Toplevel::referenced_names` renews every name the program mentions. It is the `Mentions` walk that builds each node's `Occ`: a nested node contributes its stored occ, so the harvest is linear and a stored body's names count once, on the run that compiled it.
 - The harvest over-approximates (bound and free names, taken branch or not), which only lengthens a lease.
 - A rebind restamps through `note_define`.
@@ -33,12 +33,12 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::note_define,
 
 - Prune runs only when the run has a surface sink; otherwise the ledger is left untouched for a later run.
 - Each name idle past the bound is examined in sorted order:
-  - absent from ρ (a rolled-back install): its entry is dropped silently;
+  - absent from ρ (the host replaced the environment without that name, as `Staged::publish` over a stale stage does): there is nothing to prune, so its entry is dropped silently;
   - its value reaches a live (`running` or `stopping`) handle by `pins_live_work`: kept and re-examined next boundary;
   - otherwise unset, value and scheme together, and reported as one `Notice::Prune` of `Pruned { name, idle_calls, kind }`.
 - `pins_live_work` walks lists, maps, tag spines and a partial builtin's supplied arguments in a loop, never a block's capture. A `Handle::Withheld` pins nothing ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]]).
 - exarch records the notice as a forensic `Prune` row; the model is told nothing. Naming the name again is an ordinary static `undefined variable` error.
-- A run's panic checkpoint is taken at run entry, after any earlier prune, so a rollback cannot restore a pruned name.
+- A run's panic checkpoint is the environment, the context and the ledger that annotates the environment. It is taken at run entry, after the tick and any earlier prune, so a restore brings back no pruned name, and a binding the panicked run wrote leaves no lease and no large-binding notice.
 
 **Large bindings are a separate axis.** `note_define` queues a notice whenever the value's shallow size meets `large_binding_bytes` (1 MiB in exarch), whatever the name's age or baseline status. The ready boundary writes it to stderr, sink or no sink, so it reaches the model in its tool result.
 
