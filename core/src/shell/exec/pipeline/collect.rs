@@ -502,13 +502,12 @@ impl CollectState {
     /// A collector over a standalone command's one child ([`Started::collect`]),
     /// in the group it landed in: one it leads, with no anchor; its enclosing
     /// stage's; or ral's own.  It has no thread stage to grant a grace.
-    pub(super) fn lone(mut started: Started, since: Instant, shell: &Shell) -> Self {
-        let terminal = std::mem::take(&mut started.spawned.terminal);
+    pub(super) fn lone(started: Started, since: Instant, shell: &Shell) -> Self {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
         // Its payload, if any, is the group this collector owns.
-        let stage = started.register(&slot, None);
+        let (stage, terminal) = started.register(&slot, None, None);
         // A lone leader's zombie pins its group through settlement.
         let owned = match &group {
             #[cfg(unix)]
@@ -891,8 +890,15 @@ impl CollectState {
 impl Started {
     /// Register any external, lone or pipelined, with the same reaper.
     /// `payload` is the group the stage alone addresses: an envelope's
-    /// payload outside the collector's owned group.
-    pub(super) fn register(self, slot: &Slot, payload: Option<GroupHandle>) -> LiveExternal {
+    /// payload outside the collector's owned group.  The hold handed back is
+    /// the launch's, which a lone collector keeps and a joined stage was lent
+    /// none of.
+    pub(super) fn register(
+        self,
+        slot: &Slot,
+        payload: Option<GroupHandle>,
+        frame: Option<Box<StageFrame>>,
+    ) -> (LiveExternal, TerminalHold) {
         let Self {
             shown,
             spawned:
@@ -905,21 +911,19 @@ impl Started {
             denial_pids,
             drains,
         } = self;
-        // Lone collection takes the hold before registering; pipeline stages
-        // join their owner and therefore arrive with an empty hold.
-        drop(terminal);
-        LiveExternal {
+        let stage = LiveExternal {
             watch: slot.watch(child),
             payload,
             end: ExternalEnd {
                 drain: Drain { domain, drains },
                 settlement: Settlement {
                     name: shown,
-                    frame: None,
+                    frame,
                     denial_pids,
                 },
             },
-        }
+        };
+        (stage, terminal)
     }
 
     /// Collect the child with its launch's opaque terminal responsibility.

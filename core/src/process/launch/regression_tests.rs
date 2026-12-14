@@ -270,13 +270,9 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
             },
             &DurableRoot::default().child(),
             |mut request, leader, _| {
-                let leader = leader.label().as_raw();
-                request.child = Some(leader);
-                let refusal = super::prepare_io(
-                    PrepareStep::TerminalHandover,
-                    PrepareSubject::Group(u64::from(leader.unsigned_abs()).into()),
-                    &io::Error::from_raw_os_error(libc::EIO),
-                );
+                request.child = Some(leader.label().as_raw());
+                let refusal =
+                    super::handover_refused(leader, &io::Error::from_raw_os_error(libc::EIO));
                 Err::<((), crate::process::TerminalHold), _>((request, Unstarted::Refused(refusal)))
             },
         )

@@ -188,6 +188,21 @@ pub(crate) fn assert_modes(actual: &Termios, expected: &Termios) {
     assert_eq!(actual.line_discipline, expected.line_discipline);
 }
 
+/// A terminal handover the non-controlling PTY refused, as either owner of a
+/// fresh group reports it.
+#[track_caller]
+pub(crate) fn assert_handoff_refusal(refusal: &crate::shell::runtime::Error) {
+    let described = refusal.describe();
+    assert!(
+        described.contains("could not hand the terminal"),
+        "{refusal}"
+    );
+    assert!(
+        described.contains(&io::Error::from_raw_os_error(libc::ENOTTY).to_string()),
+        "the handoff must name the real non-controlling-tty error: {refusal}"
+    );
+}
+
 /// A full-duplex, CLOEXEC pair for explicit ready/release messages between
 /// test threads, or between a helper and a child given one endpoint as stdio.
 ///

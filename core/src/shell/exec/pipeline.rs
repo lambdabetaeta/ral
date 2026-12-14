@@ -14,9 +14,9 @@ mod sentinel;
 mod stage;
 mod thread;
 
-use crate::ir::{Argv, Comp, Env, ValClos};
+use crate::ir::{Comp, Env, ValClos};
 use crate::process::{GroupOwner, PreparedTerminalLoan, TerminalHold, TerminalInput};
-use crate::shell::runtime::{Error, Mooring, Settled, Shell, Signature};
+use crate::shell::runtime::{Mooring, Settled, Shell};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -30,14 +30,9 @@ use launch::{LaunchCx, spawn_stage};
 use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
 
-/// What a stage needs of the machine, handed in by the evaluator so the
-/// runtime never names it: `run` evaluates a ral stage under the node's
-/// environment, `close_argv` closes a direct external's argv.
-#[derive(Clone, Copy)]
-pub(crate) struct StageEval {
-    pub(crate) run: fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<ValClos>,
-    pub(crate) close_argv: fn(&Argv, &Env, &Signature) -> Result<Vec<ValClos>, Error>,
-}
+/// How a ral stage is evaluated, handed in by the evaluator so the runtime
+/// never names it: the one re-entry a stage thread makes.
+pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<ValClos>;
 
 /// A multi-stage pipeline from its launch to its join, its stages running in
 /// their own process group.
@@ -63,7 +58,7 @@ impl PipeNode {
         shell: &mut Shell,
     ) -> Settled<ValClos> {
         shell.poll()?;
-        let launches = resolve_pipeline(stages, env, eval, shell)?;
+        let launches = resolve_pipeline(stages, env, shell)?;
 
         // Window start for the sandbox-denial reader.
         let started = Instant::now();

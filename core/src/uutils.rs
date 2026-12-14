@@ -115,30 +115,10 @@ pub fn bundleable_tools() -> impl Iterator<Item = &'static str> {
         .copied()
 }
 
-/// Restore SIGPIPE to `SIG_DFL`, once per binary at startup.
-///
-/// Rust's runtime ignores it before `main`, so a uucore write to a closed
-/// pipe returns EPIPE and exits 1 — indistinguishable from real failure in
-/// `yes | head`.
-#[cfg(unix)]
-pub fn init_signal_dispositions() {
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-/// Clear uucore's process-global `EXIT_CODE`, which each `uumain` must be
-/// entered with: the previous call may have left a non-zero code behind.
-#[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
-pub(crate) fn reset_exit_code() {
-    #[cfg(feature = "coreutils")]
-    uucore::error::set_exit_code(0);
-}
-
 /// Read uucore's process-global `EXIT_CODE`: a utility's error machinery
 /// reports through this cell, not through `uumain`'s return value.
 #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
-pub(crate) fn get_exit_code() -> i32 {
+fn get_exit_code() -> i32 {
     #[cfg(feature = "coreutils")]
     {
         uucore::error::get_exit_code()
@@ -146,33 +126,6 @@ pub(crate) fn get_exit_code() -> i32 {
     #[cfg(not(feature = "coreutils"))]
     {
         0
-    }
-}
-
-/// Bare dispatch to a bundled tool's shim.  Callers own fd redirection,
-/// `EXIT_CODE` reset, panic isolation and cwd save/restore.
-#[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
-pub(crate) fn uutils_invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
-    #[cfg(feature = "diffutils")]
-    {
-        match tool {
-            "cmp" => return cmp_main(args.into_iter()),
-            "diff" => return diff_main(args.into_iter()),
-            _ => {}
-        }
-    }
-    #[cfg(feature = "ripgrep")]
-    if tool == "rg" {
-        return rg_main(args.into_iter());
-    }
-    #[cfg(feature = "coreutils")]
-    {
-        coreutils_invoke(tool, args)
-    }
-    #[cfg(not(feature = "coreutils"))]
-    {
-        let _ = (tool, args);
-        1
     }
 }
 
@@ -187,7 +140,8 @@ pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8
         // Rust's runtime ignores SIGPIPE, which would turn a write to a closed
         // pipe into an error exit.
         #[cfg(unix)]
-        init_signal_dispositions();
+        crate::process::install(libc::SIGPIPE, crate::process::Disposition::Default)
+            .expect("SIGPIPE takes its default");
         return u8::try_from(invoke(tool, args)).unwrap_or(u8::MAX);
     }
     // `{tool:?}`, not `.display()`: `Display` would paper over a name that is
@@ -205,18 +159,28 @@ pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8
     127
 }
 
-/// `tool`'s exit code, combining `uumain`'s return with the exit-code cell.
-/// Argv slot 0 carries the tool name for every tool; [`uutils_invoke`]'s `rg`
-/// arm drops it again.
+/// `tool`'s exit code, combining its shim's return with the exit-code cell.
+/// Argv slot 0 carries the tool name for every tool; `rg_main` drops it
+/// again.
 #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
 fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
-    let os_args: Vec<std::ffi::OsString> = std::iter::once(std::ffi::OsString::from(tool))
-        .chain(args)
-        .collect();
-    reset_exit_code();
-    let code = uutils_invoke(tool, os_args);
-    let global = get_exit_code();
-    if global == 0 { code } else { global }
+    let argv = std::iter::once(std::ffi::OsString::from(tool)).chain(args);
+    let code = match tool {
+        #[cfg(feature = "diffutils")]
+        "cmp" => cmp_main(argv),
+        #[cfg(feature = "diffutils")]
+        "diff" => diff_main(argv),
+        #[cfg(feature = "ripgrep")]
+        "rg" => rg_main(argv),
+        #[cfg(feature = "coreutils")]
+        _ => coreutils_invoke(tool, argv.collect()),
+        #[cfg(not(feature = "coreutils"))]
+        _ => 1,
+    };
+    match get_exit_code() {
+        0 => code,
+        global => global,
+    }
 }
 
 /// `rg` shim.  `ral_ripgrep_core::run_cli` wants argv without `argv[0]`, so

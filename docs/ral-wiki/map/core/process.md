@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 5068104a
+generated_at_commit: decc891c
 generated_at_date: 2026-12-14
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -10,7 +10,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Launch and birth
 
-- `launch.rs` — `Launch`, the owned launch value, and its two births: `spawn` returns `Spawned<Group>`; `spawn_detached` (`cfg(unix)`) returns only a pid. `Ownership` is `Kept` or `Surrendered`. `born` is the one kept-birth body on every platform.
+- `launch.rs` — `Launch`, the owned launch value, and its two births: `spawn` returns `Spawned<Group>`; `spawn_detached` (`cfg(unix)`) returns only a pid. `Ownership` is `Kept` or `Surrendered`. `born` is the one kept-birth body on every platform. `handover_refused` is the one refused terminal handover, a lone tenant's or a pipeline anchor's.
   - `launch/landing.rs` — `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
   - `launch/envelope.rs` (Linux) — `EnvelopedLaunch`, a confined payload's mandatory resources ([[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.

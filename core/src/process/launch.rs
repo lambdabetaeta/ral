@@ -774,6 +774,16 @@ pub(crate) fn prepare_io(
     }))
 }
 
+/// A refused terminal handover to `leader`'s fresh group, a lone tenant's
+/// or a pipeline anchor's.
+pub(crate) fn handover_refused(leader: LeaderGroup<'_>, error: &std::io::Error) -> Error {
+    prepare_io(
+        PrepareStep::TerminalHandover,
+        PrepareSubject::Group(u64::from(leader.label().as_raw().unsigned_abs()).into()),
+        error,
+    )
+}
+
 /// A child created and not yet landed. Unless it lands, its drop kills every
 /// group it holds for the child, then the child, and reaps it: no exit from a
 /// birth leaves either alive. The child, unreaped until then, pins the group

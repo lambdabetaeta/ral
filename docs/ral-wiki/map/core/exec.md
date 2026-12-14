@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: decc891c
+generated_at_date: 2026-12-14
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 
@@ -11,7 +11,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ## The seam with the machine
 
 - Down: the [[map/core/evaluator|machine]] enters at `Resolution::of`, `Command::run`, `RedirectState` (held by `Frame::Redirect`) and `PipeNode::run`.
-- Up: a ral-written stage runs on a thread that re-enters the machine through `pipeline::StageEval` (`run`, `close_argv`); the machine supplies the value `STAGE_EVAL` (`shell/evaluator/machine.rs`), and `pipeline/thread.rs` builds every stage's `StageEval` from it ([[decisions/260610_evaluator-runtime-split|evaluator-runtime-split]]).
+- Up: a ral-written stage runs on a thread that re-enters the machine through `pipeline::StageEval`, the one function (`machine::evaluate`) the machine passes to `PipeNode::run` ([[decisions/260610_evaluator-runtime-split|evaluator-runtime-split]]).
 
 ## Files
 
@@ -33,6 +33,6 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 - `pipeline/group.rs` — `PipelineGroup` is `Owns(AnchorProcess)` or `Joins(Membership)`.
 - `pipeline/anchor.rs` — the `--ral-pipeline-anchor` child that holds the group's pgid open.
 - `pipeline/sentinel.rs` — the collector's reader on an interior edge, which hears the dead write ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
-- `pipeline/collect.rs`, `pipeline/collect/` — `CollectState`: one event channel, the pure `step` fold, `cancel_all`, `fold` ([[internals/pipeline-collector|pipeline-collector]], [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
+- `pipeline/collect.rs`, `pipeline/collect/` — `CollectState`: one event channel, the pure `step` fold, `cancel_all`, `fold`; `Started::register` files an external, lone or staged, with the reaper and hands back its launch's terminal hold ([[internals/pipeline-collector|pipeline-collector]], [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
 
 The process layer under these files is [[map/core/process|process]]; the byte layer is [[map/core/io|io]].

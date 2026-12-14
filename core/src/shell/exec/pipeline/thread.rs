@@ -122,7 +122,7 @@ pub(super) fn launch_thread_stage(
 
     let policy = cx.shell.local.audit.active_policy();
     let env = cx.env.clone();
-    let eval = cx.eval.run;
+    let eval = cx.eval;
     let comp = Arc::clone(stage);
 
     let join = cx
@@ -223,21 +223,18 @@ mod tests {
                 mooring: &mooring,
                 shell: &mut shell,
                 env: &env,
-                eval: super::super::StageEval {
-                    run: if body_panic {
-                        |_, _, _, child| {
-                            child.write_stdout(b"out-tail").unwrap();
-                            child.write_stderr(b"err-tail").unwrap();
-                            panic!("body-panic");
-                        }
-                    } else {
-                        |_, _, _, child| {
-                            child.write_stdout(b"out-tail").unwrap();
-                            child.write_stderr(b"err-tail").unwrap();
-                            Ok(crate::ir::ValClos::UNIT)
-                        }
-                    },
-                    ..crate::shell::evaluator::STAGE_EVAL
+                eval: if body_panic {
+                    |_, _, _, child| {
+                        child.write_stdout(b"out-tail").unwrap();
+                        child.write_stderr(b"err-tail").unwrap();
+                        panic!("body-panic");
+                    }
+                } else {
+                    |_, _, _, child| {
+                        child.write_stdout(b"out-tail").unwrap();
+                        child.write_stderr(b"err-tail").unwrap();
+                        Ok(crate::ir::ValClos::UNIT)
+                    }
                 },
                 group: &group,
                 input: crate::process::TerminalInput::Withheld,
@@ -293,7 +290,7 @@ mod tests {
             mooring: &mooring,
             shell: &mut shell,
             env: &env,
-            eval: crate::shell::evaluator::STAGE_EVAL,
+            eval: crate::shell::evaluator::machine::evaluate,
             group: &group,
             input: crate::process::TerminalInput::Withheld,
         };
@@ -343,12 +340,9 @@ mod tests {
             mooring: &mooring,
             shell: &mut shell,
             env: &env,
-            eval: super::super::StageEval {
-                run: |_, _, mooring, _| {
-                    mooring.home.cancel(CancelCause::ReaderGone);
-                    Ok(crate::ir::ValClos::UNIT)
-                },
-                ..crate::shell::evaluator::STAGE_EVAL
+            eval: |_, _, mooring, _| {
+                mooring.home.cancel(CancelCause::ReaderGone);
+                Ok(crate::ir::ValClos::UNIT)
             },
             group: &group,
             input: crate::process::TerminalInput::Withheld,
@@ -404,19 +398,16 @@ mod tests {
                         shell.group_owner(mooring),
                         crate::process::GroupOwner::Stage(_)
                     ));
-                    let eval = super::super::StageEval {
-                        run: if readable {
-                            |_, _, _, child| {
-                                assert!(matches!(child.io.stdin, crate::io::Source::Terminal));
-                                Ok(crate::ir::ValClos::UNIT)
-                            }
-                        } else {
-                            |_, _, _, child| {
-                                assert!(matches!(child.io.stdin, crate::io::Source::Empty));
-                                Ok(crate::ir::ValClos::UNIT)
-                            }
-                        },
-                        ..crate::shell::evaluator::STAGE_EVAL
+                    let eval: super::super::StageEval = if readable {
+                        |_, _, _, child| {
+                            assert!(matches!(child.io.stdin, crate::io::Source::Terminal));
+                            Ok(crate::ir::ValClos::UNIT)
+                        }
+                    } else {
+                        |_, _, _, child| {
+                            assert!(matches!(child.io.stdin, crate::io::Source::Empty));
+                            Ok(crate::ir::ValClos::UNIT)
+                        }
                     };
                     super::super::PipeNode::run(
                         &[compile_one("echo unused")],
@@ -441,13 +432,10 @@ mod tests {
                             .expect("owner-selected input");
                     shell.session.stage = Some(owner.membership(&stage));
                     let env = shell.env.clone();
-                    let eval = super::super::StageEval {
-                        run: if readable {
-                            |_, env, mooring, child| nested(&env, mooring, child, true)
-                        } else {
-                            |_, env, mooring, child| nested(&env, mooring, child, false)
-                        },
-                        ..crate::shell::evaluator::STAGE_EVAL
+                    let eval: super::super::StageEval = if readable {
+                        |_, env, mooring, child| nested(&env, mooring, child, true)
+                    } else {
+                        |_, env, mooring, child| nested(&env, mooring, child, false)
                     };
                     super::super::PipeNode::run(
                         &[compile_one("echo unused")],

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b94ee5fd
+generated_at_commit: decc891c
 generated_at_date: 2026-12-14
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/]
 ---
@@ -29,7 +29,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/]
 ## Beside the shell
 
 - `signature.rs` — Σ, the natives and frozen prelude as typed bindings; `lookup` resolves ρ, then the prelude, then the natives. `union.rs` reads ρ together with the prelude.
-- `close.rs` — `ValClos::close` and `ValClos::thunk`, which restrict ρ at formation ([[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]).
+- `close.rs` — `ValClos::close`, which restricts ρ at formation ([[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]), and `ValClos::close_argv`, which closes an argv, a spread contributing its list's elements.
 - `coerce.rs`, `compare.rs` — argument decoders on `VClosRef`, including `EnvVars::decode`; structural `equals` and `compare`.
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerStack`, `HandlerFrame`, `HandlerEntry` ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).

@@ -16,8 +16,8 @@ use crate::io::{self, Sink};
 use crate::ir::Name;
 use crate::ir::Redirects;
 use crate::ir::{
-    Argv, Binding, CaseArm, CommandName, CommandWord, Comp, CompKind, Env, Pattern, Prim, VClosRef,
-    Val, ValClos, ValListElem, View, is_synthetic,
+    Binding, CaseArm, CommandName, CommandWord, Comp, CompKind, Env, Pattern, Prim, Val, ValClos,
+    View, is_synthetic,
 };
 use crate::process::Scope;
 use crate::shell::builtins::concurrency::{self, legible_title};
@@ -283,20 +283,6 @@ fn run_boundary(
         .into());
     }
     super::call::run_native(entry, argv, site, span, mooring, shell)
-}
-
-pub(crate) fn close_argv(argv: &Argv, env: &Env, sig: &Signature) -> Result<Vec<ValClos>, Error> {
-    let mut out = Vec::with_capacity(argv.len());
-    for elem in argv {
-        match elem {
-            ValListElem::Single(v) => out.push(ValClos::close(&v.item, env, sig)?),
-            ValListElem::Spread(v) => {
-                let value = ValClos::close(&v.item, env, sig)?;
-                out.extend(value.as_list("spread")?.iter().map(VClosRef::into_owned));
-            }
-        }
-    }
-    Ok(out)
 }
 
 pub(crate) fn close_redirects(
@@ -669,7 +655,7 @@ impl<'m> Stack<'m> {
             CompKind::Exec(exec) => self.step_exec(exec, span, &env, shell)?,
 
             CompKind::Pipeline { stages } => Either::Right(pipeline::PipeNode::run(
-                stages, &env, STAGE_EVAL, mooring, shell,
+                stages, &env, evaluate, mooring, shell,
             )?),
 
             CompKind::Capture(body) => {
@@ -822,7 +808,7 @@ impl<'m> Stack<'m> {
     ) -> Settled<Next> {
         let mooring = self.mooring;
         shell.poll()?;
-        let argv = close_argv(&exec.argv, env, &shell.sig)?;
+        let argv = ValClos::close_argv(&exec.argv, env, &shell.sig)?;
         let redirs = close_redirects(&exec.redirects, env, &shell.sig)?;
         match Resolution::of(&exec.head, env, shell) {
             Resolution::Env(v) => {
@@ -1141,12 +1127,6 @@ impl Machine<'_> {
         }
     }
 }
-
-/// What the runtime's pipeline stages call back into: the one recursion.
-pub(crate) const STAGE_EVAL: pipeline::StageEval = pipeline::StageEval {
-    run: evaluate,
-    close_argv,
-};
 
 /// The initial configuration ⟨(M, ρ), ε⟩, run to an answer.
 pub(crate) fn evaluate(

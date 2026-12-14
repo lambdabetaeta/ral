@@ -48,13 +48,7 @@ impl Placement {
                     Ok(terminal) => Ok((Group::Owns, terminal)),
                     Err((prepared, error)) => Err((
                         Self::Tenant(prepared),
-                        Unstarted::Refused(super::prepare_io(
-                            crate::fact::PrepareStep::TerminalHandover,
-                            crate::fact::PrepareSubject::Group(
-                                u64::from(leader.label().as_raw().unsigned_abs()).into(),
-                            ),
-                            &error,
-                        )),
+                        Unstarted::Refused(super::handover_refused(leader, &error)),
                     )),
                 };
             }

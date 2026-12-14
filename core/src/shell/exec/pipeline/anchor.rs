@@ -3,7 +3,7 @@
 //! successors.  Its byte protocol is read by `AnchorProcess` in `group.rs`.
 
 /// Serve the pipeline anchor: block reading stdin to EOF — the parent's
-/// `AnchorProcess::finish` closing its release pipe.  It spawns nothing, so
+/// `AnchorProcess::end` closing its release pipe.  It spawns nothing, so
 /// it pins nothing.  SIGPIPE is at its default; every termination signal is
 /// swallowed and reported instead; the three stop signals are ignored
 /// outright, so the anchor never stops and never needs resuming.
@@ -12,14 +12,14 @@ pub(crate) fn serve() -> u8 {
     use crate::process::signal::{Disposition, catch, install};
     use std::io::Write;
 
-    crate::uutils::init_signal_dispositions();
+    let piped = install(libc::SIGPIPE, Disposition::Default);
     let caught = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
         .into_iter()
         .try_for_each(|sig| catch(sig, report_signal));
     let ignored = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU]
         .into_iter()
         .try_for_each(|sig| install(sig, Disposition::Ignore));
-    if caught.and(ignored).is_err() {
+    if piped.and(caught).and(ignored).is_err() {
         return 1;
     }
     // Zero admits the terminal loan only after every handler is installed.

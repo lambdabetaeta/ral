@@ -3,7 +3,7 @@
 use super::Error;
 use super::signature::{Signature, lookup};
 use crate::fact::{EvalFailure, Reason};
-use crate::ir::{Env, Val, ValClos};
+use crate::ir::{Argv, Env, VClosRef, Val, ValClos, ValListElem};
 
 impl ValClos {
     /// Close one layer, pulling Σ's answers into ρ for direct names only.
@@ -41,6 +41,21 @@ impl ValClos {
         })?;
         Ok(Self::from_parts(val.clone(), captured))
     }
+
+    /// Close each argument; a spread contributes its list's elements.
+    pub(crate) fn close_argv(argv: &Argv, env: &Env, sig: &Signature) -> Result<Vec<Self>, Error> {
+        let mut out = Vec::with_capacity(argv.len());
+        for elem in argv {
+            match elem {
+                ValListElem::Single(v) => out.push(Self::close(&v.item, env, sig)?),
+                ValListElem::Spread(v) => {
+                    let value = Self::close(&v.item, env, sig)?;
+                    out.extend(value.as_list("spread")?.iter().map(VClosRef::into_owned));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn missing(name: &str, env: &Env, sig: &Signature) -> Error {
@@ -62,7 +77,7 @@ fn missing(name: &str, env: &Env, sig: &Signature) -> Error {
 mod tests {
     use super::*;
     use crate::io::terminal::{InteractiveMode, TerminalState};
-    use crate::ir::{Binding, VClosRef, View};
+    use crate::ir::{Binding, View};
     use crate::source::Spanned;
     use crate::ty::{Binders, Ty};
     use std::sync::Arc;

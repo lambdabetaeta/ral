@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b94ee5fd
+generated_at_commit: decc891c
 generated_at_date: 2026-12-14
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/handle.rs, core/src/handle/, core/src/uutils.rs]
 ---
@@ -43,5 +43,5 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 ## Bundled tools (`uutils.rs`)
 
 - `declare_coreutils!` (`cross` and `unix` lists, `COREUTILS_UNIX_ONLY_TOOLS`), `DIFFUTILS_TOOLS` (`cmp`, `diff`), `RIPGREP_TOOLS` (`rg`).
-- `bundled_tools` (this build), `bundleable_tools` (any build), `bundled_name` and `bundled` (classify a head); `uutils_invoke` dispatches, `serve` is the `--ral-bundled-tool` entry.
+- `bundled_tools` (this build), `bundleable_tools` (any build), `bundled_name` and `bundled` (classify a head); `serve` is the `--ral-bundled-tool` entry, whose `invoke` dispatches over the three families.
 - A bundled head is a `Program::Tool`, never a manifest row: it runs as a re-exec'd child ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]], [[invariants/ral-is-one-executable|ral-is-one-executable]]).

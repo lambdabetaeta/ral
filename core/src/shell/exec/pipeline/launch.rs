@@ -132,14 +132,16 @@ fn launch_external_stage_direct(
             let io =
                 io.map_err(|e| crate::shell::runtime::Break::from(command.connection_error(&e)))?;
             let started = command.start(io, placement, &shell.scope)?;
-            let payload = started.spawned.group.enveloped().cloned();
-            let stage = started.register(slot, payload);
-            Ok((stage, held))
+            Ok((started, held))
         })();
         match launched {
-            Ok((mut stage, held)) => {
-                let prov = shell.local.audit.call_site().clone();
-                stage.end.settlement.frame = Some(Box::new(StageFrame { prov, record }));
+            Ok((started, held)) => {
+                let frame = StageFrame {
+                    prov: shell.local.audit.call_site().clone(),
+                    record,
+                };
+                let payload = started.spawned.group.enveloped().cloned();
+                let (stage, _joined) = started.register(slot, payload, Some(Box::new(frame)));
                 Ok((stage, held))
             }
             Err(broke) => {
@@ -155,7 +157,7 @@ mod tests {
     use super::*;
 
     /// A lone child and a nested pipeline both preserve the stage owner's
-    /// source, including EOF selected after a refused handoff.
+    /// source, including EOF selected where no terminal is lent.
     #[test]
     fn a_stages_external_reads_the_stages_stdin_however_it_runs() {
         for input in [TerminalInput::Readable, TerminalInput::Withheld] {

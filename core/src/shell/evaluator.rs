@@ -15,8 +15,6 @@ use crate::ty::Scheme;
 use std::sync::Arc;
 
 pub use crate::shell::exec::capture::with_capture;
-#[cfg(all(test, unix))]
-pub(crate) use machine::STAGE_EVAL;
 
 // ── Phrases ──────────────────────────────────────────────────────────────
 

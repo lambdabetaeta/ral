@@ -1278,18 +1278,6 @@ mod foreground {
         assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
     }
 
-    fn assert_handoff_refusal(refusal: &Error) {
-        let described = refusal.describe();
-        assert!(
-            described.contains("could not hand the terminal"),
-            "{refusal}"
-        );
-        assert!(
-            described.contains(&std::io::Error::from_raw_os_error(libc::ENOTTY).to_string()),
-            "the handoff must name the real non-controlling-tty error: {refusal}"
-        );
-    }
-
     /// Placement cases live in the process table. Here the real handoff must
     /// return `Refused` (not `Program` or `Stopped`), having killed and reaped its child.
     #[test]
@@ -1313,7 +1301,7 @@ mod foreground {
                 let Err(Unstarted::Refused(refusal)) = result else {
                     panic!("a failed handoff must refuse the start");
                 };
-                assert_handoff_refusal(&refusal);
+                terminal::assert_handoff_refusal(&refusal);
             },
         );
     }
@@ -1372,7 +1360,7 @@ mod foreground {
                         .map_err(|failure| failure.settle(&scope))
                     {
                         Err(Break::Error(refusal)) => {
-                            assert_handoff_refusal(&refusal);
+                            terminal::assert_handoff_refusal(&refusal);
                             Err(refusal.describe().into_owned())
                         }
                         Err(other) => panic!("expected handoff refusal, got {other:?}"),

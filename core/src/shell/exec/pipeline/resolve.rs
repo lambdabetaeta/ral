@@ -3,7 +3,6 @@
 
 use super::super::command::{Command, Request};
 use super::super::resolve::Resolution;
-use super::StageEval;
 use crate::ir::{Comp, CompKind, Env, ValClos};
 use crate::shell::runtime::{Break, Settled, Shell};
 use std::sync::Arc;
@@ -27,7 +26,7 @@ pub(super) enum StageLaunch {
 /// capture tees them, and a direct stage has no shell.  Admission is
 /// `Command::admit`'s at launch, so a command the grant denies still routes through
 /// here and refuses as an ordinary error.
-fn resolve_launch(stage: &Comp, env: &Env, eval: StageEval, shell: &Shell) -> Settled<StageLaunch> {
+fn resolve_launch(stage: &Comp, env: &Env, shell: &Shell) -> Settled<StageLaunch> {
     let CompKind::Exec(exec) = &stage.item else {
         return Ok(StageLaunch::Thread);
     };
@@ -39,7 +38,7 @@ fn resolve_launch(stage: &Comp, env: &Env, eval: StageEval, shell: &Shell) -> Se
     }
     Ok(StageLaunch::Direct {
         command,
-        args: (eval.close_argv)(&exec.argv, env, &shell.sig).map_err(|error| {
+        args: ValClos::close_argv(&exec.argv, env, &shell.sig).map_err(|error| {
             Break::from(error).locate(&exec.head.name().written(), stage.span, shell)
         })?,
     })
@@ -49,11 +48,10 @@ fn resolve_launch(stage: &Comp, env: &Env, eval: StageEval, shell: &Shell) -> Se
 pub(super) fn resolve_pipeline(
     stages: &[Arc<Comp>],
     env: &Env,
-    eval: StageEval,
     shell: &Shell,
 ) -> Settled<Vec<StageLaunch>> {
     stages
         .iter()
-        .map(|stage| resolve_launch(stage, env, eval, shell))
+        .map(|stage| resolve_launch(stage, env, shell))
         .collect()
 }

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: decc891c
+verified_at_date: 2026-12-14
 anchors: [Command::prepare, Prepared::start, Prepared::detach, Program::unstarted, Program::exec_error, ending, exit_error, StartFailure::settle, Unstarted, Launch::born, ChildSetup::install, Placement::land]
 ---
 
@@ -45,7 +45,7 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 - The owner decision (`Shell::group_owner`) gathers stage membership or the session's permit once. `Placement::command` turns it into `Join`, `Tenant`, `Inherit` or `NewSession`, and `Placement::input` fixes whether terminal stdin is readable before the source is wired.
 - A permit is captured before the spawn, because even a background child can change modes. `Placement::land` lends the foreground to the fresh group, borrowing the leader's pin so no number stands in for it.
 - A direct tenant is lent after its report is heard. A Linux envelope's payload lands in a session of its own: it keeps readable stdin and a restoration-only hold, with no handoff and no key attribution.
-- A pipeline captures before spawning its anchor and lends once the anchor reports readiness. Success selects readable input for every stage; no permit, or a refusal, selects withheld input, restored at once because only the anchor exists.
+- A pipeline captures before spawning its anchor and lends once the anchor reports readiness. Success selects readable input for every stage, and no permit withheld input. A refusal refuses the pipeline with the tenant's own `TerminalHandover` refusal (`handover_refused`), restored at once because only the anchor exists ([[design/exec|exec]]).
 - **A refused handoff may follow effects.** It is `Unstarted::Refused` naming the operation and the OS error; the command may already have written output. It is settled in the order above, with the saved state released after the child is reaped.
 - **A failed start owns the drains it already started.** `Prepared::start` returns a `StartFailure` carrying the reason and those drains. A lone run settles them before propagating the reason. A pipeline first rolls back its owner and joins, then settles them, so a surviving descendant never holds a join open. No kill callback retains a reaped group id.
 

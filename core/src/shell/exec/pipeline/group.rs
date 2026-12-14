@@ -32,7 +32,8 @@ pub(super) enum PipelineGroup {
 
 impl PipelineGroup {
     /// An owning group: the anchor, spawned and witnessed at once, so no
-    /// signal it swallows can land before someone is reading for it.
+    /// signal it swallows can land before someone is reading for it.  A
+    /// refused handover of `prepared` refuses the pipeline.
     pub(super) fn prepare(
         tx: Sender<Event>,
         prepared: Option<PreparedTerminalLoan>,
@@ -44,12 +45,12 @@ impl PipelineGroup {
             Some(prepared) => match prepared.lend(anchor.child.leader_group()) {
                 Ok(terminal) => (terminal, TerminalInput::Readable),
                 Err((prepared, error)) => {
-                    crate::dbg_trace!("pipeline terminal handoff", "{error}");
-                    // Only the anchor exists: it reads its release pipe and
-                    // reports signals, never changes modes. No stage needs
-                    // tearing down before this restoration and fallback.
+                    // Only the anchor exists, and it never changes modes, so
+                    // they are restored at once; the pipeline is refused as a
+                    // tenant is.
                     drop(prepared);
-                    (TerminalHold::default(), TerminalInput::Withheld)
+                    let leader = anchor.child.leader_group();
+                    return Err(crate::process::launch::handover_refused(leader, &error).into());
                 }
             },
         };
@@ -316,20 +317,18 @@ mod tests {
         }
     }
 
-    /// Anchor readiness settles the loan before any stage exists.
+    /// A refused anchor handoff refuses the pipeline with a lone tenant's
+    /// refusal, its modes restored before any stage exists.
     #[test]
-    fn a_refused_anchor_handoff_selects_withheld_before_stage_launch() {
-        use crate::io::Source;
+    fn a_refused_anchor_handoff_refuses_the_pipeline_and_restores_modes() {
         use crate::process::{TerminalAccess, TerminalLease};
         use crate::test_helper::terminal::{self, Mode};
         use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
         terminal::isolated(
-            "shell::exec::pipeline::group::tests::a_refused_anchor_handoff_selects_withheld_before_stage_launch",
+            "shell::exec::pipeline::group::tests::a_refused_anchor_handoff_refuses_the_pipeline_and_restores_modes",
             Mode::NonControlling,
             |pty| {
-                let mut shell = crate::test_helper::core_shell();
-                shell.io.stdin = Source::Terminal;
                 let home = DurableRoot::default().child();
                 let lease = TerminalLease::mint_at_startup(true).expect("lease");
                 let permit = TerminalAccess::Leased
@@ -342,23 +341,17 @@ mod tests {
                 tcsetattr(pty.slave(), OptionalActions::Now, &changed)
                     .expect("change modes while preparation holds them");
                 let (tx, rx) = std::sync::mpsc::channel();
-                let (mut group, terminal, input) = PipelineGroup::prepare(tx, Some(prepared))
-                    .expect("anchor readiness and refused handoff settle");
-                assert!(matches!(input, TerminalInput::Withheld));
-                assert_eq!(terminal.pressed(), None);
+                let Err(Break::Error(refusal)) = PipelineGroup::prepare(tx, Some(prepared)) else {
+                    panic!("a refused anchor handoff must refuse the pipeline");
+                };
+                terminal::assert_handoff_refusal(&refusal);
                 terminal::assert_modes(&tcgetattr(pty.slave()).expect("restored modes"), &before);
-                assert!(rx.try_recv().is_err(), "readiness is not a stage event");
-                let stdin = super::super::launch::stage_stdin(
-                    super::super::route::ByteIn::Parent,
-                    &shell,
-                    &home,
-                    input,
-                )
-                .expect("first thread stage input");
-                assert!(matches!(stdin, Source::Empty));
-                group.end_anchor();
-                drop(terminal);
-                drop(group);
+                // The ended anchor's own death may race its unsubscription.
+                assert!(
+                    rx.try_iter()
+                        .all(|event| matches!(event, Event::AnchorDied)),
+                    "readiness is not a heard signal"
+                );
             },
         );
     }

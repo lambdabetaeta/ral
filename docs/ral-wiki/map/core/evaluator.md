@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: decc891c
+generated_at_date: 2026-12-14
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
 
@@ -13,7 +13,7 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
   - `apply(val, args, mooring, shell)` is `pub`: builtins that take functions and `ral`'s plugin builtins call it. `with_capture` is re-exported from `shell::exec::capture`.
 - `evaluator/machine.rs` — `Machine`, `Stack` (the frames and the run's `mooring`), `Frame`, and `Stack::step`.
   - `evaluate` runs ⟨(M, ρ), ε⟩; `apply` forces a thunk or builtin to arguments; both are `pub(crate)`.
-  - `STAGE_EVAL` is the entry through which `shell/exec/` pipeline stages re-enter the machine ([[map/core/exec|exec]]).
+  - `shell/exec/` pipeline stages re-enter the machine through `machine::evaluate`, handed in as the `StageEval` ([[map/core/exec|exec]]).
   - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack; the frame stack is capped by `session.stack_limit`, checked before any effect is installed.
   - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `use` runs its linked module through `shell::load::run_module`; `Exec` resolves its head to a binding, handler, base handler or external ([[internals/handler-dispatch|handler-dispatch]]).
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
