@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: effa79d3
+generated_at_date: 2026-12-14
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -16,13 +16,13 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 ## Composition: `policy.rs`
 
 - `for_invocation(cwd, scratch, base_name, extension, restrict_files, own)` freezes against the cwd and scratch, reads `provider::credential_files()` and returns `Invocation { stack, restricts }`. `lib.rs::run` passes `sandbox::pinned_arg0()` as `own`.
-- `for_workspace(base, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
+- `for_workspace(base, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each frozen from typed `Axes`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
 - **Ceiling.** `resolve_base` loads the named base; an `--extend` file loads as a `Fragment` and `GrantLayer::extend` adds it, still one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
 - **Restricts.** Each `--restrict` file is pushed as its own layer.
 - **Deny layers**, only when `!stack.fs_is_top()`: one over the restrict files' paths (if any), one over every product's credential files. They are separate layers so no profile can omit them and no `--extend` can widen them; the `--extend` file is not denied.
 - **Self layer**, only when `!stack.exec_is_top()`: `self_layer` excludes the binary `own` names from exec. `own: None` refuses as `PolicyFailure::OwnBinaryUnpinned`.
 - `dangerous` with no restrict adds no layer, so no launch needs an OS sandbox.
-- `deny_layer` and `self_layer` build typed `Axes`; `carve_out` encodes them as a `GrantValue` and decodes it with `decode_fragment` ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
+- `deny_layer` and `self_layer` build typed `Axes`; `carve_out` freezes them with `Axes::fragment` and extends the top by the fragment ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
 - What these layers guarantee is [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]].
 
 ## Loading and bases: `policy/`

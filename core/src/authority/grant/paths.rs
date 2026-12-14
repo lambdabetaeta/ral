@@ -68,7 +68,7 @@ impl<W: Polar> GrantPath<W> {
     /// On a spelling the decoder drops as dead: no fixture's rule is one.
     #[cfg(test)]
     pub(crate) fn walk(written: FrozenPath) -> Result<GrantPath<W::Grant>, Error> {
-        super::Placed::<W>::absolute(&written.into_string())?
+        super::freeze::Placed::<W>::absolute(&written.into_string())?
             .expect("a fixture's rule is absolute under this platform's rules")
             .grant()
     }

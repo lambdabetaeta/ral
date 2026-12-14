@@ -8,7 +8,7 @@ use super::*;
 use crate::authority::grant::freeze::FreezeCtx;
 use crate::ir::ValClos;
 use crate::path::{self, Excluded, FrozenPath, Trace};
-use crate::shell::grant::{decode_capability_map, decode_grant};
+use crate::shell::grant::decode_capability_map;
 use crate::test_helper::{self, Tree, layer, trace};
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -302,11 +302,11 @@ fn every_flag() -> Vec<Flag> {
         .collect()
 }
 
-/// The `deny_all` grant value, resolved as any other, withholds every axis.
+/// `deny_all`, frozen as any axes are, withholds every axis.
 #[test]
 fn deny_all_withholds_every_verb() {
-    let value = crate::authority::grant::value::GrantValue::deny_all();
-    let nothing = decode_grant(value.as_ref(), "test", &test_ctx("/h")).unwrap();
+    let axes = crate::authority::grant::value::Axes::deny_all();
+    let nothing = axes.freeze("test", &test_ctx("/h")).unwrap();
     assert!(nothing.exec().is_some_and(|e| e.allows().next().is_none()));
     assert!(nothing.fs().is_some_and(|f| !f.is_top()));
     let stack = test_helper::stack([nothing]);

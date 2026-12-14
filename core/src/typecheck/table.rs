@@ -18,10 +18,7 @@ pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
 use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
 use super::unify::{CompHead, CompId, TyId, Unifier};
-use crate::fact::{
-    GrantFailure, GrantFailureUnknownVocabulary, RefusedGrantKey, UnknownField, Vocabulary,
-};
-pub(crate) use crate::text::code;
+use crate::fact::{GrantFailure, GrantFailureUnknownVocabulary, UnknownField, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, TAG_PREFIX, Ty, closed_record};
 
 /// Which declared table.  An enum rather than a name, so a lookup cannot miss.
@@ -46,8 +43,6 @@ pub enum Holds {
     Table(&'static Table),
     /// A list of a total table; a written list is checked element by element.
     Each(&'static Table),
-    /// Known, and refused, with advice of its own rather than "unknown key".
-    Refused(RefusedGrantKey),
 }
 
 /// The tags one closed variant row offers, as the words a clash with it uses.
@@ -148,7 +143,6 @@ impl Key {
             Holds::Table(sub) => sub.ty(b),
             Holds::Each(sub) => Ty::list(sub.ty(b)),
             Holds::Handlers => handlers_ty(),
-            Holds::Refused(_) => unreachable!("a refused key is no field"),
             Holds::CatchAll => unreachable!("only within's partial table holds a catch-all"),
         }
     }
@@ -193,8 +187,7 @@ impl fmt::Debug for Table {
 }
 
 impl Table {
-    /// The closed record of a total table's keys, drawn under `b`; a refused
-    /// key is no field.
+    /// The closed record of a total table's keys, drawn under `b`.
     ///
     /// # Panics
     /// If the table is partial: its keys are clauses, not fields.
@@ -205,20 +198,14 @@ impl Table {
             self.form
         );
         let fields: Vec<_> = (self.keys.iter())
-            .filter(|key| !matches!(key.holds, Holds::Refused(_)))
             .map(|key| (key.label, key.ty(b)))
             .collect();
         closed_record(&fields)
     }
 
-    /// The labels this table offers a writer — every key but a refused one,
-    /// which is known and is not on offer.
+    /// The labels this table offers a writer.
     pub fn offered(&self) -> Vec<&'static str> {
-        self.keys
-            .iter()
-            .filter(|k| !matches!(k.holds, Holds::Refused(_)))
-            .map(|k| k.label)
-            .collect()
+        self.keys.iter().map(|k| k.label).collect()
     }
 
     /// A key this table does not name, with its declared alternatives.

@@ -112,14 +112,14 @@ pub use invalid::{
     CodecJsonNumberFailure, CsvDeserializeCause, CsvPosition, CsvReadFailure,
     CsvReadFailureDeserialize, CsvReadFailureUnequalLengths, CsvReadFailureUtf8, GitPointerFailure,
     GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax, GrantFailure, GrantFailureAbsolutePath,
-    GrantFailureGitPointer, GrantFailureOutsideHome, GrantFailureRefusedKey,
-    GrantFailureRelativeAnchor, GrantFailureSubpath, GrantFailureUnknownVocabulary,
-    GrantFailureUnwalkable, GrantFailureWorldSelector, HalfOpenRange, HomeClassification,
-    InvalidCause, InvalidFailure, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
-    LiteralOrRegex, MissingGrantAnchor, Multiline, NonData, NumberFailure, NumberRange,
-    PathFailure, PathFailureGlob, PathFailureNoProcessCwd, PathFailureNotUnicode,
-    PathFailureNotWorkingDirectory, RefusedGrantKey, RelativeSubpathRefusal, RuntimeSigilFailure,
-    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, Utf8Subject, Vocabulary, WorldRelation,
+    GrantFailureGitPointer, GrantFailureOutsideHome, GrantFailureRelativeAnchor,
+    GrantFailureSubpath, GrantFailureUnknownVocabulary, GrantFailureUnwalkable,
+    GrantFailureWorldSelector, HalfOpenRange, HomeClassification, InvalidCause, InvalidFailure,
+    JsonPointerCause, JsonValueFailure, JsonValueNumberCause, LiteralOrRegex, MissingGrantAnchor,
+    Multiline, NonData, NumberFailure, NumberRange, PathFailure, PathFailureGlob,
+    PathFailureNoProcessCwd, PathFailureNotUnicode, PathFailureNotWorkingDirectory,
+    RelativeSubpathRefusal, RuntimeSigilFailure, RuntimeSigilFailureTilde, RuntimeSigilFailureXdg,
+    Utf8Subject, Vocabulary, WorldRelation,
 };
 pub use invariant::InvariantFailure;
 pub use io::{

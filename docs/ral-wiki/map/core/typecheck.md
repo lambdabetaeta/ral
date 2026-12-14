@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: effa79d3
+generated_at_date: 2026-12-14
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
 

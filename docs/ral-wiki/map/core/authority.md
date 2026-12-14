@@ -1,12 +1,12 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: effa79d3
+generated_at_date: 2026-12-14
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
 
 # Map: core / authority
 
-**`authority/` resolves grants into stacked layers and judges requests in process: policy, grant, guard, and the grant decoder in `shell/grant`; this page points at their files.** The OS projection of the same layers is [[map/core/sandbox|sandbox]]; the walk and handles they judge are [[map/core/path|path]].
+**`authority/` resolves grants into stacked layers and judges requests in process: policy, grant, guard, and the grant parser in `shell/grant`; this page points at their files.** The OS projection of the same layers is [[map/core/sandbox|sandbox]]; the walk and handles they judge are [[map/core/path|path]].
 
 ## `core/src/authority/`
 
@@ -29,18 +29,18 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ### `grant/` — construction from authored values
 
-- `value.rs` — the grant value as data: `Axes` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`), `ExecTable`, `FsTable`, `Target` (`Name`, `File`, `Dir`), `GrantValue` (made only by encoding `Axes`; `deny_all`), `LayerValue` and `printed` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
-- `freeze.rs` — the freeze: `FreezeCtx` (the anchor), `Place`, `Anchor`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
+- `value.rs` — the grant value as data: `Axes` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`), `ExecTable`, `FsTable`, `Target` (`Name`, `File`, `Dir`, `Select`), `Axes::deny_all`, `GrantValue` (made only by encoding `Axes`), `LayerValue` and `printed` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- `freeze.rs` — the anchor and the walk of one place: `FreezeCtx`, `Place`, `Anchor`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world`; the error-path steps `at`, `at_field`, `at_index`, `at_payload` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
-- `resolve.rs` — `Keyed`, `name_rules`: a walked exec target becomes rules, including `PATH` lookup.
+- `resolve.rs` — the one freeze, `Axes::freeze` and `Axes::fragment`: every place, target and selector walked into a `GrantLayer`, with every refusal of a spelling; `Keyed` and `name_rules` make a walked exec target rules, including `PATH` lookup ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
 - `host.rs` — `Baseline::of_env` / `of_home`: the system reads as prefixes.
-- `builder.rs` — test builders `Capabilities`, `ExecGrant`, `ExecKey`, `FsPolicy` (`cfg(test)` or `test-util`); they spell a grant value, which the one decoder resolves.
+- `builder.rs` — test builders `Capabilities`, `ExecGrant`, `ExecKey`, `FsPolicy` (`cfg(test)` or `test-util`); they spell a grant value, which the one parser and the one freeze resolve.
 
 ## `core/src/shell/`
 
-- `grant.rs` — `Shell::freeze_ctx`, `Shell::decode_grant`, `Shell::decode_grant_with_env`; re-exports the decoder and the spawn types.
-- `grant/decode.rs` — the one decoder: `decode_capability_map` (crate-private), `decode_grant`, `decode_fragment` ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- `grant.rs` — `Shell::freeze_ctx`, `Shell::decode_grant`, `Shell::decode_grant_with_env`, and `Shell::freeze_grant` for axes the host writes; re-exports the decoder and the spawn types.
+- `grant/decode.rs` — the one parser, `parse` (crate-private), which reads a capability value as its `Axes`, and the decoder it makes with the freeze: `decode_capability_map` (crate-private), `decode_grant`, `decode_fragment` ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `load/profile.rs` — `load_capabilities_from_{str,path}`, `load_fragment_from_{str,path}`, `apply_session_profiles`: a `.ral` profile checked and run closed, then decoded.
 - `grant/spawn.rs` (`SpawnGrant`) is [[map/core/transport|transport]]'s; the shell adapter `Shell::{locate, judge, check, sandbox_projection}` is in `runtime/state/checks.rs`, mapped in [[map/core/shell-state|shell-state]].
 

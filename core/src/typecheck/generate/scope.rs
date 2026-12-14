@@ -153,8 +153,7 @@ impl Generator {
         let missing: Vec<_> = table
             .keys
             .iter()
-            .filter(|key| table.total && !matches!(key.holds, Holds::Refused(_)))
-            .filter(|key| !opts.shape().contains_key(key.label))
+            .filter(|key| table.total && !opts.shape().contains_key(key.label))
             .collect();
         if !missing.is_empty() {
             self.diagnose(TypeErrorKind::OptionsMissing {
@@ -208,15 +207,6 @@ impl Generator {
                     found: Unwritten::of(value),
                 });
                 self.val(value, at).1
-            }
-            Holds::Refused(cause) => {
-                let (_, node) = self.val(value, at);
-                self.diagnose(TypeErrorKind::RefusedKey {
-                    form: table.form,
-                    key: key.label,
-                    advice: cause.advice(),
-                });
-                node
             }
             Holds::At(_) | Holds::Handlers | Holds::Table(_) | Holds::Each(_) => {
                 let declared = self.key_ty(instance, key);
@@ -615,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn grant_options_keep_unknown_refused_and_vocabulary_refusals_distinct() {
+    fn grant_options_keep_unknown_and_vocabulary_refusals_distinct() {
         let mut generator = generator();
         let caps = fields(vec![
             ("missing", Spanned::new(at(1), Val::Unit)),
@@ -627,8 +617,8 @@ mod tests {
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(matches!(errors[0].kind, TypeErrorKind::UnknownKey { .. }));
         assert!(matches!(
-            errors[1].kind,
-            TypeErrorKind::RefusedKey { key: "detach", .. }
+            &errors[1].kind,
+            TypeErrorKind::UnknownKey { key, .. } if key == "detach"
         ));
         assert!(matches!(errors[2].reason, Some(Reason::Vocabulary(_))));
         assert_eq!(errors[2].pos, Some(at(3)));
@@ -1409,13 +1399,7 @@ mod tests {
             panic!("{source}: {errors:?}")
         };
         assert!(
-            matches!(
-                error.kind,
-                TypeErrorKind::RefusedKey {
-                    key: "capabilities",
-                    ..
-                }
-            ),
+            matches!(&error.kind, TypeErrorKind::UnknownKey { key, .. } if key == "capabilities"),
             "{error:?}"
         );
     }

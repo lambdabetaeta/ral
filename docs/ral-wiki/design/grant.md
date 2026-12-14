@@ -40,7 +40,7 @@ Restricting one axis restricts no other: ``grant [fs: [...]] { … }`` leaves th
 - **The axes are syntax.** `grant` writes its axes in its own bracket, as `case` writes its arms. A misspelled axis is refused before the program runs; a bound bundle (`grant $o { … }`), a spread and a repeated axis are parse errors, since each hides which axes are written. `[]` is the empty grant.
 - **The values are typed data**: places and targets are tagged variants (`` `cwd src ``, `` `name git ``, `` `dir `system ``) and ordinary terms, so ``grant [fs: [read: $paths]]`` is a grant and a misspelled tag fails statically, naming the tags on offer ([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
 - **Every list is a set.** Repeats are idempotent; extension joins verb lists.
-- A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form decode through one decoder ([[design/capability-freeze|capability-freeze]]).
+- A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form are read by one parser and resolved by one freeze, the freeze a host's own axes go through ([[design/capability-freeze|capability-freeze]]).
 - **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). An empty list is omitted, and a layer that runs every program shows as its base grant followed by the fragment that extends it.
 
 ## Selectors

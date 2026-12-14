@@ -4,17 +4,12 @@
 //! is checked against what the dispatcher passes it and reads back.
 
 use super::{Holds, Key, Table, Vocab, returning};
-use crate::fact::{RefusedGrantKey, Vocabulary};
+use crate::fact::Vocabulary;
 use crate::shell::runtime::{Guard, KeyPress, hook_events};
 use crate::ty::{Binders, CompTy, Ty, Typed, closed_record};
 use crate::typecheck::error::{Collection, Reason};
 
-/// The plugin manifest's four keys, and the fifth that is refused.
-///
-/// A plugin runs with host authority and the manifest cannot narrow it, so
-/// `capabilities:` earns its own sentence rather than being folded into
-/// "unknown key, here is the list": the advice is the only thing that
-/// message carries.
+/// The plugin manifest's four keys.
 pub(super) static MANIFEST: Table = Table {
     form: "plugin manifest",
     keys: &[
@@ -41,12 +36,6 @@ pub(super) static MANIFEST: Table = Table {
             holds: Holds::At(keybindings),
             blank: Some("[]"),
             reason: Some(Reason::Keybindings),
-        },
-        Key {
-            label: "capabilities",
-            holds: Holds::Refused(RefusedGrantKey::ManifestCapabilitiesUnenforced),
-            blank: None,
-            reason: None,
         },
     ],
     total: true,

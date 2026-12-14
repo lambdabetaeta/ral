@@ -9,7 +9,7 @@
 use super::{Holds, Key, Table, Vocab};
 use crate::authority::grant::freeze::{Anchor, Selector};
 use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
-use crate::fact::{RefusedGrantKey, Vocabulary};
+use crate::fact::Vocabulary;
 use crate::ty::{Binders, Ty};
 use crate::typecheck::error::Reason;
 use strum::VariantArray;
@@ -18,9 +18,9 @@ use strum::VariantArray;
 ///
 /// `net`, `gpu`, `editor` and `shell` hold closed variants. `exec` and `fs`
 /// are written tables whose lists hold closed rows of exec targets and places.
-/// `decode_capability_map` judges what types cannot see — a place's subpath,
-/// an executable's name, a `~` that would never expand — and every grant that
-/// arrives as data.
+/// The parser judges every grant that arrives as data, and `Axes::freeze` what
+/// types cannot see: a place's subpath, an executable's name, a `~` that would
+/// never expand.
 pub(super) static GRANT: Table = Table {
     form: "grant",
     keys: &[
@@ -59,12 +59,6 @@ pub(super) static GRANT: Table = Table {
             holds: Holds::At(shell),
             blank: None,
             reason: Some(Reason::Vocabulary(&SHELL)),
-        },
-        Key {
-            label: "detach",
-            holds: Holds::Refused(RefusedGrantKey::DetachMovedToShell),
-            blank: None,
-            reason: None,
         },
     ],
     total: false,

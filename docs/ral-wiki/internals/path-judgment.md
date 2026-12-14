@@ -66,7 +66,7 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 
 **A layer is resolved where it is decoded; the fold of a stack is a pure function of its layers** ([[design/capability-freeze|capability-freeze]]).
 
-- `decode_capability_map` walks each spelling as it freezes it. An allowance keeps the position its walk reached (`Extent`), holding nothing; an exclusion is made by `walk_excluded`, which walks the spelling without following its last component and, where that is a link, reads its target through the link's handle and walks on. Both the link and its target are held: a link retargeted later is still the denied link, and its new target is judged on its own.
+- `Axes::freeze` walks each spelling as it freezes it. An allowance keeps the position its walk reached (`Extent`), holding nothing; an exclusion is made by `walk_excluded`, which walks the spelling without following its last component and, where that is a link, reads its target through the link's handle and walks on. Both the link and its target are held: a link retargeted later is still the denied link, and its new target is judged on its own.
 - A bare `` `name `` exec key is resolved on the `PATH` of the decoding environment; a name not found keeps its veto.
 - A walk that fails for any reason other than an absent or unenterable tail refuses the layer, naming the spelling.
 - A stack crosses a process boundary as traces; at a child read the receiver calls `GrantStack::rehold`, which walks each exclusion again at its position and holds it where the object there is the one recorded; otherwise its position and old identities still refuse, but stand unheld. Nothing is refused by reholding ([[internals/holding-a-deny|holding-a-deny]]).

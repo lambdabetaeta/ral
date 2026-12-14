@@ -12,7 +12,6 @@ mod perimeter;
 mod prelude;
 mod spans;
 
-use ral_core::fact::RefusedGrantKey;
 use ral_core::ir::{CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
 use ral_core::test_helper::rc_source;
 use ral_core::ty::Ty;
@@ -784,14 +783,15 @@ fn a_listed_manifest_missing_its_name_is_refused_by_that_key() {
     listing_checks(&hooked(""));
 }
 
-/// A refused key keeps its own sentence rather than being an unknown one.
+/// A key the manifest does not declare is an unknown key, offered the four.
 #[test]
-fn a_listed_manifest_keeps_a_refused_keys_own_sentence() {
+fn a_listed_manifest_refuses_an_undeclared_key_as_unknown() {
     let err =
         refused_manifest("[name: p, handlers: [:], hooks: [], keybindings: [], capabilities: 1]");
+    assert_eq!(err.kind.code(), "T0076", "{err:?}");
     assert_eq!(
-        err.hint().as_deref(),
-        Some(RefusedGrantKey::ManifestCapabilitiesUnenforced.advice())
+        err.message(),
+        "unknown key 'capabilities': `plugin manifest` takes name, handlers, hooks, keybindings"
     );
 }
 
@@ -999,22 +999,23 @@ fn grant_holds_gpu_to_withheld() {
     );
 }
 
-/// `detach` is a shell verb: the checker gives the advice the decoder does,
-/// inline and as a profile.
+/// A key `grant` does not declare is an unknown key, inline and as a
+/// profile, whatever it once meant.
 #[test]
-fn grant_steers_a_detach_option_to_the_shell_verb() {
+fn grant_refuses_an_undeclared_key_as_unknown() {
     let errs = raw_errors("grant [detach: true] { return 1 }");
-    assert_eq!(codes_of(&errs), ["T0026"], "{errs:?}");
-    assert_eq!(errs[0].message(), "`grant` does not take 'detach'");
-    let hint = errs[0].hint().unwrap();
-    assert!(hint.contains("`detach` is a shell verb"), "{hint}");
-    assert!(hint.contains("`` shell: [`chdir, `detach] ``"), "{hint}");
+    assert_eq!(codes_of(&errs), ["T0076"], "{errs:?}");
+    assert!(
+        errs[0].message().contains("unknown key 'detach'"),
+        "{errs:?}"
+    );
+    assert!(errs[0].hint().is_none(), "{:?}", errs[0].hint());
     let errs = table_errors(declared(Form::Grant), "return [detach: true]");
-    assert_eq!(codes_of(&errs), ["T0026"], "{errs:?}");
+    assert_eq!(codes_of(&errs), ["T0076"], "{errs:?}");
 }
 
-/// Argument restrictions are gone: `only` is an unknown key of `exec`, with
-/// no per-command advice and a suggestion only for a near miss.
+/// `only` is an unknown key of `exec`, with no hint, and a suggestion only
+/// for a near miss.
 #[test]
 fn grant_refuses_an_exec_only_list_as_an_unknown_key() {
     let src = "grant [exec: [only: [`name git]]] { return 1 }";

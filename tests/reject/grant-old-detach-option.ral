@@ -1,6 +1,5 @@
-# codes: T0026
+# codes: T0076
 # status: 1
-# at: 6:16
-# contains: does not take 'detach'
-# contains: `detach` is a shell verb
+# at: 5:16
+# contains: unknown key 'detach'
 grant [detach: false] { return 1 }

@@ -1,10 +1,11 @@
 # The freeze boundary
 
-**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** The decoder turns an authored *grant value* into a resolved `GrantLayer`, and nothing unresolved reaches the stack.
+**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** Decoding is a parse then a freeze: the parser reads an authored *grant value* as the *axes* it writes, judging shapes and walking nothing, and the freeze resolves axes into a `GrantLayer`, so nothing unresolved reaches the stack.
 
 ## A grant value is not a layer
 
 - **The grant value** is the authored record: per-axis policies over spellings (`` `cwd src ``, `` `name git ``, `` `dir `system ``). It means nothing until a host resolves it, so it is what an author writes and what crosses between hosts ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- **The axes** are the grant value's typed syntax. A host freezes the axes it writes for itself; a value that crosses is parsed into axes where it lands. One freeze resolves both, so every refusal below holds for every author.
 - **The frozen layer** is what is in force: the same axes with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
 - A layer keeps no authored copy to disagree with; it prints back as the value that decodes to it ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - Layers compose by stacking, met at each access ([[design/authority-tables|authority-tables]]); only the ceiling joins a base with a fragment, once.
@@ -15,16 +16,16 @@
 - With no unresolved form, nothing unresolved can cross a wire, and every decoded grant meets every refusal below, not only the survivor of a composition.
 - Rejected: a typestate distinguishing raw from resolved grants. It carries a marker type and a serialisation bound for no guarantee the single resolved type lacks.
 
-## What decode does
+## What the freeze does
 
-The decoder walks every spelling against one anchor (the shell's environment overlay then the host's, its logical cwd and its session scratch) and never reads the anchor again.
+The freeze walks every spelling against one anchor (the shell's environment overlay then the host's, its logical cwd and its session scratch) and never reads the anchor again.
 
 - Places are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per base directory, the last through [[invariants/an-xdg-directory-has-one-resolver|the one XDG resolver]].
 - A selector expands to directories the host chooses ([[design/grant|grant]] §Selectors).
 - An `absolute` payload is classified on the raw string, before any folding: live if absolute under the host's rules, a *dead grant* if absolute only under the other platform's, refused if under neither, so one profile loads on both. The root, the raw `/`, is tested first and is the root on every host.
 - A subpath is judged lexically, so a profile fails alike everywhere: `.` is the anchor, `..` folds and may leave it.
 
-### What the decoder refuses
+### What the freeze refuses
 
 Each refusal names the spelling and why.
 
@@ -32,7 +33,7 @@ Each refusal names the spelling and why.
 - **A path-shaped `` `name ``**: a name is a bare command name and a path is a place. Shape is judged under Windows rules on every host, so a profile refuses alike everywhere.
 - **A file key that names a directory**, the root included: it names a binary that cannot exist. The hint is `` `dir ``.
 - **An exclusion of the root, or of a link to it**: it would exclude every path.
-- **An `xdg-*` place that lands outside the home**: an attacker-set `XDG_DATA_HOME=/etc`, or a `..` subpath, would widen the grant. It is asked of the position the walk reached, so `XDG_DATA_HOME=~/link` with `link → /etc` is refused, and of every decoded grant, whether or not a later meet would intersect it away.
+- **An `xdg-*` place that lands outside the home**: an attacker-set `XDG_DATA_HOME=/etc`, or a `..` subpath, would widen the grant. It is asked of the position the walk reached, so `XDG_DATA_HOME=~/link` with `link → /etc` is refused, and of every frozen grant, whether or not a later meet would intersect it away.
 - **A `gitdir` whose `.git` pointer is not claimed back**: a `.git` file lies in the working tree, which a confined body may write. It is followed only to a git directory that names this tree back (a linked worktree's `gitdir` file, or `core.worktree`).
 - **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR`, `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
 - **A `~` or `xdg:NAME` payload under any tag**: those prefixes expand when a path is used, never in a grant.

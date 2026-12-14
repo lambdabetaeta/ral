@@ -19,7 +19,7 @@ pub(crate) use base::spawn_bases;
 pub use base::{Base, base_value, parse_base};
 use load::{absolute_in, load_capabilities_ral, load_fragment_ral};
 use ral_core::authority::grant::freeze::{FreezeCtx, Place, host_absolute};
-use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
+use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, Target};
 use ral_core::authority::policy::{GrantLayer, GrantStack, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
@@ -28,7 +28,6 @@ use ral_core::fact::{
 };
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
-use ral_core::shell::grant::{decode_fragment, decode_grant};
 use std::path::{Path, PathBuf};
 
 /// Compose a session's effective [`GrantStack`], with the restrict files'
@@ -216,23 +215,19 @@ pub fn for_workspace(
             }
         }
         if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
-            let fragment = decode_fragment(
-                GrantValue::from(Axes {
-                    fs: Some(FsTable {
-                        read: fs_read,
-                        write: fs_write,
-                        ..FsTable::default()
-                    }),
-                    exec: (!exec_allow.is_empty()).then_some(ExecTable {
-                        allow: exec_allow,
-                        ..ExecTable::default()
-                    }),
-                    ..Axes::default()
-                })
-                .as_ref(),
-                "workspace",
-                &ctx,
-            )?;
+            let fragment = Axes {
+                fs: Some(FsTable {
+                    read: fs_read,
+                    write: fs_write,
+                    ..FsTable::default()
+                }),
+                exec: (!exec_allow.is_empty()).then_some(ExecTable {
+                    allow: exec_allow,
+                    ..ExecTable::default()
+                }),
+                ..Axes::default()
+            }
+            .fragment("workspace", &ctx)?;
             ceiling = ceiling.extend(fragment);
         }
     }
@@ -241,15 +236,11 @@ pub fn for_workspace(
     stack.push(ceiling);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
     if !matches!(base, Base::Dangerous) {
-        let shell_layer = decode_grant(
-            GrantValue::from(Axes {
-                shell: Some([ShellVerb::Chdir].into()),
-                ..Axes::default()
-            })
-            .as_ref(),
-            "workspace",
-            &ctx,
-        )?;
+        let shell_layer = Axes {
+            shell: Some([ShellVerb::Chdir].into()),
+            ..Axes::default()
+        }
+        .freeze("workspace", &ctx)?;
         stack.push(shell_layer);
     }
 
@@ -299,7 +290,7 @@ fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
         ..FsTable::default()
     };
     carve_out(
-        Axes {
+        &Axes {
             fs: Some(fs),
             ..Axes::default()
         },
@@ -321,7 +312,7 @@ fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> 
         ..ExecTable::default()
     };
     carve_out(
-        Axes {
+        &Axes {
             exec: Some(exec),
             ..Axes::default()
         },
@@ -331,9 +322,8 @@ fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> 
 
 /// `t ⊕ excluded`: every request less what `excluded` denies, read as an
 /// extension of the top, as `--extend` reads a fragment.
-fn carve_out(excluded: Axes, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
-    let fragment = decode_fragment(GrantValue::from(excluded).as_ref(), "exarch", ctx)?;
-    Ok(GrantLayer::root().extend(fragment))
+fn carve_out(excluded: &Axes, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+    Ok(GrantLayer::root().extend(excluded.fragment("exarch", ctx)?))
 }
 
 #[cfg(test)]
@@ -342,7 +332,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::LayerValue;
+    use ral_core::authority::grant::value::{GrantValue, LayerValue};
     use ral_core::authority::policy::Net;
     use ral_core::data::FOValue;
     #[cfg(unix)]
@@ -407,10 +397,10 @@ mod tests {
         assert!(!stack.is_restrictive(), "{stack:?}");
     }
 
-    /// A carve-out the decoder refuses is refused in its words, hint and all.
+    /// A carve-out the freeze refuses is refused in its words, hint and all.
     #[cfg(unix)]
     #[test]
-    fn a_refused_carve_out_is_refused_in_the_decoders_words() {
+    fn a_refused_carve_out_is_refused_in_the_freezes_words() {
         let ctx = ctx_at(&std::env::temp_dir());
         let why = deny_layer(&[PathBuf::from("/")], &ctx).unwrap_err();
         let Reason::Invalid(failure) = &why.reason else {

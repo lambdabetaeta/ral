@@ -5029,7 +5029,7 @@ type, and a partial table is written.
 against that type as any computation is, through binds, sequencing, and every
 arm of `if`, `case` and `try`, each checked against the rc's type. Every tail
 meets one instance of that type. A record literal at any tail, or `()`, is
-checked key by key: each key at its field of that instance, unknown keys T0076, refused keys T0026,
+checked key by key: each key at its field of that instance, unknown keys T0076,
 duplicate keys T0022, and every missing key in one T0081 (`OptionsMissing`),
 “`rc` is missing required keys: …”, at the record, or at the tail for `()`
 and an empty file. Its hint supplies the missing keys at their empty values
@@ -5235,10 +5235,7 @@ A `Hook` is the closed variant of the six hook events, each tagged with its
 handler: `` `chpwd $h `` lists `$h` for `chpwd`. A handler is
 `U(P → F R)`, a block of one parameter, its event fixing the payload `P` and
 the result `R` (§15.6). Every key is written: an empty collection is
-`handlers: [:]`, `hooks: []`, or `keybindings: []`. A `capabilities:`
-key is refused with advice of its own: a plugin runs with the authority of the
-live session and current grant stack, which a manifest field could not narrow.
-Use `grant` around an invocation that needs narrower authority.
+`handlers: [:]`, `hooks: []`, or `keybindings: []`.
 
 Grades are the only free part of the manifest's type. A handler ending in a
 fresh unit producer, such as `return ()`, joins either grade; two handlers of
@@ -5272,8 +5269,8 @@ list is ordinary rc code.
 
 A written `plugins:` list without a spread is checked element by element
 (§15.3) against one instance of the manifest's type, so a wrong manifest is
-reported at its element. A literal manifest is checked key by key: its handler arms, a refused
-`capabilities:`, and its missing keys in one T0081. A clash is worded by the
+reported at its element. A literal manifest is checked key by key: its
+handler arms, and its missing keys in one T0081. A clash is worded by the
 key whose value clashed (§15.3): a hook's payload or result by the hook
 events, a binding by `keybindings:`, a handler by the handler map, a missing
 key with its empty value, and an unknown key with the nearest key.

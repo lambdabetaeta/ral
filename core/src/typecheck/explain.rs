@@ -6,7 +6,7 @@ use super::error::{
     Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
     UnitCall, Unwritten,
 };
-use super::table::{Holds, Key, Table, Vocab};
+use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
 use crate::fact::{ErrorRecord, Vocabulary};
@@ -80,9 +80,6 @@ impl TypeErrorKind {
             }
             Self::DuplicateField { label } => {
                 format!("this record literal writes the field '{label}' twice")
-            }
-            Self::RefusedKey { form, key, .. } => {
-                format!("`{form}` does not take '{key}'")
             }
             Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
             Self::OptionsNotWritten { form, offered, .. } => format!(
@@ -200,7 +197,6 @@ impl TypeErrorKind {
             },
             Self::RowMissingField { label } => format!("this record needs field '{label}'"),
             Self::DuplicateField { label } => format!("'{label}' was already given above"),
-            Self::RefusedKey { key, .. } => format!("'{key}' is refused here"),
             Self::UnknownKey { key, .. } => format!("no such key: '{key}'"),
             Self::OptionsNotWritten { found, .. } | Self::TableNotWritten { found, .. } => {
                 found.label()
@@ -697,7 +693,6 @@ fn unit_grades_hint(sharers: &str, kind: &TypeErrorKind) -> Option<String> {
 /// A total table written at its blanks, `…` for a key without one.
 fn spelling(table: &Table) -> String {
     let fields = (table.keys.iter())
-        .filter(|key| !matches!(key.holds, Holds::Refused(_)))
         .map(|key| format!("{}: {}", key.label, key.blank.unwrap_or("…")))
         .collect::<Vec<_>>()
         .join(", ");
@@ -726,10 +721,6 @@ fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
     };
     let form = table.form;
     match table.keys.iter().find(|key| key.label == label) {
-        Some(Key {
-            holds: Holds::Refused(refusal),
-            ..
-        }) => refusal.advice().into(),
         Some(Key {
             blank: Some(blank), ..
         }) => format!(
@@ -1003,7 +994,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              (a stream, a tree). Did you forget an argument?"
                 .to_string(),
         ),
-        TypeErrorKind::RefusedKey { advice, .. } => Some((*advice).to_string()),
         TypeErrorKind::OptionsNotWritten {
             form,
             found,
@@ -1863,8 +1853,8 @@ impl TypeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::RefusedGrantKey;
     use crate::ty::{CompTy, Grade, Row};
+    use crate::typecheck::table::Holds;
 
     #[test]
     fn boundary_labels_require_a_distinct_call_in_the_primary_source() {
@@ -2068,12 +2058,6 @@ mod tests {
                 blank: Some("[]"),
                 reason: None,
             },
-            Key {
-                label: "capabilities",
-                holds: Holds::Refused(RefusedGrantKey::ManifestCapabilitiesUnenforced),
-                blank: None,
-                reason: None,
-            },
         ],
         total: true,
     };
@@ -2103,7 +2087,7 @@ mod tests {
             ("name", "`plugin manifest` needs `name`"),
             (
                 "capabilities",
-                RefusedGrantKey::ManifestCapabilitiesUnenforced.advice(),
+                "`plugin manifest` has no key `capabilities`; it takes name, handlers, hooks, keybindings",
             ),
             (
                 "hook",

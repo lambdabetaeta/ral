@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
-verified_at_commit: b94ee5fd
+verified_at_commit: effa79d3
 verified_at_date: 2026-12-14
-anchors: [Axes, Place, Anchor, Selector, FreezeCtx::walked, decode_grant, decode_capability_map, Shell::decode_grant, Net, Gpu, EditorVerb, ShellVerb]
+anchors: [Axes, Axes::freeze, Place, Anchor, Selector, FreezeCtx::walked, decode_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
 ---
 
 # The grant surface is typed data
@@ -47,7 +47,8 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 - **`net` has one value, `` `offline ``, and `gpu` one, `` `withheld ``.** A grant only narrows, so `net: true` is not a spelling. A bare tag carries `()`, so `` `offline () `` is `` `offline ``.
 - **`editor` and `shell` are verb lists** (`read | write | tui`, `chdir | detach`). A verb is permitted only where every layer that supplies the axis lists it; extension joins by union, so a base cannot withhold a verb against an extension ([[design/authority-tables|authority-tables]]).
 - **No spelling widens.** Values restrict or are neutral.
-- **The checker holds each written value to the vocabulary** and names the tags on offer; the decoder still validates field values and domains and every grant received as data, so one decoder serves the inline form, a profile and a wire grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- **The checker holds each written value to the vocabulary** and names the tags on offer; the parser still judges the shape of every grant received as data, and the freeze every spelling, so one parser and one freeze serve the inline form, a profile, a wire grant and the `Axes` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- **A key no table declares is an unknown key**, offered the nearest declared key, whatever it once meant.
 - **Payload rules** are in SPEC §12.2: an `absolute` payload is classified on the raw string, a subpath is lexical, and `~` and `xdg:NAME` are refused under every tag ([[design/capability-freeze|capability-freeze]]). Each error names the right spelling.
 
 ## Rejected
@@ -55,6 +56,7 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 - **A trailing slash or a stat as directory scope.** A string key that is a directory silently matches nothing. An explicit `dir:` sigil would spell the kind but keep the string prefix language; the typed `dir` target spells it with nothing to parse.
 - **Subcommand lists and argument filters.** An empty list is ambiguous and a first-argument filter is not a command policy. A future argument policy needs its own design over the argument vector, with meet, extension and refusal messages defined first, and could govern direct ral launches only, since the OS enforcers cannot impose argv predicates on execs inside admitted children ([[invariants/exec-argv-is-words|exec-argv-is-words]]).
 - **Bare strings as paths, and one type for selectors and places.**
+- **Advice for a retired spelling** (a per-command policy, a `detach` key, a manifest's `capabilities`): each would keep a second surface alive in the checker and the parser.
 - **Refusing repeats in a list.**
 - **A verb record of optional booleans, and a verb veto that survives extension.**
 - **Contextual record inference for nested tables, a second grant schema or profile checker, unifying a nested table against a record type** ([[design/records-and-maps|records-and-maps]]).
@@ -69,7 +71,8 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 
 - `core/src/authority/grant/freeze.rs`: `Place`, `Anchor`, `Selector`, `FreezeCtx::walked`.
 - `core/src/authority/grant/value.rs`: `Axes`, the typed grant value.
-- `core/src/shell/grant/decode.rs`: `decode_grant`, `decode_capability_map`; `Shell::decode_grant` in `core/src/shell/grant.rs`.
+- `core/src/authority/grant/resolve.rs`: `Axes::freeze`, the one freeze.
+- `core/src/shell/grant/decode.rs`: `parse`, `decode_grant`, `decode_capability_map`; `Shell::decode_grant` in `core/src/shell/grant.rs`.
 - `core/src/authority/policy/lattice.rs`: `Net`, `Gpu`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
 - SPEC §12.1 to §12.8; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

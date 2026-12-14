@@ -4,11 +4,14 @@ mod decode;
 mod spawn;
 
 pub(crate) use decode::decode_capability_map;
+#[cfg(test)]
+pub(crate) use decode::parse;
 pub use decode::{decode_fragment, decode_grant};
 pub(crate) use spawn::RawSpawnGrant;
 pub use spawn::{GrantNarrower, SpawnGrant};
 
 use crate::authority::grant::freeze::FreezeCtx;
+use crate::authority::grant::value::Axes;
 use crate::authority::policy::GrantLayer;
 use crate::data::FOValue;
 use crate::environ::EnvVars;
@@ -32,6 +35,15 @@ impl Shell {
     /// As [`decode_grant`].
     pub fn decode_grant(&self, record: &FOValue, err_prefix: &str) -> Result<GrantLayer, Error> {
         decode_grant(record, err_prefix, &self.freeze_ctx())
+    }
+
+    /// `axes`, written on this shell's host, resolved against its own anchor:
+    /// the typed twin of [`Self::decode_grant`].
+    ///
+    /// # Errors
+    /// As [`Axes::freeze`].
+    pub fn freeze_grant(&self, axes: &Axes, err_prefix: &str) -> Result<GrantLayer, Error> {
+        axes.freeze(err_prefix, &self.freeze_ctx())
     }
 
     /// Decode against an effective environment overlay without installing it.

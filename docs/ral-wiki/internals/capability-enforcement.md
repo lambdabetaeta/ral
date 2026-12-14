@@ -23,7 +23,7 @@ The mechanisms are [[internals/path-judgment|path-judgment]], [[internals/exec-j
 
 **A judgment combines what each layer says about *this* access. It never flattens the layers into one frame.** A `GrantLayer` is a layer and the `GrantStack` is their meet. Every judgment is evidence, a pair of Booleans (positive, negative); `↓` closes it to permit or refuse once, at the boundary that enforces ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]). A layer reads its own prefixes and the run places of the exec meet over itself and the layers beneath it, so pushing a layer appends a conjunct and changes none beneath it.
 
-There is no meet of two layers into a layer, because authored exec keys are not closed under intersection: a bare key means whatever file the decoding env's `PATH` finds. So a layer is resolved where it is decoded (`decode_capability_map`, the one front-end), and the fold meets what it holds ([[design/capability-freeze|capability-freeze]]).
+There is no meet of two layers into a layer, because authored exec keys are not closed under intersection: a bare key means whatever file the decoding env's `PATH` finds. So a layer is resolved where it is frozen (`Axes::freeze`, the one freeze, behind the one parser), and the fold meets what it holds ([[design/capability-freeze|capability-freeze]]).
 
 - `rules` meets every layer's exec table for each question.
 - `region` folds every layer's tables for one operation into a `Table<FsAllow, FsDeny>` and meets those. A read takes each layer's read and write allowances (writing reads) and its run places, then joins the system reads `Baseline` supplies.

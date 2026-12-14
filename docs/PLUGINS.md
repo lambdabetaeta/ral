@@ -63,8 +63,7 @@ collection with nothing in it is its blank.
 | `hooks` | `` [`event handler, …] ``, a list of the six events (section 5) | `[]` |
 | `keybindings` | `` [[key: Str, guard: `always \| `when Str, handler: block], …] `` (section 6) | `[]` |
 
-The keyset is closed. In particular `capabilities:` is not an unknown key
-but a refused one, with its own message, for the reason in section 2.
+The keyset is closed: any other key is an unknown key.
 
 Manifest fields are ordinary uses during inference, within the unit that
 meets the manifest's type: the rc. A manifest the rc writes can fix a
@@ -103,8 +102,8 @@ under the rc's `use` (U0002).
 A plugin has no authority of its own to declare. A manifest field naming
 capabilities would be decoration: nothing could enforce it against the
 plugin's own code, and a reader would take it for confinement. So the
-key is refused before the rc runs, and the advice is the message: wrap the
-invocation in `grant`.
+manifest has no such key: to confine a plugin, wrap its invocation in
+`grant`.
 
 What a plugin may do is what the code that runs it may do.
 

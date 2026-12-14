@@ -112,9 +112,10 @@ fn a_chat_prompt_resolves_the_grant_but_teaches_no_family() {
 #[cfg(unix)]
 #[test]
 fn a_guest_root_carries_its_ceiling_unresolved() {
+    use ral_core::authority::grant::value::{Axes, GrantValue};
     use std::os::unix::net::UnixStream;
     let (host, _guest) = UnixStream::pair().unwrap();
-    let ceiling = ral_core::authority::grant::value::GrantValue::deny_all();
+    let ceiling = GrantValue::from(Axes::deny_all());
     let engine = RootEngine::guest(
         host,
         GuestPath::from_static("/work"),

@@ -209,14 +209,6 @@ label!(Vocabulary);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
-pub enum RefusedGrantKey {
-    DetachMovedToShell,
-    ManifestCapabilitiesUnenforced,
-}
-label!(RefusedGrantKey);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
 pub enum AbsolutePathRefusal {
     Malformed,
     MixedHead,
@@ -300,7 +292,6 @@ variant!(GlobFailure { ParentAfterWildcard: "parent-after-wildcard", HiddenOnly(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantFailure {
     UnknownVocabulary(GrantFailureUnknownVocabulary),
-    RefusedKey(GrantFailureRefusedKey),
     BareNameRequired(String),
     ProgramIsDirectory(Target),
     RootExclusion(Place),
@@ -315,7 +306,7 @@ pub enum GrantFailure {
     WorldSelector(GrantFailureWorldSelector),
     EmptyPathSelector,
 }
-variant!(GrantFailure { UnknownVocabulary(GrantFailureUnknownVocabulary): "unknown-vocabulary", RefusedKey(GrantFailureRefusedKey): "refused-key", BareNameRequired(String): "bare-name-required", ProgramIsDirectory(Target): "program-is-directory", RootExclusion(Place): "root-exclusion", Unwalkable(GrantFailureUnwalkable): "unwalkable", GitPointer(GrantFailureGitPointer): "git-pointer", OutsideHome(GrantFailureOutsideHome): "outside-home", RelativeAnchor(GrantFailureRelativeAnchor): "relative-anchor", AbsolutePath(GrantFailureAbsolutePath): "absolute-path", Subpath(GrantFailureSubpath): "subpath", RuntimeSigil(RuntimeSigilFailure): "runtime-sigil", MissingAnchor(MissingGrantAnchor): "missing-anchor", WorldSelector(GrantFailureWorldSelector): "world-selector", EmptyPathSelector: "empty-path-selector" });
+variant!(GrantFailure { UnknownVocabulary(GrantFailureUnknownVocabulary): "unknown-vocabulary", BareNameRequired(String): "bare-name-required", ProgramIsDirectory(Target): "program-is-directory", RootExclusion(Place): "root-exclusion", Unwalkable(GrantFailureUnwalkable): "unwalkable", GitPointer(GrantFailureGitPointer): "git-pointer", OutsideHome(GrantFailureOutsideHome): "outside-home", RelativeAnchor(GrantFailureRelativeAnchor): "relative-anchor", AbsolutePath(GrantFailureAbsolutePath): "absolute-path", Subpath(GrantFailureSubpath): "subpath", RuntimeSigil(RuntimeSigilFailure): "runtime-sigil", MissingAnchor(MissingGrantAnchor): "missing-anchor", WorldSelector(GrantFailureWorldSelector): "world-selector", EmptyPathSelector: "empty-path-selector" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Utf8Subject {
@@ -504,16 +495,6 @@ record!(GrantFailureUnknownVocabulary {
     vocabulary: "vocabulary",
     tag: "tag",
     offered: "offered"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureRefusedKey {
-    pub key: String,
-    pub cause: RefusedGrantKey,
-}
-record!(GrantFailureRefusedKey {
-    key: "key",
-    cause: "cause"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1035,25 +1016,6 @@ impl Vocabulary {
     }
 }
 
-impl RefusedGrantKey {
-    pub fn advice(&self) -> &'static str {
-        match self {
-            Self::DetachMovedToShell => {
-                "`detach` is a shell verb now: list it in `shell`, as in `` shell: [`chdir, `detach] ``"
-            }
-            Self::ManifestCapabilitiesUnenforced => {
-                "manifest 'capabilities:' is not enforced: plugins run with host \
-                 authority. Remove the key; to confine a plugin invocation, wrap it \
-                 in `grant { ... }`."
-            }
-        }
-    }
-
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl AbsolutePathRefusal {
     pub fn describe(&self) -> String {
         <&str>::from(*self).replace('-', " ")
@@ -1153,7 +1115,6 @@ impl GrantFailure {
     pub fn describe(&self) -> String {
         match self {
             Self::UnknownVocabulary(value) => value.describe(),
-            Self::RefusedKey(value) => value.describe(),
             Self::BareNameRequired(name) => format!(
                 "{} takes a bare command name, not {}", code("`name"), quote_word(name)
             ),
@@ -1438,20 +1399,6 @@ impl GrantFailureUnknownVocabulary {
                 .map(|tag| code(tag))
                 .collect::<Vec<_>>()
                 .join(", ")
-        )
-    }
-}
-
-impl GrantFailureRefusedKey {
-    pub fn describe(&self) -> String {
-        format!(
-            "the grant field {:?} is not supported: {}",
-            self.key,
-            match self.cause {
-                RefusedGrantKey::DetachMovedToShell => "detach is a shell verb, not a field",
-                RefusedGrantKey::ManifestCapabilitiesUnenforced =>
-                    "plugins run with host authority, so manifest capabilities are not enforced",
-            }
         )
     }
 }
@@ -2291,7 +2238,6 @@ impl GrantFailure {
             Self::UnknownVocabulary(value) => {
                 value.vocabulary.miss(&value.tag).into_iter().collect()
             }
-            Self::RefusedKey(value) => vec![value.cause.advice().to_owned()],
             Self::BareNameRequired(_) => vec!["for a path write `` `absolute /path `` or `` `cwd relative/path ``; for a directory of programs, `` `dir `absolute /path ``".into()],
             Self::ProgramIsDirectory(Target::File(place)) if place.anchor == Anchor::Absolute && place.payload == "/" => vec![
                 "To run every program leave `exec` out; for every program beneath a directory write `dir` before the place.".into()
@@ -2397,6 +2343,7 @@ impl crate::data::datum::Datum for Target {
             Self::Name(name) => crate::data::datum::tag("name", Some(name.encode())),
             Self::File(place) => place.encode(),
             Self::Dir(place) => crate::data::datum::tag("dir", Some(place.encode())),
+            Self::Select(selector) => crate::data::datum::tag("dir", Some(selector.encode())),
         }
     }
 
@@ -2415,9 +2362,17 @@ impl crate::data::datum::Datum for Target {
             "name" => String::decode(payload.unwrap_or(&crate::data::FOValue::Unit))
                 .map(Self::Name)
                 .map_err(|cause| cause.payload(tag)),
-            "dir" => Place::decode(payload.unwrap_or(&crate::data::FOValue::Unit))
-                .map(Self::Dir)
-                .map_err(|cause| cause.payload(tag)),
+            "dir" => {
+                let payload = payload.unwrap_or(&crate::data::FOValue::Unit);
+                let selects = crate::data::datum::untag(payload)
+                    .is_some_and(|(inner, _)| inner.parse::<Selector>().is_ok());
+                if selects {
+                    Selector::decode(payload).map(Self::Select)
+                } else {
+                    Place::decode(payload).map(Self::Dir)
+                }
+                .map_err(|cause| cause.payload(tag))
+            }
             tag if Anchor::of_tag(tag).is_some() => Place::decode(value).map(Self::File),
             _ => Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
                 tag: tag.into(),

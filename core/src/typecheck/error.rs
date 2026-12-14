@@ -296,13 +296,6 @@ pub enum TypeErrorKind {
     DuplicateField {
         label: String,
     },
-    /// A key the table knows and refuses: the advice it carries is the only
-    /// thing the message has to say, so it is not folded into "unknown key".
-    RefusedKey {
-        form: &'static str,
-        key: &'static str,
-        advice: &'static str,
-    },
     /// A written options key that its table does not name.
     UnknownKey {
         form: &'static str,
@@ -530,7 +523,6 @@ impl TypeErrorKind {
             Self::RowExtraField { .. } => "T0020",
             Self::RowMissingField { .. } => "T0021",
             Self::DuplicateField { .. } => "T0022",
-            Self::RefusedKey { .. } => "T0026",
             Self::UnknownKey { .. } => "T0076",
             Self::OptionsNotWritten { .. } => "T0077",
             Self::TableNotWritten { .. } => "T0079",

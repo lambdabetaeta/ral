@@ -10,6 +10,6 @@ mod resolve;
 pub mod toolchains;
 pub mod value;
 
-pub(crate) use freeze::Placed;
 pub(crate) use paths::Polar;
-pub(crate) use resolve::{Keyed, name_rules};
+#[cfg(test)]
+pub(crate) use resolve::name_rules;

@@ -9,7 +9,7 @@ A spelling for "every program" would be a second form of an omitted exec axis, a
 ## Where
 
 - Outside tests `ExecAllow::Any` is built from policy only by `ExecRules::join_top` (`core/src/authority/policy/exec.rs`), reached through `GrantLayer::extend`; the wire form of an already-resolved stack restores it (`core/src/authority/policy/json.rs`). `GrantLayer::with_every` is `cfg(test)` (`core/src/authority/policy/lattice.rs`).
-- The decoder refuses an exec key other than `allow` and `deny`, and a file key naming the root.
+- The parser refuses an exec key other than `allow` and `deny`, and the freeze a file key naming the root.
 - Pinned by `a_grant_resolves_both_sets_and_spells_no_any` (`core/src/authority/policy/exec.rs`) and `a_grant_value_spells_no_every_and_a_repeat_adds_nothing` (`core/src/authority/policy/lattice_tests.rs`).
 
 ## See also

@@ -156,9 +156,7 @@ pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, Cwd
         shell: Some([ShellVerb::Chdir].into()),
     };
 
-    let value: GrantValue = axes.into();
-    let layer = ral_core::shell::grant::decode_grant(value.as_ref(), "synod", &ctx)
-        .map_err(|e| e.to_string())?;
+    let layer = axes.freeze("synod", &ctx).map_err(|e| e.to_string())?;
     let mut stack = GrantStack::default();
     stack.push(layer);
     let secured = exarch::policy::secure_host_stack(stack, &[], &ctx).map_err(|e| e.to_string())?;

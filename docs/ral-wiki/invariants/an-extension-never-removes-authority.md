@@ -8,7 +8,7 @@ An extension says "also permit this"; an allowance that withdrew authority would
 
 ## Where
 
-- `GrantLayer::extend` is the sole consumer of `Fragment` (`core/src/authority/policy/lattice.rs`); `Fragment::of` is `pub(crate)`, called by `decode_fragment` (`core/src/shell/grant/decode.rs`); exarch extends its ceiling in `compose` before the first push (`exarch/src/policy.rs`).
+- `GrantLayer::extend` is the sole consumer of `Fragment` (`core/src/authority/policy/lattice.rs`); `Fragment::of` is `pub(crate)`, called by `Axes::fragment` (`core/src/authority/grant/resolve.rs`); exarch extends its ceiling in `compose` before the first push (`exarch/src/policy.rs`).
 - Pinned by `law_4_extension_invariant_on_exec`, `law_4_extension_invariant_on_fs`, `law_4_extension_invariant_on_reads_with_run_places`, `law_4_extension_invariant_on_verbs_net_and_gpu` (`core/src/authority/policy/lattice_tests.rs`) and `an_extend_grant_cannot_survive_a_restrict_that_omits_it` (`exarch/tests/integration/policy.rs`).
 
 ## See also

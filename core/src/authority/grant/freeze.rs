@@ -49,7 +49,7 @@ use crate::authority::policy::{GrantPath, Ungoverned};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    AbsolutePathRefusal, GitPointerFailure, GrantFailure, GrantFailureAbsolutePath,
+    AbsolutePathRefusal, DataStep, GitPointerFailure, GrantFailure, GrantFailureAbsolutePath,
     GrantFailureGitPointer, GrantFailureOutsideHome, GrantFailureRelativeAnchor,
     GrantFailureSubpath, GrantFailureUnwalkable, GrantFailureWorldSelector, HomeClassification,
     InvalidCause, InvalidFailure, MissingGrantAnchor, PathFailure, Reason, RelativeSubpathRefusal,
@@ -79,6 +79,26 @@ pub(crate) fn invalid_error(cause: InvalidCause) -> Error {
         path: vec![],
         cause,
     })))
+}
+
+/// `error` one step deeper into the grant value: `step` leads to where it stood.
+fn at(mut error: Error, step: DataStep) -> Error {
+    if let Reason::Invalid(failure) = &mut error.reason {
+        failure.path.insert(0, step);
+    }
+    error
+}
+
+pub(crate) fn at_field(error: Error, field: &str) -> Error {
+    at(error, DataStep::Field(field.into()))
+}
+
+pub(crate) fn at_index(error: Error, index: usize) -> Error {
+    at(error, DataStep::Index(index.into()))
+}
+
+pub(crate) fn at_payload(error: Error, tag: &str) -> Error {
+    at(error, DataStep::Payload(tag.into()))
 }
 
 /// One path a grant names: an anchor and its payload, the subpath, or for

@@ -9,7 +9,7 @@ The enforcers must agree on where an exclusion is, or one held by one enforcer i
 ## Where
 
 - `Excluded::holds`, `Excluded::positions` and the `followed` methods (`core/src/path/handle/exclusion.rs`).
-- `holds` and `positions` are read by `core/src/path/identity.rs`, `core/src/authority/sandbox/projection.rs`, `core/src/authority/sandbox/macos.rs` and `core/src/authority/sandbox/linux/landlock.rs`; `followed` by `core/src/authority/sandbox/carve.rs`, `core/src/authority/sandbox/windows/session.rs`, `core/src/shell/grant/decode.rs` and `core/src/authority/grant/paths.rs`.
+- `holds` and `positions` are read by `core/src/path/identity.rs`, `core/src/authority/sandbox/projection.rs`, `core/src/authority/sandbox/macos.rs` and `core/src/authority/sandbox/linux/landlock.rs`; `followed` by `core/src/authority/sandbox/carve.rs`, `core/src/authority/sandbox/windows/session.rs`, `core/src/authority/grant/resolve.rs` and `core/src/authority/grant/paths.rs`.
 - Structural: no test pins it; these methods are the only API exposing an exclusion's positions.
 
 ## See also
