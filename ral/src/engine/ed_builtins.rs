@@ -13,9 +13,9 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, EditorFailure, EditorFailureUnknownStyle, Expected, FailureCode as _, HostFailure,
-    InvalidCause, InvalidFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure,
-    Reason, ShapeFailure, UnexpectedPayload, UnknownTag, ValueShape,
+    DataStep, Expected, FailureCode as _, InvalidCause, InvalidFailure, ProtocolData,
+    ProtocolFailure, ProtocolFailureDecode, Reason, ShapeFailure, UnexpectedPayload, UnknownTag,
+    ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
 use ral_core::ty::Site;
@@ -27,14 +27,11 @@ use ral_core::{Shell, VClosRef, ValClos, View};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::super::captured_line;
-use super::super::completion::parse_at;
-use super::super::enquiry::{ClipboardReq, Data, EditorOp, EditorSnapshot, Gated, HighlightReq};
-use super::super::highlight_style::{style_ansi, style_names};
+use crate::protocol::enquiry::{ClipboardReq, EditorOp, EditorSnapshot, Gated, HighlightReq};
 
 /// Put `op` to the host, which `name` may do under `op`'s grant only.
 fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated) -> Settled<ValClos> {
-    answer::<Data>(shell, mooring, name, op).map(|Data(v)| v.into())
+    answer::<FOValue>(shell, mooring, name, op).map(ValClos::from)
 }
 
 /// `op`'s answer, decoded as a `T`.
@@ -223,6 +220,12 @@ pub fn builtin_ed_accept(
 
 // ─── TUI ─────────────────────────────────────────────────────────────────────
 
+/// Captured stdout as one line of terminal text: one trailing LF or CRLF
+/// removed, the rest decoded lossily.
+fn captured_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(ral_core::io::without_terminator(bytes)).into_owned()
+}
+
 /// Build the `[output: .., status: Int]` record returned by `_ed-tui`.
 fn tui_result(output: ValClos, status: i64) -> ValClos {
     ValClos::map(vec![
@@ -322,8 +325,7 @@ pub fn builtin_ed_parse(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<ValClos> {
-    let EditorSnapshot { text, cursor, .. } = answer(shell, mooring, "_ed-parse", EditorOp::Get)?;
-    Ok(parse_at(&text, cursor).unwrap_or_default().encode().into())
+    answer::<CommandAt>(shell, mooring, "_ed-parse", EditorOp::Parse).map(|at| at.encode().into())
 }
 
 // ─── Output channels ─────────────────────────────────────────────────────────
@@ -401,7 +403,7 @@ pub fn builtin_ed_highlight(
     ask(shell, mooring, "_ed-highlight", EditorOp::Highlight(spans))
 }
 
-/// One `_ed-highlight` span: row-polymorphic, its style checked here.
+/// One `_ed-highlight` span: row-polymorphic; the host checks its style.
 fn highlight_req(index: usize, v: VClosRef<'_>) -> Settled<HighlightReq> {
     let int_field = |v: VClosRef<'_>, field: &'static str| match v.view() {
         View::Int(n) => Ok(offset(n)),
@@ -434,15 +436,6 @@ fn highlight_req(index: usize, v: VClosRef<'_>) -> Settled<HighlightReq> {
             _ => {}
         }
     }
-    if style_ansi(&span.style).is_none() {
-        return Err(Error::new(Reason::Host(Box::new(HostFailure::Ral(
-            RalFailure::Editor(EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
-                style: span.style,
-                offered: style_names().map(str::to_owned).collect(),
-            })),
-        ))))
-        .into());
-    }
     Ok(span)
 }
 
@@ -465,8 +458,9 @@ pub fn builtin_ed_state(
 ) -> Settled<ValClos> {
     // Write is checked before the updater runs, not after it.
     shell.check(Flag::Editor(EditorVerb::Write), "_ed-state")?;
-    let current = match answer::<Option<Data>>(shell, mooring, "_ed-state", EditorOp::StateGet)? {
-        Some(Data(stored)) => {
+    let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", EditorOp::StateGet)?
+    {
+        Some(stored) => {
             let stored = ValClos::from(stored);
             // The cell outlives each run, so what it holds was decided by
             // whichever run last wrote it.
@@ -479,7 +473,7 @@ pub fn builtin_ed_state(
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
     let data = FOValue::try_from(&new_val)
         .map_err(|e| invalid("_ed-state", vec![], InvalidCause::NonData(e.into())))?;
-    ask(shell, mooring, "_ed-state", EditorOp::StateSet(Data(data)))?;
+    ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
     Ok(new_val)
 }
 
@@ -646,13 +640,14 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 14] = [
 ];
 
 /// Builtins installed into the REPL's own shell at startup
-/// (see [`super::super::session::Session::boot`]).
+/// (see [`super::repl_surface`]).
 pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repl::exec::line_run;
+    use crate::repl::line_run;
+    use crate::testkit::eval;
     use ral_core::{RequestedTerminalAccess, protocol::Run};
 
     /// The perimeter test's plugin half: a row whose result only its own call
@@ -688,12 +683,10 @@ mod tests {
             req: FOValue,
             _scope: &ral_core::process::Scope,
         ) -> ral_core::shell::runtime::Settled<FOValue> {
-            use super::super::super::enquiry::Enquiry;
+            use crate::protocol::enquiry::Enquiry;
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match Enquiry::decode(&req) {
-                Ok(Enquiry::Editor(EditorOp::StateGet)) => {
-                    Ok(Some(Data(self.stored.clone())).encode())
-                }
+                Ok(Enquiry::Editor(EditorOp::StateGet)) => Ok(Some(self.stored.clone()).encode()),
                 Ok(Enquiry::Editor(EditorOp::StateSet(_))) => Ok(FOValue::Unit),
                 other => panic!("the cell answers state reads and writes only, got {other:?}"),
             }
@@ -799,7 +792,7 @@ mod tests {
     #[test]
     fn ed_set_reads_a_literal_record_over_its_captures() {
         let mut shell = ral_core::test_helper::core_shell();
-        let arg = crate::repl::eval(
+        let arg = eval(
             &mut shell,
             "let text = 'edited'; let cursor = 4; return [text: `set $text, cursor: `set $cursor]",
         );
@@ -859,7 +852,7 @@ mod tests {
             Reason::Protocol(Box::new(ProtocolFailure::Decode(ProtocolFailureDecode {
                 kind: ProtocolData::Answer,
                 operation: "_ed-parse".into(),
-                cause: EditorSnapshot::decode(&malformed).unwrap_err(),
+                cause: CommandAt::decode(&malformed).unwrap_err(),
             })))
         );
         assert_eq!(error.hints(), []);
@@ -926,5 +919,21 @@ mod tests {
                 found: ral_core::fact::Found::Bool(false)
             })
         );
+    }
+
+    #[test]
+    fn captured_line_removes_only_one_line_terminator() {
+        for (bytes, expected) in [
+            (b"x\r\n".as_slice(), "x"),
+            (b"x\n", "x"),
+            (b"x\r", "x\r"),
+            (b"x\n\r\n", "x\n"),
+            (b"x\r\ny\r\n", "x\r\ny"),
+            (b"", ""),
+            (b"\0\n", "\0"),
+            (b"\xff\r\n", "\u{fffd}"),
+        ] {
+            assert_eq!(captured_line(bytes), expected);
+        }
     }
 }

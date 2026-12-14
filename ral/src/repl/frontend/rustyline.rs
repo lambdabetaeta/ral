@@ -2,6 +2,8 @@
 //! highlights, and history.  The real editor for interactive sessions
 //! on TTYs that support raw mode and ANSI.
 
+mod keys;
+
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::fact::ReservedKeyAction;
@@ -9,7 +11,7 @@ use ral_core::io::terminal;
 use ral_core::io::terminal::TerminalState;
 use ral_core::shell::runtime::HookName;
 use ral_core::sync::LockExt as _;
-use rustyline::config::{BellStyle, Builder, CompletionType};
+use rustyline::config::{BellStyle, Builder, CompletionType, EditMode};
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::{Cmd, Editor, Event, EventHandler, KeyCode, KeyEvent, Modifiers};
@@ -20,12 +22,23 @@ use super::super::complete::RalHelper;
 use super::super::cursor::{erase_drawn, partial_line_marker};
 use super::super::host::{Outcome, Printer, ReplHost};
 use super::super::keybinding::{KeybindingOutcome, dispatch_keybinding};
-use super::super::plugin::router::FRONTEND_KEYS;
-use super::super::plugin::rustyline::{key_seq, snapshot_history, sync_plugins};
-use super::super::plugin::{Keymap, lock, pop_buffer_stack, reset_editor_hooks};
+use super::super::plugin::{lock, pop_buffer_stack, reset_editor_hooks};
 use super::super::prompt::PromptText;
 use super::{EditBuffer, Frontend, Read, report_invalid_utf8};
+use crate::protocol::EDITOR_HOOK;
+use crate::protocol::keys::FRONTEND_KEYS;
+use crate::protocol::rc::Keymap;
+use keys::{CtrlDHandler, bind_plugin_keys, key_seq, snapshot_history};
 use ral_core::text::char_to_byte;
+
+impl From<Keymap> for EditMode {
+    fn from(keymap: Keymap) -> Self {
+        match keymap {
+            Keymap::Vi => Self::Vi,
+            Keymap::Emacs => Self::Emacs,
+        }
+    }
+}
 
 pub(in crate::repl) struct RustylineFrontend {
     rl: Editor<RalHelper, DefaultHistory>,
@@ -35,8 +48,9 @@ pub(in crate::repl) struct RustylineFrontend {
     terminal: TerminalState,
     history_path: Option<PathBuf>,
     printer: Option<Printer>,
-    /// The events bound with rustyline, so a sync can unbind them.
-    bound: Vec<Event>,
+    /// The cursor, in bytes, where the external-editor key fired during the
+    /// read in flight.
+    external_editor: Arc<Mutex<Option<usize>>>,
 }
 
 impl RustylineFrontend {
@@ -67,8 +81,30 @@ impl RustylineFrontend {
             .map(|p| Box::new(p) as Printer);
         rl.bind_sequence(
             KeyEvent(KeyCode::Char('d'), Modifiers::CTRL),
-            EventHandler::Conditional(Box::new(super::super::plugin::rustyline::CtrlDHandler)),
+            EventHandler::Conditional(Box::new(CtrlDHandler)),
         );
+        // Plugins install at boot, before any frontend exists, so their keys
+        // bind once, ahead of the frontend's own.
+        bind_plugin_keys(&host.runtime, &mut rl);
+        let external_editor = Arc::new(Mutex::new(None));
+        for (chords, action) in FRONTEND_KEYS {
+            let event = key_seq(chords);
+            match action {
+                ReservedKeyAction::Newline => {
+                    rl.bind_sequence(event, Cmd::Newline);
+                }
+                ReservedKeyAction::ExternalEditor => {
+                    rl.bind_sequence(
+                        event,
+                        EventHandler::Conditional(Box::new(ExternalEditorKey(
+                            external_editor.clone(),
+                        ))),
+                    );
+                }
+                // The session's own; not in FRONTEND_KEYS.
+                ReservedKeyAction::Interrupt | ReservedKeyAction::EndOfFile => {}
+            }
+        }
         rl.set_helper(Some(RalHelper::new(engine, host.clone(), terminal)));
         if let Some(path) = &history_path {
             let _ = rl.load_history(path);
@@ -82,7 +118,7 @@ impl RustylineFrontend {
             terminal,
             history_path,
             printer,
-            bound: Vec::new(),
+            external_editor,
         })
     }
 }
@@ -133,10 +169,10 @@ impl Frontend for RustylineFrontend {
         pending: Option<EditBuffer>,
         #[cfg(unix)] input: &mut super::Input,
     ) -> Read {
-        // Pre-readline housekeeping: partial-line marker, plugin sync,
-        // helper refresh (cheap engine state only — the `PATH` enumeration
-        // waits for the first Tab, so nothing here delays the prompt), history
-        // snapshot, editor-hook reset.
+        // Pre-readline housekeeping: partial-line marker, helper refresh
+        // (cheap engine state only — the `PATH` enumeration waits for the
+        // first Tab, so nothing here delays the prompt), history snapshot,
+        // editor-hook reset.
         if self.terminal.ui_controls_ok() {
             partial_line_marker();
         }
@@ -144,26 +180,6 @@ impl Frontend for RustylineFrontend {
             h.refresh();
         }
         let runtime = &self.host.runtime;
-        sync_plugins(runtime, &mut self.rl, &mut self.bound);
-        let external_editor = Arc::new(Mutex::new(None));
-        for (chords, action) in FRONTEND_KEYS {
-            let event = key_seq(chords);
-            match action {
-                ReservedKeyAction::Newline => {
-                    self.rl.bind_sequence(event, Cmd::Newline);
-                }
-                ReservedKeyAction::ExternalEditor => {
-                    self.rl.bind_sequence(
-                        event,
-                        EventHandler::Conditional(Box::new(ExternalEditorKey(
-                            external_editor.clone(),
-                        ))),
-                    );
-                }
-                // The session's own; not in FRONTEND_KEYS.
-                ReservedKeyAction::Interrupt | ReservedKeyAction::EndOfFile => {}
-            }
-        }
         snapshot_history(&self.rl, runtime);
         reset_editor_hooks(runtime, self.keymap);
 
@@ -192,6 +208,7 @@ impl Frontend for RustylineFrontend {
             }
             None => self.rl.readline(&rl_prompt),
         };
+        let editor_cursor = self.external_editor.lock_ignore_poison().take();
         #[cfg(unix)]
         {
             drop(reading);
@@ -213,14 +230,13 @@ impl Frontend for RustylineFrontend {
             }
         };
 
-        let editor_cursor = external_editor.lock_ignore_poison().take();
         if let Some(cursor) = editor_cursor {
             if self.terminal.ui_controls_ok() {
                 erase_drawn(prompt.raw(), &raw, &self.config);
             }
             let result = self.host.run_hook(
                 engine,
-                HookName::session("external-editor"),
+                HookName::session(EDITOR_HOOK),
                 vec![FOValue::String { value: raw.clone() }],
                 None,
                 None,

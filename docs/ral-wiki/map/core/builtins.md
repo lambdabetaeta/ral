@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 911705fe
+generated_at_commit: e05b402a
 generated_at_date: 2026-12-14
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
@@ -33,7 +33,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 - `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).
 - `concurrency.rs` — the rows `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`: each decodes its arguments, calls the verb in `shell::concurrency` and shapes the value. `spawn` is the machine's ([[map/core/shell-state|shell-state]]).
 - `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` is checked complete against the parser's keyword tables.
-- `print.rs` — `Printable` and `REPL_PRINT_PARAMS` over the one printer, `data/print.rs`.
+- `print.rs` — `Printable` for `VClosRef` over the one printer, `data/print.rs`. The builtins re-export no printer: each reader owns its `PrintParams` (`ral/src/repl/exec.rs`, `exarch/src/shell_eval.rs`, `core/src/authority/grant/value.rs`).
 - `util.rs` — argument, IO and conversion helpers; `read_lines` is the one line reader.
 
 ## Bundled tools (`uutils.rs`)

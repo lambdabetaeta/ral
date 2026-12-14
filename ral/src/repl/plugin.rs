@@ -3,10 +3,9 @@
 //!
 //! The `Arc<Mutex<PluginRuntime>>` lives across rustyline's `Hinter` and
 //! `Highlighter` (which require `Send + Sync`) and the REPL's own
-//! keybinding dispatch.  It holds the canonical plugin list (`plugins`)
-//! and the `keybindings_dirty` reconciliation flag directly, and
-//! partitions the rest into three named substructs so each call site
-//! reaches for only the slice it owns:
+//! keybinding dispatch.  It holds the canonical plugin list (`plugins`) and
+//! the key `router` directly, and partitions the rest into three named
+//! substructs so each call site reaches for only the slice it owns:
 //!
 //! - [`EditorHooks`] — prev-buffer change-detection state, the most recent
 //!   hook outputs (ghost text, highlights), the keymap, and the history
@@ -19,98 +18,36 @@
 //! One invariant is load-bearing: the lock is never held across a dispatch,
 //! since the host answers the dispatch's enquiries from this very state.
 
-pub(super) mod ed_builtins;
 pub(super) mod editor;
-pub(super) mod install;
-pub(super) mod manifest;
 pub(super) mod router;
-pub(super) mod rustyline;
 
-use ral_core::error::Error;
-use ral_core::fact::{HostFailure, PluginFailure, PluginFailureAlreadyLoaded, RalFailure, Reason};
-
-pub(super) use self::router::{KeyChord, KeyName, KeyRouter, Resolution};
+pub(super) use self::router::KeyRouter;
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
 use ral_core::errln;
-use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
+use ral_core::error::Error;
+use ral_core::fact::{PluginFailure, PluginFailureAlreadyLoaded};
+use ral_core::io::ansi::{self, BOLD_YELLOW, RESET};
+use ral_core::io::terminal;
 use ral_core::shell::runtime::{BufferChange, Candidate, CommandAt, HookEvent, HookPayload};
 use ral_core::sync::LockExt as _;
-use ral_core::ty::{Ty, Typed};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use self::editor::{EditorState, HighlightSpan, PluginContext};
-use self::manifest::{LoadedPlugin, Manifest};
 use super::completion::parse_at;
-use super::enquiry::PluginNote;
-use super::errfmt::{format_plugin_disabled, format_plugin_warning};
 use super::frontend::EditBuffer;
 use super::host::{HookResult, Outcome, ReplHost};
+use crate::protocol::manifest::{KeySpec, Manifest, keybinding_refusal, refusal};
+use crate::protocol::rc::Keymap;
 use ral_core::text::{byte_to_char, char_to_byte};
-// Anchored to the crate root: a bare `rustyline::` path here would resolve
-// to the sibling `rustyline` module instead of the crate of the same name.
-use ::rustyline::config::EditMode;
 use std::sync::{Arc, Mutex, MutexGuard};
-
-pub(super) fn refusal(cause: PluginFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-        RalFailure::Plugin(cause),
-    ))))
-}
 
 // ── Lock helper ─────────────────────────────────────────────────────────
 
-pub(super) fn lock(m: &Arc<Mutex<PluginRuntime>>) -> MutexGuard<'_, PluginRuntime> {
+pub(crate) fn lock(m: &Arc<Mutex<PluginRuntime>>) -> MutexGuard<'_, PluginRuntime> {
     m.lock_ignore_poison()
-}
-
-/// Which keymap the editor is in — the frontend-neutral reduction of
-/// rustyline's `EditMode`, the rc `edit-mode:` key's value, and `_ed-get`'s
-/// `keymap`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Keymap {
-    #[default]
-    Emacs,
-    Vi,
-}
-
-impl From<Keymap> for EditMode {
-    fn from(keymap: Keymap) -> Self {
-        match keymap {
-            Keymap::Vi => Self::Vi,
-            Keymap::Emacs => Self::Emacs,
-        }
-    }
-}
-
-impl Typed for Keymap {
-    fn ty() -> Ty {
-        Ty::string()
-    }
-}
-
-impl Datum for Keymap {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Emacs => "emacs",
-            Self::Vi => "vi",
-        }
-        .to_string()
-        .encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        match v.as_str() {
-            Some("emacs") => Ok(Self::Emacs),
-            Some("vi") => Ok(Self::Vi),
-            _ => Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::StringLiterals(vec!["emacs".into(), "vi".into()]),
-                found: Found::of(v),
-            }))),
-        }
-    }
 }
 
 // ── Substructs ──────────────────────────────────────────────────────────
@@ -152,19 +89,35 @@ pub(super) struct DeferredDiagnostics {
 /// rustyline requires `ConditionalEventHandler: Send + Sync`; the
 /// substructs themselves are owned by value here.
 ///
-/// `plugins` is the canonical list, told by the plugin installer.
-/// `keybindings_dirty` signals the next readline iteration that rustyline
-/// should re-register key handlers.
+/// `plugins` is the canonical list, told by the plugin installer; `router`
+/// holds their keybindings, appended by [`Self::admit`].
 #[derive(Default)]
 pub(crate) struct PluginRuntime {
-    pub(super) plugins: Vec<LoadedPlugin>,
-    pub(super) keybindings_dirty: bool,
-    /// The keybinding dispatch table, derived from `plugins`; rebuilt by
-    /// [`Self::keybindings_changed`] whenever the list changes.
+    pub(crate) plugins: Vec<LoadedPlugin>,
     pub(super) router: KeyRouter,
     pub(super) hooks: EditorHooks,
     pub(super) keybindings: Keybindings,
     pub(super) diagnostics: DeferredDiagnostics,
+}
+
+/// A loaded plugin, as the host keeps it.  Hooks fire from the editor loop;
+/// its keybindings live in the router and bind once, when the line editor is
+/// built.  `state_cell` is the plugin's persistent state, read and updated via
+/// `_ed-state`.
+///
+/// Plugins run with host authority — the manifest cannot narrow it.  A
+/// `capabilities:` key is rejected statically rather than accepted and
+/// ignored, so a plugin author cannot mistake the declaration for
+/// confinement; to confine a plugin invocation, wrap it in `grant { ... }`.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedPlugin {
+    pub(crate) name: String,
+    /// The hook events this plugin registered.  The handler values
+    /// themselves live only in the engine's hook table.
+    pub(crate) hooks: Vec<HookEvent>,
+    pub(crate) state_cell: Option<FOValue>,
+    /// Circuit-breaker state of this plugin's braked hooks, by event.
+    pub(crate) health: HashMap<HookEvent, HookHealth>,
 }
 
 // ── Deferred diagnostics ────────────────────────────────────────────────
@@ -194,11 +147,33 @@ pub(super) fn pop_buffer_stack(runtime: &Arc<Mutex<PluginRuntime>>) -> Option<Ed
     lock(runtime).keybindings.buffers.pop()
 }
 
-/// A keybinding flagged by rustyline, identified by its plugin's name and
-/// index within that plugin's immutable keybinding list.
+/// Format the circuit-breaker's disable notice: `plugin '<name>': hook
+/// '<kind>' disabled for this session (<reason>)`.  Returned as a string (no
+/// trailing newline) so the readline loop can defer it past line-erase
+/// escapes alongside the other plugin diagnostics.
+fn format_plugin_disabled(plugin_name: &str, kind: &str, reason: &str) -> String {
+    let c = terminal::stderr_color();
+    let (yellow, reset) = (ansi::when(c, BOLD_YELLOW), ansi::when(c, RESET));
+    format!(
+        "{yellow}plugin{reset} '{plugin_name}': hook '{kind}' disabled for this session ({reason})"
+    )
+}
+
+/// Format a plugin warning with consistent styling.  Returned as a string (no
+/// trailing newline), for the caller to print or defer.
+fn format_plugin_warning(plugin_name: &str, msg: &str) -> String {
+    let c = terminal::stderr_color();
+    let (yellow, reset) = (ansi::when(c, BOLD_YELLOW), ansi::when(c, RESET));
+    format!("{yellow}plugin{reset} '{plugin_name}': warning: {msg}")
+}
+
+/// A keybinding flagged by rustyline: the router entry that claimed the key,
+/// by its plugin's name and its index within that plugin's keybindings, and
+/// the notation it is bound under.
 pub(super) struct PendingKeybinding {
     pub(super) plugin: String,
     pub(super) binding_idx: usize,
+    pub(super) key: String,
     /// Cursor position as a byte offset into the line at the moment the key fired.
     pub(super) cursor_byte: usize,
     /// The editor's input mode at the press: `insert`, `command` or `replace`.
@@ -403,28 +378,12 @@ impl PluginRuntime {
             .collect()
     }
 
-    /// Resolve a pending keybinding to its bound key notation.
-    ///
-    /// `binding_idx` indexes the named plugin's immutable keybinding list.
-    pub(super) fn resolve_keybinding(&self, plugin: &str, binding_idx: usize) -> Option<String> {
-        let p = self.plugins.iter().find(|p| p.name == plugin)?;
-        let kb = p.keybindings.get(binding_idx)?;
-        Some(kb.key.clone())
-    }
-
     /// Fetch a plugin's persistent state cell by name.
     pub(super) fn state_cell(&self, name: &str) -> Option<FOValue> {
         self.plugins
             .iter()
             .find(|p| p.name == name)
             .and_then(|p| p.state_cell.clone())
-    }
-
-    /// Record that the plugin list changed: rebuild the dispatch table and
-    /// flag rustyline for re-registration on the next readline iteration.
-    pub(super) fn keybindings_changed(&mut self) {
-        self.router = KeyRouter::build(&self.plugins);
-        self.keybindings_dirty = true;
     }
 
     /// Save a handler's state cell back into the named plugin's record.
@@ -434,14 +393,9 @@ impl PluginRuntime {
         }
     }
 
-    /// Re-validate and admit a startup manifest reported by the engine.
-    pub(super) fn note(&mut self, note: PluginNote) -> Result<(), Error> {
-        match note {
-            PluginNote::Loaded(manifest) => self.admit(manifest),
-        }
-    }
-
-    fn admit(&mut self, manifest: Manifest) -> Result<(), Error> {
+    /// Re-validate and admit a startup manifest reported by the engine: its
+    /// keybindings go into the router, the rest into the plugin list.
+    pub(crate) fn admit(&mut self, manifest: Manifest) -> Result<(), Error> {
         if self.plugins.iter().any(|p| p.name == manifest.name) {
             return Err(refusal(PluginFailure::AlreadyLoaded(
                 PluginFailureAlreadyLoaded {
@@ -449,10 +403,23 @@ impl PluginRuntime {
                 },
             )));
         }
-        let plugin = LoadedPlugin::admit(manifest).map_err(manifest::keybinding_refusal)?;
-        let name = plugin.name.clone();
-        self.plugins.push(plugin);
-        self.keybindings_changed();
+        let Manifest {
+            name,
+            hooks,
+            keybindings,
+        } = manifest;
+        let bindings = keybindings
+            .iter()
+            .map(KeySpec::bind)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(keybinding_refusal)?;
+        self.plugins.push(LoadedPlugin {
+            name: name.clone(),
+            hooks,
+            state_cell: None,
+            health: HashMap::new(),
+        });
+        self.router.admit(&name, bindings);
         // Shadow lint: this load may kill its own bindings or, with an unguarded
         // prefix, an earlier plugin's sequence, so report a dead entry when
         // either it or its blocker is this plugin's.
@@ -465,7 +432,7 @@ impl PluginRuntime {
                         &format!(
                             "keybinding '{}' of plugin '{}' will never fire: an unguarded '{}' \
                              binding of plugin '{}' claims it first",
-                            dead.key, dead.plugin, blocker.key, blocker.plugin
+                            dead.binding.key, dead.plugin, blocker.binding.key, blocker.plugin
                         ),
                     )
                 );
@@ -478,8 +445,8 @@ impl PluginRuntime {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::install::harness::dressed;
     use super::*;
+    use crate::testkit::{booted, dressed, listing};
     use ral_core::ValClos;
 
     /// A `complete` hook claims the word: it sees the command at the cursor,
@@ -545,10 +512,7 @@ mod tests {
             "words",
             "{ |at| map { |w| return [replacement: $w, display: $w] } $at[words] }",
         );
-        let (t, host, _) = super::install::harness::booted(&super::install::harness::listing(&[
-            (&branches, "[:]"),
-            (&words, "[:]"),
-        ]));
+        let (t, host, _) = booted(&listing(&[(&branches, "[:]"), (&words, "[:]")]));
         let installed = lock(&host.runtime)
             .plugins
             .iter()

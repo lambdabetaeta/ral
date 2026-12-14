@@ -22,9 +22,10 @@ use super::frontend::{EditBuffer, Frontend, Read};
 use super::host::{Outcome, ReplHost, hook_run, teardown_notice};
 use super::plugin::flush_pending_messages;
 use super::prompt::{render as render_prompt, write_terminal_title};
-use super::theme::OutputTheme;
-use crate::boot_builtin::{self, Boot};
-use crate::startup::engine::{INSTALLERS, REPL};
+use crate::engine::INSTALLERS;
+use crate::protocol::STARTUP_HOOK;
+use crate::protocol::boot::{Boot, REPL, settle};
+use crate::protocol::rc::OutputTheme;
 
 /// Per-iteration loop control: stay in the loop, or break out and return
 /// the recorded exit code.
@@ -46,6 +47,8 @@ pub(super) struct Session {
     input: super::frontend::Input,
     host: Arc<ReplHost>,
     theme: OutputTheme,
+    /// Whether the rc registered a `prompt` hook.
+    rc_prompt: bool,
     frontend: Box<dyn Frontend>,
     terminal: TerminalState,
     /// Buffer the previous `read` asked us to re-feed (a plugin keybinding
@@ -61,7 +64,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// Boot the `repl` engine, then dispatch its boot builtin and the rc's
+    /// Boot the `repl` engine, then dispatch its boot hook and the rc's
     /// `startup` block. `Err(code)` is a boot that ended the session: a
     /// `--capabilities` failure, or an `exit` in a startup file.
     pub(super) fn boot(opts: &crate::cli::InteractiveOpts) -> Result<Self, ExitCode> {
@@ -110,12 +113,12 @@ impl Session {
             })?,
         };
         let (report, _) = host.dispatch(&*transport, hook_run(boot.program(), None), None);
-        let mut settings = boot_builtin::settle(report).map_err(ExitCode::from)?;
+        let mut settings = settle(report).map_err(ExitCode::from)?;
         if let Some(surface) = opts.surface {
             settings.surface = surface;
         }
         if settings.startup {
-            let startup = ral_core::HookName::session("startup");
+            let startup = ral_core::HookName::session(STARTUP_HOOK);
             if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = host
                 .run_hook(&*transport, startup, vec![], None, None)
                 .outcome
@@ -130,7 +133,7 @@ impl Session {
             transport.clone(),
             host.clone(),
             terminal,
-            super::config::dirs_history(),
+            boot::dirs_history(),
         );
         host.set_printer(frontend.printer());
 
@@ -141,6 +144,7 @@ impl Session {
             input,
             host,
             theme: settings.theme,
+            rc_prompt: settings.prompt,
             frontend,
             terminal,
             pending: None,
@@ -179,7 +183,7 @@ impl Session {
         let cwd = t.cwd().ok().flatten().unwrap_or_default();
         write_terminal_title(&self.terminal, &ral_core::path::shown(cwd));
         self.host.announce_settled(t);
-        let prompt = render_prompt(t, &self.host);
+        let prompt = render_prompt(t, &self.host, self.rc_prompt);
 
         let read = self.frontend.read(
             t,

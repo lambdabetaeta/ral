@@ -2,7 +2,7 @@
 
 **A front-end and a ral engine speak one version-gated duplex protocol — a closed envelope with first-order open payloads — bound either by a direct call in one address space or by a codec across a socket, with identical meaning on both.**
 
-The identity carrier is the wire carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell`: it reaches its engine only through dispatch, probe and control.
+The identity carrier is the wire carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell` (in the `ral` binary only its engine half does, [[invariants/ral-is-a-dag|ral-is-a-dag]]): a front-end reaches its engine only through dispatch, probe and control.
 
 ## One engine, two carriers
 

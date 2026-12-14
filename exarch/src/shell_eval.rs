@@ -16,8 +16,8 @@ use crate::bus::{AgentAddress, Input};
 use ral_core::Shell;
 use ral_core::data::FOValue;
 use ral_core::data::json::write::{BytesAs, Spelling, VariantsAs};
+use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, TitlePolicy};
-use ral_core::{VClosRef, ValClos};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -137,15 +137,14 @@ pub(crate) fn run_shell(
 /// `edit-replace` both match verbatim, so a line rendered in part is a line that
 /// cannot be edited. Spending the byte budget instead costs whole rows, and each
 /// container says how many it dropped.
-const VALUE_PRINT_PARAMS: ral_core::shell::builtins::PrintParams =
-    ral_core::shell::builtins::PrintParams {
-        max_width: 120,
-        max_string: 0,
-        max_depth: 3,
-        min_quote_hashes: 1,
-        quote_bytes: true,
-        max_bytes: 16 * 1024,
-    };
+const VALUE_PRINT_PARAMS: PrintParams = PrintParams {
+    max_width: 120,
+    max_string: 0,
+    max_depth: 3,
+    min_quote_hashes: 1,
+    quote_bytes: true,
+    max_bytes: 16 * 1024,
+};
 
 /// Render a first-order value as the text the `VALUE` section carries.  A top-level
 /// string or byte string is a payload and passes through raw, so file windows,
@@ -155,11 +154,7 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
         FOValue::Unit => None,
         FOValue::String { value } => Some(value.clone()),
         FOValue::Bytes { value } => Some(String::from_utf8_lossy(value).into_owned()),
-        other => Some(ral_core::shell::builtins::pretty_print(
-            &VClosRef::from(&ValClos::from(other.clone())),
-            0,
-            &VALUE_PRINT_PARAMS,
-        )),
+        other => Some(pretty_print(other, 0, &VALUE_PRINT_PARAMS)),
     }
 }
 

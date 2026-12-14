@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
@@ -11,22 +12,23 @@ use ral_core::fact::{
     DraftOperation, EditorFailure, EditorFailureDraft, EditorFailureWorkspace,
     EditorWorkspaceFailure, EditorWorkspaceFailureExpectedRegularFile, EditorWorkspaceStep,
     HostFailure, InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf,
-    RalFailure, Reason, StateFailure,
+    RalFailure, Reason,
 };
 use ral_core::path::{Dir, EntryName, Kind, LeafMode, Reading, ScopedDir, Visibility, Writing};
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
 use ral_core::text::quote_native;
 use ral_core::{RegisterError, Shell, ValClos};
 
+use crate::protocol::EDITOR_HOOK;
+
 const NAME: &str = "_external-editor";
 
-static ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::new(
+static EDIT: BuiltinEntry = BuiltinEntry::new(
     Cow::Borrowed(NAME),
     scheme,
     "_external-editor <text>: edit with VISUAL or EDITOR; return the edited text on success.",
     BuiltinBody::Static(edit),
-)];
-pub(crate) static BUILTINS: &[BuiltinEntry] = &ENTRIES;
+);
 
 fn scheme(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
     use ral_core::ty::Ty;
@@ -34,16 +36,13 @@ fn scheme(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
     thunk(fun(Ty::string(), pure(Ty::string())))
 }
 
+/// Register the native as the `Session "external-editor"` hook. It is no name
+/// in Σ: the hook is its only entry point.
 pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
-    let entry = shell.lookup_builtin(NAME).ok_or_else(|| {
-        Error::new(Reason::State(Box::new(StateFailure::MissingBuiltin(
-            NAME.into(),
-        ))))
-    })?;
     shell
         .register_hook(
-            HookName::session("external-editor"),
-            ValClos::builtin(entry.into()),
+            HookName::session(EDITOR_HOOK),
+            ValClos::builtin(Arc::new(EDIT.clone())),
             HookSig::Hook {
                 kind: "external editor".into(),
             },
@@ -574,7 +573,7 @@ mod tests {
         runtime.install_builtins(&TEST_ENTRIES);
         let mut shell = Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
         let source = format!("test-editor '{script}'");
-        let request = ral_core::shell::run::RunRequest::from(crate::repl::exec::line_run(&source));
+        let request = ral_core::shell::run::RunRequest::from(crate::repl::line_run(&source));
         let report = shell.with_layer(ral_core::test_helper::layer(caps), |shell| {
             shell.run(request)
         });

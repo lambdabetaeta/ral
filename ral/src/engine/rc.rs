@@ -8,77 +8,26 @@
 //! [`install::vet`] over the `plugins:` manifests, make every fallible
 //! judgement reading the shell only, so a refused rc has changed nothing;
 //! `apply` then commits the settings, then each plugin.  All of it runs
-//! engine-side, inside the boot builtin; the host is told only the
+//! engine-side, inside the boot hook; the host is told only the
 //! [`RcSettings`] its frontend needs, and each plugin's manifest.
 
-pub(crate) mod source;
+pub(super) mod source;
 
-use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::errln;
-use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
-use ral_core::own::{OwnDir, UserFile};
+use ral_core::io::ansi::named_color;
+use ral_core::own::UserFile;
 use ral_core::path::{XdgKind, shown};
-use ral_core::record;
 use ral_core::shell::load::Staged;
 use ral_core::shell::runtime::{
     DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Mooring, Settled,
 };
 use ral_core::text::code;
-use ral_core::ty::{Ty, Typed};
 use ral_core::{MapRef, RegisterError, Shell, VClosRef, View, io::terminal};
-use std::path::PathBuf;
 
-use super::frontend::Surface;
-use super::plugin::{Keymap, install};
-use super::theme::OutputTheme;
-
-// ── Frontend knobs resolved by the rc file ───────────────────────────────
-
-/// What the rc settles for the host: its frontend knobs, its output theme,
-/// and whether it registered a `startup` block for the host to dispatch.
-/// Everything else the rc configures lands on the engine's shell.
-#[derive(Clone, Default)]
-pub(crate) struct RcSettings {
-    pub(super) edit_mode: Keymap,
-    pub(super) bell: bool,
-    pub(super) surface: Surface,
-    pub(super) theme: OutputTheme,
-    pub(super) startup: bool,
-}
-
-record!(typed RcSettings {
-    edit_mode: "edit-mode",
-    bell: "bell",
-    surface: "surface",
-    theme: "theme",
-    startup: "startup",
-});
-
-impl Typed for Surface {
-    fn ty() -> Ty {
-        Ty::string()
-    }
-}
-
-impl Datum for Surface {
-    fn encode(self) -> FOValue {
-        clap::ValueEnum::to_possible_value(&self)
-            .map_or_default(|v| v.get_name().to_string())
-            .encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let name = String::decode(v)?;
-        <Self as clap::ValueEnum>::from_str(&name, true).map_err(|_| {
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
-                found: Found::of(v),
-            }))
-        })
-    }
-}
+use super::install;
+use crate::protocol::rc::{Keymap, OutputTheme, RcSettings, Surface};
+use crate::protocol::{PROMPT_HOOK, STARTUP_HOOK};
 
 // ── Default RC skeleton ──────────────────────────────────────────────────
 
@@ -114,7 +63,7 @@ fn not_applied(refusal: impl std::fmt::Display) -> String {
 }
 
 /// A setting's payload, or `None` for `` `inherit ``.
-pub(super) fn decode_setting(value: VClosRef<'_>) -> Option<VClosRef<'_>> {
+fn decode_setting(value: VClosRef<'_>) -> Option<VClosRef<'_>> {
     match value.view() {
         View::Variant { label, .. } if label.as_ref() == "inherit" => None,
         View::Variant { label, payload } if label.as_ref() == "set" => Some(payload),
@@ -161,7 +110,7 @@ impl RcPlan {
                 }
                 ("plugins", _) => {}
                 ("theme", View::Map(m)) => {
-                    plan.settings.theme = OutputTheme::from_map(m).map_err(refuse)?;
+                    plan.settings.theme = decode_theme(m).map_err(refuse)?;
                 }
                 ("handlers", View::Map(m)) => {
                     plan.handlers = m
@@ -196,16 +145,15 @@ impl RcPlan {
                             refuse(format!("'recursion-limit' must be positive; got {n}"))
                         })?);
                 }
-                (k @ ("prompt" | "startup"), _) => {
-                    let name = HookName::session(k);
-                    let policy = match k {
-                        "prompt" => DefaultPolicy::denied_capture(),
-                        _ => DefaultPolicy::denied(),
-                    };
-                    let hook = Hook::vet(&name, value.into_owned(), HookSig::Block, policy)
-                        .map_err(|e| refuse(format!("'{k}': {e}")))?;
-                    plan.settings.startup |= k == "startup";
-                    plan.hooks.push((name, hook));
+                ("prompt", _) => {
+                    let policy = DefaultPolicy::denied_capture();
+                    plan.hooks.push(block_hook(PROMPT_HOOK, value, policy)?);
+                    plan.settings.prompt = true;
+                }
+                ("startup", _) => {
+                    let policy = DefaultPolicy::denied();
+                    plan.hooks.push(block_hook(STARTUP_HOOK, value, policy)?);
+                    plan.settings.startup = true;
                 }
                 _ => unreachable!("the rc's type holds every key (SPEC §15.3)"),
             }
@@ -244,6 +192,47 @@ impl RcPlan {
         install::commit(plugins, mooring, shell)?;
         Ok(self.settings)
     }
+}
+
+/// The rc's `` `set `` block for `hook`, vetted as that session hook; the
+/// rc's key and the hook's name are one word.
+fn block_hook(
+    hook: &str,
+    block: VClosRef<'_>,
+    policy: DefaultPolicy,
+) -> Result<(HookName, Hook), String> {
+    let name = HookName::session(hook);
+    Hook::vet(&name, block.into_owned(), HookSig::Block, policy)
+        .map(|vetted| (name, vetted))
+        .map_err(|e| refuse(format!("'{hook}': {e}")))
+}
+
+/// Decode a checked rc theme table. `inherit` keeps the built-in value;
+/// `set` takes text, with a colour name or `none` for `value-color`.
+fn decode_theme(pairs: MapRef<'_>) -> Result<OutputTheme, String> {
+    let mut theme = OutputTheme::default();
+    for (k, v) in pairs.iter() {
+        let Some(value) = decode_setting(v) else {
+            continue;
+        };
+        match (k, value.view()) {
+            ("value-prefix", View::String(s)) => theme.value_prefix = s.to_string(),
+            ("value-color", View::String(s)) if s.eq_ignore_ascii_case("none") => {
+                theme.value_color = None;
+            }
+            ("value-color", View::String(s)) => {
+                theme.value_color = Some(named_color(s.as_str()).ok_or_else(|| {
+                    format!(
+                        "{} must be one of black, red, green, \
+                         yellow, blue, magenta, cyan, white, or none; got '{s}'",
+                        code("theme.value-color")
+                    )
+                })?);
+            }
+            _ => unreachable!("the rc's type holds every theme key (SPEC §15.3)"),
+        }
+    }
+    Ok(theme)
 }
 
 #[cfg(unix)]
@@ -346,13 +335,6 @@ pub(super) fn rc() -> Option<(UserFile, String)> {
     }
 }
 
-/// The history file, `history` in ral's state directory; `None` where the host
-/// has no state base, and a session without one keeps no history.
-pub(super) fn dirs_history() -> Option<PathBuf> {
-    let state = OwnDir::xdg("ral", XdgKind::State).ok()?;
-    Some(state.path().join("history"))
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
@@ -360,13 +342,15 @@ mod tests {
 
     use ral_core::ValClos;
     use ral_core::fact::{InvalidCause, Reason};
+    use ral_core::io::ansi::YELLOW;
     use ral_core::shell::runtime::Break;
     use ral_core::test_helper::rc_source;
     use ral_core::typecheck::Form;
+    use ral_core::typecheck::table::THEME;
 
     fn prelude_shell() -> Shell {
         Shell::root(
-            crate::repl::prelude_runtime().into(),
+            crate::testkit::prelude_runtime().into(),
             ral_core::test_helper::process_cwd(),
         )
     }
@@ -390,7 +374,7 @@ mod tests {
         RcPlan::decode(pairs.as_map("test rc").expect("a written record"))
     }
 
-    /// Decode then commit, as the boot builtin does.
+    /// Decode then commit, as the boot hook does.
     fn commit(
         (scope, pairs): (Staged, ValClos),
         mooring: &Mooring,
@@ -476,6 +460,15 @@ mod tests {
         assert!(settings.startup);
         assert!(shell.has_hook(&HookName::session("prompt")));
         assert!(shell.has_hook(&HookName::session("startup")));
+    }
+
+    #[test]
+    fn the_prompt_setting_holds_exactly_when_the_rc_sets_a_prompt() {
+        let prompt = |entries: &[(&str, &str)]| apply_rc_inner(&rc_source(entries)).1.prompt;
+        assert!(!prompt(&[]));
+        assert!(!prompt(&[("prompt", "`inherit")]));
+        assert!(prompt(&[("prompt", "`set { return 'custom> ' }")]));
+        assert!(!prompt(&[("startup", "`set { return () }")]));
     }
 
     #[test]
@@ -625,7 +618,7 @@ mod tests {
     fn rc_env_sets_only_the_environment() {
         let mut shell = apply_rc(&rc_source(&[("env", "[:, GREETING: 'hello']")]));
         assert_eq!(
-            crate::repl::eval(&mut shell, "!{env}[GREETING]"),
+            crate::testkit::eval(&mut shell, "!{env}[GREETING]"),
             ValClos::string("hello")
         );
         assert!(shell.scope_lookup("GREETING").is_none());
@@ -790,5 +783,71 @@ mod tests {
         );
         assert!(!marker.exists(), "nothing after the decoder may run");
         assert!(!shell.has_handler("foo"));
+    }
+
+    fn theme_source(value: &str) -> ValClos {
+        let source = ral_core::test_helper::rc_source(&[("theme", value)]);
+        let mut shell = ral_core::test_helper::core_shell();
+        let value = ral_core::shell::load::evaluate_closed(
+            &Mooring::adrift(),
+            &mut shell,
+            &source,
+            &ral_core::source::SourceOrigin::named("rc.ral"),
+            Some(ral_core::typecheck::table::declared(Form::Rc)),
+        )
+        .unwrap();
+        let View::Map(rc) = value.view() else {
+            panic!("a checked rc returns a map");
+        };
+        rc.get("theme").unwrap().into_owned()
+    }
+
+    #[test]
+    fn theme_inherit_keeps_defaults() {
+        let pairs = theme_source("[value-prefix: `inherit, value-color: `inherit]");
+        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
+        assert_eq!(theme.value_prefix, "=> ");
+        assert_eq!(theme.value_color.as_deref(), Some(YELLOW));
+    }
+
+    #[test]
+    fn theme_set_overrides_defaults() {
+        let pairs = theme_source("[value-prefix: `set '> ', value-color: `set red]");
+        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
+        assert_eq!(theme.value_prefix, "> ");
+        assert_eq!(theme.value_color, named_color("red"));
+    }
+
+    #[test]
+    fn theme_value_color_none_suppresses_color() {
+        let pairs = theme_source("[value-prefix: `inherit, value-color: `set none]");
+        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
+        assert_eq!(theme.value_color, None);
+        assert_eq!(theme.value_prefix, "=> ");
+    }
+
+    #[test]
+    fn theme_value_color_unknown_name_rejected() {
+        let pairs = theme_source("[value-prefix: `inherit, value-color: `set purple]");
+        assert!(
+            decode_theme(pairs.as_map("theme").unwrap())
+                .unwrap_err()
+                .contains("purple")
+        );
+    }
+
+    /// Every key the rc's type gives `theme:` has its arm: each set to a
+    /// value both admit decodes.
+    #[test]
+    fn every_declared_theme_key_is_handled_by_decode_theme() {
+        let fields = THEME
+            .keys
+            .iter()
+            .map(|key| format!("{}: `set none", key.label))
+            .collect::<Vec<_>>();
+        let pairs = theme_source(&format!("[{}]", fields.join(", ")));
+        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
+        assert_eq!(theme.value_prefix, "none");
+        assert_eq!(theme.value_color, None);
     }
 }

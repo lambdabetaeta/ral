@@ -9,7 +9,7 @@ Such a variable lets each call choose its own result type: `∀α. F α` is a ca
 ## Where
 
 - `Scheme::has_result_only_var` (`core/src/ty/scheme.rs`), a test-only predicate reached from other crates through `test_access`.
-- Tests: `a_result_only_variable_is_a_boundary_or_divergence` (`core/src/builtin.rs`); `a_result_only_variable_in_the_editor_surface_is_a_boundary` (`ral/src/repl/plugin/ed_builtins.rs`); `a_result_only_variable_in_the_exarch_tables_is_a_boundary` (`exarch/src/shell_eval/builtins/tests.rs`).
+- Tests: `a_result_only_variable_is_a_boundary_or_divergence` (`core/src/builtin.rs`); `a_result_only_variable_in_the_editor_surface_is_a_boundary` (`ral/src/engine/ed_builtins.rs`); `a_result_only_variable_in_the_exarch_tables_is_a_boundary` (`exarch/src/shell_eval/builtins/tests.rs`).
 
 ## See also
 

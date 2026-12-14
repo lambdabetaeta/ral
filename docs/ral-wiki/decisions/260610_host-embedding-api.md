@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e05b402a
+verified_at_date: 2026-12-14
 anchors: [BakedPrelude, bake_prelude, boot_runtime, boot_shell, HostSurface, baked_prelude]
 ---
 
@@ -28,5 +28,5 @@ Every host (the REPL, exarch, the test harnesses) must decode a build-time prelu
 ## Where
 
 - `core/src/shell/boot.rs`: `BakedPrelude`, `BakedPrelude::seat`, `bake_prelude`, `baked_prelude!`, `HostSurface`, `boot_runtime`, `boot_shell`.
-- `ral/build.rs`, `exarch/build.rs`: the build-script half. `ral/src/startup.rs`, `exarch/src/boot.rs`: the callers of `boot_runtime`.
+- `ral/build.rs`, `exarch/build.rs`: the build-script half. `ral/src/engine.rs`, `exarch/src/boot.rs`: the callers of `boot_runtime`.
 - See [[design/exarch-architecture|exarch-architecture]] and [[internals/compilation-ladder|compilation-ladder]].

@@ -119,14 +119,13 @@ pub enum StateFailure {
     CaptureLimit(CaptureLimit),
     NoByteInput(OperationState),
     TerminalEof,
-    MissingBuiltin(String),
     MissingHook(HookRef),
     HookRegistration(HookRegistrationFailure),
     HandlerConflict(String),
     NoDesk,
     NoChildEngines,
 }
-variant!(StateFailure { WorkerClaimed(OperationState): "worker-claimed", EmptyWait(OperationState): "empty-wait", WorkerCap(WorkerCap): "worker-cap", GatherClosed: "gather-closed", MissingAmbient(AmbientSetting): "missing-ambient", Depth(DepthFailure): "depth", CaptureLimit(CaptureLimit): "capture-limit", NoByteInput(OperationState): "no-byte-input", TerminalEof: "terminal-eof", MissingBuiltin(String): "missing-builtin", MissingHook(HookRef): "missing-hook", HookRegistration(HookRegistrationFailure): "hook-registration", HandlerConflict(String): "handler-conflict", NoDesk: "no-desk", NoChildEngines: "no-child-engines" });
+variant!(StateFailure { WorkerClaimed(OperationState): "worker-claimed", EmptyWait(OperationState): "empty-wait", WorkerCap(WorkerCap): "worker-cap", GatherClosed: "gather-closed", MissingAmbient(AmbientSetting): "missing-ambient", Depth(DepthFailure): "depth", CaptureLimit(CaptureLimit): "capture-limit", NoByteInput(OperationState): "no-byte-input", TerminalEof: "terminal-eof", MissingHook(HookRef): "missing-hook", HookRegistration(HookRegistrationFailure): "hook-registration", HandlerConflict(String): "handler-conflict", NoDesk: "no-desk", NoChildEngines: "no-child-engines" });
 
 impl OperationState {
     pub fn describe(&self) -> String {
@@ -265,7 +264,6 @@ impl StateFailure {
                 state.operation
             ),
             Self::TerminalEof => "the terminal reached end of input".into(),
-            Self::MissingBuiltin(name) => format!("required builtin {name:?} is unavailable"),
             Self::MissingHook(hook) => format!("hook {} is not installed", hook.describe()),
             Self::HookRegistration(cause) => cause.describe(),
             Self::HandlerConflict(name) => format!("handler {name:?} is already installed"),

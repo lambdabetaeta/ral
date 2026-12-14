@@ -504,6 +504,3 @@ static DETACH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
 )];
 #[cfg(unix)]
 pub static DETACH_BUILTIN: &[BuiltinEntry] = &DETACH_BUILTIN_ARR;
-
-pub use crate::data::print::{PrintParams, pretty_print};
-pub use print::REPL_PRINT_PARAMS;

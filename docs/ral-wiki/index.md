@@ -259,6 +259,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison-is-ignored-unless-the-lock-restates-the-outside]] — Every lock is taken through `crate::sync`, which ignores poison, except a lock whose guarded state restates something outside the process.
 - [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]] — Every open payload of the engine protocol is first-order data, whose type has no arm for anything else, so no handle, closure or descriptor crosses.
 - [[invariants/ral-core-is-synchronous|ral-core-is-synchronous]] — `ral_core` names no async runtime and no host arms a process lifetime: a host times a run only through the wall in its request.
+- [[invariants/ral-is-a-dag|ral-is-a-dag]] — The `ral` binary is three layers, `protocol` below `engine` below the front-ends, and only the engine half holds a `Shell`.
 - [[invariants/ral-is-one-executable|ral-is-one-executable]] — ral ships as one executable and every re-exec is a multicall of it named by a `Role`; only the host's `bwrap` and `/bin/sh` are external.
 - [[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]] — A peer is declared dead only by EOF or by unanswered probes this process sent; elapsed time is never evidence of death.
 - [[invariants/tracing-is-build-gated|tracing-is-build-gated]] — Debug tracing exists only in debug builds; no environment variable turns it on.
@@ -441,11 +442,11 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### repl (`ral`)
 
-- [[map/repl|repl]] — `ral/` is the `ral` binary: argv dispatch into an engine it boots in process and speaks to only through the engine protocol, driving one of two frontends.
-- [[map/repl/startup|repl/startup]] — `startup.rs` classifies the process and installs the engine, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through the engine.
-- [[map/repl/loop|repl/loop]] — The REPL holds no `Shell`: a `Session` boots an in-process transport and every line, prompt and hook is one dispatch through `ReplHost`.
+- [[map/repl|repl]] — `ral/` is the `ral` binary: argv dispatch into an engine it boots in process and speaks to only through the engine protocol, driving one of two front-ends; its layers are `protocol`, `engine` and the front-ends.
+- [[map/repl/startup|repl/startup]] — `startup.rs` classifies the process, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through an engine booted from `engine.rs`'s installers.
+- [[map/repl/loop|repl/loop]] — The REPL holds no `Shell`: a `Session` boots an in-process transport, dispatches the boot hook, and every line, prompt and hook is one dispatch through `ReplHost`.
 - [[map/repl/frontend|repl/frontend]] — `Frontend::read` is the one seam between the session and the line editor; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.
-- [[map/repl/plugins|repl/plugins]] — A plugin is a module exporting `plugin`, a function from options to manifest; hooks live engine-side, editor state and key routing host-side.
+- [[map/repl/plugins|repl/plugins]] — A plugin is a module exporting `plugin`, a function from options to manifest; hooks live engine-side, editor state and key routing host-side, and the manifest crosses in `` `repl-plugin ``.
 
 ### exarch
 

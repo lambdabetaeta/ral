@@ -1,18 +1,9 @@
 //! The shell's runtime values through [`data::print`](crate::data::print),
-//! the one value printer, and the REPL's numbers for it.
+//! the one value printer.
 
-use crate::data::print::{PrintParams, Printable, Shape};
+use crate::data::print::{Printable, Shape};
 use crate::ir::{VClosRef, View};
 use std::borrow::Cow;
-
-pub const REPL_PRINT_PARAMS: PrintParams = PrintParams {
-    max_width: 80,
-    max_string: 72,
-    max_depth: 3,
-    min_quote_hashes: 0,
-    quote_bytes: false,
-    max_bytes: 64 * 1024,
-};
 
 /// A leaf that is not data prints as its `Display`, a handle as `<handle>`.
 impl Printable for VClosRef<'_> {
@@ -50,15 +41,24 @@ impl Printable for VClosRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::print::pretty_print;
+    use crate::data::print::{PrintParams, pretty_print};
     use crate::ir::ValClos;
+
+    const PARAMS: PrintParams = PrintParams {
+        max_width: 80,
+        max_string: 72,
+        max_depth: 3,
+        min_quote_hashes: 0,
+        quote_bytes: false,
+        max_bytes: 64 * 1024,
+    };
 
     fn record(fields: &[(&str, ValClos)]) -> ValClos {
         ValClos::map(fields.iter().map(|(k, v)| ((*k).to_string(), v.clone())))
     }
 
     fn print(v: &ValClos) -> String {
-        pretty_print(&VClosRef::from(v), 0, &REPL_PRINT_PARAMS)
+        pretty_print(&VClosRef::from(v), 0, &PARAMS)
     }
 
     #[test]
@@ -109,7 +109,7 @@ mod tests {
                     0,
                     &PrintParams {
                         max_depth: 0,
-                        ..REPL_PRINT_PARAMS
+                        ..PARAMS
                     }
                 ),
                 format!("[\n  {prefix}{shallow}\n]")
@@ -127,7 +127,7 @@ mod tests {
                 0,
                 &PrintParams {
                     max_width: 17,
-                    ..REPL_PRINT_PARAMS
+                    ..PARAMS
                 }
             ),
             "[\n  `row [id: 7, n: 12],\n  `row [id: 7, n: 12]\n]"

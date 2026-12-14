@@ -18,13 +18,22 @@
 //! function with no command name to reach it by.
 
 use ral_core::data::Finite;
+use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::ir::Val;
 use ral_core::protocol::Run;
-use ral_core::shell::builtins::{REPL_PRINT_PARAMS, pretty_print};
 use ral_core::shell::run::RunReport;
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::fresh_shell;
 use ral_core::{VClosRef, ValClos};
+
+const PARAMS: PrintParams = PrintParams {
+    max_width: 80,
+    max_string: 72,
+    max_depth: 3,
+    min_quote_hashes: 0,
+    quote_bytes: false,
+    max_bytes: 64 * 1024,
+};
 
 /// What `src` writes to stdout, the run having succeeded.
 fn printed(src: &str) -> String {
@@ -129,11 +138,7 @@ fn printing_a_float_then_classifying_returns_the_same_float() {
 #[test]
 fn the_renderer_and_the_classifier_agree_with_the_text_form() {
     assert_eq!(
-        pretty_print(
-            &VClosRef::from(&ValClos::float(finite(3.0))),
-            0,
-            &REPL_PRINT_PARAMS
-        ),
+        pretty_print(&VClosRef::from(&ValClos::float(finite(3.0))), 0, &PARAMS),
         "3.0"
     );
     assert_eq!(finite(f64::MAX).to_string(), "1.7976931348623157e308");
@@ -142,7 +147,7 @@ fn the_renderer_and_the_classifier_agree_with_the_text_form() {
         Val::String("unit".into())
     );
     assert_eq!(
-        pretty_print(&VClosRef::from(&ValClos::UNIT), 0, &REPL_PRINT_PARAMS),
+        pretty_print(&VClosRef::from(&ValClos::UNIT), 0, &PARAMS),
         "()"
     );
 }

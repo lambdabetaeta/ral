@@ -3,9 +3,10 @@
 //! the one place every plugin hook's dispatch goes through.
 
 use clipboard::{Clipboard, Copied};
+use ral_core::RequestedTerminalAccess;
 use ral_core::carrier::{Host, Severed, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
-use ral_core::data::datum::{Datum, untag};
+use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
     EditorFailure, HostFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure,
@@ -19,20 +20,19 @@ use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
-use ral_core::{RequestedTerminalAccess, ValClos};
 use ral_core::{errln, outln};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::enquiry::{ClipboardReq, Enquiry};
 use super::plugin::PluginRuntime;
 use super::plugin::editor::PluginContext;
+use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 
 /// rustyline's printer: a line lands above the prompt, not over it.
 pub(super) type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
 
-pub(super) struct ReplHost {
-    pub(super) runtime: Arc<Mutex<PluginRuntime>>,
+pub(crate) struct ReplHost {
+    pub(crate) runtime: Arc<Mutex<PluginRuntime>>,
     /// The editor context of the dispatch in flight, if it installed one.
     editor: Mutex<Option<PluginContext>>,
     printer: Mutex<Option<Printer>>,
@@ -55,13 +55,12 @@ pub(super) enum Outcome<T = FOValue> {
 
 impl Outcome {
     /// This outcome with its value decoded as the result its hook was held
-    /// to: every hook decoded is the rc's, its type checked, or the default
-    /// prompt, a string by construction.
+    /// to: every hook decoded is the rc's, its type checked.
     pub(super) fn decode<R: Datum>(self) -> Outcome<R> {
         match self {
-            Self::Settled(value) => Outcome::Settled(R::decode(&value).expect(
-                "the rc's type, or the default prompt, holds every hook's result (SPEC §15.6)",
-            )),
+            Self::Settled(value) => Outcome::Settled(
+                R::decode(&value).expect("the rc's type holds every hook's result (SPEC §15.6)"),
+            ),
             Self::Exited => Outcome::Exited,
             Self::Faulted(f) => Outcome::Faulted(f),
             Self::Walled(f) => Outcome::Walled(f),
@@ -87,7 +86,7 @@ pub(super) fn hook_run(program: Program, wall: Option<Duration>) -> Run {
 }
 
 impl ReplHost {
-    pub(super) fn new(runtime: Arc<Mutex<PluginRuntime>>) -> Arc<Self> {
+    pub(crate) fn new(runtime: Arc<Mutex<PluginRuntime>>) -> Arc<Self> {
         Arc::new(Self {
             runtime,
             editor: Mutex::default(),
@@ -117,7 +116,7 @@ impl ReplHost {
 
     /// Dispatch `run` with `ctx` installed as its editor context, and take
     /// the context back.
-    pub(super) fn dispatch(
+    pub(crate) fn dispatch(
         self: &Arc<Self>,
         t: &dyn Transport,
         run: Run,
@@ -212,18 +211,8 @@ impl ReplHost {
         if let Some(line) = crate::surface::watch_line(v) {
             return self.line(&line);
         }
-        match untag(v) {
-            Some(("notice", Some(payload))) => self.line(&format!(
-                "{}note: {}{}",
-                ral_core::io::ansi::DIM,
-                ValClos::from(payload.clone()),
-                ral_core::io::ansi::RESET
-            )),
-            _ => {
-                if let Some(note) = crate::surface::dropped(v) {
-                    errln!("{note}");
-                }
-            }
+        if let Some(note) = crate::surface::dropped(v) {
+            errln!("{note}");
         }
     }
 }
@@ -247,14 +236,14 @@ impl Host for ReplHost {
                 .editor
                 .lock_ignore_poison()
                 .as_mut()
-                .map(|ctx| ctx.apply(op))
                 .ok_or_else(|| {
                     Error::new(Reason::Host(Box::new(HostFailure::Ral(
                         RalFailure::Editor(EditorFailure::NoPluginContext),
                     ))))
-                }),
-            Enquiry::Plugin(note) => super::plugin::lock(&self.runtime)
-                .note(note)
+                })?
+                .apply(op),
+            Enquiry::Plugin(manifest) => super::plugin::lock(&self.runtime)
+                .admit(manifest)
                 .map(|()| FOValue::Unit),
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
                 let whole = matches!(
@@ -377,7 +366,7 @@ mod tests {
     #[test]
     fn an_editor_op_outside_a_handler_is_refused() {
         let host = ReplHost::new(Arc::default());
-        let req = Enquiry::Editor(super::super::enquiry::EditorOp::Get).encode();
+        let req = Enquiry::Editor(crate::protocol::enquiry::EditorOp::Get).encode();
         let err = host.enquire(req).expect_err("no context installed");
         assert_eq!(
             err.reason,
@@ -388,8 +377,7 @@ mod tests {
     }
     #[test]
     fn plugin_notifications_keep_lifecycle_and_keybinding_facts() {
-        use super::super::enquiry::PluginNote;
-        use super::super::plugin::manifest::{KeySpec, Manifest};
+        use crate::protocol::manifest::{KeySpec, Manifest};
         use ral_core::fact::{
             KeyNotationFailure, KeybindingFailure, KeybindingFailureNotation, PluginFailure,
             PluginFailureAlreadyLoaded,
@@ -402,12 +390,12 @@ mod tests {
             keybindings: vec![],
         };
         assert_eq!(
-            host.enquire(Enquiry::Plugin(PluginNote::Loaded(manifest.clone())).encode())
+            host.enquire(Enquiry::Plugin(manifest.clone()).encode())
                 .unwrap(),
             FOValue::Unit
         );
         let error = host
-            .enquire(Enquiry::Plugin(PluginNote::Loaded(manifest)).encode())
+            .enquire(Enquiry::Plugin(manifest).encode())
             .unwrap_err();
         assert_eq!(
             error.reason,
@@ -417,14 +405,14 @@ mod tests {
         );
         let error = host
             .enquire(
-                Enquiry::Plugin(PluginNote::Loaded(Manifest {
+                Enquiry::Plugin(Manifest {
                     name: "bad".into(),
                     hooks: vec![],
                     keybindings: vec![KeySpec {
                         key: String::new(),
                         guard: Guard::Always,
                     }],
-                }))
+                })
                 .encode(),
             )
             .unwrap_err();

@@ -9,9 +9,9 @@ use ral_core::path::{Visibility, XdgKind};
 use rustyline::config::BellStyle;
 use std::sync::Arc;
 
-use super::super::config::RcSettings;
-use super::super::frontend::{Frontend, MinimalFrontend, RustylineFrontend, Surface};
+use super::super::frontend::{Frontend, MinimalFrontend, RustylineFrontend};
 use super::super::host::ReplHost;
+use crate::protocol::rc::{RcSettings, Surface};
 
 /// Install signal handlers and job-control signal masks for interactive use,
 /// and claim the terminal for the session to hold until it ends.  The
@@ -33,10 +33,6 @@ use super::super::host::ReplHost;
 ///
 /// Every disposition goes through core's `install`, which snapshots the
 /// inherited ignores first so children get them back (the nohup rule).
-///
-/// SIGWINCH (owned in-process by crossterm's `signal-hook-registry` master
-/// handler) must never be named here: a raw install would silently and
-/// permanently disconnect that registry's dispatch for it.
 ///
 /// Windows: `install_interrupt_handler`, likewise non-escalating.
 #[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
@@ -227,6 +223,13 @@ fn write_crash_log(dir: Option<&OwnDir>, info: &std::panic::PanicHookInfo<'_>) {
         ),
         None => writeln!(std::io::stderr(), "ral: panic: {info}"),
     };
+}
+
+/// The history file, `history` in ral's state directory; `None` where the host
+/// has no state base, and a session without one keeps no history.
+pub(super) fn dirs_history() -> Option<std::path::PathBuf> {
+    let state = OwnDir::xdg("ral", XdgKind::State).ok()?;
+    Some(state.path().join("history"))
 }
 
 /// Build the line-editing frontend from the resolved [`RcSettings`] —

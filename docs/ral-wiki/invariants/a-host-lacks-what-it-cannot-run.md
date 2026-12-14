@@ -11,7 +11,7 @@
 
 ## Where
 
-- `WATCH_BUILTIN` and `DETACH_BUILTIN` live outside `CORE_BUILTINS`, the latter only under `cfg(unix)` (`core/src/shell/builtins.rs`); the ral hosts install `WATCH_BUILTIN` (`ral/src/startup.rs`), exarch installs `DETACH_BUILTIN` (`exarch/src/boot.rs`).
+- `WATCH_BUILTIN` and `DETACH_BUILTIN` live outside `CORE_BUILTINS`, the latter only under `cfg(unix)` (`core/src/shell/builtins.rs`); the ral hosts install `WATCH_BUILTIN` (`ral/src/engine.rs`), exarch installs `DETACH_BUILTIN` (`exarch/src/boot.rs`).
 - Presence is pinned by `watched_lines_surface_one_by_one` (`core/src/shell/builtins/concurrency/tests.rs`). Absence is by construction: no test asserts it.
 
 ## See also

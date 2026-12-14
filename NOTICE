@@ -9,7 +9,7 @@ The Apache License, Version 2.0 is provided in LICENSE-APACHE.
 Upstream sources and local adaptation boundaries:
 - codex-rs/tui/src/external_editor.rs: editor command parsing and external-editor
   handoff/readback policies adapted in exarch/src/tui/terminal.rs and
-  ral/src/repl/external_editor.rs.
+  ral/src/engine/external_editor.rs.
 - codex-rs/tui/src/bottom_pane/textarea.rs and textarea/editing.rs: kill/yank
   and grapheme-boundary editing policies adapted in
   exarch/src/tui/prompt/editor/editing.rs.

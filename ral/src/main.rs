@@ -3,17 +3,21 @@
 //! turns out to be one.
 
 mod batch;
-mod boot_builtin;
 #[cfg(unix)]
 mod bridge;
 mod cli;
+mod engine;
 #[cfg(unix)]
 mod login;
 mod platform;
+mod protocol;
 mod repl;
 mod site;
 mod startup;
 mod surface;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod testkit;
 
 use cli::{InteractiveOpts, Mode};
 use startup::Invocation;

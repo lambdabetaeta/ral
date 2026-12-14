@@ -372,6 +372,22 @@ fn grant_core_limit_wins_over_rc_session_limit() {
     assert!(repl_output_lines(&out.stdout).any(|l| l == "0"), "{out:?}");
 }
 
+/// A variant prints in ral's own syntax, quote fences included, so the line
+/// pastes back.
+#[cfg(unix)]
+#[test]
+fn a_value_prints_in_ral_syntax() {
+    let out = repl(
+        &["-i", "--norc"],
+        &[],
+        "return `some 'a b'\nreturn `ok [x, 'y z']\n",
+    );
+    let lines: Vec<_> = repl_output_lines(&out.stdout).collect();
+    for expected in ["=> `some 'a b'", "=> `ok ['x', 'y z']"] {
+        assert!(lines.contains(&expected), "{expected}: {out:?}");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_repl_announces_an_unclaimed_worker_once() {

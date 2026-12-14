@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e05b402a
+verified_at_date: 2026-12-14
 anchors: [extend_session, stage_session, evaluate_closed, run_module, load_module, MAX_SOURCE_DEPTH, UseRefusal]
 ---
 
@@ -33,5 +33,5 @@ A module cache keyed by canonical path has no invalidation hook, so all it chang
 
 - `core/src/shell/load.rs`: `load_module` resolves, reads, checks and links; `MAX_SOURCE_DEPTH` is 100; the entry points are `evaluate_closed`, `extend_session` and `stage_session`, and `run_module` runs a linked module and projects its public names.
 - `core/src/compile.rs`: `UseRefusal` (`Read`, `Compile`, `Cycle`, `Depth`, and `Unavailable` where a compilation context has no loader).
-- `ral/src/repl/config/source.rs` applies the rc through `stage_session`; `exarch/src/library.rs` loads the agent library through `extend_session`.
+- `ral/src/engine/rc/source.rs` applies the rc through `stage_session`; `exarch/src/library.rs` loads the agent library through `extend_session`.
 - Pinned in `core/tests/integration/api/modules.rs`; SPEC §10.3 and §10.4.

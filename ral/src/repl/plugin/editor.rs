@@ -13,11 +13,15 @@
 
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
+use ral_core::error::Error;
+use ral_core::fact::{EditorFailure, EditorFailureUnknownStyle, HostFailure, RalFailure, Reason};
 use std::sync::Arc;
 
-use super::super::enquiry::{Data, EditorOp, EditorSnapshot};
+use super::super::completion::parse_at;
 use super::super::frontend::EditBuffer;
-use super::Keymap;
+use super::super::highlight_style::{style_ansi, style_names};
+use crate::protocol::enquiry::{EditorOp, EditorSnapshot};
+use crate::protocol::rc::Keymap;
 
 /// Line editor state visible to plugins.  `cursor` is a character offset
 /// into `text` (see the module-level note on cursor units), never past its
@@ -88,13 +92,13 @@ impl Span {
     }
 }
 
-/// A highlight span submitted by a plugin.  The character range is carried
-/// by [`Span`] (see module note on cursor units), which keeps it ordered
-/// and in bounds.
+/// A highlight span submitted by a plugin, its style resolved to the ANSI
+/// escape that paints it.  The character range is carried by [`Span`] (see
+/// module note on cursor units), which keeps it ordered and in bounds.
 #[derive(Debug, Clone)]
 pub struct HighlightSpan {
     pub span: Span,
-    pub style: std::string::String,
+    pub ansi: &'static str,
 }
 
 /// Effects produced by a plugin handler that the runtime applies after the
@@ -131,21 +135,33 @@ pub(crate) fn split_at_cursor(text: &str, cursor: usize) -> (String, String) {
     (left, right)
 }
 
+fn unknown_style(style: std::string::String) -> Error {
+    Error::new(Reason::Host(Box::new(HostFailure::Ral(
+        RalFailure::Editor(EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
+            style,
+            offered: style_names().map(str::to_owned).collect(),
+        })),
+    ))))
+}
+
 impl PluginContext {
-    /// Answer one request.
-    pub(crate) fn apply(&mut self, op: EditorOp) -> FOValue {
+    /// Answer one request, refusing a highlight span of an unknown style.
+    pub(crate) fn apply(&mut self, op: EditorOp) -> Result<FOValue, Error> {
         let st = &mut self.editor_state;
         match op {
             EditorOp::Get => {
-                return EditorSnapshot {
+                return Ok(EditorSnapshot {
                     text: st.text.clone(),
                     cursor: st.cursor,
                     keymap: st.keymap,
                 }
-                .encode();
+                .encode());
             }
-            EditorOp::History => return self.history.to_vec().encode(),
-            EditorOp::StateGet => return self.state_cell.clone().map(Data).encode(),
+            EditorOp::History => return Ok(self.history.to_vec().encode()),
+            EditorOp::StateGet => return Ok(self.state_cell.clone().encode()),
+            EditorOp::Parse => {
+                return Ok(parse_at(&st.text, st.cursor).unwrap_or_default().encode());
+            }
             EditorOp::Set { text, cursor } => {
                 if let Some(text) = text {
                     st.text = text;
@@ -172,22 +188,25 @@ impl PluginContext {
                 let bound = st.text.chars().count();
                 self.outputs.highlight_spans = spans
                     .into_iter()
-                    .map(|h| HighlightSpan {
-                        span: Span::clamped(h.start, h.end, bound),
-                        style: h.style,
+                    .map(|h| {
+                        Ok(HighlightSpan {
+                            span: Span::clamped(h.start, h.end, bound),
+                            ansi: style_ansi(&h.style).ok_or_else(|| unknown_style(h.style))?,
+                        })
                     })
-                    .collect();
+                    .collect::<Result<_, Error>>()?;
             }
-            EditorOp::StateSet(Data(v)) => self.state_cell = Some(v),
+            EditorOp::StateSet(v) => self.state_cell = Some(v),
         }
         st.cursor = st.cursor.min(st.text.chars().count());
-        FOValue::Unit
+        Ok(FOValue::Unit)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::enquiry::HighlightReq;
 
     fn with_text(text: &str) -> PluginContext {
         let mut pc = PluginContext::default();
@@ -202,7 +221,8 @@ mod tests {
         pc.apply(EditorOp::Set {
             text: Some("abc".into()),
             cursor: Some(99),
-        });
+        })
+        .expect("a set is always answered");
         assert_eq!(pc.editor_state.cursor, 3);
     }
 
@@ -216,7 +236,61 @@ mod tests {
         pc.apply(EditorOp::Set {
             text: Some("hi".into()),
             cursor: None,
-        });
+        })
+        .expect("a set is always answered");
         assert_eq!(pc.editor_state.cursor, 2);
+    }
+
+    #[test]
+    fn parse_answers_the_command_at_the_cursor() {
+        let mut pc = PluginContext {
+            editor_state: EditorState::new("git ch".into(), 6, Keymap::Emacs),
+            ..PluginContext::default()
+        };
+        let answer = pc.apply(EditorOp::Parse).expect("parse is always answered");
+        assert_eq!(
+            answer,
+            parse_at("git ch", 6).unwrap_or_default().encode(),
+            "the host answers what the completer would read"
+        );
+    }
+
+    fn highlight(style: &str) -> EditorOp {
+        EditorOp::Highlight(vec![HighlightReq {
+            start: 0,
+            end: 2,
+            style: style.into(),
+        }])
+    }
+
+    #[test]
+    fn an_unknown_style_is_refused_naming_the_offered_styles() {
+        let mut pc = with_text("ls");
+        let error = pc.apply(highlight("mauve")).expect_err("no such style");
+        assert_eq!(
+            error.reason,
+            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
+                EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
+                    style: "mauve".into(),
+                    offered: style_names().map(str::to_owned).collect(),
+                })
+            ))))
+        );
+        assert!(
+            pc.outputs.highlight_spans.is_empty(),
+            "a refused request records nothing"
+        );
+    }
+
+    #[test]
+    fn a_known_style_resolves_to_its_escape() {
+        let mut pc = with_text("ls");
+        pc.apply(highlight("command"))
+            .expect("command is a known style");
+        let [span] = &pc.outputs.highlight_spans[..] else {
+            panic!("one span was asked for");
+        };
+        assert_eq!(Some(span.ansi), style_ansi("command"));
+        assert_eq!(span.span.range(), 0..2);
     }
 }

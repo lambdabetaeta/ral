@@ -113,7 +113,7 @@ fn reasons() -> Vec<Reason> {
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-            BootFailure::AlreadyBooted,
+            BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: "p".into() }),
         )))),
         Reason::Invariant(Box::new(InvariantFailure::MissingEngineFactory)),
         Reason::Host(Box::new(HostFailure::Ral(RalFailure::Keybinding(

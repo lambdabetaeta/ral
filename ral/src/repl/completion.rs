@@ -544,7 +544,7 @@ mod tests {
     fn engine_at(path: &str, cwd: &Path) -> IdentityTransport {
         let attach = ral_core::protocol::Attach::root(
             ral_core::protocol::EngineSpec::new(
-                crate::repl::TEST_TAG,
+                crate::testkit::TEST_TAG,
                 EnginePath::Host(cwd.into()),
             ),
             ral_core::protocol::Root::new(EnginePath::Host(cwd.into()))
@@ -553,7 +553,7 @@ mod tests {
         let runtime = ral_core::HostSurface::default()
             .runtime(ral_core::io::terminal::TerminalState::default())
             .expect("a test host resolves its baseline");
-        crate::repl::engine_at(&attach, runtime, |_| {})
+        crate::testkit::engine_at(&attach, runtime, |_| {})
     }
 
     fn as_path_value(dir: &Path) -> String {
@@ -674,7 +674,7 @@ mod tests {
                 .contains(&"plantedone".into())
         );
 
-        crate::repl::run_line(&engine, "let newname = ()");
+        crate::testkit::run_line(&engine, "let newname = ()");
         cache.refresh(&engine);
         assert!(
             command_completions(&cache.sources(&engine), "newname").contains(&"newname".into())

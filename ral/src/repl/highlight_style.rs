@@ -1,12 +1,10 @@
-//! The highlight-style vocabulary and the ANSI span renderer.
+//! The highlight-style vocabulary.
 //!
 //! [`STYLES`] is the single source of truth for the legal style names: each
-//! row names a style and gives its ANSI escape.  `_ed-highlight` validates
-//! against the same table via [`style_ansi`].
+//! row names a style and gives its ANSI escape.  The host validates a plugin's
+//! spans against the same table via [`style_ansi`].
 
 use ral_core::io::ansi;
-
-use super::plugin::editor::HighlightSpan;
 
 /// One highlight style: its name and the ANSI escape the readline surface emits.
 struct HighlightStyle {
@@ -85,41 +83,4 @@ pub(super) fn style_names() -> impl Iterator<Item = &'static str> {
 /// known style.  The legal style vocabulary lives in [`STYLES`].
 pub(super) fn style_ansi(style: &str) -> Option<&'static str> {
     STYLES.iter().find(|s| s.name == style).map(|s| s.ansi)
-}
-
-/// Render `line` with plugin highlight spans as an ANSI string: each span's
-/// character range is painted with its style's escape, reset at every style
-/// boundary.  Out-of-range and inverted spans are folded to safe ranges by
-/// [`super::plugin::editor::Span`].
-pub(super) fn apply_highlights(line: &str, spans: &[HighlightSpan]) -> String {
-    if spans.is_empty() {
-        return line.to_string();
-    }
-
-    let len = line.chars().count();
-    let mut styles: Vec<Option<&str>> = vec![None; len];
-    for span in spans {
-        for slot in &mut styles[span.span.clamp_to(len).range()] {
-            *slot = Some(span.style.as_str());
-        }
-    }
-
-    let mut out = String::with_capacity(line.len() * 2);
-    let mut cur: Option<&str> = None;
-    for (ch, new) in line.chars().zip(styles) {
-        if new != cur {
-            if cur.is_some() {
-                out.push_str(ansi::RESET);
-            }
-            if let Some(s) = new {
-                out.push_str(style_ansi(s).unwrap_or(""));
-            }
-            cur = new;
-        }
-        out.push(ch);
-    }
-    if cur.is_some() {
-        out.push_str(ansi::RESET);
-    }
-    out
 }

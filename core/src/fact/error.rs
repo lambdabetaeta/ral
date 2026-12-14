@@ -581,7 +581,7 @@ mod tests {
                 },
             ))),
             Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-                BootFailure::AlreadyBooted,
+                BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: "p".into() }),
             )))),
             Reason::Invariant(Box::new(InvariantFailure::AppliedUnforcedValue(
                 ValueShape::Int,

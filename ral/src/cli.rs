@@ -65,7 +65,7 @@ pub(crate) struct InteractiveOpts {
     pub force_stdin: bool,
     /// `--surface` selects the interactive frontend. `None` leaves the choice
     /// to the rc `surface:` key, falling back to the default surface.
-    pub surface: Option<crate::repl::Surface>,
+    pub surface: Option<crate::protocol::rc::Surface>,
     pub run: RunOpts,
 }
 
@@ -225,7 +225,7 @@ struct Cli {
     /// `readline` (the default) and `minimal`. A terminal resolved to minimal
     /// mode still uses the minimal interface.
     #[arg(long, value_enum, value_name = "SURFACE")]
-    surface: Option<crate::repl::Surface>,
+    surface: Option<crate::protocol::rc::Surface>,
 
     /// Give ral a script followed by its arguments.
     ///
@@ -478,7 +478,10 @@ mod tests {
         }
         match mode_of(&["--surface", "readline"]) {
             Mode::Interactive(o) => {
-                assert!(matches!(o.surface, Some(crate::repl::Surface::Readline)));
+                assert!(matches!(
+                    o.surface,
+                    Some(crate::protocol::rc::Surface::Readline)
+                ));
             }
             m => panic!(
                 "`--surface readline` should be Interactive, got {}",

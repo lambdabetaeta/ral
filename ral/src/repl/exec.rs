@@ -7,53 +7,59 @@
 //! session's directory, then `post-exec`, which sees the line that ran.
 
 use ral_core::carrier::Transport;
+use ral_core::data::FOValue;
+use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::protocol::{Ending, Ran, Report, Run};
 use ral_core::shell::runtime::{Chpwd, HookPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
-use ral_core::{VClosRef, ValClos, View, shell::builtins};
 use ral_core::{err, errln, outln};
 use std::sync::Arc;
 
 use super::host::{Outcome, ReplHost};
 use super::plugin::lock;
-use super::theme::OutputTheme;
+use crate::protocol::rc::OutputTheme;
 
 pub(super) enum Step {
     Continue,
     Exit(u8),
 }
 
-fn print_result(val: &ValClos, theme: &OutputTheme) {
-    match val.view() {
-        View::Unit => {}
-        View::Bytes(b) => {
+/// The REPL's own numbers for the one value printer.
+const PRINT: PrintParams = PrintParams {
+    max_width: 80,
+    max_string: 72,
+    max_depth: 3,
+    min_quote_hashes: 0,
+    quote_bytes: false,
+    max_bytes: 64 * 1024,
+};
+
+fn print_result(value: &FOValue, theme: &OutputTheme) {
+    let s = match value {
+        FOValue::Unit => return,
+        FOValue::Bytes { value } => {
             use std::io::Write;
-            let _ = std::io::stdout().write_all(b);
+            let _ = std::io::stdout().write_all(value);
+            return;
         }
-        _ => {
-            let s = match val.view() {
-                View::List(_) | View::Map(_) => {
-                    builtins::pretty_print(&VClosRef::from(val), 0, &builtins::REPL_PRINT_PARAMS)
-                }
-                _ => val.to_string(),
-            };
-            if ral_core::io::terminal::ui_color()
-                && let Some(color) = &theme.value_color
-            {
-                outln!(
-                    "{color}{}{s}{}",
-                    theme.value_prefix,
-                    ral_core::io::ansi::RESET
-                );
-            } else {
-                outln!("{}{s}", theme.value_prefix);
-            }
-        }
+        FOValue::String { value } => value.clone(),
+        other => pretty_print(other, 0, &PRINT),
+    };
+    if ral_core::io::terminal::ui_color()
+        && let Some(color) = &theme.value_color
+    {
+        outln!(
+            "{color}{}{s}{}",
+            theme.value_prefix,
+            ral_core::io::ansi::RESET
+        );
+    } else {
+        outln!("{}{s}", theme.value_prefix);
     }
 }
 
 /// An input line's run: the terminal leased, as a foreground command has it.
-pub(super) fn line_run(src: &str) -> Run {
+pub(crate) fn line_run(src: &str) -> Run {
     Run::foreground(src, SourceOrigin::named("<stdin>"))
 }
 
@@ -122,7 +128,7 @@ pub(super) fn step(
             ending: Ending::Ok(value),
             ..
         }) => {
-            print_result(&ValClos::from(value), theme);
+            print_result(&value, theme);
             Step::Continue
         }
         Report::Ran(Ran {
@@ -159,7 +165,8 @@ pub(super) fn step(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::repl::plugin::install::harness::dressed;
+    use crate::testkit::dressed;
+    use ral_core::ValClos;
     use ral_core::carrier::IdentityTransport;
     use ral_core::shell::runtime::HookEvent;
 

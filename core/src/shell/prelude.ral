@@ -403,7 +403,7 @@ let styled = { |style text|
 }
 
 # Editor state — all _ed-* operations are host builtins registered by
-# the ral crate (see ral/src/repl/plugin/ed_builtins.rs).  The underscore
+# the ral crate (see ral/src/engine/ed_builtins.rs).  The underscore
 # prefix hides them from `help`; plugin handlers call them directly
 # without going through any prelude wrapper layer.
 

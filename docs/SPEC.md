@@ -4952,11 +4952,11 @@ application and bind compose values. The frontend does not reinterpret the
 pipeline operator.
 
 After a successful run, `Unit` prints nothing and `Bytes` are written without a
-prefix. Other values are displayed with the REPL renderer. Lists and maps use
-the bounded pretty-printer; other values use their ordinary display form. A
-list of two or more records sharing one field sequence prints one record per
-line, each field padded to its column's width, so a `workers` result reads as a
-table and still pastes back as the same list. The
+prefix. Other values are displayed with the REPL renderer: a `String` prints as
+its text, and every other value prints through the bounded pretty-printer in
+ral's own syntax. A list of two or more records sharing one field sequence
+prints one record per line, each field padded to its column's width, so a
+`workers` result reads as a table and still pastes back as the same list. The
 default prefix is `=> ` and the default value colour is yellow where colour is
 supported.
 

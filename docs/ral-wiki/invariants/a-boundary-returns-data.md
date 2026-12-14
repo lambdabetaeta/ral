@@ -9,7 +9,7 @@ A decoded value is admitted against the type its unit solved, and admission can 
 ## Where
 
 - `Scheme::boundary_result_is_data` (`core/src/ty/scheme.rs`), a test-only predicate run over every host's tables; `Generator::boundary` (`core/src/typecheck/generate/call.rs`) marks the result weak.
-- Tests: `every_boundary_in_the_core_manifest_returns_data`, `decoded_data_cannot_be_a_function_or_handle_in_its_unit`, `a_boundary_result_is_a_residual_and_never_quantified` (`core/tests/integration/api/typecheck/perimeter.rs`); `every_boundary_in_repl_and_batch_returns_data` (`ral/src/startup.rs`); `every_boundary_in_the_exarch_manifest_returns_data` (`exarch/src/shell_eval/builtins/tests.rs`).
+- Tests: `every_boundary_in_the_core_manifest_returns_data`, `decoded_data_cannot_be_a_function_or_handle_in_its_unit`, `a_boundary_result_is_a_residual_and_never_quantified` (`core/tests/integration/api/typecheck/perimeter.rs`); `every_boundary_in_repl_and_batch_returns_data` (`ral/src/engine.rs`); `every_boundary_in_the_exarch_manifest_returns_data` (`exarch/src/shell_eval/builtins/tests.rs`).
 
 ## See also
 

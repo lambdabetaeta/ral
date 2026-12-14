@@ -15,8 +15,8 @@ use ral_core::fact::{
 };
 use ral_core::record;
 
-use super::plugin::Keymap;
-use super::plugin::manifest::Manifest;
+use super::manifest::Manifest;
+use super::rc::Keymap;
 
 const EDITOR: &str = "repl-editor";
 const PLUGIN: &str = "repl-plugin";
@@ -38,7 +38,8 @@ pub(crate) enum EditorOp {
     Highlight(Vec<HighlightReq>),
     History,
     StateGet,
-    StateSet(Data),
+    StateSet(FOValue),
+    Parse,
 }
 
 /// A request an `_ed-*` builtin puts to the host, and the grant it needs.
@@ -49,7 +50,9 @@ pub(crate) trait Gated: Into<Enquiry> {
 impl Gated for EditorOp {
     fn flag(&self) -> Flag {
         match self {
-            Self::Get | Self::History | Self::StateGet => Flag::Editor(EditorVerb::Read),
+            Self::Get | Self::History | Self::StateGet | Self::Parse => {
+                Flag::Editor(EditorVerb::Read)
+            }
             Self::Set { .. }
             | Self::SetLbuffer(_)
             | Self::Insert(_)
@@ -98,20 +101,6 @@ record!(typed EditorSnapshot {
     keymap: "keymap",
 });
 
-/// Any first-order value, as itself.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Data(pub(crate) FOValue);
-
-impl Datum for Data {
-    fn encode(self) -> FOValue {
-        self.0
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        Ok(Self(v.clone()))
-    }
-}
-
 /// A copy for the host to make; `osc52` is whether the terminal may be asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClipboardReq {
@@ -124,16 +113,10 @@ record!(ClipboardReq {
     osc52: "osc52",
 });
 
-/// What the installer tells the host of a vetted plugin before committing it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PluginNote {
-    Loaded(Manifest),
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Enquiry {
     Editor(EditorOp),
-    Plugin(PluginNote),
+    Plugin(Manifest),
     Clipboard(ClipboardReq),
 }
 
@@ -171,7 +154,8 @@ impl Datum for EditorOp {
             Self::Highlight(spans) => tag("highlight", Some(spans.encode())),
             Self::History => tag("history", None),
             Self::StateGet => tag("state-get", None),
-            Self::StateSet(Data(value)) => tag("state-set", Some(value)),
+            Self::StateSet(value) => tag("state-set", Some(value)),
+            Self::Parse => tag("parse", None),
         }
     }
 
@@ -189,6 +173,7 @@ impl Datum for EditorOp {
             "history",
             "state-get",
             "state-set",
+            "parse",
         ];
         let (label, payload) = tagged(v, TAGS)?;
         match label {
@@ -212,9 +197,8 @@ impl Datum for EditorOp {
             "highlight" => datum(label, payload).map(Self::Highlight),
             "history" => bare(label, payload).map(|()| Self::History),
             "state-get" => bare(label, payload).map(|()| Self::StateGet),
-            "state-set" => Ok(Self::StateSet(Data(
-                payload.cloned().unwrap_or(FOValue::Unit),
-            ))),
+            "state-set" => Ok(Self::StateSet(payload.cloned().unwrap_or(FOValue::Unit))),
+            "parse" => bare(label, payload).map(|()| Self::Parse),
             _ => Err(unknown(label, TAGS)),
         }
     }
@@ -224,9 +208,7 @@ impl Datum for Enquiry {
     fn encode(self) -> FOValue {
         match self {
             Self::Editor(op) => tag(EDITOR, Some(op.encode())),
-            Self::Plugin(PluginNote::Loaded(m)) => {
-                tag(PLUGIN, Some(tag("loaded", Some(m.encode()))))
-            }
+            Self::Plugin(manifest) => tag(PLUGIN, Some(manifest.encode())),
             Self::Clipboard(req) => tag(CLIPBOARD, Some(req.encode())),
         }
     }
@@ -236,19 +218,7 @@ impl Datum for Enquiry {
         let (label, payload) = tagged(v, TAGS)?;
         match label {
             EDITOR => datum(label, payload).map(Self::Editor),
-            PLUGIN => {
-                let note = carried(label, payload)?;
-                (|| {
-                    const NOTES: &[&str] = &["loaded"];
-                    let (label, payload) = tagged(note, NOTES)?;
-                    match label {
-                        "loaded" => datum(label, payload).map(PluginNote::Loaded),
-                        _ => Err(unknown(label, NOTES)),
-                    }
-                })()
-                .map(Self::Plugin)
-                .map_err(|why| why.payload(label))
-            }
+            PLUGIN => datum(label, payload).map(Self::Plugin),
             CLIPBOARD => datum(label, payload).map(Self::Clipboard),
             _ => Err(unknown(label, TAGS)),
         }
@@ -311,8 +281,9 @@ mod tests {
                 end: 2,
                 style: "command".into(),
             }]),
-            EditorOp::StateSet(Data(FOValue::Unit)),
-            EditorOp::StateSet(Data(FOValue::Int { value: 3 })),
+            EditorOp::StateSet(FOValue::Unit),
+            EditorOp::StateSet(FOValue::Int { value: 3 }),
+            EditorOp::Parse,
         ] {
             let req = Enquiry::Editor(op);
             assert_eq!(Enquiry::decode(&req.clone().encode()), Ok(req));
@@ -322,13 +293,32 @@ mod tests {
             osc52: true,
         });
         assert_eq!(Enquiry::decode(&copy.clone().encode()), Ok(copy));
+        let plugin = Enquiry::Plugin(Manifest {
+            name: "p".into(),
+            hooks: vec![],
+            keybindings: vec![],
+        });
+        assert_eq!(Enquiry::decode(&plugin.clone().encode()), Ok(plugin));
+    }
+
+    #[test]
+    fn a_plugin_enquiry_carries_its_manifest_directly() {
+        let manifest = Manifest {
+            name: "p".into(),
+            hooks: vec![],
+            keybindings: vec![],
+        };
+        assert_eq!(
+            Enquiry::Plugin(manifest.clone()).encode(),
+            tag(PLUGIN, Some(manifest.encode()))
+        );
     }
 
     #[test]
     fn an_absent_or_unit_state_payload_is_unit() {
         for payload in [None, Some(FOValue::Unit)] {
             let op = EditorOp::decode(&tag("state-set", payload)).expect("unit is valid state");
-            assert_eq!(op, EditorOp::StateSet(Data(FOValue::Unit)));
+            assert_eq!(op, EditorOp::StateSet(FOValue::Unit));
             assert_eq!(op.encode(), tag("state-set", None));
         }
     }

@@ -1,40 +1,23 @@
 //! Prompt construction.
 //!
-//! The prompt body is a registered hook at `Session/"prompt"`, dispatched
-//! like any other hook.  The prompt body reads `cwd` and `user` directly.
-//! Plugins may transform the result via the `prompt` hook.
+//! The prompt starts from [`DEFAULT_PROMPT`], or from the rc's
+//! `Session/"prompt"` hook when the rc set one, dispatched like any other
+//! hook.  That hook reads `cwd` and `user` directly.  Plugins may transform
+//! the result via the `prompt` hook.
 
 use ral_core::carrier::Transport;
 use ral_core::errln;
-use ral_core::ir::Env;
-use ral_core::shell::runtime::{DefaultPolicy, HookName, HookPayload, HookSig};
-use ral_core::{Shell, ValClos};
+use ral_core::shell::runtime::{HookName, HookPayload};
 use std::sync::Arc;
 
 use super::host::{Outcome, ReplHost};
 use super::plugin::lock;
+use crate::protocol::PROMPT_HOOK;
 
-/// The default prompt.  The boot builtin registers it as the `Session/"prompt"`
-/// hook; a failing prompt falls back to it directly.  The session survives a
-/// broken prompt: it is the place where the user rebinds the prompt to fix it.
+/// The prompt of an rc that sets none.  A failing prompt falls back to it
+/// directly.  The session survives a broken prompt: it is the place where the
+/// user rebinds the prompt to fix it.
 pub(super) const DEFAULT_PROMPT: &str = "❯ ";
-
-/// Register the `Session/"prompt"` hook returning [`DEFAULT_PROMPT`], unless
-/// the rc registered one already.  Built as a thunk, not compiled from source,
-/// so no boot-time `.expect` can panic on the constant's bytes.
-pub(crate) fn install_default_prompt(shell: &mut Shell) {
-    let name = HookName::session("prompt");
-    if shell.has_hook(&name) {
-        return;
-    }
-    let block = ValClos::thunk(
-        Arc::new(ral_core::source::Spanned::synthetic(
-            ral_core::ir::CompKind::Return(ral_core::ir::Val::String(DEFAULT_PROMPT.into())),
-        )),
-        &Env::EMPTY,
-    );
-    let _ = shell.register_hook(name, block, HookSig::Block, DefaultPolicy::denied_capture());
-}
 
 /// Prompt text in both raw and styled forms.
 ///
@@ -72,21 +55,25 @@ pub(super) fn write_terminal_title(terminal: &ral_core::io::terminal::TerminalSt
     terminal.set_title(&format!("ral: {cwd}"));
 }
 
-/// Run the registered `Session/"prompt"` hook, fold plugin `prompt` hooks
-/// over it, each returning the next prompt, and produce the renderable
-/// [`PromptText`].  A failing hook falls back to [`DEFAULT_PROMPT`] (a plugin,
-/// to the prompt so far); the render's faults print together, when they
-/// differ from the last render's.
-pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
-    let base = host.run_hook(t, HookName::session("prompt"), vec![], None, None);
+/// The prompt text, and the faults met building it: the rc's
+/// `Session/"prompt"` hook (when `rc_prompt`; else [`DEFAULT_PROMPT`]), then
+/// each plugin's `prompt` hook folded over it, each returning the next prompt.
+/// A failing hook falls back to [`DEFAULT_PROMPT`] (a plugin, to the prompt so
+/// far).
+fn compose(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> (String, Vec<String>) {
     let mut faults = Vec::new();
-    let mut prompt = match base.outcome.decode::<String>() {
-        Outcome::Settled(text) => text,
-        Outcome::Exited => DEFAULT_PROMPT.to_string(),
-        Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
-            faults.push(fault);
-            DEFAULT_PROMPT.to_string()
+    let mut prompt = if rc_prompt {
+        let base = host.run_hook(t, HookName::session(PROMPT_HOOK), vec![], None, None);
+        match base.outcome.decode::<String>() {
+            Outcome::Settled(text) => text,
+            Outcome::Exited => DEFAULT_PROMPT.to_string(),
+            Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
+                faults.push(fault);
+                DEFAULT_PROMPT.to_string()
+            }
         }
+    } else {
+        DEFAULT_PROMPT.to_string()
     };
     let plugins = lock(&host.runtime).with_hook(String::EVENT);
     for name in plugins {
@@ -99,6 +86,15 @@ pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
             }
         }
     }
+    (prompt, faults)
+}
+
+/// Produce the renderable [`PromptText`]; the render's faults print together,
+/// when they differ from the last render's.  `rc_prompt` is whether the rc
+/// registered a `Session/"prompt"` hook
+/// ([`RcSettings::prompt`](crate::protocol::rc::RcSettings::prompt)).
+pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> PromptText {
+    let (prompt, faults) = compose(t, host, rc_prompt);
     if let Some(fault) = host.prompt_fault((!faults.is_empty()).then(|| faults.join("\n"))) {
         errln!("{fault}");
     }
@@ -108,6 +104,8 @@ pub(super) fn render(t: &dyn Transport, host: &Arc<ReplHost>) -> PromptText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::{booted, dressed};
+    use ral_core::shell::runtime::HookEvent;
 
     #[test]
     fn strips_sgr_sequences_from_prompt_width() {
@@ -123,8 +121,8 @@ mod tests {
             "{lets}\n{}",
             ral_core::test_helper::rc_source(&[("prompt", &prompt)])
         );
-        let (t, host, _) = crate::repl::plugin::install::harness::booted(&rc);
-        render(&t, &host).styled().to_string()
+        let (t, host, _) = booted(&rc);
+        render(&t, &host, true).styled().to_string()
     }
 
     #[test]
@@ -158,5 +156,18 @@ mod tests {
     #[test]
     fn failing_prompt_thunk_falls_back_to_default() {
         assert_eq!(render_rc("", "{ fail 'boom' }"), DEFAULT_PROMPT);
+    }
+
+    #[test]
+    fn an_unset_prompt_renders_the_default_without_a_dispatch() {
+        let (t, host, _) = booted(&ral_core::test_helper::rc_source(&[]));
+        assert_eq!(
+            compose(&t, &host, false),
+            (DEFAULT_PROMPT.to_string(), vec![])
+        );
+        assert_eq!(render(&t, &host, false).styled(), DEFAULT_PROMPT);
+
+        let (t, host, _) = dressed(&[("p", HookEvent::Prompt, "{ |s| return \"$s>\" }")]);
+        assert_eq!(render(&t, &host, false).styled(), "❯ >");
     }
 }

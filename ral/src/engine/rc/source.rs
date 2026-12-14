@@ -1,4 +1,4 @@
-//! Rc sourcing inside the boot builtin: a value of the rc's type configures
+//! Rc sourcing inside the boot hook: a value of the rc's type configures
 //! the session. `exit` ends the session; any other failure is reported and
 //! boot continues.
 
@@ -10,9 +10,10 @@ use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Shell, ValClos, View, io::terminal};
 use std::path::Path;
 
-use super::super::errfmt::report_failed_load;
-use super::super::plugin::install;
-use super::{RcPlan, RcSettings, rc};
+use super::super::install;
+use super::super::report_failed_load;
+use super::{RcPlan, rc};
+use crate::protocol::rc::RcSettings;
 
 /// What came of a refused rc.
 const NOT_APPLIED: &str = "the rc was not applied; the shell started with defaults";
@@ -27,7 +28,10 @@ enum Stop {
 }
 
 /// Source the rc, or keep defaults when it sets nothing.
-pub(crate) fn source_rc_file(mooring: &Mooring, shell: &mut Shell) -> Settled<RcSettings> {
+pub(in crate::engine) fn source_rc_file(
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<RcSettings> {
     match rc() {
         Some((file, text)) => source_rc(file.path(), text, mooring, shell),
         None => Ok(RcSettings::default()),
@@ -36,7 +40,7 @@ pub(crate) fn source_rc_file(mooring: &Mooring, shell: &mut Shell) -> Settled<Rc
 
 /// Source the rc `text`, read from `path`: [`apply_rc`], a failure reported
 /// and the defaults kept.  `exit` ends the boot.
-pub(in crate::repl) fn source_rc(
+pub(crate) fn source_rc(
     path: &Path,
     text: String,
     mooring: &Mooring,
@@ -146,7 +150,7 @@ mod tests {
     }
 
     fn startup() -> ral_core::shell::runtime::HookName {
-        ral_core::shell::runtime::HookName::session("startup")
+        ral_core::shell::runtime::HookName::session(crate::protocol::STARTUP_HOOK)
     }
 
     /// A statically refused rc is reported before it runs.
@@ -206,7 +210,7 @@ mod tests {
             ])
         );
         let (outcome, shell) = applied(&src);
-        let repeated = super::super::super::plugin::refusal(PluginFailure::RepeatedHook(
+        let repeated = crate::protocol::manifest::refusal(PluginFailure::RepeatedHook(
             PluginFailureRepeatedHook {
                 plugin: "p".into(),
                 event: "chpwd".into(),

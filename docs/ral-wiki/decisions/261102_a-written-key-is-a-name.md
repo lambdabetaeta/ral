@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e05b402a
+verified_at_date: 2026-12-14
 anchors: [IndexKey, Key, Prim::Index, nth, BOUNDARY_BUILTINS]
 ---
 
@@ -39,5 +39,5 @@ anchors: [IndexKey, Key, Prim::Index, nth, BOUNDARY_BUILTINS]
 ## Where
 
 - `IndexKey` (`core/src/syntax/ast.rs`); `Key` and `Prim::Index` (`core/src/ir.rs`).
-- `nth` and `BOUNDARY_BUILTINS` (`core/src/shell/builtins.rs`); the host boundaries are registered by exarch (`exarch/src/shell_eval/builtins/harness.rs`) and ral's editor plugin (`ral/src/repl/plugin/ed_builtins.rs`).
+- `nth` and `BOUNDARY_BUILTINS` (`core/src/shell/builtins.rs`); the host boundaries are registered by exarch (`exarch/src/shell_eval/builtins/harness.rs`) and ral's editor plugin (`ral/src/engine/ed_builtins.rs`).
 - `docs/SPEC.md` §4.5–4.7, §7.3, §17.3.

@@ -18,11 +18,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use crate::boot_builtin::{self, Boot};
 use crate::cli::{BatchOpts, RunOpts};
+use crate::engine::INSTALLERS;
 use crate::platform::{local_attach, probe_terminal};
+use crate::protocol::boot::{BATCH, BatchConfig, Boot, settle};
 use crate::site::{Silent, site};
-use crate::startup::engine::{BATCH, BatchConfig, INSTALLERS};
 
 /// Batch's session surface: a watched worker's lines on stdout.
 struct Stdout;
@@ -183,9 +183,7 @@ pub(crate) fn run_source(
         capabilities,
     };
     let booted = run(boot.program(), None);
-    if let Err(status) =
-        boot_builtin::settle(dispatch_to_report(&transport, booted, Arc::new(()), None))
-    {
+    if let Err(status) = settle(dispatch_to_report(&transport, booted, Arc::new(()), None)) {
         return ExitCode::from(status);
     }
     tick("boot");

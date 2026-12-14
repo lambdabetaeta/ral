@@ -35,10 +35,9 @@ variant!(RalFailure { Boot(BootFailure): "boot", Editor(EditorFailure): "editor"
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootFailure {
-    AlreadyBooted,
     ProfileNotAbsolute(BootFailureProfileNotAbsolute),
 }
-variant!(BootFailure { AlreadyBooted: "already-booted", ProfileNotAbsolute(BootFailureProfileNotAbsolute): "profile-not-absolute" });
+variant!(BootFailure { ProfileNotAbsolute(BootFailureProfileNotAbsolute): "profile-not-absolute" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorFailure {
@@ -2038,7 +2037,6 @@ impl RalFailure {
 impl BootFailure {
     pub fn describe(&self) -> String {
         match self {
-            Self::AlreadyBooted => "the session has already booted".into(),
             Self::ProfileNotAbsolute(value) => value.describe(),
         }
     }

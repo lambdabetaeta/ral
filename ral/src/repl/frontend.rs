@@ -32,27 +32,6 @@ use ral_core::io::terminal;
 use super::host::Printer;
 use super::prompt::PromptText;
 
-// ── Surface selection ───────────────────────────────────────────────────────
-
-/// Which interactive surface the REPL presents, chosen by the `--surface`
-/// flag or the rc `surface:` key (flag wins).
-///
-/// Distinct from [`InteractiveMode`](ral_core::io::terminal::InteractiveMode): that
-/// records what the terminal *can* do (ANSI, round-trips) and is the escape
-/// hatch for hostile setups; this records which frontend the user *wants*.
-/// The capability gate overrides this — a terminal resolved to
-/// [`Minimal`](ral_core::io::terminal::InteractiveMode::Minimal) gets the canonical
-/// editor whatever surface was asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum Surface {
-    /// Use a basic line editor with no raw terminal mode or plugin features.
-    Minimal,
-    /// Use the full line editor with completion, history, plugin keybindings,
-    /// suggested text and highlighting. This is the default.
-    #[default]
-    Readline,
-}
-
 // ── Event types ───────────────────────────────────────────────────────────
 
 /// Buffer state to pre-fill the editor with on the next [`Frontend::read`].

@@ -29,8 +29,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::completion::{self, SourceCache};
-use super::highlight_style::apply_highlights;
 use super::host::ReplHost;
+use super::plugin::editor::HighlightSpan;
 use super::plugin::{lock, run_buffer_change_hooks, run_complete_hooks};
 
 // ── RalHelper ────────────────────────────────────────────────────────────
@@ -119,6 +119,43 @@ impl Hinter for RalHelper {
         run_buffer_change_hooks(&*self.engine, &self.host, line, pos);
         lock(&self.host.runtime).hooks.ghost.clone().map(GhostHint)
     }
+}
+
+/// Render `line` with plugin highlight spans as an ANSI string: each span's
+/// character range is painted with its escape, reset at every style boundary.
+/// Out-of-range and inverted spans are folded to safe ranges by
+/// [`super::plugin::editor::Span`].
+fn apply_highlights(line: &str, spans: &[HighlightSpan]) -> String {
+    if spans.is_empty() {
+        return line.to_string();
+    }
+
+    let len = line.chars().count();
+    let mut escapes: Vec<Option<&str>> = vec![None; len];
+    for span in spans {
+        for slot in &mut escapes[span.span.clamp_to(len).range()] {
+            *slot = Some(span.ansi);
+        }
+    }
+
+    let mut out = String::with_capacity(line.len() * 2);
+    let mut cur: Option<&str> = None;
+    for (ch, new) in line.chars().zip(escapes) {
+        if new != cur {
+            if cur.is_some() {
+                out.push_str(ansi::RESET);
+            }
+            if let Some(escape) = new {
+                out.push_str(escape);
+            }
+            cur = new;
+        }
+        out.push(ch);
+    }
+    if cur.is_some() {
+        out.push_str(ansi::RESET);
+    }
+    out
 }
 
 impl Highlighter for RalHelper {

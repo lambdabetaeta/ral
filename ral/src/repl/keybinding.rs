@@ -17,7 +17,8 @@ use std::sync::Arc;
 use super::frontend::EditBuffer;
 use super::host::{Outcome, ReplHost};
 use super::plugin::editor::{EditorState, PluginContext};
-use super::plugin::{Keymap, PendingKeybinding, defer_plugin_message, lock};
+use super::plugin::{PendingKeybinding, defer_plugin_message, lock};
+use crate::protocol::rc::Keymap;
 use ral_core::text::byte_to_char;
 
 /// Outcome of running a plugin keybinding handler.
@@ -41,13 +42,9 @@ pub(super) fn dispatch_keybinding(
     keymap: Keymap,
 ) -> KeybindingOutcome {
     let unchanged = || KeybindingOutcome::Edit(current.to_string(), current.chars().count());
-    let resolved = {
+    let (state_cell, history) = {
         let rt = lock(&host.runtime);
-        rt.resolve_keybinding(&pk.plugin, pk.binding_idx)
-            .map(|key| (key, rt.state_cell(&pk.plugin), rt.hooks.history.clone()))
-    };
-    let Some((key, state_cell, history)) = resolved else {
-        return unchanged();
+        (rt.state_cell(&pk.plugin), rt.hooks.history.clone())
     };
 
     // The plugin's persistent cell rides the context and is saved back, so a
@@ -69,7 +66,7 @@ pub(super) fn dispatch_keybinding(
         HookName::plugin(pk.plugin.clone(), format!("key#{}", pk.binding_idx)),
         vec![
             KeyPress {
-                key,
+                key: pk.key.clone(),
                 mode: pk.mode.to_owned(),
             }
             .encode(),

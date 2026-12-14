@@ -6,6 +6,7 @@
 )]
 
 use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -22,6 +23,9 @@ static ROOT_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(crate|super(?:\s*::\s*super)*)\s*::\s*(?:(\w+)|\{)")
         .expect("the root-reference pattern is valid")
 });
+
+/// A crate's module graph: each top-level module, and those it names.
+pub type Graph = BTreeMap<String, BTreeSet<String>>;
 
 /// The workspace root: the parent of this crate's directory.
 ///
@@ -142,4 +146,102 @@ pub fn root_refs(code: &str, depth: usize) -> Vec<String> {
             None => group_heads(&code[c.get_match().end()..]),
         })
         .collect()
+}
+
+/// The top-level module of `file`; `main.rs` counts as `lib`.
+fn module_of(src: &Path, file: &Path) -> String {
+    let first = module_path(src, file).swap_remove(0);
+    if first == "main" { "lib".into() } else { first }
+}
+
+/// The `.rs` files under `src`, but those with a path part in `skipped`.
+///
+/// # Panics
+/// If a directory cannot be read.
+pub fn sources(src: &Path, skipped: &[&str]) -> Vec<PathBuf> {
+    rust_files(src)
+        .into_iter()
+        .filter(|file| {
+            module_path(src, file)
+                .iter()
+                .all(|part| !skipped.contains(&part.as_str()))
+        })
+        .collect()
+}
+
+/// The module graph of the crate whose sources lie in `src`, minus `skipped`.
+///
+/// An edge is a `crate::` path in production code, or a `super::` chain that
+/// reaches the root.
+///
+/// # Panics
+/// If a source file cannot be read.
+pub fn module_graph(src: &Path, skipped: &[&str]) -> Graph {
+    let files = sources(src, skipped);
+    let modules: BTreeSet<String> = files.iter().map(|f| module_of(src, f)).collect();
+    let mut graph: Graph = modules
+        .iter()
+        .map(|m| (m.clone(), BTreeSet::new()))
+        .collect();
+    for file in &files {
+        let module = module_of(src, file);
+        let text = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        let deps = root_refs(&production_code(&text), module_path(src, file).len())
+            .into_iter()
+            .filter(|d| *d != module && modules.contains(d));
+        graph.entry(module.clone()).or_default().extend(deps);
+    }
+    graph
+}
+
+/// A path of edges from `from` to `to` in `g`, if there is one.
+///
+/// # Panics
+/// If `from`, or a module reached from it, is not in `g`.
+pub fn path<'a>(g: &'a Graph, from: &'a str, to: &str) -> Option<Vec<&'a str>> {
+    fn go<'a>(
+        g: &'a Graph,
+        at: &'a str,
+        to: &str,
+        seen: &mut BTreeSet<&'a str>,
+    ) -> Option<Vec<&'a str>> {
+        if at == to {
+            return Some(vec![at]);
+        }
+        seen.insert(at).then_some(())?;
+        g[at].iter().find_map(|next| {
+            let mut tail = go(g, next, to, seen)?;
+            tail.insert(0, at);
+            Some(tail)
+        })
+    }
+    go(g, from, to, &mut BTreeSet::new())
+}
+
+/// Asserts that `g` is acyclic and that, for each `(below, above)` in
+/// `layered`, `below` does not reach `above`.
+///
+/// # Panics
+/// On a cycle, on a layer naming a module not in `g`, or on a violated layer.
+pub fn assert_layered(g: &Graph, layered: &[(&str, &str)]) {
+    for (module, deps) in g {
+        for dep in deps {
+            if let Some(back) = path(g, dep, module) {
+                panic!(
+                    "cycle {module} -> {}: cut one of these edges",
+                    back.join(" -> ")
+                );
+            }
+        }
+    }
+    for (below, above) in layered {
+        assert!(
+            g.contains_key(*below) && g.contains_key(*above),
+            "no module `{below}` or `{above}`"
+        );
+        if let Some(p) = path(g, below, above) {
+            panic!("`{below}` must sit below `{above}`, yet {}", p.join(" -> "));
+        }
+    }
 }
