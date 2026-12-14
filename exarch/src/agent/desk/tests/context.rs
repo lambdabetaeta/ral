@@ -109,7 +109,10 @@ fn transcript_answers_one_record_per_turn_without_committing_an_act() {
             panic!("exarch-transcript `read must answer a list, one record per turn")
         };
         let [first, second] = items.as_slice() else {
-            panic!("two named turns must answer exactly two records, got {items:?}")
+            panic!(
+                "two named turns must answer exactly two records, got {:?}",
+                items.as_slice()
+            )
         };
         assert_eq!(int_field(first, "turn"), 1);
         assert_eq!(str_field(first, "role"), Some("user"));
@@ -226,7 +229,7 @@ fn grep_refuses_a_bad_regex_with_the_crate_message() {
                 "transcript",
                 "grep",
                 Some(FOValue::Map {
-                    entries: vec![("pattern".to_string(), text(UNCLOSED))],
+                    entries: vec![("pattern".to_string(), text(UNCLOSED))].into(),
                 }),
             ))
             .expect_err("an invalid regex is not searchable");
@@ -258,10 +261,11 @@ fn transcript_grep_refuses_a_field_it_does_not_read() {
                         (
                             "turn".to_string(),
                             FOValue::List {
-                                items: vec![FOValue::Int { value: 1 }],
+                                items: vec![FOValue::Int { value: 1 }].into(),
                             },
                         ),
-                    ],
+                    ]
+                    .into(),
                 }),
             ))
             .expect_err("`turn` is not a field `grep` reads");
@@ -395,7 +399,8 @@ fn context_evict_refuses_a_field_it_does_not_read() {
                     entries: vec![
                         ("from".to_string(), FOValue::Int { value: 1 }),
                         ("through".to_string(), FOValue::Int { value: 2 }),
-                    ],
+                    ]
+                    .into(),
                 }),
             ))
             .expect_err("`through` is not a field `evict` reads");
@@ -460,7 +465,7 @@ fn the_index_and_grep_name_items_by_span() {
             Some(&tag(
                 "evicted",
                 Some(FOValue::Map {
-                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))]
+                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))].into()
                 })
             ))
         );

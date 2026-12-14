@@ -1,7 +1,7 @@
 //! Structured serde bridge for audited structural representations only.
 
 use super::syntax::{JsonKind, JsonMember};
-use super::{JsonRef, on_json_stack};
+use super::{JsonRef, RawFOValue, on_json_stack};
 use crate::fact::{
     Count, CountRule, DataStep, DecodeCause, DecodeFailure, DecodeLength, FiniteBitsFailure,
     JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
@@ -159,7 +159,8 @@ fn length(expected: usize, got: usize) -> Error {
     }))
 }
 
-fn number_error(text: &str, target: JsonNumberTarget) -> Error {
+/// Why the number `text` is no `target`.
+pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> JsonNumberFailure {
     use JsonNumberTarget::{F32, F64, I128, U128};
     let cause = match target {
         F32 | F64 => JsonNumberFault::NonFinite,
@@ -168,11 +169,15 @@ fn number_error(text: &str, target: JsonNumberTarget) -> Error {
         }
         _ => JsonNumberFault::OutOfRange,
     };
-    Error::ready(DecodeCause::JsonNumber(JsonNumberFailure {
+    JsonNumberFailure {
         text: text.into(),
         target,
         cause,
-    }))
+    }
+}
+
+fn number_error(text: &str, target: JsonNumberTarget) -> Error {
+    Error::ready(DecodeCause::JsonNumber(number_failure(text, target)))
 }
 
 macro_rules! number {
@@ -341,11 +346,18 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     ) -> Result<V::Value> {
         self.deserialize_unit(visitor)
     }
+    /// [`RawFOValue::NODE`] is the one name this decoder hands over whole: a
+    /// data node is walked by [`RawFOValue::validate`], not by serde.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value> {
+        if name == RawFOValue::NODE {
+            let text =
+                std::str::from_utf8(self.0.source()).expect("a validated JSON node is UTF-8");
+            return visitor.visit_borrowed_str(text);
+        }
         visitor.visit_newtype_struct(self)
     }
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {

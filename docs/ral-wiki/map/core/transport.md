@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: f8b419ad
+generated_at_date: 2026-12-14
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
 
@@ -10,12 +10,17 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 ## First-order values
 
-- `data.rs` — `FOValue<X = NoExt>`, the one first-order vocabulary; `NoExt` is uninhabited, so a default `FOValue` is data all the way down.
+- `data.rs` — `FOValue`, the one first-order vocabulary, with no arm for anything but data; its containers `Items`, `Entries` and `Payload` drop in a loop (`shed`, `dismantle`) ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
+- `data/token.rs` — `Token` and `FOValue::tokens`, a value's pre-order walk, and `assemble`, which builds any `Assemble` tree from one; `Clone`, `PartialEq` and `Debug` for `FOValue` are these loops.
 - `data/datum.rs` — `Datum`, the strict codec every typed payload uses (`encode`, `decode`, `as_datum`), and the `record!`, `variant!` and `label!` derivations; records ral reads back live in `fact`.
-- `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural` into raw representations (`RawFOValue`, `RawDatum`), then validation; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
+- `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural` into raw representations, then validation; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
+  - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in the transport spelling, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it.
+  - `data/json/de.rs` — the structural decoder hands a node named `RawFOValue::NODE` over as its source text instead of descending; it is the one name it treats specially.
+  - `data/json/write.rs` — `write`, the one JSON writer for data, driving serde_json's formatter from tokens in a `Spelling`: `Transport` or `User(VariantsAs, BytesAs)`.
+  - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]).
-- `ir/value/first_order.rs` — the one walk between `ValClos` and `FOValue`: `TryFrom<&ValClos>` refuses a block, function or handle with `NotData`; `FOValue::scrubbed` writes it as an opaque placeholder; `From<FOValue> for ValClos` is a fold.
+- `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`.
 
 ## Marshalled parent
 

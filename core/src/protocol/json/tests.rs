@@ -1,6 +1,6 @@
 use super::*;
 use crate::data::datum::{Datum, tag};
-use crate::data::json::{self, drop_value, from_slice, to_vec, to_vec_pretty};
+use crate::data::json::{self, from_slice, to_vec, to_vec_pretty};
 use crate::error::Error;
 use crate::fact::*;
 use crate::path::EnginePath;
@@ -9,6 +9,7 @@ use crate::protocol::Ending;
 use crate::protocol::probe::Probe;
 use crate::shell::grant::SpawnGrant;
 use crate::source::CallSite;
+use crate::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
 use serde_json::json;
 
 fn failure<T: JsonDecode + std::fmt::Debug>(bytes: &[u8]) -> DecodeFailure {
@@ -20,6 +21,11 @@ fn failure<T: JsonDecode + std::fmt::Debug>(bytes: &[u8]) -> DecodeFailure {
 
 fn encode_raw<T: Serialize>(raw: &T) -> Vec<u8> {
     serialize_structural(raw, JsonFormat::Compact)
+}
+
+/// A data node as it arrived, malformed or not.
+fn raw(text: &str) -> RawFOValue {
+    serde_json::from_str(text).unwrap()
 }
 
 fn attach() -> Attach {
@@ -38,7 +44,8 @@ fn run() -> Run {
                 entries: vec![
                     ("same".into(), FOValue::Int { value: 1 }),
                     ("same".into(), FOValue::Int { value: 2 }),
-                ],
+                ]
+                .into(),
             }],
         },
         crate::source::SourceOrigin::named("<wire>"),
@@ -234,7 +241,7 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
     let raw = RawFrame::Answer(
         EnquiryId(7),
         Err(RawWireError {
-            reason: RawDatum::new(RawFOValue::from_value(tag(
+            reason: RawDatum::new(RawFOValue::from_value(&tag(
                 "compile",
                 Some(FOValue::Map {
                     entries: vec![
@@ -255,13 +262,16 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
                                             entries: vec![
                                                 ("high".into(), FOValue::Int { value: -1 }),
                                                 ("low".into(), FOValue::Int { value: 0 }),
-                                            ],
+                                            ]
+                                            .into(),
                                         },
-                                    )],
+                                    )]
+                                    .into(),
                                 }),
                             ),
                         ),
-                    ],
+                    ]
+                    .into(),
                 }),
             ))),
             context: None,
@@ -304,7 +314,7 @@ fn duplicate_reason_fields_survive_raw_map_pairs_until_datum_validation() {
     };
     entries.push(("source".into(), "duplicate".to_owned().encode()));
     let raw = RawWireError {
-        reason: RawDatum::new(RawFOValue::from_value(tag("compile", Some(value)))),
+        reason: RawDatum::new(RawFOValue::from_value(&tag("compile", Some(value)))),
         context: None,
         hints: vec![],
     };
@@ -496,8 +506,11 @@ fn root_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() 
 
 #[test]
 fn finite_base64_and_present_value_paths_cross_all_frame_data_envelopes() {
-    let bad = || RawFOValue::Float {
-        value: f64::NAN.to_bits(),
+    let bad = || {
+        raw(&format!(
+            r#"{{"float":{{"value":{}}}}}"#,
+            f64::NAN.to_bits()
+        ))
     };
     let cases = [
         (
@@ -536,7 +549,7 @@ fn finite_base64_and_present_value_paths_cross_all_frame_data_envelopes() {
         ),
         (
             RawFrame::Session(RawSessionEvent::DeferredSurface(vec![
-                RawFOValue::Unit,
+                raw(r#""unit""#),
                 bad(),
             ])),
             vec![
@@ -580,7 +593,7 @@ fn program_and_report_trail_keep_field_index_payload_paths() {
     let RawProgram::Hook { args, .. } = &mut raw.program else {
         panic!("hook")
     };
-    args.push(RawFOValue::Bytes { value: "!".into() });
+    args.push(self::raw(r#"{"bytes":{"value":"!"}}"#));
     let error = failure::<Run>(&encode_raw(&raw));
     assert_eq!(
         error.path,
@@ -594,7 +607,7 @@ fn program_and_report_trail_keep_field_index_payload_paths() {
         ]
     );
     let mut raw = RawRan::from_value(&ran(Ending::Ok(FOValue::Unit)));
-    raw.trail.push(RawFOValue::Bytes { value: "!".into() });
+    raw.trail.push(self::raw(r#"{"bytes":{"value":"!"}}"#));
     let error = failure::<Report>(&encode_raw(&RawReport::Ran(raw)));
     assert_eq!(
         error.path,
@@ -743,7 +756,7 @@ fn typed_probe_refusals_keep_all_causes_in_the_existing_datum_convention() {
         };
         assert_eq!(raw.validate().unwrap(), cause);
     }
-    let raw = RawEvent::Reading(Err(RawDatum::new(RawFOValue::from_value(tag(
+    let raw = RawEvent::Reading(Err(RawDatum::new(RawFOValue::from_value(&tag(
         "unknown-probe-failure",
         None,
     )))));
@@ -767,7 +780,8 @@ fn authored_spawn_grants_remain_unresolved_and_keep_map_pair_duplicates() {
             entries: vec![
                 ("same".into(), FOValue::Unit),
                 ("same".into(), FOValue::Bool { value: true }),
-            ],
+            ]
+            .into(),
         }),
     ];
     for value in values {
@@ -845,7 +859,8 @@ fn grant_stack_datum_ingress_unwraps_syntax_and_preserves_typed_nested_paths() {
         entries: vec![(
             "stack".into(),
             crate::data::Bytes::from(bytes.to_vec()).encode(),
-        )],
+        )]
+        .into(),
     })
     .unwrap_err();
     assert_eq!(error, direct.field("stack"));
@@ -912,24 +927,52 @@ fn non_unicode_paths_are_typed_at_every_protocol_path_ancestor() {
 
 #[test]
 fn completed_deep_data_prefixes_are_drained_when_later_elements_or_durations_fail() {
-    std::thread::Builder::new().stack_size(256*1024).spawn(|| {
-        let deep = format!("{}\"unit\"{}", r#"{"list":{"items":["#.repeat(10_000), "]}}".repeat(10_000));
+    on_a_small_stack(|| {
+        let deep = format!(
+            "{}\"unit\"{}",
+            r#"{"list":{"items":["#.repeat(DEPTH),
+            "]}}".repeat(DEPTH)
+        );
         for bytes in [
             format!(r#"{{"Session":{{"DeferredSurface":[{deep},{{"bytes":{{"value":"!"}}}}]}}}}"#),
-            format!(r#"{{"Event":[1,{{"Report":{{"Ran":{{"ending":{{"ok":{deep}}},"rendered":"","single_command":false,"captured":null,"trail":[{{"bytes":{{"value":"!"}}}}]}}}}}}]}}"#),
+            format!(
+                r#"{{"Event":[1,{{"Report":{{"Ran":{{"ending":{{"ok":{deep}}},"rendered":"","single_command":false,"captured":null,"trail":[{{"bytes":{{"value":"!"}}}}]}}}}}}]}}"#
+            ),
         ] {
-            assert!(matches!(from_slice::<Frame>(bytes.as_bytes()), Err(JsonInputFailure::Decode(_))));
+            assert!(matches!(
+                from_slice::<Frame>(bytes.as_bytes()),
+                Err(JsonInputFailure::Decode(_))
+            ));
         }
-        let mut value = FOValue::Unit;
-        for _ in 0..10_000 { value = FOValue::List { items: vec![value] }; }
-        let program = Program::Hook { name: crate::shell::runtime::HookName::session("deep"), args: vec![value] };
-        let mut run = Run::captured(program, crate::source::SourceOrigin::named("<deep>"));
-        let mut raw = RawRun::from_value(&run);
-        let Program::Hook { args, .. } = &mut run.program else { panic!("hook") };
-        for value in std::mem::take(args) { drop_value(value); }
-        raw.wall = Some(RawDuration { secs: u64::MAX, nanos: 1_000_000_000 });
-        assert!(matches!(from_slice::<Run>(&encode_raw(&raw)), Err(JsonInputFailure::Decode(_))));
-    }).unwrap().join().unwrap();
+        let value = (0..DEPTH).fold(FOValue::Unit, |value, _| FOValue::List {
+            items: vec![value].into(),
+        });
+        let program = Program::Hook {
+            name: crate::shell::runtime::HookName::session("deep"),
+            args: vec![value],
+        };
+        let mut raw = RawRun::from_value(&Run::captured(
+            program,
+            crate::source::SourceOrigin::named("<deep>"),
+        ));
+        raw.wall = Some(RawDuration {
+            secs: u64::MAX,
+            nanos: 1_000_000_000,
+        });
+        assert!(matches!(
+            from_slice::<Run>(&encode_raw(&raw)),
+            Err(JsonInputFailure::Decode(_))
+        ));
+    });
+}
+
+#[test]
+fn a_deep_surfaced_value_round_trips_in_a_frame() {
+    on_a_small_stack(|| {
+        let frame = Frame::Event(DispatchId(1), Event::Surface(deep_mixed(DEPTH)));
+        let back = from_slice::<Frame>(&to_vec(&frame).unwrap()).unwrap();
+        assert!(back == frame, "a deep surfaced value crosses intact");
+    });
 }
 
 #[test]
@@ -961,7 +1004,7 @@ fn raw_datum_endpoints_retain_absent_explicit_unit_and_error_record_field_paths(
         .unwrap()
         .1 = FOValue::Int { value: 3 };
     let raw = RawReport::Ran(RawRan {
-        ending: crate::fact::Ending::Err(RawDatum::new(RawFOValue::from_value(value))),
+        ending: crate::fact::Ending::Err(RawDatum::new(RawFOValue::from_value(&value))),
         rendered: String::new(),
         single_command: false,
         captured: None,

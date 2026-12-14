@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(Done::decode(&encoded), Ok(Done::Ok(())));
         let explicit_unit = FOValue::Variant {
             label: tag::OK.into(),
-            payload: Some(Box::new(FOValue::Unit)),
+            payload: Some(FOValue::Unit.into()),
         };
         assert_eq!(Done::decode(&explicit_unit), Ok(Done::Ok(())));
     }

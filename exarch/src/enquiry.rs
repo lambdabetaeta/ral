@@ -451,7 +451,8 @@ impl Datum for Deposit {
             entries: vec![
                 ("name".into(), self.name.encode()),
                 ("reply".into(), self.reply),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -503,7 +504,8 @@ impl Datum for AgentInfo {
                     "log-dir".into(),
                     ral_core::path::shown(&self.log_dir).encode(),
                 ),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -796,7 +798,8 @@ impl Datum for Evict {
                 ("from".into(), self.span.from().encode()),
                 ("note".into(), self.note.encode()),
                 ("to".into(), self.span.to().encode()),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -975,7 +978,8 @@ impl Datum for Grep {
             entries: vec![
                 ("pattern".into(), self.pattern.as_str().to_string().encode()),
                 ("turns".into(), self.turns.encode()),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -1047,7 +1051,8 @@ impl Datum for Span {
             entries: vec![
                 ("from".into(), self.from().encode()),
                 ("to".into(), self.to().encode()),
-            ],
+            ]
+            .into(),
         }
     }
 
@@ -1304,7 +1309,7 @@ mod tests {
 
     fn restriction() -> FOValue {
         FOValue::Map {
-            entries: vec![("net".into(), tag("offline", None))],
+            entries: vec![("net".into(), tag("offline", None))].into(),
         }
     }
 
@@ -1396,10 +1401,12 @@ mod tests {
                     "spans".into(),
                     FOValue::List {
                         items: vec![FOValue::Map {
-                            entries: vec![("text".into(), "hi".to_string().encode())],
-                        }],
+                            entries: vec![("text".into(), "hi".to_string().encode())].into(),
+                        }]
+                        .into(),
                     },
-                )],
+                )]
+                .into(),
             }),
         );
         round_trips([
@@ -1526,7 +1533,12 @@ mod tests {
         for (request, answer) in table {
             let owed = request.owed();
             assert_eq!(owed(&answer), Ok(()), "{answer:?}");
-            for foil in [FOValue::Int { value: 1 }, FOValue::Map { entries: vec![] }] {
+            for foil in [
+                FOValue::Int { value: 1 },
+                FOValue::Map {
+                    entries: vec![].into(),
+                },
+            ] {
                 assert!(owed(&foil).is_err(), "{foil:?}");
             }
         }
@@ -1675,7 +1687,7 @@ mod tests {
             DecodeFailure::new(DecodeCause::MissingField("note".into())).payload("evict")
         );
         let turns = FOValue::List {
-            items: vec![int(1), int(2)],
+            items: vec![int(1), int(2)].into(),
         };
         let note = "the parser is fixed".to_string().encode();
         assert!(
@@ -1704,13 +1716,13 @@ mod tests {
             Some(&tag(
                 "evicted",
                 Some(FOValue::Map {
-                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))]
+                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))].into()
                 })
             ))
         );
         let [back] = <[Indexed; 1]>::try_from(
             Vec::<Indexed>::decode(&FOValue::List {
-                items: vec![row.clone()],
+                items: vec![row.clone()].into(),
             })
             .unwrap(),
         )
@@ -1808,7 +1820,8 @@ mod tests {
                             ("trigger".into(), trigger),
                             ("label".into(), "nightly".to_string().encode()),
                             ("prompt".into(), "wake".to_string().encode()),
-                        ],
+                        ]
+                        .into(),
                     }),
                 )),
             )
@@ -1860,7 +1873,8 @@ mod tests {
                 ("from".into(), 1u64.encode()),
                 ("to".into(), 2u64.encode()),
                 ("note".into(), String::new().encode()),
-            ],
+            ]
+            .into(),
         }) else {
             panic!("empty note")
         };
@@ -1872,7 +1886,8 @@ mod tests {
             entries: vec![
                 ("pattern".into(), "[".to_string().encode()),
                 ("turns".into(), tag("all", None)),
-            ],
+            ]
+            .into(),
         };
         let Err(error) = Grep::decode(&value) else {
             panic!("invalid regex")

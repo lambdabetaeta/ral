@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 5068104a
+verified_at_commit: f8b419ad
 verified_at_date: 2026-12-14
-anchors: [Val, CompKind::Builtin, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, ValClos::close, ValClos::thunk, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, Handle::Withheld, Marshalled, outcome_value]
+anchors: [Val, CompKind::Builtin, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, ValClos::close, ValClos::thunk, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, Handle::Withheld, Marshalled, outcome_value, FOValue::tokens, assemble]
 ---
 
 # Runtime values are value closures
@@ -150,6 +150,14 @@ inherited image** ([[invariants/no-live-handle-reaches-a-child|no live handle re
   structural equality, ral's `==`, display, the size estimate and the
   live-work check run over explicit stacks. A value of any nesting is
   traversed in constant stack. Raw IR owners claim no such safety.
+- **First-order data costs no stack either.** `FOValue` has no arm for
+  anything but data, and its containers drop in a loop. Every other walk over
+  it is its pre-order token stream (`FOValue::tokens`) or the builder that
+  inverts one (`assemble`): equality, `Debug`, `Clone`, the projection from a
+  value closure and back, `to-json` and `from-json`. Data is still closed
+  syntax ⟨V, ∅⟩; `From<FOValue>` builds V by `assemble`. The wire keeps its
+  nested spelling: a value is written from its tokens, and the structural
+  decoder hands a data node, whole, to a walk over the parsed document.
 - **The wire carries values as held.** One row kind remains, `Row::Env`. A
   value is `Value::Closure { tags, val, env }`, `Builtin` by name, `Residual`
   by name, row and count, or `Handle` by title; a built list or map is a
@@ -169,6 +177,7 @@ partitions.
 - `core/src/ir/value.rs`: `ValClos`, `VClosRef`, `View`, the drop trampoline;
   `ir/value/list.rs`: `ListRef` and the list operations; `ir/value/map.rs`:
   `MapRef`, `ValClos::map`; `ir/value/first_order.rs`: `FOValue` conversions;
+  `core/src/data/token.rs`: `Token`, `FOValue::tokens`, `assemble`;
   `ir/env.rs`: `Env`, `Binding`, `Env::place`.
 - `core/src/shell/runtime/close.rs`: `ValClos::close`;
   `shell/runtime/{compare,coerce}.rs`: equality, order and decoders on

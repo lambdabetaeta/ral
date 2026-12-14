@@ -3,7 +3,7 @@
 //! A [`Datum`] encodes to an [`FOValue`] and decodes back strictly, naming
 //! whatever arrived ill-shaped; every protocol payload is typed through it.
 
-use crate::data::{FOValue, Finite};
+use crate::data::{FOValue, Finite, Payload};
 use crate::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget,
     DecodeLength, Expected, Found, ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag,
@@ -44,7 +44,7 @@ pub fn tag(label: &str, payload: Option<FOValue>) -> FOValue {
         label: label.into(),
         payload: payload
             .filter(|p| !matches!(p, FOValue::Unit))
-            .map(Box::new),
+            .map(Payload::from),
     }
 }
 
@@ -131,7 +131,7 @@ macro_rules! record {
                     $crate::data::datum::Datum::encode(self.$field),
                 )),*];
                 entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-                $crate::data::FOValue::Map { entries }
+                $crate::data::FOValue::Map { entries: entries.into() }
             }
 
             fn decode(v: &$crate::data::FOValue) -> Result<Self, $crate::fact::DecodeFailure> {
@@ -545,7 +545,7 @@ impl<T: Datum> Datum for Vec<T> {
 impl<A: Datum, B: Datum> Datum for (A, B) {
     fn encode(self) -> FOValue {
         FOValue::List {
-            items: vec![self.0.encode(), self.1.encode()],
+            items: vec![self.0.encode(), self.1.encode()].into(),
         }
     }
 
@@ -567,13 +567,14 @@ impl<A: Datum, B: Datum> Datum for (A, B) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Items;
     use crate::ty::Typed;
 
     #[test]
     fn a_unit_payload_is_absent_in_tag_and_untag() {
         let raw = |payload: Option<FOValue>| FOValue::Variant {
             label: "ok".into(),
-            payload: payload.map(Box::new),
+            payload: payload.map(Payload::from),
         };
         assert_eq!(tag("ok", Some(FOValue::Unit)), raw(None));
         assert_eq!(tag("ok", Some(1_i64.encode())), raw(Some(1_i64.encode())));
@@ -595,18 +596,18 @@ mod tests {
             Carried(()): "carried",
             Number(i64): "number",
         });
-        for payload in [None, Some(Box::new(FOValue::Unit))] {
+        for payload in [None, Some(FOValue::Unit)] {
             assert_eq!(
                 Carrier::decode(&FOValue::Variant {
                     label: "carried".into(),
-                    payload: payload.clone()
+                    payload: payload.clone().map(Payload::from)
                 }),
                 Ok(Carrier::Carried(()))
             );
             assert_eq!(
                 Option::<()>::decode(&FOValue::Variant {
                     label: "some".into(),
-                    payload
+                    payload: payload.map(Payload::from)
                 }),
                 Ok(Some(()))
             );
@@ -662,11 +663,13 @@ mod tests {
                     items: vec![tag(
                         "some",
                         Some(FOValue::List {
-                            items: vec![1_i64.encode(), "bad".to_string().encode()],
+                            items: vec![1_i64.encode(), "bad".to_string().encode()].into(),
                         }),
-                    )],
+                    )]
+                    .into(),
                 },
-            )],
+            )]
+            .into(),
         };
         let failure = Envelope::decode(&value).unwrap_err();
         assert_eq!(
@@ -713,7 +716,10 @@ mod tests {
         ];
         for (entries, cause) in cases {
             assert_eq!(
-                Record::decode(&FOValue::Map { entries }).unwrap_err(),
+                Record::decode(&FOValue::Map {
+                    entries: entries.into()
+                })
+                .unwrap_err(),
                 DecodeFailure::new(cause)
             );
         }
@@ -721,7 +727,8 @@ mod tests {
             entries: vec![
                 ("value".into(), true.encode()),
                 ("value".into(), false.encode()),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(
             field::<bool>(&duplicate, "value"),
@@ -762,7 +769,7 @@ mod tests {
         assert_eq!(
             Label::decode(&FOValue::Variant {
                 label: "known".into(),
-                payload: Some(Box::new(FOValue::Unit))
+                payload: Some(FOValue::Unit.into())
             }),
             Ok(Label::Known)
         );
@@ -772,7 +779,9 @@ mod tests {
     #[test]
     fn tuple_cardinality_and_integer_ranges_retain_the_operands() {
         assert_eq!(
-            <(i64, bool)>::decode(&FOValue::List { items: vec![] }),
+            <(i64, bool)>::decode(&FOValue::List {
+                items: Items::default()
+            }),
             Err(DecodeFailure::new(DecodeCause::Length(DecodeLength {
                 expected: CountRule::Exactly(Count::from_u64(2)),
                 got: Count::from_u64(0),
@@ -810,7 +819,8 @@ mod tests {
             entries: vec![
                 ("key".into(), 1_i64.encode()),
                 ("key".into(), 2_i64.encode()),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(BTreeMap::<String, i64>::decode(&value).unwrap()["key"], 2);
         let failure = BTreeMap::<String, bool>::decode(&value).unwrap_err();

@@ -3,12 +3,17 @@
 use ral_core::carrier::{IdentityTransport, Transport as _, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
+use ral_core::data::json::{
+    self,
+    write::{BytesAs, Spelling, VariantsAs},
+};
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, DoneEvent};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{RequestedTerminalAccess, io::terminal};
 use ral_core::{err, errln, outln};
+use serde_json::ser::{CompactFormatter, PrettyFormatter};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -71,21 +76,31 @@ pub(crate) fn run_stdin(run: RunOpts) -> ExitCode {
     run_source(&SourceOrigin::named("<stdin>"), source, Vec::new(), batch)
 }
 
-/// Emit an outcome and its unchanged wire trail as the `--audit` envelope.
-fn emit_audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) {
-    let json_val = FOValue::Map {
+/// The `--audit` envelope over an outcome and its unchanged wire trail
+/// (SPEC §13.4).
+fn audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) -> String {
+    let report = FOValue::Map {
         entries: vec![
             ("outcome".into(), outcome),
-            ("trail".into(), FOValue::List { items: trail }),
-        ],
-    }
-    .to_json(|b| serde_json::Value::String(String::from_utf8_lossy(b).into_owned()));
-    let json_str = if pretty {
-        serde_json::to_string_pretty(&json_val).unwrap_or_default()
-    } else {
-        serde_json::to_string(&json_val).unwrap_or_default()
+            (
+                "trail".into(),
+                FOValue::List {
+                    items: trail.into(),
+                },
+            ),
+        ]
+        .into(),
     };
-    errln!("{json_str}");
+    let spelling = Spelling::User(VariantsAs::Tagged, BytesAs::Lossy);
+    if pretty {
+        json::write(&report, PrettyFormatter::new(), spelling)
+    } else {
+        json::write(&report, CompactFormatter, spelling)
+    }
+}
+
+fn emit_audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) {
+    errln!("{}", audit_report(outcome, trail, pretty));
 }
 
 /// Execute `source`, read from `origin`, non-interactively: a script file, or
@@ -213,12 +228,16 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
                 emit_audit_report(
                     FOValue::Variant {
                         label: "static".into(),
-                        payload: Some(Box::new(FOValue::Map {
-                            entries: vec![
-                                ("rendered".into(), rendered.encode()),
-                                ("status".into(), i64::from(status.get()).encode()),
-                            ],
-                        })),
+                        payload: Some(
+                            FOValue::Map {
+                                entries: vec![
+                                    ("rendered".into(), rendered.encode()),
+                                    ("status".into(), i64::from(status.get()).encode()),
+                                ]
+                                .into(),
+                            }
+                            .into(),
+                        ),
                     },
                     trail,
                     pretty,
@@ -254,4 +273,29 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
         }
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ral_core::data::datum::tag;
+    use ral_core::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
+
+    #[test]
+    fn a_unit_outcome_reads_as_its_tag_alone() {
+        let report = |pretty| audit_report(tag("ok", None), Vec::new(), pretty);
+        assert_eq!(report(false), r#"{"outcome":{"tag":"ok"},"trail":[]}"#);
+        assert_eq!(
+            report(true),
+            "{\n  \"outcome\": {\n    \"tag\": \"ok\"\n  },\n  \"trail\": []\n}"
+        );
+    }
+
+    #[test]
+    fn a_deep_outcome_renders_on_a_small_stack() {
+        on_a_small_stack(|| {
+            let report = audit_report(tag("ok", Some(deep_mixed(DEPTH))), Vec::new(), false);
+            assert!(report.starts_with(r#"{"outcome":{"tag":"ok","payload":{"duplicate":1,"#));
+        });
+    }
 }

@@ -1981,22 +1981,19 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
 
 #[test]
 fn user_json_bytes_become_a_base64_string() {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(b"hi");
-    assert_eq!(
-        super::user_json(&FOValue::Bytes {
-            value: b"hi".to_vec()
-        }),
-        serde_json::Value::String(encoded)
-    );
+    let bytes = FOValue::Bytes {
+        value: b"hi".to_vec(),
+    };
+    assert_eq!(super::user_json(&bytes), r#""aGk=""#);
 }
 
 #[test]
 fn user_json_variant_with_payload_becomes_a_label_keyed_object() {
     let v = FOValue::Variant {
         label: "some".into(),
-        payload: Some(Box::new(FOValue::Int { value: 3 })),
+        payload: Some(FOValue::Int { value: 3 }.into()),
     };
-    assert_eq!(super::user_json(&v), serde_json::json!({"some": 3}));
+    assert_eq!(super::user_json(&v), r#"{"some":3}"#);
 }
 
 #[test]
@@ -2005,7 +2002,16 @@ fn user_json_payload_less_variant_becomes_the_bare_label_string() {
         label: "none".into(),
         payload: None,
     };
-    assert_eq!(super::user_json(&v), serde_json::json!("none"));
+    assert_eq!(super::user_json(&v), r#""none""#);
+}
+
+#[test]
+fn user_json_renders_a_deep_reply_on_a_small_stack() {
+    use ral_core::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
+    on_a_small_stack(|| {
+        let json = super::user_json(&deep_mixed(DEPTH));
+        assert!(json.starts_with(r#"{"duplicate":1,"duplicate":[{"nested":"#));
+    });
 }
 
 /// The self layer in the kernel, on Linux: exarch's own binary (the test
@@ -2140,11 +2146,11 @@ mod self_layer {
         .with_scratch(Some(scratch.to_string_lossy()));
         let place = |label: &str, path: &str| FOValue::Variant {
             label: label.into(),
-            payload: Some(Box::new(FOValue::String { value: path.into() })),
+            payload: Some(FOValue::String { value: path.into() }.into()),
         };
         let dir = |path: &str| FOValue::Variant {
             label: "dir".into(),
-            payload: Some(Box::new(place("absolute", path))),
+            payload: Some(place("absolute", path).into()),
         };
         let exe_dir = std::path::Path::new(&f.exe).parent().expect("a directory");
         // `/bin` for the control's shell: only the self layer refuses exarch.
@@ -2155,11 +2161,13 @@ mod self_layer {
                     entries: vec![(
                         "allow".into(),
                         FOValue::List {
-                            items: vec![dir(&exe_dir.to_string_lossy()), dir("/bin")],
+                            items: vec![dir(&exe_dir.to_string_lossy()), dir("/bin")].into(),
                         },
-                    )],
+                    )]
+                    .into(),
                 },
-            )],
+            )]
+            .into(),
         };
         for grant in [
             ral_core::SpawnGrant::Base("reasonable".into()),

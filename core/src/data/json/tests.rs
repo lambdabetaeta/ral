@@ -1,7 +1,12 @@
+use super::write::{BytesAs, Spelling, VariantsAs};
 use super::*;
-use crate::data::{Bytes, FOValue, Finite};
+use crate::data::{Bytes, Entries, FOValue, Finite, Items};
 use crate::fact::*;
+use crate::test_helper::deep::{
+    DEPTH, deep_list, deep_map, deep_mixed, deep_spine, on_a_small_stack,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::ser::{CompactFormatter, PrettyFormatter};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn structural<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DecodeFailure> {
@@ -397,7 +402,8 @@ fn raw_first_order_map_entries_stay_a_sequence_with_duplicate_keys() {
                     value: vec![0, 255],
                 },
             ),
-        ],
+        ]
+        .into(),
     };
     let compact = to_vec(&value).unwrap();
     assert_eq!(compact, serde_json::to_vec(&value).unwrap());
@@ -406,7 +412,7 @@ fn raw_first_order_map_entries_stay_a_sequence_with_duplicate_keys() {
         serde_json::to_vec_pretty(&value).unwrap()
     );
     assert_eq!(from_slice::<FOValue>(&compact).unwrap(), value);
-    let raw = RawFOValue::from_value(value.clone());
+    let raw = RawFOValue::from_value(&value);
     assert_eq!(serialize_structural(&raw, JsonFormat::Compact), compact);
     assert_eq!(raw.validate().unwrap(), value);
 }
@@ -419,7 +425,7 @@ fn datum_boundary_keeps_logical_paths_and_unit_normalization() {
     }
     crate::record!(Flags { enabled: "enabled" });
     let invalid: FOValue = FOValue::Map {
-        entries: vec![("enabled".into(), FOValue::Int { value: 1 })],
+        entries: vec![("enabled".into(), FOValue::Int { value: 1 })].into(),
     };
     let JsonInputFailure::Decode(error) =
         from_datum_slice::<Flags>(&to_vec(&invalid).unwrap()).unwrap_err()
@@ -440,182 +446,303 @@ fn datum_boundary_keeps_logical_paths_and_unit_normalization() {
 }
 
 #[test]
-fn generic_extensions_use_owner_validation_and_encoding_paths() {
-    let raw = RawFOValue::List {
-        items: vec![RawFOValue::Ext(17_u64)],
-    };
-    let value = raw.validate_with(|n| Ok(*n)).unwrap();
-    let back = RawFOValue::from_value_with(value, Ok).unwrap();
-    let refused = RawFOValue::<()>::from_value_with(
-        FOValue::List {
-            items: vec![FOValue::Ext(())],
-        },
-        |()| {
-            Err(JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                JsonEncodeCauseNonUnicodePath {
-                    shown: "\"fixture\"".into(),
-                },
-            )))
-        },
-    )
-    .unwrap_err();
-    assert_eq!(
-        refused.path,
-        [
-            DataStep::Payload("list".into()),
-            DataStep::Field("items".into()),
-            DataStep::Index(Count::from_u64(0)),
-            DataStep::Payload("ext".into()),
-        ]
-    );
-    assert_eq!(
-        serialize_structural(&raw, JsonFormat::Compact),
-        serialize_structural(&back, JsonFormat::Compact)
-    );
-    let error = raw
-        .validate_with::<()>(|_| {
-            Err(DecodeFailure::new(DecodeCause::MissingField(
-                "owner".into(),
-            )))
-        })
-        .unwrap_err();
-    assert_eq!(
-        error.path,
-        [
-            DataStep::Payload("list".into()),
-            DataStep::Field("items".into()),
-            DataStep::Index(Count::from_u64(0)),
-            DataStep::Payload("ext".into())
-        ]
-    );
-}
-
-#[test]
-fn deep_raw_serialization_validation_and_error_disposal_grow_or_iterate() {
-    let mut raw: RawFOValue = RawFOValue::Unit;
-    for _ in 0..4_000 {
-        raw = RawFOValue::List { items: vec![raw] };
-    }
-    let bytes = serialize_structural(&raw, JsonFormat::Compact);
-    let value = from_slice::<FOValue>(&bytes).unwrap();
-    assert_eq!(to_vec(&value).unwrap(), bytes);
-    drop_value(value);
-    drop(raw);
-    let invalid = format!(
-        r#"{{"list":{{"items":[{},{{"bool":{{"value":0}}}}]}}}}"#,
-        String::from_utf8(bytes).unwrap()
-    );
-    assert!(from_slice::<FOValue>(invalid.as_bytes()).is_err());
-}
-
-#[test]
-fn first_order_clone_preserves_shape_order_and_extension_clone_semantics() {
-    use std::{cell::RefCell, rc::Rc};
-
-    #[derive(Debug, PartialEq)]
-    struct Extension {
-        id: u8,
-        visits: Rc<RefCell<Vec<u8>>>,
-    }
-    impl Clone for Extension {
-        fn clone(&self) -> Self {
-            self.visits.borrow_mut().push(self.id);
-            Self {
-                id: self.id + 1,
-                visits: self.visits.clone(),
-            }
-        }
-    }
-
-    let visits = Rc::new(RefCell::new(Vec::new()));
-    let fixture = |offset: u8| {
-        let extension = |id: u8| {
-            FOValue::Ext(Extension {
-                id: id + offset,
-                visits: visits.clone(),
-            })
-        };
-        FOValue::List {
-            items: vec![
-                extension(1),
-                FOValue::Map {
-                    entries: vec![
-                        ("duplicate".into(), extension(2)),
-                        (
-                            "duplicate".into(),
-                            FOValue::Variant {
-                                label: "payload".into(),
-                                payload: Some(Box::new(extension(3))),
-                            },
-                        ),
-                    ],
-                },
-                FOValue::Variant {
-                    label: "bare".into(),
-                    payload: None,
-                },
-            ],
-        }
-    };
-    let value = fixture(0);
-    let cloned = value.clone();
-    assert_eq!(*visits.borrow(), [1, 2, 3]);
-    assert_eq!(cloned, fixture(1));
-    assert_eq!(value, fixture(0));
-}
-
-fn deep_first_order_value() -> FOValue {
-    let mut value = FOValue::List {
+fn first_order_clone_preserves_shape_and_order() {
+    let value = FOValue::List {
         items: vec![
-            FOValue::Unit,
-            FOValue::Bool { value: true },
-            FOValue::Int { value: i64::MIN },
-            FOValue::Float {
-                value: Finite::new(-0.0).unwrap(),
-            },
-            FOValue::String {
-                value: "leaf".into(),
-            },
-            FOValue::Bytes {
-                value: vec![0, 128, 255],
+            FOValue::Int { value: 1 },
+            FOValue::Map {
+                entries: vec![
+                    ("duplicate".into(), FOValue::Int { value: 2 }),
+                    (
+                        "duplicate".into(),
+                        FOValue::Variant {
+                            label: "payload".into(),
+                            payload: Some(FOValue::Int { value: 3 }.into()),
+                        },
+                    ),
+                ]
+                .into(),
             },
             FOValue::Variant {
                 label: "bare".into(),
                 payload: None,
             },
-        ],
+        ]
+        .into(),
     };
-    for depth in 0..4_000 {
-        value = match depth % 3 {
-            0 => FOValue::List { items: vec![value] },
-            1 => FOValue::Map {
+    let cloned = value.clone();
+    assert_eq!(cloned, value);
+    let FOValue::List { items } = &cloned else {
+        panic!("a list")
+    };
+    let FOValue::Map { entries } = &items[1] else {
+        panic!("a map")
+    };
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(&entries[1].1, FOValue::Variant { label, .. } if label == "payload"));
+}
+
+/// One of every kind, a map key repeated and a payload absent.
+fn every_kind() -> FOValue {
+    FOValue::List {
+        items: vec![
+            FOValue::Unit,
+            FOValue::Bool { value: true },
+            FOValue::Int { value: -7 },
+            FOValue::Float {
+                value: Finite::new(0.5).unwrap(),
+            },
+            FOValue::String { value: "s".into() },
+            FOValue::Bytes { value: vec![1, 2] },
+            FOValue::Map {
                 entries: vec![
-                    ("duplicate".into(), FOValue::Int { value: depth }),
-                    ("duplicate".into(), value),
-                ],
+                    ("k".into(), FOValue::Unit),
+                    (
+                        "k".into(),
+                        FOValue::Variant {
+                            label: "bare".into(),
+                            payload: None,
+                        },
+                    ),
+                ]
+                .into(),
             },
-            _ => FOValue::Variant {
-                label: "nested".into(),
-                payload: Some(Box::new(value)),
+            FOValue::Variant {
+                label: "tag".into(),
+                payload: Some(FOValue::Int { value: 1 }.into()),
             },
-        };
+        ]
+        .into(),
     }
-    value
 }
 
 #[test]
-fn to_datum_vec_clones_deep_first_order_values_without_changing_representation() {
-    let value = deep_first_order_value();
-    assert_eq!(to_datum_vec(&value), to_vec(&value).unwrap());
-    drop_value(value);
+fn the_transport_spelling_is_serdes() {
+    assert_eq!(
+        write(&every_kind(), CompactFormatter, Spelling::Transport),
+        concat!(
+            r#"{"list":{"items":["unit",{"bool":{"value":true}},{"int":{"value":-7}},"#,
+            r#"{"float":{"value":4602678819172646912}},{"string":{"value":"s"}},"#,
+            r#"{"bytes":{"value":"AQI="}},{"map":{"entries":[["k","unit"],"#,
+            r#"["k",{"variant":{"label":"bare","payload":null}}]]}},"#,
+            r#"{"variant":{"label":"tag","payload":{"int":{"value":1}}}}]}}"#,
+        )
+    );
 }
 
 #[test]
-fn from_datum_slice_clones_deep_first_order_values_without_changing_representation() {
-    let value = deep_first_order_value();
-    let bytes = to_vec(&value).unwrap();
-    let decoded = from_datum_slice::<FOValue>(&bytes).unwrap();
-    assert_eq!(to_vec(&decoded).unwrap(), bytes);
-    drop_value(decoded);
-    drop_value(value);
+fn deep_values_cross_the_wire() {
+    on_a_small_stack(|| {
+        for value in [deep_list, deep_map, deep_spine, deep_mixed].map(|build| build(DEPTH)) {
+            let crossed = [
+                from_slice::<FOValue>(&to_vec(&value).unwrap()).unwrap(),
+                RawFOValue::from_value(&value).validate().unwrap(),
+                from_datum_slice::<FOValue>(&to_datum_vec(&value)).unwrap(),
+            ];
+            for back in crossed {
+                assert!(back == value, "a deep value crosses intact");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_malformed_wire_value_is_refused_where_it_is() {
+    let payload = |kind: &str| DataStep::Payload(kind.into());
+    let field = |name: &str| DataStep::Field(name.into());
+    let nan = f64::NAN.to_bits();
+    let cases = [
+        (
+            r#"{"bogus":{"value":1}}"#.to_string(),
+            vec![],
+            DecodeCause::UnknownTag(UnknownTag {
+                tag: "bogus".into(),
+                offered: [
+                    "unit", "bool", "int", "float", "string", "bytes", "list", "map", "variant",
+                ]
+                .map(String::from)
+                .to_vec(),
+            }),
+        ),
+        (
+            r#"{"int":{}}"#.to_string(),
+            vec![payload("int")],
+            DecodeCause::MissingField("value".into()),
+        ),
+        (
+            r#"{"int":{"value":1,"extra":2}}"#.to_string(),
+            vec![payload("int")],
+            DecodeCause::UnknownField(UnknownField {
+                field: "extra".into(),
+                offered: vec!["value".into()],
+            }),
+        ),
+        (
+            r#"{"int":{"value":1},"bool":{"value":true}}"#.to_string(),
+            vec![],
+            DecodeCause::Length(DecodeLength {
+                expected: CountRule::Exactly(Count::from_u64(1)),
+                got: Count::from_u64(2),
+            }),
+        ),
+        (
+            r#"{"int":[1]}"#.to_string(),
+            vec![payload("int")],
+            DecodeCause::JsonShape(JsonShapeFailure {
+                expected: vec![JsonShape::Object],
+                found: JsonShape::Array,
+            }),
+        ),
+        (
+            r#"{"bytes":{"value":"??"}}"#.to_string(),
+            vec![payload("bytes"), field("value")],
+            DecodeCause::Base64(Base64Failure::InvalidByte(Base64FailureInvalidByte {
+                index: Count::from_u64(0),
+                byte: b'?',
+            })),
+        ),
+        (
+            format!(r#"{{"float":{{"value":{nan}}}}}"#),
+            vec![payload("float"), field("value")],
+            DecodeCause::FiniteBits(FiniteBitsFailure {
+                bits: Count::from_u64(nan),
+            }),
+        ),
+    ];
+    on_a_small_stack(|| {
+        for (node, steps, cause) in cases {
+            let level = [
+                payload("list"),
+                field("items"),
+                DataStep::Index(Count::from_u64(0)),
+            ];
+            for depth in [0, DEPTH] {
+                let text = format!(
+                    "{}{node}{}",
+                    r#"{"list":{"items":["#.repeat(depth),
+                    "]}}".repeat(depth)
+                );
+                let Err(JsonInputFailure::Decode(failure)) = from_slice::<FOValue>(text.as_bytes())
+                else {
+                    panic!("{node} is refused")
+                };
+                let path = level.iter().cycle().take(3 * depth).chain(&steps);
+                assert!(failure.path.iter().eq(path), "{node} at depth {depth}");
+                assert_eq!(*failure.cause, cause);
+            }
+        }
+    });
+}
+
+#[test]
+fn the_user_spellings_are_exact() {
+    let value = FOValue::List {
+        items: vec![
+            FOValue::Variant {
+                label: "some".into(),
+                payload: Some(FOValue::Unit.into()),
+            },
+            FOValue::Variant {
+                label: "none".into(),
+                payload: None,
+            },
+            FOValue::Bytes {
+                value: vec![104, 105, 255],
+            },
+        ]
+        .into(),
+    };
+    for (variants, bytes, text) in [
+        (
+            VariantsAs::Tagged,
+            BytesAs::Ints,
+            r#"[{"tag":"some","payload":null},{"tag":"none"},[104,105,255]]"#,
+        ),
+        (
+            VariantsAs::Tagged,
+            BytesAs::Lossy,
+            r#"[{"tag":"some","payload":null},{"tag":"none"},"hi�"]"#,
+        ),
+        (
+            VariantsAs::Tagged,
+            BytesAs::Base64,
+            r#"[{"tag":"some","payload":null},{"tag":"none"},"aGn/"]"#,
+        ),
+        (
+            VariantsAs::Keyed,
+            BytesAs::Ints,
+            r#"[{"some":null},"none",[104,105,255]]"#,
+        ),
+        (
+            VariantsAs::Keyed,
+            BytesAs::Lossy,
+            r#"[{"some":null},"none","hi�"]"#,
+        ),
+        (
+            VariantsAs::Keyed,
+            BytesAs::Base64,
+            r#"[{"some":null},"none","aGn/"]"#,
+        ),
+    ] {
+        let spelling = Spelling::User(variants, bytes);
+        assert_eq!(write(&value, CompactFormatter, spelling), text);
+    }
+}
+
+#[test]
+fn user_text_is_serde_jsons_compact_and_pretty() {
+    let value = FOValue::Map {
+        entries: vec![
+            (
+                "a".into(),
+                FOValue::List {
+                    items: vec![
+                        FOValue::Int { value: 1 },
+                        FOValue::Float {
+                            value: Finite::new(2.5).unwrap(),
+                        },
+                        FOValue::Bool { value: false },
+                        FOValue::Unit,
+                    ]
+                    .into(),
+                },
+            ),
+            (
+                "b".into(),
+                FOValue::String {
+                    value: "x\n\"y".into(),
+                },
+            ),
+            (
+                "c".into(),
+                FOValue::Variant {
+                    label: "some".into(),
+                    payload: Some(FOValue::Int { value: 3 }.into()),
+                },
+            ),
+            (
+                "d".into(),
+                FOValue::List {
+                    items: Items::default(),
+                },
+            ),
+            (
+                "e".into(),
+                FOValue::Map {
+                    entries: Entries::default(),
+                },
+            ),
+        ]
+        .into(),
+    };
+    let json = serde_json::json!({"a": [1, 2.5, false, null], "b": "x\n\"y", "c": {"some": 3}, "d": [], "e": {}});
+    let spelling = Spelling::User(VariantsAs::Keyed, BytesAs::Base64);
+    assert_eq!(
+        write(&value, CompactFormatter, spelling),
+        serde_json::to_string(&json).unwrap()
+    );
+    assert_eq!(
+        write(&value, PrettyFormatter::new(), spelling),
+        serde_json::to_string_pretty(&json).unwrap()
+    );
 }

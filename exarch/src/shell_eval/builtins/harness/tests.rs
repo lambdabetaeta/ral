@@ -671,7 +671,7 @@ mod typed_boundaries {
             tag(
                 "restrict",
                 Some(FOValue::Map {
-                    entries: vec![("net".into(), tag("offline", None))],
+                    entries: vec![("net".into(), tag("offline", None))].into(),
                 }),
             ),
         ] {
@@ -697,7 +697,8 @@ mod typed_boundaries {
                             ("type".into(), tag("amnemon", None)),
                             ("grant".into(), grant.clone()),
                             ("model".into(), model),
-                        ],
+                        ]
+                        .into(),
                     }),
                 ));
                 let error = error(agents(&[word], &Mooring::adrift(), &shell));
@@ -734,7 +735,7 @@ mod typed_boundaries {
     #[test]
     fn a_malformed_answer_keeps_answer_identity_and_its_element_path() {
         let answer = FOValue::List {
-            items: vec![FOValue::Int { value: 3 }],
+            items: vec![FOValue::Int { value: 3 }].into(),
         };
         let error = error(enquire(Ok(answer)));
         let Reason::Protocol(failure) = error.reason else {
@@ -805,7 +806,8 @@ mod typed_boundaries {
                     ("type".into(), tag("amnemon", None)),
                     ("grant".into(), tag("inherit", None)),
                     ("model".into(), tag("inherit", None)),
-                ],
+                ]
+                .into(),
             }),
         ));
         let error = error(agents(&[word], &Mooring::adrift(), &shell));

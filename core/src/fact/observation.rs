@@ -198,7 +198,8 @@ impl Datum for Check {
                 ("decision".into(), decision),
                 ("fields".into(), self.fields.encode()),
                 ("resource".into(), self.resource.encode()),
-            ],
+            ]
+            .into(),
         }
     }
 

@@ -159,7 +159,8 @@ impl Datum for EditorOp {
                     entries: vec![
                         ("text".into(), text.encode()),
                         ("cursor".into(), cursor.encode()),
-                    ],
+                    ]
+                    .into(),
                 }),
             ),
             Self::SetLbuffer(s) => tag("set-lbuffer", Some(s.encode())),

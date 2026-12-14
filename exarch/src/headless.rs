@@ -16,6 +16,7 @@ use crate::record::{
     self, Blocks, ChildStatus, Control, Delta, Member, Record, Recorded, Settlement, Transient,
 };
 use crate::shell_eval::user_json;
+use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -269,18 +270,41 @@ fn card_stderr(card: &Card) -> Vec<String> {
 /// identically; `result` diverges in *type* — `string | object | array | null`,
 /// so a structured reply is not double-encoded into a JSON string.
 fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duration) -> String {
-    use serde_json::json;
+    /// The line, its keys in the order harnesses already read.
+    #[derive(serde::Serialize)]
+    struct Line<'a> {
+        r#type: &'static str,
+        is_error: bool,
+        result: Option<Box<RawValue>>,
+        stop_reason: String,
+        num_turns: u32,
+        duration_ms: u64,
+        total_cost_usd: Option<f64>,
+        usage: TokenUsage,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+    }
+    #[derive(serde::Serialize)]
+    struct TokenUsage {
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_creation_input_tokens: Option<u64>,
+        cache_read_input_tokens: Option<u64>,
+        unreported_turns: u32,
+    }
     let u = &h.usage;
     #[allow(
         clippy::cast_possible_truncation,
         reason = "elapsed-ms fits u64 for any real run"
     )]
     let duration_ms = elapsed.as_millis() as u64;
-    let mut obj = json!({
-        "type": "result",
-        "is_error": r.is_err() || h.panicked,
-        "result": h.reply.as_ref().map(user_json),
-        "stop_reason": h.last_stop.clone().unwrap_or_else(|| {
+    let line = Line {
+        r#type: "result",
+        is_error: r.is_err() || h.panicked,
+        result: h.reply.as_ref().map(|reply| {
+            RawValue::from_string(user_json(reply)).expect("user JSON is one JSON value")
+        }),
+        stop_reason: h.last_stop.clone().unwrap_or_else(|| {
             // Neither fallback may default to "completed": a recovered panic
             // leaves no StopReason, and an error with none means the run ended
             // before producing a `reply`.  The `error` field carries the detail.
@@ -292,23 +316,19 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
                 "completed".into()
             }
         }),
-        "num_turns": h.turns,
-        "duration_ms": duration_ms,
-        "total_cost_usd": (u.unreported == 0).then_some(u.dollars),
-        "usage": {
-            "input_tokens": u.input,
-            "output_tokens": u.output,
-            "cache_creation_input_tokens": u.cache_creation,
-            "cache_read_input_tokens": u.cache_read,
-            "unreported_turns": u.unreported,
+        num_turns: h.turns,
+        duration_ms,
+        total_cost_usd: (u.unreported == 0).then_some(u.dollars),
+        usage: TokenUsage {
+            input_tokens: u.input,
+            output_tokens: u.output,
+            cache_creation_input_tokens: u.cache_creation,
+            cache_read_input_tokens: u.cache_read,
+            unreported_turns: u.unreported,
         },
-    });
-    if let Err(e) = r
-        && let Some(map) = obj.as_object_mut()
-    {
-        map.insert("error".into(), json!(e));
-    }
-    serde_json::to_string(&obj)
+        error: r.as_ref().err().map(String::as_str),
+    };
+    serde_json::to_string(&line)
         .unwrap_or_else(|_| String::from(r#"{"type":"result","is_error":true}"#))
 }
 

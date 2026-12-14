@@ -392,7 +392,14 @@ mod tests {
             FOValue::Map { entries: table } => {
                 let missing = (lists(axis).iter())
                     .filter(|key| !table.iter().any(|(k, _)| k == *key))
-                    .map(|key| ((*key).to_owned(), FOValue::List { items: Vec::new() }));
+                    .map(|key| {
+                        (
+                            (*key).to_owned(),
+                            FOValue::List {
+                                items: Vec::new().into(),
+                            },
+                        )
+                    });
                 let table = table.iter().cloned().chain(missing).collect();
                 (axis.clone(), FOValue::Map { entries: table })
             }

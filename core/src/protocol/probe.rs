@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn an_ill_shaped_worker_row_names_its_field() {
         let why = WorkerRow::decode(&FOValue::Map {
-            entries: vec![("id".into(), FOValue::Int { value: 1 })],
+            entries: vec![("id".into(), FOValue::Int { value: 1 })].into(),
         })
         .expect_err("a row with only an id");
         assert_eq!(

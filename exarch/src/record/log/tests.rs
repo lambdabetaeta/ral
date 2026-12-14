@@ -1,7 +1,7 @@
 use super::*;
 use crate::record::{ChildStatus, Control, Display, Forensic, Seq};
-use ral_core::data::FOValue;
 use ral_core::own::TestDir;
+use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
 fn temp_dir(name: &str) -> TestDir {
     OwnDir::for_test(&format!("log-{name}")).expect("a test directory")
@@ -169,58 +169,33 @@ fn a_large_observation_replays_exactly_from_compact_bytes() {
     assert_eq!(Observation::decode(&value).unwrap(), observation);
 }
 
-/// `f` on a thread of Rust's default spawned stack, 2 MiB, which no append or
-/// read may outgrow.
-fn on_a_default_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(2 << 20)
-            .spawn_scoped(scope, f)
-            .unwrap()
-            .join()
-            .unwrap()
-    })
-}
-
 #[test]
 fn a_deeply_nested_record_round_trips() {
-    // Building, comparing and dropping a 5000-deep value recurses natively.
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(deep_record_round_trips)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-fn deep_record_round_trips() {
-    let replied = || {
-        (0..5000).fold(FOValue::Unit, |inner, _| FOValue::List {
-            items: vec![inner],
-        })
-    };
-    let dir = temp_dir("deep");
-    let path = dir.path().join(RECORD);
-    let record = Record::Control(Control::Status {
-        status: ChildStatus::Replied(replied()),
-    });
-    let commit =
-        on_a_default_stack(|| Log::create(&dir).unwrap().append(NonEmpty::one(record))).unwrap();
-    let (back, line) = on_a_default_stack(|| {
+    on_a_small_stack(|| {
+        let dir = temp_dir("deep");
+        let path = dir.path().join(RECORD);
+        let record = Record::Control(Control::Status {
+            status: ChildStatus::Replied(deep_list(DEPTH)),
+        });
+        let commit = Log::create(&dir)
+            .unwrap()
+            .append(NonEmpty::one(record))
+            .unwrap();
         let back = read(&path)
             .unwrap()
             .collect::<io::Result<Vec<_>>>()
             .unwrap();
         let mut reader = LocusReader::new(File::open(&path).unwrap());
         let _record = reader.record(commit.records().first.locus()).unwrap();
-        (back, reader.line.take().unwrap())
+        let line = reader.line.take().unwrap();
+        let replied = deep_list(DEPTH);
+        for record in [back[0].value(), line.records().first.value()] {
+            assert!(matches!(
+                record,
+                Record::Control(Control::Status { status: ChildStatus::Replied(got) }) if *got == replied
+            ));
+        }
     });
-    for record in [back[0].value(), line.records().first.value()] {
-        assert!(matches!(
-            record,
-            Record::Control(Control::Status { status: ChildStatus::Replied(got) }) if *got == replied()
-        ));
-    }
 }
 
 #[test]

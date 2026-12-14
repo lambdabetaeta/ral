@@ -13,9 +13,9 @@ pub(crate) mod report;
 pub mod surface;
 
 use crate::bus::{AgentAddress, Input};
-use base64::Engine;
 use ral_core::Shell;
 use ral_core::data::FOValue;
+use ral_core::data::json::write::{BytesAs, Spelling, VariantsAs};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, TitlePolicy};
 use ral_core::{VClosRef, ValClos};
 use std::sync::Arc;
@@ -164,47 +164,13 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
 }
 
 /// Project a `reply`'s first-order payload to the JSON a user-facing edge (the
-/// headless `result`) reads — deliberately **not** [`FOValue`]'s own `serde`
-/// impl, which is the transport encoding (externally tagged, floats as
-/// IEEE-754 bits) and would hand the user a `{"string":{"value":…}}` wrapper
-/// where a bare JSON string was promised.  JSON has no byte type, so bytes cross
-/// as base64.
-pub(crate) fn user_json(v: &FOValue) -> serde_json::Value {
-    match v {
-        FOValue::Unit => serde_json::Value::Null,
-        FOValue::Bool { value } => serde_json::Value::Bool(*value),
-        FOValue::Int { value } => serde_json::Value::Number((*value).into()),
-        FOValue::Float { value } => value.get().into(),
-        FOValue::String { value } => serde_json::Value::String(value.clone()),
-        FOValue::Bytes { value } => {
-            serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(value))
-        }
-        FOValue::List { items } => serde_json::Value::Array(items.iter().map(user_json).collect()),
-        FOValue::Map { entries } => serde_json::Value::Object(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), user_json(v)))
-                .collect(),
-        ),
-        FOValue::Variant {
-            label,
-            payload: Some(p),
-        } => {
-            let mut m = serde_json::Map::new();
-            m.insert(label.clone(), user_json(p));
-            serde_json::Value::Object(m)
-        }
-        FOValue::Variant {
-            label,
-            payload: None,
-        } => serde_json::Value::String(label.clone()),
-        #[allow(
-            clippy::uninhabited_references,
-            reason = "NoExt is uninhabited, so this arm never actually runs; the dereference \
-                      exhaustiveness needs is never performed at runtime"
-        )]
-        FOValue::Ext(x) => match *x {},
-    }
+/// headless `result`) reads: core's user-JSON writer in exarch's spelling, a
+/// variant keyed by its label and bytes in base64 — deliberately **not**
+/// [`Spelling::Transport`], which would hand the user a
+/// `{"string":{"value":…}}` wrapper where a bare JSON string was promised.
+pub(crate) fn user_json(v: &FOValue) -> String {
+    let spelling = Spelling::User(VariantsAs::Keyed, BytesAs::Base64);
+    ral_core::data::json::write(v, serde_json::ser::CompactFormatter, spelling)
 }
 
 #[cfg(test)]

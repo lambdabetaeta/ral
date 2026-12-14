@@ -289,41 +289,27 @@ mod tests {
 
     #[test]
     fn a_deep_result_crosses_in_a_report_frame() {
-        // Building, comparing and dropping a 5000-deep value recurses past a test thread's stack.
-        std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(deep_result_crosses)
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    fn deep_result_crosses() {
-        use crate::data::FOValue;
         use crate::protocol::{DispatchId, Ending, Event, Frame, Ran, Report};
+        use crate::test_helper::deep::{DEPTH, deep_list, deep_map, on_a_small_stack};
 
-        let lists = (0..5000).fold(FOValue::Unit, |inner, _| FOValue::List {
-            items: vec![inner],
+        on_a_small_stack(|| {
+            for value in [deep_list(DEPTH), deep_map(DEPTH)] {
+                let frame = Frame::Event(
+                    DispatchId(1),
+                    Event::Report(Report::Ran(Ran {
+                        ending: Ending::Ok(value),
+                        rendered: String::new(),
+                        single_command: false,
+                        captured: None,
+                        trail: Vec::new(),
+                    })),
+                );
+                let mut framed = Vec::new();
+                put(&mut framed, &encode(&frame).unwrap()).unwrap();
+                let decoded: Option<Frame> = read_frame(&mut std::io::Cursor::new(framed)).unwrap();
+                assert!(decoded == Some(frame), "a deep result must cross intact");
+            }
         });
-        let maps = (0..5000).fold(FOValue::Unit, |inner, _| FOValue::Map {
-            entries: vec![("k".into(), inner)],
-        });
-        for value in [lists, maps] {
-            let frame = Frame::Event(
-                DispatchId(1),
-                Event::Report(Report::Ran(Ran {
-                    ending: Ending::Ok(value),
-                    rendered: String::new(),
-                    single_command: false,
-                    captured: None,
-                    trail: Vec::new(),
-                })),
-            );
-            let mut framed = Vec::new();
-            put(&mut framed, &encode(&frame).unwrap()).unwrap();
-            let decoded: Option<Frame> = read_frame(&mut std::io::Cursor::new(framed)).unwrap();
-            assert!(decoded == Some(frame), "a deep result must cross intact");
-        }
     }
 
     #[cfg(unix)]

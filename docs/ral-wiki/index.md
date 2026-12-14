@@ -161,7 +161,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]] — Every path value and ordinary path display is `/`-separated on every host: `C:/blah/bleh`, `//server/share/x`, `src/x/f`.
 - [[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]] — A redirect names one of the three standard streams, and its type admits nothing else at any tier.
 - [[invariants/schemes-leave-closed|schemes-leave-closed]] — A scheme leaves its minting unifier only as a graph accepted by `Graph::new`, so an open scheme is unrepresentable.
-- [[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]] — Marshalling or dropping a runtime value uses host stack constant in its depth; no walk recurses through a closure's captured environment.
+- [[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]] — Marshalling or dropping a runtime value, and every walk over first-order data, uses host stack constant in its depth; no walk recurses through a closure's captured environment.
 
 ### Failure, endings and scoped cleanup
 
@@ -257,7 +257,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/core-below-shell|core-below-shell]] — Production code in core's low modules (`authority`, `data`, `egress`, `environ`, `fact`, `host`, `io`, `own`, `path`, `process`) names no path into `shell`.
 - [[invariants/exarch-is-a-dag|exarch-is-a-dag]] — Exarch's top-level modules form a directed acyclic graph, and the layered pairs fix which side of each boundary a module sits on.
 - [[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison-is-ignored-unless-the-lock-restates-the-outside]] — Every lock is taken through `crate::sync`, which ignores poison, except a lock whose guarded state restates something outside the process.
-- [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]] — Every open payload of the engine protocol is first-order data whose extension slot is uninhabited, so no handle, closure or descriptor crosses.
+- [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]] — Every open payload of the engine protocol is first-order data, whose type has no arm for anything else, so no handle, closure or descriptor crosses.
 - [[invariants/ral-core-is-synchronous|ral-core-is-synchronous]] — `ral_core` names no async runtime and no host arms a process lifetime: a host times a run only through the wall in its request.
 - [[invariants/ral-is-one-executable|ral-is-one-executable]] — ral ships as one executable and every re-exec is a multicall of it named by a `Role`; only the host's `bwrap` and `/bin/sh` are external.
 - [[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]] — A peer is declared dead only by EOF or by unanswered probes this process sent; elapsed time is never evidence of death.

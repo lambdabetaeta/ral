@@ -1,8 +1,10 @@
-//! Value closures and the first-order vocabulary.
+//! Value closures and the first-order vocabulary: a value's tokens, and the
+//! syntax data's tokens build.
 
 use super::{VClosRef, ValClos, View};
 use crate::data::datum::Datum;
-use crate::data::{FOValue, NotData, Opaque};
+use crate::data::token::{Assemble, assemble};
+use crate::data::{FOValue, NotData, Opaque, Token};
 use crate::fact::{NonData, OpaqueKind, ValueShape};
 use crate::ir::{Env, Name, Val};
 use crate::source::Spanned;
@@ -39,59 +41,75 @@ impl VClosRef<'_> {
     }
 }
 impl FOValue {
-    /// `leaf` answers for each opaque value met, which stands in its place.
+    /// `v` as data; `leaf` answers for each opaque value met, which stands in
+    /// its place. A refusal comes with the index of the token it replaced, so
+    /// index 0 is `v` itself.
     pub(crate) fn walk<E>(
         v: VClosRef<'_>,
-        leaf: &mut impl FnMut(Opaque) -> Result<Self, E>,
-    ) -> Result<Self, E> {
-        let (labels, terminal) = v.peel_variants();
-        let head = terminal.view();
-        let is_unit = matches!(head, View::Unit);
-        let mut encoded = match head {
-            View::Unit => Self::Unit,
-            View::Bool(value) => Self::Bool { value },
-            View::Int(value) => Self::Int { value },
-            View::Float(value) => Self::Float { value },
-            View::String(value) => Self::String {
-                value: value.to_string(),
-            },
-            View::Bytes(value) => Self::Bytes {
-                value: value.to_vec(),
-            },
-            View::List(items) => Self::List {
-                items: items
-                    .iter()
-                    .map(|value| Self::walk(value, &mut *leaf))
-                    .collect::<Result<_, E>>()?,
-            },
-            View::Map(entries) => Self::Map {
-                entries: entries
-                    .iter()
-                    .map(|(name, value)| Ok((name.to_string(), Self::walk(value, &mut *leaf)?)))
-                    .collect::<Result<_, E>>()?,
-            },
-            View::Variant { .. } => unreachable!("the tag spine was peeled above"),
-            View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => leaf(
-                terminal
-                    .opacity()
-                    .expect("a block, function or handle is opaque"),
-            )?,
-        };
-        for (i, label) in labels.into_iter().rev().enumerate() {
-            encoded = Self::Variant {
-                label: label.to_string(),
-                payload: (!(i == 0 && is_unit)).then(|| Box::new(encoded)),
-            };
+        mut leaf: impl FnMut(Opaque) -> Result<Self, E>,
+    ) -> Result<Self, (usize, E)> {
+        enum Pending<'a> {
+            Value(VClosRef<'a>),
+            Key(&'a str),
+            Token(Token),
         }
-        Ok(encoded)
+        let mut pending = vec![Pending::Value(v)];
+        let tokens = std::iter::from_fn(move || {
+            let value = match pending.pop()? {
+                Pending::Value(value) => value,
+                Pending::Key(key) => return Some(Ok(Token::Key(key.to_owned()))),
+                Pending::Token(token) => return Some(Ok(token)),
+            };
+            Some(Ok(match value.view() {
+                View::Unit => Token::Unit,
+                View::Bool(value) => Token::Bool(value),
+                View::Int(value) => Token::Int(value),
+                View::Float(value) => Token::Float(value),
+                View::String(value) => Token::String(value.to_string()),
+                View::Bytes(value) => Token::Bytes(value.to_vec()),
+                View::List(items) => {
+                    pending.extend(items.iter().rev().map(Pending::Value));
+                    Token::List(items.len())
+                }
+                View::Map(entries) => {
+                    for (key, value) in entries.iter().rev() {
+                        pending.push(Pending::Value(value));
+                        pending.push(Pending::Key(key));
+                    }
+                    Token::Map(entries.len())
+                }
+                View::Variant { label, payload } if payload.is_unit() => {
+                    Token::Bare(label.to_string())
+                }
+                View::Variant { label, payload } => {
+                    pending.push(Pending::Value(payload));
+                    Token::Tag(label.to_string())
+                }
+                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
+                    let opaque = value
+                        .opacity()
+                        .expect("a block, function or handle is opaque");
+                    let placeholder = match leaf(opaque) {
+                        Ok(placeholder) => placeholder,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let mut tokens = placeholder.tokens().map(Token::owned).collect::<Vec<_>>();
+                    tokens.reverse();
+                    let head = tokens.pop().expect("a value has a head");
+                    pending.extend(tokens.into_iter().map(Pending::Token));
+                    head
+                }
+            }))
+        });
+        assemble(tokens)
     }
 }
 impl TryFrom<VClosRef<'_>> for FOValue {
     type Error = NotData;
     fn try_from(v: VClosRef<'_>) -> Result<Self, NotData> {
-        Self::walk(v, &mut Err).map_err(|leaf| NotData {
+        Self::walk(v, Err).map_err(|(index, leaf)| NotData {
             leaf,
-            nested: v.opacity().is_none(),
+            nested: index > 0,
         })
     }
 }
@@ -103,7 +121,7 @@ impl TryFrom<&ValClos> for FOValue {
 }
 impl FOValue {
     pub(crate) fn scrubbed(v: VClosRef<'_>) -> Self {
-        let Ok(fo) = Self::walk(v, &mut |kind| Ok::<_, Infallible>(kind.placeholder()));
+        let Ok(fo) = Self::walk(v, |kind| Ok::<_, Infallible>(kind.placeholder()));
         fo
     }
 }
@@ -112,51 +130,92 @@ impl ValClos {
         Self::from(d.encode())
     }
 }
+impl Assemble for Val {
+    fn leaf(scalar: FOValue) -> Self {
+        match scalar {
+            FOValue::Unit => Self::Unit,
+            FOValue::Bool { value } => Self::Bool(value),
+            FOValue::Int { value } => Self::Int(value),
+            FOValue::Float { value } => Self::Float(value),
+            FOValue::String { value } => Self::String(value.into()),
+            FOValue::Bytes { value } => Self::Bytes(value.into()),
+            FOValue::List { .. } | FOValue::Map { .. } | FOValue::Variant { .. } => {
+                unreachable!("`assemble` hands a leaf only a scalar")
+            }
+        }
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Self::list(items.into_iter().map(Spanned::synthetic))
+    }
+    fn map(entries: Vec<(String, Self)>) -> Self {
+        Self::map(
+            entries
+                .into_iter()
+                .map(|(name, value)| (Name::from(name), Spanned::synthetic(value))),
+        )
+    }
+    fn variant(label: String, payload: Option<Self>) -> Self {
+        Self::Variant {
+            label: label.into(),
+            payload: Box::new(payload.unwrap_or(Self::Unit)),
+        }
+    }
+}
 /// Data is closed syntax: ⟨V, ∅⟩.
 impl From<FOValue> for ValClos {
     fn from(fo: FOValue) -> Self {
-        Self::from_parts(datum_syntax(fo), Env::EMPTY)
+        let Ok(val) = assemble(fo.tokens().map(|token| Ok::<_, Infallible>(token.owned())));
+        Self::from_parts(val, Env::EMPTY)
     }
-}
-fn datum_syntax(fo: FOValue) -> Val {
-    let mut labels = Vec::new();
-    let mut terminal = fo;
-    while let FOValue::Variant { label, payload } = terminal {
-        labels.push(label);
-        terminal = payload.map_or(FOValue::Unit, |payload| *payload);
-    }
-    let value = match terminal {
-        FOValue::Unit => Val::Unit,
-        FOValue::Bool { value } => Val::Bool(value),
-        FOValue::Int { value } => Val::Int(value),
-        FOValue::Float { value } => Val::Float(value),
-        FOValue::String { value } => Val::String(value.into()),
-        FOValue::Bytes { value } => Val::Bytes(value.into()),
-        FOValue::List { items } => Val::list(
-            items
-                .into_iter()
-                .map(|item| Spanned::synthetic(datum_syntax(item))),
-        ),
-        FOValue::Map { entries } => Val::map(
-            entries
-                .into_iter()
-                .map(|(name, value)| (Name::from(name), Spanned::synthetic(datum_syntax(value)))),
-        ),
-        FOValue::Variant { .. } => unreachable!("the tag spine was peeled above"),
-        FOValue::Ext(never) => match never {},
-    };
-    labels
-        .into_iter()
-        .rev()
-        .fold(value, |payload, label| Val::Variant {
-            label: label.into(),
-            payload: Box::new(payload),
-        })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ir::block_over;
+    use crate::test_helper::deep::{
+        DEPTH, deep_list, deep_map, deep_mixed, deep_spine, on_a_small_stack,
+    };
+    #[test]
+    fn deep_data_converts_both_ways_in_constant_stack() {
+        on_a_small_stack(|| {
+            let nested = (1..DEPTH).fold(ValClos::list(vec![]), |acc, _| ValClos::list(vec![acc]));
+            let data = FOValue::try_from(&nested).unwrap();
+            assert!(
+                data == deep_list(DEPTH),
+                "a deep value closure is deep data"
+            );
+            for value in [deep_list, deep_map, deep_spine].map(|build| build(DEPTH)) {
+                let back = FOValue::try_from(&ValClos::from(value.clone())).unwrap();
+                assert!(back == value, "deep data survives a value closure");
+            }
+            // A value closure's map keeps the last of a repeated key.
+            let mixed = FOValue::try_from(&ValClos::from(deep_mixed(DEPTH))).unwrap();
+            let FOValue::Map { entries } = &mixed else {
+                panic!("mixed data this deep is a map at its top")
+            };
+            assert!(matches!(
+                entries.as_slice(),
+                [(key, FOValue::List { .. })] if key == "duplicate"
+            ));
+        });
+    }
+    #[test]
+    fn a_deep_spine_over_a_block_scrubs_at_its_foot() {
+        on_a_small_stack(|| {
+            let spine = (0..DEPTH).fold(block_over(&Env::EMPTY), |inner, _| {
+                ValClos::variant("t", Some(inner))
+            });
+            let scrubbed =
+                (0..DEPTH).fold(Opaque::Block.placeholder(), |inner, _| FOValue::Variant {
+                    label: "t".into(),
+                    payload: Some(inner.into()),
+                });
+            let back = FOValue::scrubbed(VClosRef::from(&spine));
+            assert!(back == scrubbed, "a deep spine scrubs only its foot");
+            let refusal = FOValue::try_from(&spine).unwrap_err();
+            assert_eq!((refusal.leaf, refusal.nested), (Opaque::Block, true));
+        });
+    }
     #[test]
     fn a_leaf_reports_whether_it_is_the_value_or_inside_it() {
         let block = block_over(&Env::EMPTY);

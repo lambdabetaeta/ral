@@ -206,7 +206,7 @@ fn table(answer: FOValue) -> Vec<FOValue> {
     let FOValue::List { items } = answer else {
         panic!("every `exarch-schedules tag answers the bare table")
     };
-    items
+    Vec::from(items)
 }
 
 fn with_granted_desk<R>(f: impl FnOnce(ExarchDesk, TestAgent) -> R) -> R {

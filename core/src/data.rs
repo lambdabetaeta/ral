@@ -1,8 +1,9 @@
 //! The first-order vocabulary: data all the way down, knowing no `ValClos`.
 //!
-//! [`FOValue`] is first-order by construction over an extension slot that is
-//! uninhabited by default ([`NoExt`]); [`datum`] types the protocol's
-//! payloads through it.
+//! [`FOValue`] is first-order because no arm holds anything but data; [`datum`]
+//! types the protocol's payloads through it. Its containers drop in a loop,
+//! and every other walk over it is [`FOValue::tokens`] or the builder that
+//! inverts it, so no depth of data costs stack.
 
 mod byte_encoding;
 mod bytes;
@@ -11,20 +12,18 @@ mod finite;
 pub mod json;
 pub mod print;
 mod string;
+pub mod token;
 
 pub use bytes::Bytes;
 pub use finite::Finite;
 pub use string::Str;
+pub use token::{Token, Tokens};
 
 use crate::text::plural;
-use serde::{Deserialize, Serialize};
+use std::ops::{Deref, DerefMut};
 
-/// A first-order ral value — data all the way down.  The extension slot `X`
-/// is uninhabited by default, so a bare `FOValue` is first-order by
-/// construction rather than by a checked invariant.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FOValue<X = NoExt> {
+/// A first-order ral value: data all the way down.
+pub enum FOValue {
     Unit,
     Bool {
         value: bool,
@@ -39,57 +38,198 @@ pub enum FOValue<X = NoExt> {
         value: std::string::String,
     },
     Bytes {
-        #[serde(with = "byte_encoding")]
         value: Vec<u8>,
     },
     List {
-        items: Vec<Self>,
+        items: Items,
     },
     Map {
-        entries: Vec<(std::string::String, Self)>,
+        entries: Entries,
     },
     Variant {
         label: std::string::String,
-        payload: Option<Box<Self>>,
+        payload: Option<Payload>,
     },
-    Ext(X),
 }
 
-impl<X: Clone> Clone for FOValue<X> {
-    fn clone(&self) -> Self {
-        // Every child re-enters this guard; one outer stack growth is insufficient.
-        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match self {
-            Self::Unit => Self::Unit,
-            Self::Bool { value } => Self::Bool { value: *value },
-            Self::Int { value } => Self::Int { value: *value },
-            Self::Float { value } => Self::Float { value: *value },
-            Self::String { value } => Self::String {
-                value: value.clone(),
-            },
-            Self::Bytes { value } => Self::Bytes {
-                value: value.clone(),
-            },
-            Self::List { items } => Self::List {
-                items: items.clone(),
-            },
-            Self::Map { entries } => Self::Map {
-                entries: entries.clone(),
-            },
-            Self::Variant { label, payload } => Self::Variant {
-                label: label.clone(),
-                payload: payload.clone(),
-            },
-            Self::Ext(value) => Self::Ext(value.clone()),
-        })
+/// A list's elements. Dropping them is a loop.
+#[derive(Default)]
+pub struct Items(Vec<FOValue>);
+
+/// A map's entries, in order, a key possibly repeated. Dropping them is a loop.
+#[derive(Default)]
+pub struct Entries(Vec<(std::string::String, FOValue)>);
+
+/// A variant's payload. Dropping it is a loop.
+pub struct Payload(Box<FOValue>);
+
+/// Move `value`'s children into `pending`, leaving it childless.
+fn shed(value: &mut FOValue, pending: &mut Vec<FOValue>) {
+    match value {
+        FOValue::List { items } => pending.append(&mut items.0),
+        FOValue::Map { entries } => pending.extend(entries.0.drain(..).map(|(_, value)| value)),
+        FOValue::Variant { payload, .. } => pending.extend(payload.take().map(Payload::into_inner)),
+        _ => {}
     }
 }
 
-/// Uninhabited: a bare `FOValue` has no `Ext` arm.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NoExt {}
+/// Drop `pending`, each value only once it is childless.
+fn dismantle(mut pending: Vec<FOValue>) {
+    while let Some(mut value) = pending.pop() {
+        shed(&mut value, &mut pending);
+    }
+}
 
-impl<X> FOValue<X> {
-    /// The value's shape, named without quoting it.
+impl Drop for Items {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        for item in &mut self.0 {
+            shed(item, &mut pending);
+        }
+        dismantle(pending);
+    }
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        for (_, value) in &mut self.0 {
+            shed(value, &mut pending);
+        }
+        dismantle(pending);
+    }
+}
+
+impl Drop for Payload {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        shed(&mut self.0, &mut pending);
+        dismantle(pending);
+    }
+}
+
+impl Deref for Items {
+    type Target = Vec<FOValue>;
+    fn deref(&self) -> &Vec<FOValue> {
+        &self.0
+    }
+}
+
+impl DerefMut for Items {
+    fn deref_mut(&mut self) -> &mut Vec<FOValue> {
+        &mut self.0
+    }
+}
+
+impl From<Vec<FOValue>> for Items {
+    fn from(items: Vec<FOValue>) -> Self {
+        Self(items)
+    }
+}
+
+impl From<Items> for Vec<FOValue> {
+    fn from(mut items: Items) -> Self {
+        std::mem::take(&mut items.0)
+    }
+}
+
+impl FromIterator<FOValue> for Items {
+    fn from_iter<I: IntoIterator<Item = FOValue>>(items: I) -> Self {
+        Self(items.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Items {
+    type Item = FOValue;
+    type IntoIter = std::vec::IntoIter<FOValue>;
+    fn into_iter(self) -> Self::IntoIter {
+        Vec::from(self).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Items {
+    type Item = &'a FOValue;
+    type IntoIter = std::slice::Iter<'a, FOValue>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Deref for Entries {
+    type Target = Vec<(std::string::String, FOValue)>;
+    fn deref(&self) -> &Vec<(std::string::String, FOValue)> {
+        &self.0
+    }
+}
+
+impl DerefMut for Entries {
+    fn deref_mut(&mut self) -> &mut Vec<(std::string::String, FOValue)> {
+        &mut self.0
+    }
+}
+
+impl From<Vec<(std::string::String, FOValue)>> for Entries {
+    fn from(entries: Vec<(std::string::String, FOValue)>) -> Self {
+        Self(entries)
+    }
+}
+
+impl From<Entries> for Vec<(std::string::String, FOValue)> {
+    fn from(mut entries: Entries) -> Self {
+        std::mem::take(&mut entries.0)
+    }
+}
+
+impl FromIterator<(std::string::String, FOValue)> for Entries {
+    fn from_iter<I: IntoIterator<Item = (std::string::String, FOValue)>>(entries: I) -> Self {
+        Self(entries.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Entries {
+    type Item = (std::string::String, FOValue);
+    type IntoIter = std::vec::IntoIter<(std::string::String, FOValue)>;
+    fn into_iter(self) -> Self::IntoIter {
+        Vec::from(self).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Entries {
+    type Item = &'a (std::string::String, FOValue);
+    type IntoIter = std::slice::Iter<'a, (std::string::String, FOValue)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Deref for Payload {
+    type Target = FOValue;
+    fn deref(&self) -> &FOValue {
+        &self.0
+    }
+}
+
+impl DerefMut for Payload {
+    fn deref_mut(&mut self) -> &mut FOValue {
+        &mut self.0
+    }
+}
+
+impl From<FOValue> for Payload {
+    fn from(value: FOValue) -> Self {
+        Self(Box::new(value))
+    }
+}
+
+impl Payload {
+    #[must_use]
+    pub fn into_inner(mut self) -> FOValue {
+        std::mem::replace(&mut self.0, FOValue::Unit)
+    }
+}
+
+impl FOValue {
+    /// The value's shape, one level deep, named without quoting it.
     ///
     /// For a diagnostic that must say what arrived where something else was
     /// expected. A value that crossed a seam is foreign and unbounded, and the
@@ -98,6 +238,24 @@ impl<X> FOValue<X> {
     /// is what a shape error is about, so structure is all this renders.
     #[must_use]
     pub fn shape(&self) -> String {
+        // The label is the host's own alphabet, not caller-supplied text of
+        // arbitrary size, so naming it costs nothing and is what a wrong tag
+        // needs to hear.
+        match self {
+            Self::Variant {
+                label,
+                payload: None,
+            } => format!("the bare tag `{label}`"),
+            Self::Variant {
+                label,
+                payload: Some(payload),
+            } => format!("`{label}` carrying {}", payload.head()),
+            _ => self.head(),
+        }
+    }
+
+    /// The head alone: a variant is not named.
+    fn head(&self) -> String {
         match self {
             Self::Unit => "()".to_string(),
             Self::Bool { .. } => "a Bool".to_string(),
@@ -107,18 +265,7 @@ impl<X> FOValue<X> {
             Self::Bytes { value } => format!("{} bytes", value.len()),
             Self::List { items } => format!("a list of {}", plural(items.len(), "element")),
             Self::Map { entries } => format!("a record of {}", plural(entries.len(), "field")),
-            // The label is the host's own alphabet, not caller-supplied text of
-            // arbitrary size, so naming it costs nothing and is what a wrong tag
-            // needs to hear.
-            Self::Variant {
-                label,
-                payload: None,
-            } => format!("the bare tag `{label}`"),
-            Self::Variant {
-                label,
-                payload: Some(p),
-            } => format!("`{label}` carrying {}", p.shape()),
-            Self::Ext(_) => "a value that is not first-order".to_string(),
+            Self::Variant { .. } => "a tagged value".to_string(),
         }
     }
 
@@ -172,41 +319,6 @@ impl<X> FOValue<X> {
     }
 }
 
-impl FOValue {
-    /// This value as JSON, `Bytes` through `bytes`, the one place JSON has no
-    /// faithful form.  A variant is `{tag, payload}`.
-    #[must_use]
-    pub fn to_json(self, bytes: fn(&[u8]) -> serde_json::Value) -> serde_json::Value {
-        use serde_json::Value as Json;
-        match self {
-            Self::Unit => Json::Null,
-            Self::Bool { value } => Json::Bool(value),
-            Self::Int { value } => value.into(),
-            Self::Float { value } => value.get().into(),
-            Self::String { value } => Json::String(value),
-            Self::Bytes { value } => bytes(&value),
-            Self::List { items } => {
-                Json::Array(items.into_iter().map(|v| v.to_json(bytes)).collect())
-            }
-            Self::Map { entries } => Json::Object(
-                entries
-                    .into_iter()
-                    .map(|(k, v)| (k, v.to_json(bytes)))
-                    .collect(),
-            ),
-            Self::Variant { label, payload } => {
-                let mut obj = serde_json::Map::new();
-                obj.insert("tag".into(), Json::String(label));
-                if let Some(p) = payload {
-                    obj.insert("payload".into(), p.to_json(bytes));
-                }
-                Json::Object(obj)
-            }
-            Self::Ext(x) => match x {},
-        }
-    }
-}
-
 /// A leaf that is not data: what a seam scrubs to an `` `opaque `` placeholder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opaque {
@@ -228,7 +340,7 @@ impl Opaque {
         datum::tag(
             OPAQUE_TAG,
             Some(FOValue::Map {
-                entries: vec![("type".into(), FOValue::String { value: kind.into() })],
+                entries: vec![("type".into(), FOValue::String { value: kind.into() })].into(),
             }),
         )
     }

@@ -1,6 +1,7 @@
 //! Helpers shared by core's tests and by hosts' tests under `test-util`.
 
 pub mod confinement;
+pub mod deep;
 pub mod subprocess;
 #[cfg(all(test, unix))]
 pub(crate) mod terminal;

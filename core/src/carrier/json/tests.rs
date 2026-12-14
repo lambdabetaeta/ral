@@ -4,6 +4,7 @@ use crate::data::datum::tag;
 use crate::data::json::{self, RawFOValue};
 use crate::fact::*;
 use crate::protocol::WireError;
+use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 use std::time::Duration;
 
 fn frame_encoding() -> FrameEncodeFailure {
@@ -111,7 +112,7 @@ fn malformed_severance_facts_keep_logical_datum_paths() {
     let cases = [
         (
             RawSevered(RawSeveredKind::Closed(RawDatum::new(
-                RawFOValue::from_value(tag("eof", Some(tag("not-a-peer", None)))),
+                RawFOValue::from_value(&tag("eof", Some(tag("not-a-peer", None)))),
             ))),
             vec![
                 DataStep::Payload("Closed".into()),
@@ -120,13 +121,14 @@ fn malformed_severance_facts_keep_logical_datum_paths() {
         ),
         (
             RawSevered(RawSeveredKind::Faulted(RawDatum::new(
-                RawFOValue::from_value(tag(
+                RawFOValue::from_value(&tag(
                     "workers-survived",
                     Some(crate::data::FOValue::Map {
                         entries: vec![
                             ("high".into(), crate::data::FOValue::Int { value: -1 }),
                             ("low".into(), crate::data::FOValue::Int { value: 0 }),
-                        ],
+                        ]
+                        .into(),
                     }),
                 )),
             ))),
@@ -149,7 +151,7 @@ fn malformed_severance_facts_keep_logical_datum_paths() {
 
 #[test]
 fn refusal_reason_and_silence_failures_keep_enclosing_payload_paths() {
-    let reason = RawDatum::<Reason>::new(RawFOValue::from_value(tag("not-a-reason", None)));
+    let reason = RawDatum::<Reason>::new(RawFOValue::from_value(&tag("not-a-reason", None)));
     let bad_reason = json::serialize_structural(&reason, JsonFormat::Compact);
     let input = format!(
         r#"{{"Refused":{{"reason":{},"hints":[]}}}}"#,
@@ -245,27 +247,27 @@ fn raw_severed_borrowed_and_consuming_failures_keep_exact_paths() {
 
 #[test]
 fn raw_severed_borrowed_validation_drains_deep_malformed_reason() {
-    let deep: RawFOValue = (0..20_000).fold(RawFOValue::Unit, |value, _| RawFOValue::List {
-        items: vec![value],
+    on_a_small_stack(|| {
+        let deep = RawFOValue::from_value(&deep_list(DEPTH));
+        let bytes = json::serialize_structural(&deep, JsonFormat::Compact);
+        let input = format!(
+            r#"{{"Refused":{{"reason":{},"hints":[]}}}}"#,
+            String::from_utf8(bytes).unwrap()
+        );
+        let doc = json::JsonDocument::parse(input.as_bytes()).unwrap();
+        let raw: RawSevered = json::decode_structural(doc.root()).unwrap();
+        let error = raw.validate_ref().unwrap_err();
+        assert_eq!(
+            error.path,
+            [
+                DataStep::Payload("Refused".into()),
+                DataStep::Field("reason".into())
+            ]
+        );
+        assert!(matches!(error.cause.as_ref(), DecodeCause::Shape(_)));
+        assert_eq!(raw.validate_ref(), Err(error.clone()));
+        assert_eq!(raw.validate(), Err(error));
     });
-    let bytes = json::serialize_structural(&deep, JsonFormat::Compact);
-    let input = format!(
-        r#"{{"Refused":{{"reason":{},"hints":[]}}}}"#,
-        String::from_utf8(bytes).unwrap()
-    );
-    let doc = json::JsonDocument::parse(input.as_bytes()).unwrap();
-    let raw: RawSevered = json::decode_structural(doc.root()).unwrap();
-    let error = raw.validate_ref().unwrap_err();
-    assert_eq!(
-        error.path,
-        [
-            DataStep::Payload("Refused".into()),
-            DataStep::Field("reason".into())
-        ]
-    );
-    assert!(matches!(error.cause.as_ref(), DecodeCause::Shape(_)));
-    assert_eq!(raw.validate_ref(), Err(error.clone()));
-    assert_eq!(raw.validate(), Err(error));
 }
 
 #[test]

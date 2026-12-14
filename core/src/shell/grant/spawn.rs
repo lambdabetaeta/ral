@@ -66,7 +66,7 @@ impl RawSpawnGrant {
         match value {
             SpawnGrant::Inherit => Self::Inherit,
             SpawnGrant::Base(name) => Self::Base(name.clone()),
-            SpawnGrant::Restrict(value) => Self::Restrict(RawFOValue::from_value(value.clone())),
+            SpawnGrant::Restrict(value) => Self::Restrict(RawFOValue::from_value(value)),
         }
     }
 }

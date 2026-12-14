@@ -252,7 +252,8 @@ fn a_detached_process_is_in_no_worker_registry_and_no_workers_listing() {
     match ral_core::test_access::answer_probe(&shell, &Probe::Workers) {
         FOValue::List { items } => assert!(
             items.is_empty(),
-            "`workers listed {items:?} for a process no session owns"
+            "`workers listed {:?} for a process no session owns",
+            items.as_slice()
         ),
         other => panic!("the `workers probe must answer a list, got {other:?}"),
     }

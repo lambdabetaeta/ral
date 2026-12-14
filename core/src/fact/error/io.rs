@@ -784,7 +784,8 @@ mod tests {
             entries: vec![
                 ("context".into(), cause.context.clone().encode()),
                 ("leaf".into(), leaf.encode()),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(cause.clone().encode(), expected);
         assert_eq!(IoCause::decode(&expected), Ok(cause.clone()));

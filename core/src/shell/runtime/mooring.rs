@@ -259,14 +259,18 @@ mod tests {
             *value,
             FOValue::Variant {
                 label: OPAQUE_TAG.to_string(),
-                payload: Some(Box::new(FOValue::Map {
-                    entries: vec![(
-                        "type".to_string(),
-                        FOValue::String {
-                            value: "handle".to_string()
-                        }
-                    )]
-                }))
+                payload: Some(
+                    FOValue::Map {
+                        entries: vec![(
+                            "type".to_string(),
+                            FOValue::String {
+                                value: "handle".to_string()
+                            }
+                        )]
+                        .into()
+                    }
+                    .into()
+                )
             }
         );
     }

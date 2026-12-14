@@ -222,9 +222,11 @@ fn structured_result_is_faithful_not_stringified() {
                     ral_core::data::FOValue::String {
                         value: "b.rs".into(),
                     },
-                ],
+                ]
+                .into(),
             },
-        )],
+        )]
+        .into(),
     });
     let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
     let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
@@ -271,6 +273,39 @@ fn user_json_projected_result_keeps_a_string_reply_raw() {
     let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
     let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
     assert_eq!(v["result"], serde_json::json!("plain text reply"), "{out}");
+}
+
+/// A structured reply is embedded as written, and the line keeps the keys in
+/// the order a harness has always read them.
+#[test]
+fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
+    let mut sink_out = Vec::new();
+    let mut sink_err = Vec::new();
+    let mut h = Headless::new(AgentId::new(1), &mut sink_out, &mut sink_err);
+    h.reply = Some(FOValue::Map {
+        entries: vec![
+            ("z".into(), FOValue::Int { value: 1 }),
+            (
+                "a".into(),
+                ral_core::data::datum::tag(
+                    "some",
+                    Some(FOValue::Bytes {
+                        value: b"hi".to_vec(),
+                    }),
+                ),
+            ),
+        ]
+        .into(),
+    });
+    assert_eq!(
+        result_json(&h, &Err("boom".into()), Duration::from_millis(5)),
+        concat!(
+            r#"{"type":"result","is_error":true,"result":{"z":1,"a":{"some":"aGk="}},"#,
+            r#""stop_reason":"no_reply","num_turns":0,"duration_ms":5,"total_cost_usd":0.0,"#,
+            r#""usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":null,"#,
+            r#""cache_read_input_tokens":null,"unreported_turns":0},"error":"boom"}"#,
+        )
+    );
 }
 
 /// A seed of whitespace is no seed: [`crate::cli::load_seed`] collapses it,

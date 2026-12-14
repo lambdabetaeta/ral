@@ -10,12 +10,14 @@ pub(crate) fn int(value: i64) -> FOValue {
     FOValue::Int { value }
 }
 pub(crate) fn list(items: Vec<FOValue>) -> FOValue {
-    FOValue::List { items }
+    FOValue::List {
+        items: items.into(),
+    }
 }
 pub(crate) fn variant(label: &str, payload: FOValue) -> FOValue {
     FOValue::Variant {
         label: label.into(),
-        payload: Some(Box::new(payload)),
+        payload: Some(payload.into()),
     }
 }
 pub(crate) fn card_value(marks: Vec<FOValue>) -> FOValue {

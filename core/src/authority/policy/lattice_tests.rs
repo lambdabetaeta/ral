@@ -451,7 +451,7 @@ fn a_layer_writes_each_key_as_its_grant_does() {
 #[test]
 fn a_grant_value_refuses_an_unknown_key() {
     let stale = crate::data::FOValue::Map {
-        entries: vec![("detach".into(), crate::data::FOValue::Bool { value: false })],
+        entries: vec![("detach".into(), crate::data::FOValue::Bool { value: false })].into(),
     };
     let err = decode_capability_map(&ValClos::from(stale), "test", &test_ctx("/h"))
         .expect_err("`detach` is no key of a grant");

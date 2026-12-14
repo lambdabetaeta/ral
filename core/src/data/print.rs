@@ -118,11 +118,6 @@ impl Printable for FOValue {
                     payload: payload.filter(|payload| !matches!(payload, Self::Unit)),
                 }
             }
-            #[allow(
-                clippy::uninhabited_references,
-                reason = "no value of `NoExt` exists to be read"
-            )]
-            Self::Ext(x) => match *x {},
         }
     }
 }
@@ -438,7 +433,7 @@ mod tests {
 
     fn record(key: &str, value: i64) -> FOValue {
         FOValue::Map {
-            entries: vec![(key.to_owned(), FOValue::Int { value })],
+            entries: vec![(key.to_owned(), FOValue::Int { value })].into(),
         }
     }
 
@@ -478,7 +473,7 @@ mod tests {
             ),
             (
                 Some(FOValue::List {
-                    items: vec![FOValue::Int { value: 7 }],
+                    items: vec![FOValue::Int { value: 7 }].into(),
                 }),
                 "`tag [7]",
                 "`tag [...1 items]",
@@ -486,13 +481,13 @@ mod tests {
         ] {
             let value = FOValue::Variant {
                 label: "tag".into(),
-                payload: payload.map(Box::new),
+                payload: payload.map(FOValue::into),
             };
             assert_eq!(pretty_print(&value, 0, &params()), full);
             assert_eq!(shallow(&value, &params()), shallow_text);
-            let mut value = (0..10_000).fold(value, |payload, _| FOValue::Variant {
+            let value = (0..10_000).fold(value, |payload, _| FOValue::Variant {
                 label: "outer".into(),
-                payload: Some(Box::new(payload)),
+                payload: Some(payload.into()),
             });
             let prefix = "`outer ".repeat(10_000);
             assert_eq!(
@@ -503,13 +498,6 @@ mod tests {
                 shallow(&value, &params()),
                 format!("{prefix}{shallow_text}")
             );
-            while let FOValue::Variant {
-                payload: Some(payload),
-                ..
-            } = value
-            {
-                value = *payload;
-            }
         }
     }
 
@@ -548,7 +536,7 @@ mod tests {
                 };
                 assert_eq!(record_keys(&printed_ast(&record(key, 1), &params)), [key]);
                 let table = FOValue::List {
-                    items: vec![record(key, 1), record(key, 12)],
+                    items: vec![record(key, 1), record(key, 12)].into(),
                 };
                 let Ast::List(rows) = printed_ast(&table, &params) else {
                     panic!("expected a list");
@@ -570,13 +558,14 @@ mod tests {
             entries: vec![
                 ("x: 1, y".into(), FOValue::Int { value: n }),
                 ("z".into(), FOValue::Int { value: 2 }),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(pretty_print(&row(1), 0, &params()), "['x: 1, y': 1, z: 2]");
         assert_eq!(
             pretty_print(
                 &FOValue::List {
-                    items: vec![row(1), row(12)]
+                    items: vec![row(1), row(12)].into()
                 },
                 0,
                 &params()

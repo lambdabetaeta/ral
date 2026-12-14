@@ -1081,7 +1081,7 @@ mod tests {
             tag(
                 "unresolved-row",
                 Some(FOValue::Map {
-                    entries: vec![("defect".into(), defect), ("row".into(), row().encode())],
+                    entries: vec![("defect".into(), defect), ("row".into(), row().encode())].into(),
                 }),
             )
         };
@@ -1136,7 +1136,8 @@ mod tests {
                             },
                         ),
                         ("supplied".into(), Count::from_u64(1).encode()),
-                    ],
+                    ]
+                    .into(),
                 }),
             )
         };
@@ -1298,7 +1299,8 @@ mod tests {
             entries: vec![
                 ("cause".into(), cause.encode()),
                 ("path".into(), failure.path.clone().encode()),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(failure.clone().encode(), expected);
         assert_eq!(DecodeFailure::decode(&expected), Ok(failure.clone()));

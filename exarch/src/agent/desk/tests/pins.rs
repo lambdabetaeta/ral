@@ -9,10 +9,12 @@ fn pin_set_req(key: &str, text: &str) -> Request {
             "spans".into(),
             FOValue::List {
                 items: vec![FOValue::Map {
-                    entries: vec![("text".into(), text.to_string().encode())],
-                }],
+                    entries: vec![("text".into(), text.to_string().encode())].into(),
+                }]
+                .into(),
             },
-        )],
+        )]
+        .into(),
     };
     let body = Card::decode(&tag("text", Some(body))).expect("a one-span text card");
     Request::Pins(Pins::Set(Pin {
@@ -32,7 +34,9 @@ fn pin_read_req(key: &str) -> Request {
 /// What a read answered: the card of a `some`, or `None` for a `none`.
 fn slot(answer: FOValue) -> Option<FOValue> {
     match answer {
-        FOValue::Variant { label, payload } if label == "some" => payload.map(|card| *card),
+        FOValue::Variant { label, payload } if label == "some" => {
+            payload.map(ral_core::data::Payload::into_inner)
+        }
         FOValue::Variant {
             label,
             payload: None,
@@ -111,7 +115,12 @@ fn live_surfaces_record_their_seam_twins() {
         applier.surface(&read.to_surface());
         applier.surface(&FOValue::Variant {
             label: "card".into(),
-            payload: Some(Box::new(FOValue::List { items: vec![] })),
+            payload: Some(
+                FOValue::List {
+                    items: vec![].into(),
+                }
+                .into(),
+            ),
         });
         applier.surface(
             &ral_core::shell::runtime::DoneEvent {

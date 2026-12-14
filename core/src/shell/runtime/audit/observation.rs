@@ -213,17 +213,24 @@ mod tests {
     #[test]
     fn decode_refuses_what_it_did_not_build() {
         let what = |v| FOValue::Map {
-            entries: vec![("what".into(), v)],
+            entries: vec![("what".into(), v)].into(),
         };
         let plain = FOValue::String {
             value: "plain".into(),
         };
         assert!(Observation::decode(&plain).is_err());
-        assert!(Observation::decode(&FOValue::Map { entries: vec![] }).is_err());
+        assert!(
+            Observation::decode(&FOValue::Map {
+                entries: vec![].into()
+            })
+            .is_err()
+        );
         assert!(
             Observation::decode(&what(tag(
                 "teleport",
-                Some(FOValue::Map { entries: vec![] })
+                Some(FOValue::Map {
+                    entries: vec![].into()
+                })
             )))
             .is_err()
         );

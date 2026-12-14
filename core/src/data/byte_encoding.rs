@@ -83,6 +83,7 @@ impl Visitor<'_> for ByteVisitor {
 #[cfg(test)]
 mod tests {
     use crate::data::FOValue;
+    use crate::fact::{DecodeCause, JsonInputFailure, JsonShape, JsonShapeFailure};
 
     #[test]
     fn json_bytes_are_lossless_and_compact() {
@@ -97,24 +98,40 @@ mod tests {
         }
     }
 
+    /// The walk's refusal of `json`, which serde carries as its text.
+    fn refusal(json: &str) -> DecodeCause {
+        let Err(JsonInputFailure::Decode(failure)) =
+            crate::data::json::from_slice::<FOValue>(json.as_bytes())
+        else {
+            panic!("{json} is refused as data")
+        };
+        let error = serde_json::from_str::<FOValue>(json).unwrap_err();
+        assert!(error.to_string().starts_with(&failure.to_string()));
+        *failure.cause
+    }
+
     #[test]
     fn json_byte_arrays_are_refused() {
-        let error =
-            serde_json::from_str::<FOValue>(r#"{"bytes":{"value":[0,128,255]}}"#).unwrap_err();
-        assert!(error.to_string().contains("expected a base64 byte string"));
+        assert!(matches!(
+            refusal(r#"{"bytes":{"value":[0,128,255]}}"#),
+            DecodeCause::JsonShape(JsonShapeFailure {
+                found: JsonShape::Array,
+                ..
+            })
+        ));
     }
 
     #[test]
     fn malformed_base64_is_refused() {
-        let error = serde_json::from_str::<FOValue>(r#"{"bytes":{"value":"??"}}"#).unwrap_err();
-        assert!(error.to_string().contains("invalid base64 byte string"));
+        assert!(matches!(
+            refusal(r#"{"bytes":{"value":"??"}}"#),
+            DecodeCause::Base64(_)
+        ));
     }
 
     #[test]
     fn decode_base64_retains_noncanonical_final_symbol() {
-        use crate::fact::{
-            Base64Failure, Base64FailureInvalidLastSymbol, Count, DecodeCause, DecodeFailure,
-        };
+        use crate::fact::{Base64Failure, Base64FailureInvalidLastSymbol, Count, DecodeFailure};
 
         assert_eq!(
             super::decode_base64("Zh=="),
@@ -124,25 +141,6 @@ mod tests {
                     byte: b'h',
                 })
             )))
-        );
-    }
-
-    #[test]
-    fn binary_encoding_uses_native_bytes() {
-        let bytes: Vec<u8> = (0..=255).collect();
-        let encoded = postcard::to_allocvec(&FOValue::<crate::data::NoExt>::Bytes {
-            value: bytes.clone(),
-        })
-        .unwrap();
-        assert_eq!(
-            encoded,
-            [vec![5], postcard::to_allocvec(&bytes).unwrap()].concat()
-        );
-        assert_eq!(
-            postcard::from_bytes::<FOValue>(&encoded)
-                .unwrap()
-                .as_bytes(),
-            Some(bytes.as_slice())
         );
     }
 }

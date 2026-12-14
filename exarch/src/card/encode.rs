@@ -22,7 +22,9 @@ fn count(value: u32) -> FOValue {
 }
 
 fn list(items: Vec<FOValue>) -> FOValue {
-    FOValue::List { items }
+    FOValue::List {
+        items: items.into(),
+    }
 }
 
 fn record(entries: Vec<(&str, FOValue)>) -> FOValue {
@@ -34,7 +36,7 @@ fn record(entries: Vec<(&str, FOValue)>) -> FOValue {
 fn tagged(label: &str, payload: FOValue) -> FOValue {
     FOValue::Variant {
         label: label.into(),
-        payload: Some(Box::new(payload)),
+        payload: Some(payload.into()),
     }
 }
 

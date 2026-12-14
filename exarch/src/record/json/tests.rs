@@ -9,6 +9,7 @@ use ral_core::fact::{
     JsonInputFailure, ProtocolPeer, ProviderStop, RecordingFailureCellPoisoned, ServiceCause,
     ServiceOperation, StateFailure, StreamTimeoutKind,
 };
+use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
 
 fn failure<T: JsonDecode>(text: &str) -> DecodeFailure {
@@ -439,26 +440,28 @@ fn record_json_card_selected_payload_paths_and_byte_ranges_are_structured() {
 
 #[test]
 fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
-    let deep = format!(
-        "{}\"unit\"{}",
-        r#"{"list":{"items":["#.repeat(4000),
-        "]}}".repeat(4000)
-    );
-    let text = format!(
-        r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"evicted":{{"span":{{"from":2,"to":1}},"by":"model"}}}}}}]}}"#
-    );
-    let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-    let raw = RawBody::read(doc.root()).unwrap();
-    assert!(matches!(
-        *raw.validate().unwrap_err().cause,
-        DecodeCause::TurnSpan(_)
-    ));
-    drop(raw);
-    let structural = format!(
-        r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#
-    );
-    let doc = JsonDocument::parse(structural.as_bytes()).unwrap();
-    assert!(RawBody::read(doc.root()).is_err());
+    on_a_small_stack(|| {
+        let deep = format!(
+            "{}\"unit\"{}",
+            r#"{"list":{"items":["#.repeat(DEPTH),
+            "]}}".repeat(DEPTH)
+        );
+        let text = format!(
+            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"evicted":{{"span":{{"from":2,"to":1}},"by":"model"}}}}}}]}}"#
+        );
+        let doc = JsonDocument::parse(text.as_bytes()).unwrap();
+        let raw = RawBody::read(doc.root()).unwrap();
+        assert!(matches!(
+            *raw.validate().unwrap_err().cause,
+            DecodeCause::TurnSpan(_)
+        ));
+        drop(raw);
+        let structural = format!(
+            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#
+        );
+        let doc = JsonDocument::parse(structural.as_bytes()).unwrap();
+        assert!(RawBody::read(doc.root()).is_err());
+    });
 }
 
 #[test]
@@ -604,8 +607,13 @@ fn record_json_done_carries_the_small_error_record() {
         panic!("error ending")
     };
     assert_eq!(back, record);
-    let malformed = tag("err", Some(FOValue::Map { entries: vec![] }));
-    let raw = RawDatum::<Done>::new(RawFOValue::from_value(malformed));
+    let malformed = tag(
+        "err",
+        Some(FOValue::Map {
+            entries: vec![].into(),
+        }),
+    );
+    let raw = RawDatum::<Done>::new(RawFOValue::from_value(&malformed));
     assert!(raw.validate().is_err());
 }
 
@@ -930,20 +938,22 @@ fn record_json_chat_all_content_arms_are_audited_structural_reuse() {
 
 #[test]
 fn record_json_deep_malformed_severance_preserves_borrowed_consuming_failures() {
-    let deep = format!(
-        "{}\"unit\"{}",
-        r#"{"list":{"items":["#.repeat(4000),
-        "]}}".repeat(4000)
-    );
-    let text = format!(r#"{{"Refused":{{"reason":{deep},"context":null,"hints":[]}}}}"#);
-    let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-    let raw: RawSevered = decode_structural(doc.root()).unwrap();
-    let first = raw.validate_ref().unwrap_err();
-    assert_eq!(first, raw.validate_ref().unwrap_err());
-    assert_eq!(first, raw.validate().unwrap_err());
-    assert!(
-        matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "Refused" && field == "reason")
-    );
+    on_a_small_stack(|| {
+        let deep = format!(
+            "{}\"unit\"{}",
+            r#"{"list":{"items":["#.repeat(DEPTH),
+            "]}}".repeat(DEPTH)
+        );
+        let text = format!(r#"{{"Refused":{{"reason":{deep},"context":null,"hints":[]}}}}"#);
+        let doc = JsonDocument::parse(text.as_bytes()).unwrap();
+        let raw: RawSevered = decode_structural(doc.root()).unwrap();
+        let first = raw.validate_ref().unwrap_err();
+        assert_eq!(first, raw.validate_ref().unwrap_err());
+        assert_eq!(first, raw.validate().unwrap_err());
+        assert!(
+            matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "Refused" && field == "reason")
+        );
+    });
 }
 
 #[test]

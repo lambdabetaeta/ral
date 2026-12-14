@@ -196,26 +196,14 @@ fn status(value: u8) -> Result<NonZeroU8, DecodeFailure> {
 }
 
 fn values(raw: &[RawFOValue]) -> Result<Vec<FOValue>, DecodeFailure> {
-    let mut values = Vec::with_capacity(raw.len());
-    for (i, raw) in raw.iter().enumerate() {
-        match raw.validate() {
-            Ok(value) => values.push(value),
-            Err(error) => {
-                for value in values {
-                    crate::data::json::drop_value(value);
-                }
-                return Err(error.index(i.into()));
-            }
-        }
-    }
-    Ok(values)
+    raw.iter()
+        .enumerate()
+        .map(|(i, raw)| raw.validate().map_err(|error| error.index(i.into())))
+        .collect()
 }
 
 fn raw_values(values: &[FOValue]) -> Vec<RawFOValue> {
-    values
-        .iter()
-        .map(|v| RawFOValue::from_value(v.clone()))
-        .collect()
+    values.iter().map(RawFOValue::from_value).collect()
 }
 
 impl RawWireError {
@@ -277,7 +265,7 @@ impl RawRoot {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
-            config: RawFOValue::from_value(value.config.clone()),
+            config: RawFOValue::from_value(&value.config),
         })
     }
 }
@@ -341,29 +329,15 @@ impl RawProgram {
 impl RawRun {
     fn validate(self) -> Result<Run, DecodeFailure> {
         let program = self.program.validate().map_err(|e| e.field("program"))?;
-        let timing = (|| {
-            let wall = self
-                .wall
-                .map(RawDuration::validate)
-                .transpose()
-                .map_err(|e| e.field("wall"))?;
-            let cleanup_grace = self
-                .cleanup_grace
-                .validate()
-                .map_err(|e| e.field("cleanup_grace"))?;
-            Ok((wall, cleanup_grace))
-        })();
-        let (wall, cleanup_grace) = match timing {
-            Ok(timing) => timing,
-            Err(error) => {
-                if let Program::Hook { args, .. } = program {
-                    for value in args {
-                        crate::data::json::drop_value(value);
-                    }
-                }
-                return Err(error);
-            }
-        };
+        let wall = self
+            .wall
+            .map(RawDuration::validate)
+            .transpose()
+            .map_err(|e| e.field("wall"))?;
+        let cleanup_grace = self
+            .cleanup_grace
+            .validate()
+            .map_err(|e| e.field("cleanup_grace"))?;
         Ok(Run {
             program,
             origin: self.origin,
@@ -424,10 +398,10 @@ impl RawEvent {
     }
     fn from_value(value: &Event) -> Self {
         match value {
-            Event::Surface(value) => Self::Surface(RawFOValue::from_value(value.clone())),
-            Event::Enquiry(id, value) => Self::Enquiry(*id, RawFOValue::from_value(value.clone())),
+            Event::Surface(value) => Self::Surface(RawFOValue::from_value(value)),
+            Event::Enquiry(id, value) => Self::Enquiry(*id, RawFOValue::from_value(value)),
             Event::Reading(reading) => Self::Reading(match reading {
-                Ok(value) => Ok(RawFOValue::from_value(value.clone())),
+                Ok(value) => Ok(RawFOValue::from_value(value)),
                 Err(error) => Err(RawDatum::from_datum(error.clone())),
             }),
             Event::Report(report) => Self::Report(RawReport::from_value(report)),
@@ -471,7 +445,7 @@ fn ending(raw: RawEnding) -> Result<Ending, DecodeFailure> {
 fn raw_ending(value: &Ending) -> RawEnding {
     use crate::fact::Ending as E;
     match value {
-        E::Ok(value) => E::Ok(RawFOValue::from_value(value.clone())),
+        E::Ok(value) => E::Ok(RawFOValue::from_value(value)),
         E::Err(record) => E::Err(RawDatum::from_datum(record.clone())),
         E::Exited(code) => E::Exited(*code),
         E::Stopped(cause) => E::Stopped(*cause),
@@ -481,15 +455,7 @@ fn raw_ending(value: &Ending) -> RawEnding {
 impl RawRan {
     fn validate(self) -> Result<Ran, DecodeFailure> {
         let ending = ending(self.ending).map_err(|e| e.field("ending"))?;
-        let trail = match values(&self.trail) {
-            Ok(trail) => trail,
-            Err(error) => {
-                if let crate::fact::Ending::Ok(value) = ending {
-                    crate::data::json::drop_value(value);
-                }
-                return Err(error.field("trail"));
-            }
-        };
+        let trail = values(&self.trail).map_err(|error| error.field("trail"))?;
         Ok(Ran {
             ending,
             rendered: self.rendered,
@@ -610,7 +576,7 @@ impl RawFrame {
             Frame::Answer(id, answer) => Ok(Self::Answer(
                 *id,
                 match answer {
-                    Ok(value) => Ok(RawFOValue::from_value(value.clone())),
+                    Ok(value) => Ok(RawFOValue::from_value(value)),
                     Err(error) => Err(RawWireError::from_value(error)),
                 },
             )),

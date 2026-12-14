@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b94ee5fd
+generated_at_commit: f8b419ad
 generated_at_date: 2026-12-14
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
@@ -15,7 +15,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 - The session layers are not on the request: the root's `Attach` carries them and the engine installs them once at boot ([[map/exarch/policy|policy]]). The scratch environment rides the same `Attach` (`Scratch::env`, built by `app.rs`'s `env_under`) and `boot::engine_root` seats it.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::engine_root`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
 - `deferred_sink(address, generation)` is the sink a `spawn` worker's batches arrive on, posted as `Input::Surface` through the agent's address; an old generation's batches are declined ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
-- `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`.
+- `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's user-JSON writer in exarch's spelling, a variant keyed by its label and bytes in base64.
 - `PRELUDE` is the baked prelude both carriers boot with.
 
 ## `report.rs`

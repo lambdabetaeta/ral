@@ -15,7 +15,7 @@ use genai::chat::{
 use ral_core::carrier::json::RawSevered;
 use ral_core::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, RawDatum, RawFOValue, decode_structural,
-    drop_value, on_json_stack, serialize_structural,
+    on_json_stack, serialize_structural,
 };
 use ral_core::fact::{
     Count, CountRule, CredentialFailure, DecodeCause, DecodeFailure, DecodeLength, Done,
@@ -315,13 +315,13 @@ impl Mirror for RawFOValue {
         decode_structural(v)
     }
     fn check(&self) -> Result<(), DecodeFailure> {
-        self.validate().map(drop_value)
+        self.validate().map(drop)
     }
     fn hydrate(&self) -> FOValue {
         self.validate().expect("data checked before hydration")
     }
     fn from_value(v: &FOValue) -> Result<Self, JsonEncodeFailure> {
-        Ok(Self::from_value(v.clone()))
+        Ok(Self::from_value(v))
     }
 }
 

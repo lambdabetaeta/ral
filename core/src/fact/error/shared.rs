@@ -220,11 +220,6 @@ impl Found {
             FOValue::List { .. } => Self::List,
             FOValue::Map { .. } => Self::Map,
             FOValue::Variant { label, .. } => Self::Variant(label.clone()),
-            #[expect(
-                unreachable_code,
-                reason = "NoExt is uninhabited; the empty match eliminates the cloned value"
-            )]
-            FOValue::Ext(never) => match never.clone() {},
         }
     }
 

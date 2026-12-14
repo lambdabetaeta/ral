@@ -11,19 +11,20 @@
 use crate::error::Error;
 use crate::fact::{
     ArityFailure, CodecFailure, CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine,
-    CodecFailureJsonPointer, CodecFailureNotJson, CodecJsonNumberFailure, CountRule,
-    CsvDeserializeCause, CsvPosition, CsvReadFailure, CsvReadFailureDeserialize,
-    CsvReadFailureUnequalLengths, CsvReadFailureUtf8, Expected, InvalidCause, InvalidFailure,
-    IoOperation, IoSubject, JsonCategory, JsonPointerCause, JsonShape, JsonSyntaxFailure,
-    JsonValueFailure, JsonValueNumberCause, Reason, ShapeFailure, StandardStream, Utf8Failure,
-    Utf8Subject, ValueShape,
+    CodecFailureJsonPointer, CodecFailureNotJson, CountRule, CsvDeserializeCause, CsvPosition,
+    CsvReadFailure, CsvReadFailureDeserialize, CsvReadFailureUnequalLengths, CsvReadFailureUtf8,
+    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, JsonPointerCause,
+    JsonValueFailure, Reason, ShapeFailure, StandardStream, Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::ir::{VClosRef, ValClos, View};
 use crate::shell::runtime::invalid;
 use crate::shell::runtime::{Mooring, Settled, Shell, decode_utf8_strict, pointer_token};
 
-use crate::data::{FOValue, Finite};
+use crate::data::FOValue;
+use crate::data::json::write::{BytesAs, Spelling, VariantsAs};
+use crate::data::json::{self, JsonDocument, JsonRef, user};
 use crate::ty::Site;
+use serde_json::ser::CompactFormatter;
 use std::sync::Arc;
 
 use super::util::{as_byte_list, lossy_line_list};
@@ -92,49 +93,6 @@ pub(super) fn builtin_from_lines(args: &[ValClos], shell: &Shell) -> Settled<Val
     lossy_line_list(super::util::stdin_lines("from-lines", shell)?)
 }
 
-fn json_to_fo(j: serde_json::Value) -> Result<FOValue, CodecJsonNumberFailure> {
-    Ok(match j {
-        serde_json::Value::Null => FOValue::Unit,
-        serde_json::Value::Bool(value) => FOValue::Bool { value },
-        serde_json::Value::Number(n) => match (n.as_i64(), n.as_f64()) {
-            (Some(value), _) => FOValue::Int { value },
-            (None, Some(f)) if n.is_f64() => match Finite::new(f) {
-                Some(value) => FOValue::Float { value },
-                None => {
-                    return Err(CodecJsonNumberFailure {
-                        text: n.to_string(),
-                        cause: JsonValueNumberCause::NonFinite,
-                    });
-                }
-            },
-            _ => {
-                return Err(CodecJsonNumberFailure {
-                    text: n.to_string(),
-                    cause: if n.is_f64() {
-                        JsonValueNumberCause::NonFinite
-                    } else {
-                        JsonValueNumberCause::OutOfI64
-                    },
-                });
-            }
-        },
-        serde_json::Value::String(value) => FOValue::String { value },
-        serde_json::Value::Array(arr) => FOValue::List {
-            items: arr.into_iter().map(json_to_fo).collect::<Result<_, _>>()?,
-        },
-        serde_json::Value::Object(obj) => FOValue::Map {
-            entries: obj
-                .into_iter()
-                .map(|(k, v)| Ok((k, json_to_fo(v)?)))
-                .collect::<Result<_, _>>()?,
-        },
-    })
-}
-
-fn json_to_value(j: serde_json::Value) -> Result<ValClos, CodecJsonNumberFailure> {
-    json_to_fo(j).map(ValClos::from)
-}
-
 pub(crate) fn builtin_from_json(
     args: &[ValClos],
     site: &Arc<Site>,
@@ -142,55 +100,53 @@ pub(crate) fn builtin_from_json(
     shell: &mut Shell,
 ) -> Settled<ValClos> {
     let text = input_text(args, "from-json", shell)?;
-    let json = serde_json::from_str(&text)
-        .map_err(|e| codec("from-json", CodecFailure::JsonSyntax(json_syntax(&e))))?;
-    let value = json_to_value(json).map_err(|e| codec("from-json", CodecFailure::JsonNumber(e)))?;
-    site.admitted("from-json", value, shell)
+    let document = JsonDocument::parse(text.as_bytes())
+        .map_err(|e| codec("from-json", CodecFailure::JsonSyntax(e)))?;
+    let value =
+        user::read(document.root()).map_err(|e| codec("from-json", CodecFailure::JsonNumber(e)))?;
+    site.admitted("from-json", ValClos::from(value), shell)
 }
 
 /// The member or element `token` names under `json`, an object member by exact
-/// key and an array element by canonical decimal (RFC 6901).
-fn step<'a>(
-    json: &'a serde_json::Value,
+/// key, the last of a repeated one, and an array element by canonical decimal
+/// (RFC 6901).
+fn step<'d, 'a>(
+    json: JsonRef<'d, 'a>,
     token: &str,
     at: &str,
-) -> Result<&'a serde_json::Value, CodecFailureJsonPointer> {
-    let cause = match json {
-        serde_json::Value::Object(members) => {
-            if let Some(value) = members.get(token) {
-                return Ok(value);
+) -> Result<JsonRef<'d, 'a>, CodecFailureJsonPointer> {
+    let cause = if let Some(members) = json.members() {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut member = None;
+        for (key, value) in members {
+            if key == token {
+                member = Some(value);
             }
-            JsonPointerCause::MissingMember(members.keys().cloned().collect())
+            keys.insert(key);
         }
-        serde_json::Value::Array(items) => {
-            if let Some(value) = token
-                .parse::<usize>()
-                .ok()
-                .filter(|index| index.to_string() == token)
-                .and_then(|index| items.get(index))
-            {
-                return Ok(value);
-            }
-            JsonPointerCause::NoElement(items.len().into())
+        if let Some(value) = member {
+            return Ok(value);
         }
-        scalar => JsonPointerCause::Scalar(json_shape(scalar)),
+        JsonPointerCause::MissingMember(keys.into_iter().map(String::from).collect())
+    } else if let Some(mut items) = json.items() {
+        let len = items.len();
+        if let Some(value) = token
+            .parse::<usize>()
+            .ok()
+            .filter(|index| index.to_string() == token)
+            .and_then(|index| items.nth(index))
+        {
+            return Ok(value);
+        }
+        JsonPointerCause::NoElement(len.into())
+    } else {
+        JsonPointerCause::Scalar(json.shape())
     };
     Err(CodecFailureJsonPointer {
         at: at.into(),
         token: token.into(),
         cause,
     })
-}
-
-fn json_shape(json: &serde_json::Value) -> JsonShape {
-    match json {
-        serde_json::Value::Null => JsonShape::Null,
-        serde_json::Value::Bool(_) => JsonShape::Bool,
-        serde_json::Value::Number(_) => JsonShape::Number,
-        serde_json::Value::String(_) => JsonShape::String,
-        serde_json::Value::Array(_) => JsonShape::Array,
-        serde_json::Value::Object(_) => JsonShape::Object,
-    }
 }
 
 /// `from-json-at tokens`: decode, then read the value the RFC 6901 reference
@@ -223,18 +179,17 @@ pub(crate) fn builtin_from_json_at(
         })
         .collect::<Result<_, _>>()?;
     let text = decode_utf8_strict(read_stdin_bytes(NAME, shell)?, NAME, Utf8Subject::Input)?;
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| codec(NAME, CodecFailure::JsonSyntax(json_syntax(&e))))?;
-    let mut leaf = &json;
+    let document = JsonDocument::parse(text.as_bytes())
+        .map_err(|e| codec(NAME, CodecFailure::JsonSyntax(e)))?;
+    let mut leaf = document.root();
     let mut at = String::new();
     for token in &tokens {
         leaf = step(leaf, token, &at).map_err(|why| codec(NAME, CodecFailure::JsonPointer(why)))?;
         at.push('/');
         at.push_str(&pointer_token(token));
     }
-    let value =
-        json_to_value(leaf.clone()).map_err(|e| codec(NAME, CodecFailure::JsonNumber(e)))?;
-    site.admitted(NAME, value, shell)
+    let value = user::read(leaf).map_err(|e| codec(NAME, CodecFailure::JsonNumber(e)))?;
+    site.admitted(NAME, ValClos::from(value), shell)
 }
 
 /// JSON Lines: a JSON text on each line the one line rule splits, a blank line
@@ -255,45 +210,26 @@ pub(crate) fn builtin_from_jsonl(
             continue;
         }
         let n = index + 1;
-        let json = serde_json::from_slice(&line).map_err(|error| {
+        let failure = |cause| {
             codec(
                 "from-jsonl",
                 CodecFailure::JsonLine(CodecFailureJsonLine {
                     line: n.into(),
-                    cause: JsonValueFailure::Syntax(json_syntax(&error)),
+                    cause,
                 }),
             )
-        })?;
-        records.push(json_to_value(json).map_err(|error| {
-            codec(
-                "from-jsonl",
-                CodecFailure::JsonLine(CodecFailureJsonLine {
-                    line: n.into(),
-                    cause: JsonValueFailure::Number(error),
-                }),
-            )
-        })?);
+        };
+        let document =
+            JsonDocument::parse(&line).map_err(|error| failure(JsonValueFailure::Syntax(error)))?;
+        let value = user::read(document.root())
+            .map_err(|error| failure(JsonValueFailure::Number(error)))?;
+        records.push(ValClos::from(value));
     }
     site.admitted("from-jsonl", ValClos::list(records), shell)
 }
 
 fn codec(operation: &str, cause: CodecFailure) -> Error {
     invalid(operation, InvalidCause::Codec(cause))
-}
-
-fn json_syntax(error: &serde_json::Error) -> JsonSyntaxFailure {
-    JsonSyntaxFailure {
-        class: match error.classify() {
-            serde_json::error::Category::Syntax => JsonCategory::Syntax,
-            serde_json::error::Category::Eof => JsonCategory::Eof,
-            serde_json::error::Category::Data | serde_json::error::Category::Io => {
-                unreachable!("parsing JSON values from bytes performs neither validation nor I/O")
-            }
-        },
-        line: error.line().into(),
-        column: error.column().into(),
-        detail: JsonSyntaxFailure::parser_detail(error),
-    }
 }
 
 /// CSV cells stay text; the site checks each row's required shape.
@@ -535,9 +471,10 @@ pub(super) fn builtin_to_lines(args: &[ValClos], shell: &mut Shell) -> Settled<V
 ///
 /// # Errors
 /// If `v` or anything nested within it is a block, function or handle.
-fn value_to_json(v: VClosRef<'_>) -> Result<serde_json::Value, CodecFailureNotJson> {
+fn value_to_json(v: VClosRef<'_>) -> Result<String, CodecFailureNotJson> {
+    let spelling = Spelling::User(VariantsAs::Tagged, BytesAs::Ints);
     FOValue::try_from(v)
-        .map(|fo| fo.to_json(|b| b.iter().map(|&byte| serde_json::json!(byte)).collect()))
+        .map(|fo| json::write(&fo, CompactFormatter, spelling))
         .map_err(|e| CodecFailureNotJson {
             leaf: e.leaf.into(),
             nested: e.nested,
@@ -547,7 +484,7 @@ fn value_to_json(v: VClosRef<'_>) -> Result<serde_json::Value, CodecFailureNotJs
 pub(super) fn builtin_to_json(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
     let json = value_to_json(VClosRef::from(&args[0]))
         .map_err(|e| codec("to-json", CodecFailure::NotJson(e)))?;
-    write_encoded(json.to_string().as_bytes(), shell)
+    write_encoded(json.as_bytes(), shell)
 }
 
 /// JSON Lines: each element as `to-json` writes it, compact and so free of
@@ -564,7 +501,7 @@ pub(super) fn builtin_to_jsonl(args: &[ValClos], shell: &mut Shell) -> Settled<V
                 .index(i.into()),
             )))
         })?;
-        text.push_str(&json.to_string());
+        text.push_str(&json);
         text.push('\n');
     }
     write_encoded(text.as_bytes(), shell)
@@ -574,9 +511,13 @@ pub(super) fn builtin_to_jsonl(args: &[ValClos], shell: &mut Shell) -> Settled<V
 mod tests {
     use super::*;
     use crate::data::datum::Datum;
-    use crate::fact::{DataStep, Found};
+    use crate::fact::{
+        CodecJsonNumberFailure, DataStep, Found, JsonCategory, JsonShape, JsonSyntaxFailure,
+        JsonValueNumberCause,
+    };
     use crate::ir::{Env, block_over};
     use crate::shell::runtime::Break;
+    use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
     fn input(bytes: &[u8]) -> Shell {
         let mut shell = crate::test_helper::core_shell();
@@ -609,44 +550,51 @@ mod tests {
 
     #[test]
     fn json_numbers_syntax_and_pointer_failures_keep_their_causes() {
-        let n = json_to_value(serde_json::json!(u64::MAX)).unwrap_err();
-        assert_eq!(
-            n,
-            CodecJsonNumberFailure {
-                text: u64::MAX.to_string(),
-                cause: JsonValueNumberCause::OutOfI64
-            }
-        );
-        let mut shell = input(b"{");
-        assert!(matches!(
+        let from_json = |bytes: &[u8]| {
             failure(builtin_from_json(
                 &[],
                 &site(&crate::ty::Ty::unit()),
                 &Mooring::adrift(),
-                &mut shell
+                &mut input(bytes),
             ))
-            .cause,
+            .cause
+        };
+        assert!(matches!(
+            from_json(b"{"),
             InvalidCause::Codec(CodecFailure::JsonSyntax(JsonSyntaxFailure {
                 class: JsonCategory::Eof,
                 ..
             }))
         ));
-        let doc = serde_json::json!({"a": [1], "b": true});
-        let missing = step(&doc, "z", "").unwrap_err();
+        assert_eq!(
+            from_json(b"[1e400]"),
+            InvalidCause::Codec(CodecFailure::JsonNumber(CodecJsonNumberFailure {
+                text: "1e400".into(),
+                cause: JsonValueNumberCause::NonFinite
+            }))
+        );
+        let document = JsonDocument::parse(br#"{"a": [1], "b": true, "a": [1, 2]}"#).unwrap();
+        let doc = document.root();
+        let missing = step(doc, "z", "").unwrap_err();
         assert_eq!(missing.at, "");
         assert_eq!(missing.token, "z");
         assert_eq!(
             missing.cause,
             JsonPointerCause::MissingMember(vec!["a".into(), "b".into()])
         );
-        for token in ["1", "01", "-1", "-"] {
+        let a = step(doc, "a", "").unwrap();
+        assert_eq!(a.source(), b"[1, 2]");
+        for token in ["2", "01", "-1", "-"] {
             assert_eq!(
-                step(&doc["a"], token, "/a").unwrap_err().cause,
-                JsonPointerCause::NoElement(1usize.into())
+                step(a, token, "/a").unwrap_err().cause,
+                JsonPointerCause::NoElement(2usize.into())
             );
         }
+        assert_eq!(step(a, "1", "/a").unwrap().source(), b"2");
         assert_eq!(
-            step(&doc["b"], "a", "/b").unwrap_err().cause,
+            step(step(doc, "b", "").unwrap(), "a", "/b")
+                .unwrap_err()
+                .cause,
             JsonPointerCause::Scalar(JsonShape::Bool)
         );
         let mut shell = input(b"{}");
@@ -670,6 +618,28 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn json_of_any_depth_is_written_and_read() {
+        on_a_small_stack(|| {
+            let text = "[".repeat(DEPTH) + &"]".repeat(DEPTH);
+            let deep = ValClos::from(deep_list(DEPTH));
+            let json = value_to_json(VClosRef::from(&deep)).unwrap();
+            assert!(json == text, "a deep list is written as nested arrays");
+            let Err(Break::Error(error)) = builtin_from_json(
+                &[],
+                &site(&crate::ty::Ty::unit()),
+                &Mooring::adrift(),
+                &mut input(text.as_bytes()),
+            ) else {
+                panic!("a list is no unit")
+            };
+            let Reason::Invalid(refusal) = error.reason else {
+                panic!("invalid input")
+            };
+            assert!(matches!(refusal.cause, InvalidCause::Admission(_)));
+        });
     }
 
     #[test]

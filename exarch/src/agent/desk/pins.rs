@@ -33,7 +33,7 @@ impl ExarchDesk {
         Ok(match body.pins.get(key) {
             Some(card) => FOValue::Variant {
                 label: "some".into(),
-                payload: Some(Box::new(encode_card(card))),
+                payload: Some(encode_card(card).into()),
             },
             None => FOValue::Variant {
                 label: "none".into(),

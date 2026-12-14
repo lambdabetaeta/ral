@@ -3,10 +3,13 @@
 mod de;
 mod raw;
 mod syntax;
+pub mod user;
+pub mod write;
 
 pub use de::decode_structural;
-pub use raw::{RawDatum, RawFOValue, drop_value};
+pub use raw::{RawDatum, RawFOValue};
 pub use syntax::{JsonDocument, JsonId, JsonRef};
+pub use write::write;
 
 use super::datum::Datum;
 use crate::fact::{DecodeFailure, JsonEncodeFailure, JsonInputFailure};
@@ -58,10 +61,7 @@ pub fn from_datum_slice<T: Datum>(bytes: &[u8]) -> Result<T, JsonInputFailure> {
 }
 
 pub fn to_datum_vec<T: Datum + Clone>(value: &T) -> Vec<u8> {
-    let raw = RawDatum::from_datum(value.clone());
-    let bytes = serialize_structural(&raw, JsonFormat::Compact);
-    drop(raw);
-    bytes
+    serialize_structural(&RawDatum::from_datum(value.clone()), JsonFormat::Compact)
 }
 
 /// For audited raw serializers whose only fallible leaves were validated
