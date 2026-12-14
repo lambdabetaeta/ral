@@ -228,7 +228,7 @@ pub(super) fn ledger_dir() -> Result<OwnDir, DaclError> {
 /// sweep, another session's stamp check — sees either the previous complete
 /// file or this one, never a half-written one.
 fn write_ledger(dir: &OwnDir, name: &str, ledger: &Ledger) -> Result<(), DaclError> {
-    Ok(dir.store_json(name, ledger, Visibility::Public)?)
+    Ok(dir.store(name, ledger, Visibility::Public)?)
 }
 
 fn remove_ledger_best_effort(dir: &OwnDir, name: &str) {

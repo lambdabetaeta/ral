@@ -21,8 +21,7 @@ use ral_core::fact::{
     Count, CountRule, CredentialFailure, DecodeCause, DecodeFailure, DecodeLength, Done,
     JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonShape, JsonShapeFailure,
     ProviderRefusalCause, Reason, RecordingFailure, RetryableProviderCause, SealSpellingFailure,
-    ServiceFailure, TimestampParseFailure, UnknownField, UnknownTag, ViaFailure,
-    ViaFailureDuplicateTag, WriteOutcome,
+    ServiceFailure, TimestampParseFailure, UnknownField, UnknownTag, WriteOutcome,
 };
 use serde::Serialize;
 

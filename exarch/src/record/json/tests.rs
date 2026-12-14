@@ -7,7 +7,7 @@ use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
     ConnectionClosed, ConnectionFault, CredentialCause, CredentialService, DataStep, ErrorFact,
     JsonInputFailure, ProtocolPeer, ProviderStop, RecordingFailureCellPoisoned, ServiceCause,
-    ServiceOperation, StateFailure, StreamTimeoutKind,
+    ServiceOperation, StateFailure, StreamTimeoutKind, ViaFailure, ViaFailureDuplicateTag,
 };
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;

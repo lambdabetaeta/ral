@@ -6,6 +6,7 @@
 //! off.
 
 use super::models::ProviderEndpoint;
+use ral_core::fact::{ViaFailure, ViaFailureDuplicateTag};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -26,6 +27,35 @@ impl Via {
     /// As [`TryFrom`].
     pub fn parse(s: &str) -> Result<Self, String> {
         Self::try_from(s.split(',').map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    /// `tags` as a via.
+    ///
+    /// # Errors
+    /// As [`Self::check`].
+    pub(crate) fn new(tags: Vec<String>) -> Result<Self, ViaFailure> {
+        Self::check(&tags).map(|()| Self(tags))
+    }
+
+    /// Refuses no tags, an empty tag, and a tag given twice, the first that
+    /// applies. Tags are taken as given: one with spaces is simply not listed.
+    ///
+    /// # Errors
+    /// The rule `tags` breaks.
+    pub(crate) fn check(tags: &[String]) -> Result<(), ViaFailure> {
+        if tags.is_empty() {
+            return Err(ViaFailure::Empty);
+        }
+        if tags.iter().any(String::is_empty) {
+            return Err(ViaFailure::EmptyTag);
+        }
+        let mut seen = BTreeSet::new();
+        match tags.iter().find(|tag| !seen.insert(*tag)) {
+            Some(tag) => Err(ViaFailure::DuplicateTag(ViaFailureDuplicateTag {
+                tag: tag.clone(),
+            })),
+            None => Ok(()),
+        }
     }
 
     /// The tags, most preferred first.
@@ -77,20 +107,9 @@ fn unlisted(tag: &str, endpoints: &[ProviderEndpoint]) -> String {
 impl TryFrom<Vec<String>> for Via {
     type Error = String;
 
-    /// Refuses no tags, an empty tag, and a tag given twice. Tags are taken
-    /// as given: one with spaces is simply not listed.
+    /// As [`Via::check`], in its words.
     fn try_from(tags: Vec<String>) -> Result<Self, String> {
-        if tags.is_empty() {
-            return Err("a via names at least one upstream".into());
-        }
-        if tags.iter().any(String::is_empty) {
-            return Err("an upstream tag is empty".into());
-        }
-        let mut seen = BTreeSet::new();
-        if let Some(tag) = tags.iter().find(|tag| !seen.insert(*tag)) {
-            return Err(format!("upstream '{tag}' is given twice"));
-        }
-        Ok(Self(tags))
+        Self::new(tags).map_err(|failure| failure.describe())
     }
 }
 
@@ -131,7 +150,7 @@ mod tests {
         }
         assert_eq!(
             Via::parse("a,b,a"),
-            Err("upstream 'a' is given twice".into())
+            Err("upstream \"a\" is given twice".into())
         );
         assert_eq!(
             Via::try_from(Vec::new()),

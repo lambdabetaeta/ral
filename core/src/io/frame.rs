@@ -151,23 +151,7 @@ fn dump_frame(body: &[u8]) -> io::Result<PathBuf> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct TestJson<T>(T);
-    impl<T: serde::de::DeserializeOwned> JsonDecode for TestJson<T> {
-        fn decode_json(value: json::JsonRef<'_, '_>) -> Result<Self, crate::fact::DecodeFailure> {
-            json::decode_structural(value)
-        }
-    }
-    impl<T: Serialize> JsonEncode for TestJson<T> {
-        fn encode_json(
-            &self,
-            format: json::JsonFormat,
-        ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-            Ok(json::serialize_structural(self, format))
-        }
-    }
+    use crate::data::json::Structural;
 
     #[cfg(unix)]
     use crate::host::test_support::with_var;
@@ -190,23 +174,23 @@ mod tests {
     #[test]
     fn read_frame_retries_a_signal_interrupted_length_read() {
         let mut framed = Vec::new();
-        put(&mut framed, &encode(&TestJson("hello")).unwrap()).unwrap();
+        put(&mut framed, &encode(&Structural("hello")).unwrap()).unwrap();
         let mut reader = InterruptOnce {
             bytes: std::io::Cursor::new(framed),
             interrupted: false,
         };
-        let value: Option<TestJson<String>> = read_frame(&mut reader).unwrap();
+        let value: Option<Structural<String>> = read_frame(&mut reader).unwrap();
         assert_eq!(value.map(|value| value.0), Some("hello".into()));
     }
 
     #[test]
     fn read_frame_retries_a_signal_interrupted_body_read() {
-        let frame = encode(&TestJson("hello")).unwrap();
+        let frame = encode(&Structural("hello")).unwrap();
         let mut reader = io::Cursor::new(frame.len.to_le_bytes()).chain(InterruptOnce {
             bytes: io::Cursor::new(frame.body),
             interrupted: false,
         });
-        let value: Option<TestJson<String>> = read_frame(&mut reader).unwrap();
+        let value: Option<Structural<String>> = read_frame(&mut reader).unwrap();
         assert_eq!(value.map(|value| value.0), Some("hello".into()));
     }
 
@@ -223,7 +207,7 @@ mod tests {
     #[test]
     fn an_oversized_length_is_refused_before_the_body_is_allocated() {
         let mut reader = std::io::Cursor::new(vec![0xFF; 4]);
-        let err = read_frame::<_, TestJson<String>>(&mut reader).unwrap_err();
+        let err = read_frame::<_, Structural<String>>(&mut reader).unwrap_err();
         assert!(matches!(err.cause, FrameFailure::TooLarge(_)));
     }
 
@@ -240,11 +224,11 @@ mod tests {
     #[test]
     fn a_truncated_length_is_not_a_clean_hangup() {
         let mut empty = std::io::Cursor::new(Vec::new());
-        let value: Option<TestJson<String>> = read_frame(&mut empty).unwrap();
+        let value: Option<Structural<String>> = read_frame(&mut empty).unwrap();
         assert_eq!(value, None, "EOF at a frame boundary is an orderly close");
 
         let mut partial = std::io::Cursor::new(vec![0x02, 0x00]);
-        let err = read_frame::<_, TestJson<String>>(&mut partial).unwrap_err();
+        let err = read_frame::<_, Structural<String>>(&mut partial).unwrap_err();
         assert_eq!(
             err.cause,
             FrameFailure::Partial(FrameFailurePartial {
@@ -259,7 +243,7 @@ mod tests {
     fn partial_body_retains_the_number_of_received_bytes() {
         let mut bytes = 8_u32.to_le_bytes().to_vec();
         bytes.extend_from_slice(b"abc");
-        let error = read_frame::<_, TestJson<String>>(&mut io::Cursor::new(bytes)).unwrap_err();
+        let error = read_frame::<_, Structural<String>>(&mut io::Cursor::new(bytes)).unwrap_err();
         assert_eq!(
             error.cause,
             FrameFailure::Partial(FrameFailurePartial {
@@ -278,7 +262,7 @@ mod tests {
         let mut framed = fuse(nest.len()).unwrap().to_le_bytes().to_vec();
         framed.extend_from_slice(nest.as_bytes());
 
-        let deep: TestJson<serde_json::Value> =
+        let deep: Structural<serde_json::Value> =
             read_frame(&mut std::io::Cursor::new(framed.clone()))
                 .unwrap()
                 .expect("a whole frame decodes");
@@ -321,9 +305,9 @@ mod tests {
         let base = crate::path::utf8(state.path()).unwrap();
         let err = with_var("XDG_STATE_HOME", Some(base), || {
             let mut framed = Vec::new();
-            put(&mut framed, &encode(&TestJson("not a number")).unwrap()).unwrap();
+            put(&mut framed, &encode(&Structural("not a number")).unwrap()).unwrap();
             let mut reader = std::io::Cursor::new(framed);
-            read_frame::<_, TestJson<u32>>(&mut reader).unwrap_err()
+            read_frame::<_, Structural<u32>>(&mut reader).unwrap_err()
         });
 
         assert!(matches!(err.cause, FrameFailure::Json(_)));

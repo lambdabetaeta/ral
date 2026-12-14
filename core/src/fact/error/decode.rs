@@ -950,9 +950,9 @@ impl ViaFailure {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::Empty => "provider route cannot be empty".into(),
-            Self::EmptyTag => "provider route tag cannot be empty".into(),
-            Self::DuplicateTag(c) => format!("provider route tag {:?} given twice", c.tag),
+            Self::Empty => "a via names at least one upstream".into(),
+            Self::EmptyTag => "an upstream tag is empty".into(),
+            Self::DuplicateTag(c) => format!("upstream {:?} is given twice", c.tag),
         }
     }
 }

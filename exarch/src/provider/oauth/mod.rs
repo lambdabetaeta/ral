@@ -631,7 +631,7 @@ impl TryFrom<RawStoredToken> for OAuthToken {
 }
 
 fn read_at(state: &OwnDir) -> Result<(Option<String>, Vec<OAuthToken>), OwnError> {
-    let Some(store) = state.load_json::<RawStore>(TOKEN_FILE)? else {
+    let Some(store) = state.load::<RawStore>(TOKEN_FILE)? else {
         return Ok((None, Vec::new()));
     };
     let tokens = store
@@ -735,7 +735,7 @@ fn write_all_at(state: &OwnDir, host: Option<&str>, all: &[OAuthToken]) -> Resul
             .map(|token| (account_id(token).to_string(), RawStoredToken::from(token)))
             .collect(),
     };
-    state.store_json(TOKEN_FILE, &store, Visibility::Secret)
+    state.store(TOKEN_FILE, &store, Visibility::Secret)
 }
 
 /// Read and successfully delete under the same lock before returning a

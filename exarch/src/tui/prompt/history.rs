@@ -1,3 +1,4 @@
+use ral_core::data::json::{self, Structural};
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
 
@@ -105,7 +106,7 @@ impl Persistence {
         let bytes = ral_core::io::read_bounded(file, MAX_BYTES * 8)
             .map_err(|e| format!("Cannot read prompt history: {e}"))?
             .ok_or_else(|| format!("Prompt history is too large; move {FILE} aside to reset it"))?;
-        let mut entries = serde_json::from_slice::<Vec<String>>(&bytes)
+        let Structural(mut entries) = json::from_slice::<Structural<Vec<String>>>(&bytes)
             .map_err(|e| format!("Cannot decode prompt history in {FILE}: {e}"))?;
         bound(&mut entries);
         Ok(entries)
@@ -130,7 +131,7 @@ impl Persistence {
 
     fn save(&self, entries: &[String]) -> Result<(), String> {
         self.0
-            .store(FILE, &entries, Visibility::Secret)
+            .store(FILE, &Structural(entries), Visibility::Secret)
             .map_err(|e| format!("Cannot save prompt history: {e}"))
     }
 }
@@ -233,7 +234,8 @@ mod tests {
     #[test]
     fn corrupt_history_is_reported() {
         let dir = OwnDir::for_test("prompt-history-corrupt").unwrap();
-        dir.store(FILE, &42, Visibility::Secret).unwrap();
+        dir.store(FILE, &Structural(42), Visibility::Secret)
+            .unwrap();
         assert!(History::at(OwnDir::clone(&dir)).is_err());
     }
 

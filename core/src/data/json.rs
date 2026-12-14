@@ -64,6 +64,28 @@ pub fn to_datum_vec<T: Datum + Clone>(value: &T) -> Vec<u8> {
     serialize_structural(&RawDatum::from_datum(value.clone()), JsonFormat::Compact)
 }
 
+/// A representation with no semantic serde validator, decoded as it stands:
+/// naming it is the caller's audit, for a type the orphan rule keeps from
+/// implementing [`JsonDecode`] in its own crate.
+///
+/// `try_from`, `deserialize_with`, a hand-written refusing impl, an untagged,
+/// internally tagged or flattened enum, and std's `NonZero*`, `Duration`,
+/// `char` and `SystemTime` all panic the decoder.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Structural<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned> JsonDecode for Structural<T> {
+    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
+        decode_structural(value).map(Self)
+    }
+}
+
+impl<T: Serialize> JsonEncode for Structural<T> {
+    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
+        Ok(serialize_structural(&self.0, format))
+    }
+}
+
 /// For audited raw serializers whose only fallible leaves were validated
 /// before serialization. This is not a blanket `JsonEncode` implementation.
 ///

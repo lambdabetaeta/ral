@@ -97,11 +97,7 @@ pub(super) fn ensure_stamped(
 fn stamp_recorded(key: &str) -> bool {
     ledger_dir()
         .ok()
-        .and_then(|dir| {
-            dir.load_json::<StampStore>(STAMP_STORE_FILE_NAME)
-                .ok()
-                .flatten()
-        })
+        .and_then(|dir| dir.load::<StampStore>(STAMP_STORE_FILE_NAME).ok().flatten())
         .is_some_and(|s| s.stamps.contains(key))
 }
 
@@ -120,7 +116,7 @@ fn clear_stamp(key: &str) -> Result<(), DaclError> {
 fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = ledger_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
-    let mut store: StampStore = match dir.load_json(STAMP_STORE_FILE_NAME) {
+    let mut store: StampStore = match dir.load(STAMP_STORE_FILE_NAME) {
         Ok(found) => found.unwrap_or_default(),
         Err(OwnError::Json { .. }) => StampStore::default(),
         Err(e) => return Err(e.into()),
@@ -133,7 +129,7 @@ fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     if !changed {
         return Ok(());
     }
-    Ok(dir.store_json(STAMP_STORE_FILE_NAME, &store, Visibility::Public)?)
+    Ok(dir.store(STAMP_STORE_FILE_NAME, &store, Visibility::Public)?)
 }
 
 #[cfg(test)]

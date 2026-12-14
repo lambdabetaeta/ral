@@ -1,6 +1,8 @@
 //! The three addresses, on a real filesystem.
 
 use super::*;
+use crate::data::json::Structural;
+use crate::fact::OwnJsonCause;
 use crate::path::XdgKind;
 use std::collections::BTreeMap;
 
@@ -10,9 +12,11 @@ fn scratch(tag: &str) -> TestDir {
     OwnDir::for_test(tag).expect("a test directory is made")
 }
 
+type Map = Structural<BTreeMap<String, u32>>;
+
 /// What `pairs` hold, as the JSON value tests store.
-fn value(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
-    pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect()
+fn value(pairs: &[(&str, u32)]) -> Map {
+    Structural(pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect())
 }
 
 #[test]
@@ -123,12 +127,12 @@ mod unix {
         assert!(matches!(dir.open_write("l"), Err(OwnError::Linked(_))));
         assert!(matches!(dir.open_update("l"), Err(OwnError::Linked(_))));
         assert!(matches!(
-            dir.load::<u8>("l"),
-            Err(SerdeFileError::Own(OwnError::Linked(_)))
+            dir.load::<Structural<u8>>("l"),
+            Err(OwnError::Linked(_))
         ));
         assert!(matches!(
-            dir.store("l", &1u8, Visibility::Public),
-            Err(SerdeFileError::Own(OwnError::Linked(_)))
+            dir.store("l", &Structural(1u8), Visibility::Public),
+            Err(OwnError::Linked(_))
         ));
         assert_eq!(dir.stat("l").map(|s| s.kind), Some(Kind::Symlink));
         assert_eq!(
@@ -778,17 +782,14 @@ mod unix {
 #[test]
 fn store_replaces_whole_and_load_reads_it_back() {
     let dir = scratch("store");
-    assert_eq!(
-        dir.load::<BTreeMap<String, u32>>("state.json").unwrap(),
-        None
-    );
+    assert!(dir.load::<Map>("state.json").unwrap().is_none());
 
     dir.store("state.json", &value(&[("a", 1)]), Visibility::Public)
         .unwrap();
     dir.store("state.json", &value(&[("b", 2)]), Visibility::Public)
         .unwrap();
     assert_eq!(
-        dir.load::<BTreeMap<String, u32>>("state.json").unwrap(),
+        dir.load::<Map>("state.json").unwrap(),
         Some(value(&[("b", 2)]))
     );
     let names: Vec<String> = dir.list().unwrap().into_iter().map(|e| e.name).collect();
@@ -798,23 +799,26 @@ fn store_replaces_whole_and_load_reads_it_back() {
 #[test]
 fn load_reports_what_is_not_the_value_and_none_only_for_nothing() {
     let dir = scratch("load");
-    assert!(matches!(dir.load::<u32>("absent"), Ok(None)));
+    assert!(matches!(dir.load::<Structural<u32>>("absent"), Ok(None)));
 
-    dir.store("text", &"not a number", Visibility::Public)
+    dir.store("text", &Structural("not a number"), Visibility::Public)
         .unwrap();
-    let wrong = dir.load::<u32>("text").err().unwrap();
-    let SerdeFileError::Json { act, at, error } = &wrong else {
-        panic!("a generic serde JSON failure: {wrong}");
+    let wrong = dir.load::<Structural<u32>>("text").err().unwrap();
+    let OwnError::Json {
+        act,
+        at,
+        cause: OwnJsonCause::Decode(_),
+    } = &wrong
+    else {
+        panic!("a typed JSON decode failure: {wrong}");
     };
     assert!(matches!(act, Act::Read));
     assert_eq!(at, &dir.path().join("text"));
-    assert!(error.is_data());
-    assert_eq!(error.io_error_kind(), None);
     assert!(wrong.to_string().contains("as JSON"), "{wrong}");
 
     dir.make_dir("d").unwrap();
     assert!(
-        dir.load::<u32>("d").is_err(),
+        dir.load::<Structural<u32>>("d").is_err(),
         "a directory is no value, and no nothing"
     );
 }
@@ -866,8 +870,10 @@ fn create_fresh_invents_a_name_and_makes_the_file() {
 #[test]
 fn rename_replaces_whatever_is_at_the_new_name() {
     let dir = scratch("rename");
-    dir.store("a", &1u8, Visibility::Public).unwrap();
-    dir.store("b", &2u8, Visibility::Public).unwrap();
+    dir.store("a", &Structural(1u8), Visibility::Public)
+        .unwrap();
+    dir.store("b", &Structural(2u8), Visibility::Public)
+        .unwrap();
     dir.rename("a", "b").unwrap();
     assert_eq!(dir.read("b").unwrap(), b"1");
     assert!(dir.stat("a").is_none());
@@ -891,7 +897,8 @@ fn a_name_is_one_entry() {
 #[test]
 fn a_directory_that_is_no_directory_is_not_one() {
     let dir = scratch("not-dir");
-    dir.store("f", &1u8, Visibility::Public).unwrap();
+    dir.store("f", &Structural(1u8), Visibility::Public)
+        .unwrap();
     assert_eq!(
         dir.dir("f").err().map(|e| e.kind()),
         Some(io::ErrorKind::NotADirectory)

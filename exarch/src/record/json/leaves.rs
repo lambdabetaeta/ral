@@ -2,8 +2,8 @@
 use super::{
     Count, CountRule, DecodeCause, DecodeFailure, Fields, JsonEncodeCause,
     JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf,
-    SealSpellingFailure, Serialize, Span, Sum, TimestampParseFailure, UnknownField, Via,
-    ViaFailure, ViaFailureDuplicateTag, duplicate, length, missing,
+    SealSpellingFailure, Serialize, Span, Sum, TimestampParseFailure, UnknownField, Via, duplicate,
+    length, missing,
 };
 
 #[derive(Debug, Serialize)]
@@ -133,20 +133,7 @@ impl Mirror for RawVia {
         Vec::read(v).map(Self)
     }
     fn check(&self) -> Result<(), DecodeFailure> {
-        let failure = if self.0.is_empty() {
-            Some(ViaFailure::Empty)
-        } else if self.0.iter().any(String::is_empty) {
-            Some(ViaFailure::EmptyTag)
-        } else {
-            let mut seen = std::collections::BTreeSet::new();
-            self.0
-                .iter()
-                .find(|s| !seen.insert(*s))
-                .map(|tag| ViaFailure::DuplicateTag(ViaFailureDuplicateTag { tag: tag.clone() }))
-        };
-        failure.map_or(Ok(()), |cause| {
-            Err(DecodeFailure::new(DecodeCause::Via(cause)))
-        })
+        Via::check(&self.0).map_err(|cause| DecodeFailure::new(DecodeCause::Via(cause)))
     }
     fn hydrate(&self) -> Via {
         Via::try_from(self.0.clone()).expect("via checked before hydration")

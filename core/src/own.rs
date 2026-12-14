@@ -31,8 +31,6 @@ use crate::fact::{
     IoCause, IoContext, IoLeaf, JsonInputFailure, OwnAct, OwnIoContext, OwnJsonCause, OwnLeaf,
     OwnLeafDangling, OwnLeafJson, OwnLeafOutside,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use strum::IntoStaticStr;
 
 use self::site::Silent;
@@ -258,46 +256,8 @@ impl From<&OwnError> for IoCause {
     }
 }
 
-/// Erased serde failures are confined to UI/cache files, never runtime causes.
-#[derive(Debug)]
-pub enum SerdeFileError {
-    Own(OwnError),
-    Json {
-        act: Act,
-        at: PathBuf,
-        error: serde_json::Error,
-    },
-}
-
-impl From<OwnError> for SerdeFileError {
+impl From<OwnError> for String {
     fn from(error: OwnError) -> Self {
-        Self::Own(error)
-    }
-}
-
-impl fmt::Display for SerdeFileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Own(error) => error.fmt(f),
-            Self::Json { act, at, error } => write!(
-                f,
-                "could not {} {} as JSON: {error}",
-                <&str>::from(*act),
-                shown(at)
-            ),
-        }
-    }
-}
-impl std::error::Error for SerdeFileError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Own(error) => Some(error),
-            Self::Json { error, .. } => Some(error),
-        }
-    }
-}
-impl From<SerdeFileError> for String {
-    fn from(error: SerdeFileError) -> Self {
         error.to_string()
     }
 }
@@ -565,57 +525,9 @@ impl OwnDir {
     /// file to read as none, writes `.ok().flatten()` and says so.
     ///
     /// # Errors
-    /// [`OwnError::Linked`] for a link; the read's; [`SerdeFileError::Json`] for
-    /// text that is not the value.
-    pub fn load<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, SerdeFileError> {
-        let bytes = match self.read(name) {
-            Ok(bytes) => bytes,
-            Err(e) if e.is_absent() => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| SerdeFileError::Json {
-                act: Act::Read,
-                at: self.path().join(name),
-                error,
-            })
-    }
-
-    /// Replace `name` with `value` as JSON, whole: staged beside it, synced,
-    /// renamed over it, the directory synced, so a reader sees the old file or
-    /// the new.  `Public` keeps a present file's mode; `Secret` is owner-only
-    /// whatever was there.
-    ///
-    /// # Errors
-    /// [`OwnError::Linked`] for a link; [`SerdeFileError::Json`] for a value with no
-    /// JSON; the write's.
-    pub fn store<T: Serialize>(
-        &self,
-        name: &str,
-        value: &T,
-        visibility: Visibility,
-    ) -> Result<(), SerdeFileError> {
-        let name = self.entry(Act::Write, name)?;
-        let json = serde_json::to_vec_pretty(value).map_err(|error| SerdeFileError::Json {
-            act: Act::Write,
-            at: self.at(&name),
-            error,
-        })?;
-        let failed = |e| self.failed(Act::Write, &name, e);
-        let mut staged = self
-            .unlinked(Act::Write, &name)?
-            .stage(visibility)
-            .map_err(failed)?;
-        staged.file().write_all(&json).map_err(failed)?;
-        staged.publish().map_err(failed).map_err(Into::into)
-    }
-
-    /// Read an audited JSON schema, preserving syntax and domain causes.
-    ///
-    /// # Errors
-    /// Returns owned-file access failures or typed JSON syntax/domain failures.
-    pub fn load_json<T: JsonDecode>(&self, name: &str) -> Result<Option<T>, OwnError> {
+    /// [`OwnError::Linked`] for a link; the read's; [`OwnError::Json`] for
+    /// text that is not the value, with its syntax or decode cause.
+    pub fn load<T: JsonDecode>(&self, name: &str) -> Result<Option<T>, OwnError> {
         let bytes = match self.read(name) {
             Ok(bytes) => bytes,
             Err(error) if error.is_absent() => return Ok(None),
@@ -633,11 +545,15 @@ impl OwnDir {
             })
     }
 
-    /// Encode before staging, then publish under the same durability rules.
+    /// Replace `name` with `value` as JSON, whole: encoded first, then
+    /// staged beside it, synced, renamed over it, the directory synced, so a
+    /// reader sees the old file or the new.  `Public` keeps a present file's
+    /// mode; `Secret` is owner-only whatever was there.
     ///
     /// # Errors
-    /// Returns JSON encoding refusals or owned-file staging, write and publication failures.
-    pub fn store_json<T: JsonEncode + ?Sized>(
+    /// [`OwnError::Linked`] for a link; [`OwnError::Json`] for a value with no
+    /// JSON; the write's.
+    pub fn store<T: JsonEncode + ?Sized>(
         &self,
         name: &str,
         value: &T,
@@ -1180,6 +1096,7 @@ pub fn create_named(path: &Path) -> Result<File, OwnError> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod typed_failure_tests {
     use super::*;
+    use crate::data::json::Structural;
     use crate::fact::{DecodeCause, DecodeFailure, PathIoLeaf};
 
     #[test]
@@ -1247,20 +1164,20 @@ mod typed_failure_tests {
     }
 
     #[test]
-    fn typed_own_json_is_distinct_from_erased_cache_json() {
+    fn own_json_keeps_its_syntax_and_decode_causes() {
         let dir = OwnDir::for_test("typed-json").unwrap();
         let value = EnvVars::from_pairs([("A", "value")]).unwrap();
-        dir.store_json("env", &value, Visibility::Secret).unwrap();
-        assert_eq!(dir.load_json::<EnvVars>("env").unwrap(), Some(value));
-        assert_eq!(dir.load_json::<EnvVars>("absent").unwrap(), None);
+        dir.store("env", &value, Visibility::Secret).unwrap();
+        assert_eq!(dir.load::<EnvVars>("env").unwrap(), Some(value));
+        assert_eq!(dir.load::<EnvVars>("absent").unwrap(), None);
         dir.store(
             "bad-env",
-            &BTreeMap::from([("PWD", "x")]),
+            &Structural(BTreeMap::from([("PWD", "x")])),
             Visibility::Secret,
         )
         .unwrap();
         assert!(matches!(
-            dir.load_json::<EnvVars>("bad-env"),
+            dir.load::<EnvVars>("bad-env"),
             Err(OwnError::Json {
                 cause: OwnJsonCause::Decode(DecodeFailure {
                     cause,
@@ -1275,15 +1192,11 @@ mod typed_failure_tests {
         file.write_all(b"{").unwrap();
         drop(file);
         assert!(matches!(
-            dir.load_json::<EnvVars>(&name),
+            dir.load::<EnvVars>(&name),
             Err(OwnError::Json {
                 cause: OwnJsonCause::Syntax(_),
                 ..
             })
-        ));
-        assert!(matches!(
-            dir.load::<u32>("bad-env"),
-            Err(SerdeFileError::Json { .. })
         ));
     }
 
@@ -1292,18 +1205,22 @@ mod typed_failure_tests {
     fn json_encoding_refusal_does_not_replace_an_owned_file() {
         use std::os::unix::ffi::OsStringExt;
         let dir = OwnDir::for_test("typed-json-publish").unwrap();
-        dir.store("path", &"original", Visibility::Secret).unwrap();
+        dir.store("path", &Structural("original"), Visibility::Secret)
+            .unwrap();
         let raw = std::ffi::OsString::from_vec(b"/bad\xff".to_vec());
         let path = crate::path::EnginePath::Host(raw.into());
         assert!(matches!(
-            dir.store_json("path", &path, Visibility::Secret),
+            dir.store("path", &path, Visibility::Secret),
             Err(OwnError::Json {
                 cause: OwnJsonCause::Encode(_),
                 ..
             })
         ));
         assert_eq!(
-            dir.load::<String>("path").unwrap().as_deref(),
+            dir.load::<Structural<String>>("path")
+                .unwrap()
+                .map(|Structural(text)| text)
+                .as_deref(),
             Some("original")
         );
     }

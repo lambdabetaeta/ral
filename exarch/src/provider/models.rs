@@ -19,6 +19,7 @@ use crate::provider::oauth;
 use genai::Client;
 use genai::resolver::{AuthData, Endpoint, ProviderConfig};
 use native::Native;
+use ral_core::data::json::Structural;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
 use ral_core::sync::LockExt;
@@ -468,7 +469,7 @@ impl<S: ModelSource> ModelCatalog<S> {
                 models: models.to_vec(),
             },
         );
-        let _ = cache.store(CACHE_FILE, &file, Visibility::Public);
+        let _ = cache.store(CACHE_FILE, &Structural(&file), Visibility::Public);
     }
 }
 
@@ -513,7 +514,8 @@ fn cache_dir(app: crate::app::App) -> Option<OwnDir> {
 fn read_cache(cache: &OwnDir) -> Option<CacheFile> {
     // A cache: an unreadable or corrupt file reads as empty, and the next
     // listing writes it afresh.
-    cache.load(CACHE_FILE).ok().flatten()
+    let Structural(file) = cache.load(CACHE_FILE).ok().flatten()?;
+    Some(file)
 }
 
 fn no_provider_error() -> String {

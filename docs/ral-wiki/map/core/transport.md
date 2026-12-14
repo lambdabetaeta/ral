@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f8b419ad
+generated_at_commit: a75e734f
 generated_at_date: 2026-12-14
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
@@ -18,6 +18,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
   - `data/json/de.rs` — the structural decoder hands a node named `RawFOValue::NODE` over as its source text instead of descending; it is the one name it treats specially.
   - `data/json/write.rs` — `write`, the one JSON writer for data, driving serde_json's formatter from tokens in a `Spelling`: `Transport` or `User(VariantsAs, BytesAs)`.
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
+  - `Structural<T>` — the decoder applied to a plain serde representation as it stands, for a type with no semantic validator that another crate owns: naming it is the caller's audit, since a validator under it would panic the decoder.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]).
 - `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`.
