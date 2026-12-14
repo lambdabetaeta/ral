@@ -174,16 +174,19 @@ impl Shell {
         SandboxProjection::of(&self.context.grants, self.baseline(), None)
     }
 
-    /// Run `f` with `layer` pushed on the caller's stack, then pop it: `f`'s
-    /// authority is the caller's ∩ `layer`.  A `grant` block pushes the
-    /// machine's `Frame::Grant` instead.
+    /// Run `f` with `layer` pushed on the caller's stack, then pop it, on
+    /// unwind too: `f`'s authority is the caller's ∩ `layer`.  A `grant` block
+    /// pushes the machine's `Frame::Grant` instead.
     pub fn with_layer<R>(&mut self, layer: GrantLayer, f: impl FnOnce(&mut Self) -> R) -> R {
         let at = self.context.grants.len();
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();
-        let r = f(self);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.context.grants.remove(at, 1);
-        r
+        match result {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Push a layer with no paired pop: it survives to process exit.  Where

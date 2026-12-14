@@ -10,7 +10,8 @@
 
 - The run's loan (byte streams, cancel scope, root-file and call-site registers) is `IoLoan`, restored by `impl Drop for IoLoan`; `Shell::run_under` restores `(env, context)` from its checkpoint after a panic (`core/src/shell/run.rs`). The `Mooring` is a local of the run's stack frame and needs no restore.
 - Frames the machine installs (capture, redirect, handler unmask, `within`, grant layer, scopes) are undone by `Frame::abandon`, which `Machine::run` walks over the whole stack under `catch_unwind` before resuming the unwind (`core/src/shell/evaluator/machine.rs`).
-- Pinned by `panicking_run_reports_panic_and_rolls_back` (`core/src/shell/run/tests.rs`), `panic_abandons_interleaved_call_site_and_computational_frames` (`core/src/shell/evaluator/machine.rs`), `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/escapes.rs`) and `worker_panic_preserves_completed_bindings_and_clean_context` (`exarch/src/agent/shell/tests.rs`).
+- Outside the machine, `Shell::at_site` restores the dispatch site and `Shell::with_layer` pops its grant layer under `catch_unwind` before resuming the unwind (`core/src/shell/runtime/state/`).
+- Pinned by `panicking_run_reports_panic_and_rolls_back` (`core/src/shell/run/tests.rs`), `panic_abandons_interleaved_call_site_and_computational_frames` (`core/src/shell/evaluator/machine.rs`), `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/escapes.rs`), `at_site_restores_the_site_on_unwind` and `with_layer_pops_its_layer_on_unwind` (`core/src/shell/runtime/state/tests.rs`) and `worker_panic_preserves_completed_bindings_and_clean_context` (`exarch/src/agent/shell/tests.rs`).
 
 ## See also
 

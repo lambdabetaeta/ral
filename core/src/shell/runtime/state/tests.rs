@@ -79,3 +79,18 @@ fn at_site_restores_the_site_on_unwind() {
     assert!(unwound.is_err());
     assert_eq!(shell.call_site(), before);
 }
+
+#[test]
+fn with_layer_pops_its_layer_on_unwind() {
+    use crate::authority::policy::GrantLayer;
+    let mut shell = crate::test_helper::core_shell();
+    let depth = shell.context.grants.len();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shell.with_layer(GrantLayer::root(), |shell| {
+            assert_eq!(shell.context.grants.len(), depth + 1, "the layer is pushed");
+            panic!("a checked body panicked");
+        })
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(shell.context.grants.len(), depth);
+}
