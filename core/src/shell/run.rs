@@ -172,8 +172,7 @@ impl Shell {
     ///
     /// The checkpoint is the environment, the context, and the binding ledger.
     /// The clocks tick first, outside it: a source run ages the ledgers'
-    /// scratch whether or not it compiles, panics, or is restored. Both no-op
-    /// when unarmed.
+    /// scratch whether or not it compiles or panics. Both no-op when unarmed.
     pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest) -> RunReport {
         // A run is the extent of ral's picture of `PATH`: whatever happened to
         // the filesystem between runs is admitted here, and within a run a

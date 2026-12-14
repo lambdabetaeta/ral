@@ -521,6 +521,7 @@ impl Verdict {
 impl Filter {
     /// The compiled [`Filter::ENVELOPE`]: one program per distinct [`Verdict`],
     /// then the x32 guard on x86-64.
+    ///
     /// Compiled once per process, on success.  A failure is not cached: it is
     /// a static bug in the deny-set, so each call recompiles and fails
     /// again, which spares `Error` a `Clone` bound.
@@ -557,22 +558,19 @@ impl Filter {
             }
         }
 
-        let mut programs = grouped
-            .into_iter()
-            .map(|(verdict, rules)| {
-                seccompiler::SeccompFilter::new(
-                    rules,
-                    seccompiler::SeccompAction::Allow,
-                    verdict.action(),
-                    arch,
-                )
-                .and_then(seccompiler::BpfProgram::try_from)
-                .map_err(FilterError::Compile)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let programs = grouped.into_iter().map(|(verdict, rules)| {
+            seccompiler::SeccompFilter::new(
+                rules,
+                seccompiler::SeccompAction::Allow,
+                verdict.action(),
+                arch,
+            )
+            .and_then(seccompiler::BpfProgram::try_from)
+            .map_err(FilterError::Compile)
+        });
         #[cfg(target_arch = "x86_64")]
-        programs.push(x32_guard_program().to_vec());
-        Ok(Programs::new(programs))
+        let programs = programs.chain(std::iter::once(Ok(x32_guard_program().to_vec())));
+        programs.collect::<Result<_, _>>().map(Programs::new)
     }
 }
 

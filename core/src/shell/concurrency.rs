@@ -3,17 +3,6 @@
 //! claims in `join` observe it, stop it and take its result.  The machine
 //! hands `spawn_child` the body it evaluates; nothing here imports the machine
 //! or the builtins.
-//!
-//! - `handle`: the handle, its lifecycle cell and its one completion permit.
-//! - `brood`: where a birth hangs and who answers for it: a gather's or a
-//!   worker's children, joined at its exit.
-//! - `registry`: the session's directory of workers, and the records the host
-//!   hears of them.
-//! - `birth`: the one path `spawn` and `watch` share, and the exit rule a
-//!   gather and a worker's base share.
-//! - `join`: how a handle's result is claimed, raced and replayed.
-//! - `compacting` and `surface`: the registry's and brood's list, and the
-//!   events a worker emits while no run listens.
 
 mod birth;
 mod brood;

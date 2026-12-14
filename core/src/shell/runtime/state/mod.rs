@@ -1,10 +1,10 @@
 //! Interpreter state, partitioned by lifetime: the field name *is* the
 //! invariant.  `env` and `context` cross evaluation boundaries and thread
-//! spawns, and are what a run checkpoints; `io` ([`Io`], the three streams)
-//! and `scope` are a run's loan, swapped in and restored on teardown by
-//! `crate::shell::run::IoLoan`, and within a run by the frames that swap
-//! them; [`SessionState`] outlives every run; [`LocalState`] is this
-//! thread's own.
+//! spawns and, with the binding ledger that annotates `env`, are what a run
+//! checkpoints; `io` ([`Io`], the three streams) and `scope` are a run's
+//! loan, swapped in and restored on teardown by `crate::shell::run::IoLoan`,
+//! and within a run by the frames that swap them; [`SessionState`] outlives
+//! every run; [`LocalState`] is this thread's own.
 //!
 //! What a run fixes *once* — where its events go, who answers it, what stops
 //! it, its terminal authority — is not here at all: it is the [`Mooring`] on
@@ -171,10 +171,10 @@ pub struct LocalState {
 
 /// The runtime, partitioned by lifetime.
 ///
-/// `env` and `context` cross evaluation boundaries and are what a run
-/// checkpoints; `io` and `scope` are a run's loan, re-swapped by the frames
-/// that swap them; [`SessionState`] outlives every run; [`LocalState`] is
-/// this thread's own.
+/// `env` and `context` cross evaluation boundaries and, with the binding
+/// ledger that annotates `env`, are what a run checkpoints; `io` and `scope`
+/// are a run's loan, which frames re-swap within it; [`SessionState`]
+/// outlives every run; [`LocalState`] is this thread's own.
 ///
 /// A session is built by exactly two struct literals: `Shell::construct`, the
 /// one constructor of a root or a child session, and `Shell::child`, for the
@@ -184,8 +184,7 @@ pub struct LocalState {
 /// capability attenuation, and wire framing — core's invariant, not an API a
 /// host may reach past.  Hosts drive a session through the intent verbs
 /// ([`mod@host`], plus the scope and context verbs), and the run entry
-/// ([`Shell::run`]) checkpoints and rolls back `env` and `context` around
-/// each run.
+/// ([`Shell::run`]) restores the checkpoint after a panic.
 pub struct Shell {
     /// The session environment: the machine's focus environment between
     /// runs, extended by every `Define` that lands.

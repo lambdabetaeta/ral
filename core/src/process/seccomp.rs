@@ -1,4 +1,5 @@
-//! Compiled seccomp programs, installed in the guest jail's child.
+//! A compiled seccomp filter stack: what a jailed child installs before exec,
+//! and what an envelope lends bwrap.
 
 use std::io;
 

@@ -12,7 +12,7 @@ anchors: [sandboxed_command, serve_warrant, Warrant, Slot, Handoff, Landlocked, 
 
 - **Linux** wraps the child in bwrap ([[internals/linux-envelope|linux-envelope]]). Inside, ral's trampoline runs the host file by the real path the guard judged, as its supervised child, so a `#!` script sees that path as `$0`.
 - **macOS** re-execs `ral --warrant`. The warrant carries the Seatbelt profile, compiled in the parent ([[internals/seatbelt-profile|seatbelt-profile]]), and the program to become: a host file by the real path the guard judged with the user's spelling as `argv[0]`, or a bundled tool. `serve_warrant` enters Seatbelt from the profile alone, then `execve`s exactly that file.
-- **Windows** has no trampoline: `ProgramLaunch::spawn` runs `session::confine` and the launch carries the token it mints to the parent's own `CreateProcessW`, so no launch holds a token apart from its confinement ([[internals/windows-appcontainer|windows-appcontainer]]).
+- **Windows** has no trampoline: `ProgramLaunch::spawn` mints the token through `session::confine`, and the launch carries it to the parent's own `CreateProcessW`, so no launch holds a token apart from its confinement ([[internals/windows-appcontainer|windows-appcontainer]]).
 
 ## The child is handed its confinement on a descriptor
 

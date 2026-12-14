@@ -10,7 +10,7 @@ Lower modules exchange domain data: environment overlays, observations, cancella
 
 - Pinned by `core_below_shell_names_no_shell_path` in `lint/tests/arch/core_layering.rs`: no production `crate::shell` path, nor `super::` path reaching it, in the ten modules of `BELOW_SHELL`. The crate root re-exports shell items (`Shell`, `Error`, ...), so `crate::Shell` is a shell path too; the test reads that set from the `pub use shell::` lines of `lib.rs`.
 - The test reads paths, not the dependency graph: a dependency through a module outside the list is not caught. Documentation links and test-only fixtures are not production dependencies.
-- `process` names no `authority` path either: mechanism below, decisions above. The sandbox hands down a jail's `Network`, the compiled deny-set and an AppContainer token (`process_names_no_authority_path`, the same test file; it skips `tests` and `*_tests` modules).
+- `process` names no `authority` path either: mechanism below, decisions above. The sandbox hands down a jail's `Network`, the compiled deny-set and an AppContainer token. Pinned by `process_names_no_authority_path`, in the same file.
 - The lints' failure messages name this page; the slug is fixed.
 
 ## See also

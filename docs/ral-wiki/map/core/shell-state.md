@@ -1,5 +1,5 @@
 ---
-generated_at_commit: bb80a9e9
+generated_at_commit: 7b2e8cd0
 generated_at_date: 2026-12-14
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -34,7 +34,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
 - `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.
 - `concurrency/registry.rs` — `WorkerRegistry` and `Roster`, the per-session directory with its cap, retention and teardown; `WorkerEntry`, `Owner`, `DoneEvent`, `WatchEvent`, `ReapNotice`.
-- `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and `watch` call with their bodies; `exit_brood`, the exit rule a gather and a worker's base share.
+- `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_brood`, the exit rule a gather and a worker's base share.
 - `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`, `outlive`.
 
 ## Beside the shell

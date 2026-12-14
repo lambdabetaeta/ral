@@ -861,7 +861,8 @@ mod chokepoint_tests {
     }
 
     /// A name a host verb wrote directly, bypassing the install chokepoint, is
-    /// neither baseline nor leased, and no prune pass starts leasing it.
+    /// neither baseline nor leased, and a prune past the bound spares it while
+    /// it takes the scratch written around it.
     #[test]
     fn a_host_binding_is_never_leased() {
         let mut shell = armed_shell(2);
@@ -875,8 +876,13 @@ mod chokepoint_tests {
 
         idle_spin(&mut shell, 4);
         let pruned = shell.session.bindings.prune(&mut shell.env);
+        let names: Vec<_> = pruned.iter().map(|p| p.name.as_str()).collect();
 
-        assert!(pruned.is_empty(), "nothing leased, so nothing to prune");
+        assert!(
+            names.contains(&"_idle_spin_0"),
+            "the spin's own scratch passed the bound: {names:?}"
+        );
+        assert!(!names.contains(&"host_y"), "{names:?}");
         assert!(shell.scope_lookup("host_y").is_some());
         assert!(!is_leased(&shell, "host_y"));
     }
