@@ -24,7 +24,6 @@
 
 use crate::host::{self, HOME_VARS, USER_VARS, first_bound};
 use crate::path::CwdPath;
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
@@ -93,19 +92,9 @@ fn is_loader_var(name: &OsStr) -> bool {
 }
 
 /// Env-var overrides over the host environment. Cheap to clone; never binds
-/// a [`Reserved`] name, deserialisation included.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "imbl::HashMap<String, String>")]
+/// a [`Reserved`] name, decoding included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvVars(imbl::HashMap<String, String>);
-
-impl TryFrom<imbl::HashMap<String, String>> for EnvVars {
-    type Error = Reserved;
-
-    fn try_from(map: imbl::HashMap<String, String>) -> Result<Self, Reserved> {
-        let reserved = map.keys().find_map(|key| Reserved::of(key));
-        reserved.map_or(Ok(Self(map)), Err)
-    }
-}
 
 impl EnvVars {
     pub fn new() -> Self {
@@ -289,8 +278,17 @@ mod tests {
                 EnvVars::from_pairs([("B", "x"), (name, "x")]).err(),
                 Some(reserved)
             );
-            let json = serde_json::json!({ name: "x" });
-            assert!(serde_json::from_value::<EnvVars>(json).is_err());
+            let json = format!(r#"{{"{name}":"x"}}"#);
+            assert!(matches!(
+                crate::data::json::from_slice::<EnvVars>(json.as_bytes()),
+                Err(crate::fact::JsonInputFailure::Decode(crate::fact::DecodeFailure {
+                    cause,
+                    ..
+                })) if matches!(
+                    cause.as_ref(),
+                    crate::fact::DecodeCause::ReservedEnvironment(failure) if failure.name == name
+                )
+            ));
         }
         assert_eq!(overlay, env_of(&[("A", "kept")]));
         assert_eq!(Reserved::of("pwd").is_some(), cfg!(windows));

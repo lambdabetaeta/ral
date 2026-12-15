@@ -30,8 +30,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Checked at its constructor, [`new`](Self::new), which a copy read off the wire
 /// passes through again; there is no other.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "PathBuf", into = "PathBuf")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CwdPath(PathBuf);
 
 impl CwdPath {
@@ -60,23 +59,9 @@ impl CwdPath {
     }
 }
 
-impl TryFrom<PathBuf> for CwdPath {
-    type Error = NotACwd;
-
-    fn try_from(path: PathBuf) -> Result<Self, NotACwd> {
-        Self::new(path)
-    }
-}
-
 impl AsRef<Path> for CwdPath {
     fn as_ref(&self) -> &Path {
         &self.0
-    }
-}
-
-impl From<CwdPath> for PathBuf {
-    fn from(cwd: CwdPath) -> Self {
-        cwd.0
     }
 }
 
