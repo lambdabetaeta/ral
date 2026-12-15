@@ -12,8 +12,7 @@
 use super::collect::Event;
 use crate::process::group::Joined;
 use crate::process::{
-    Group, GroupHandle, Membership, PreparedTerminalLoan, Scope, Spawned, TerminalHold,
-    TerminalInput, Unstarted,
+    Group, GroupHandle, Membership, PreparedTerminalLoan, Scope, Spawned, TerminalHold, Unstarted,
 };
 use crate::shell::runtime::{Break, Error, Settled};
 #[cfg(unix)]
@@ -37,13 +36,13 @@ impl PipelineGroup {
     pub(super) fn prepare(
         tx: Sender<Event>,
         prepared: Option<PreparedTerminalLoan>,
-    ) -> Settled<(Self, TerminalHold, TerminalInput)> {
+    ) -> Settled<(Self, TerminalHold)> {
         // spawn returns only after the anchor's handlers and readiness byte.
         let anchor = AnchorProcess::spawn(tx)?;
-        let (terminal, input) = match prepared {
-            None => (TerminalHold::default(), TerminalInput::Withheld),
+        let terminal = match prepared {
+            None => TerminalHold::default(),
             Some(prepared) => match prepared.lend(anchor.child.leader_group()) {
-                Ok(terminal) => (terminal, TerminalInput::Readable),
+                Ok(terminal) => terminal,
                 Err((prepared, error)) => {
                     // Only the anchor exists, and it never changes modes, so
                     // they are restored at once; the pipeline is refused as a
@@ -54,7 +53,7 @@ impl PipelineGroup {
                 }
             },
         };
-        Ok((Self::Owns(anchor), terminal, input))
+        Ok((Self::Owns(anchor), terminal))
     }
 
     pub(super) const fn joining(membership: Membership) -> Self {
@@ -416,7 +415,7 @@ mod tests {
     #[test]
     fn a_signalled_anchor_reports_the_signal_and_lives_on() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (group, _, _) = PipelineGroup::prepare(tx, None).expect("anchor spawns");
+        let (group, _) = PipelineGroup::prepare(tx, None).expect("anchor spawns");
         let handle = group.owned().expect("owning group");
         for signal in [libc::SIGINT, libc::SIGTERM] {
             handle.signal(crate::process::Signal::new(signal));

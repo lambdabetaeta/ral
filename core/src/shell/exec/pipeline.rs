@@ -71,9 +71,16 @@ impl PipeNode {
                 TerminalInput::Readable,
             ),
             GroupOwner::Session { permit, .. } => {
+                // A refused handover refuses the pipeline, so a permit is a lent terminal.
+                let input = if permit.is_some() {
+                    TerminalInput::Readable
+                } else {
+                    TerminalInput::Withheld
+                };
                 // Capture before even the anchor can run.
                 let prepared = permit.map(PreparedTerminalLoan::capture);
-                PipelineGroup::prepare(tx.clone(), prepared)?
+                let (group, terminal) = PipelineGroup::prepare(tx.clone(), prepared)?;
+                (group, terminal, input)
             }
         };
 
@@ -219,7 +226,7 @@ mod tests {
                         shell.scope = scope;
                         let mooring = Mooring::adrift();
                         let (tx, rx) = mpsc::channel();
-                        let (group, _, _) =
+                        let (group, _) =
                             PipelineGroup::prepare(tx.clone(), None).expect("owner anchor");
                         let collect = CollectState::new(
                             rx,
@@ -437,8 +444,7 @@ mod tests {
                 let mooring = Mooring::adrift();
                 let frame = crate::process::DurableRoot::default().child();
                 let (tx, rx) = std::sync::mpsc::channel();
-                let (group, _, _) =
-                    PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
+                let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
                 let mut cmd = crate::process::Launch::new("/bin/sh");
                 cmd.args(["-c", &trapper.script()]);
                 let child = cmd

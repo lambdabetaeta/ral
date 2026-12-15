@@ -171,7 +171,7 @@ fn owning_pipeline(
     mooring: &Mooring,
 ) -> (PipelineGroup, CollectState, Sender<Event>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    let (group, _, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
+    let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
     let collect = CollectState::new(
         rx,
         group.group(),
@@ -327,7 +327,7 @@ fn a_collector_that_observed_every_stage_kills_nothing() {
 fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
     let mut shell = crate::test_helper::core_shell();
     let mooring = Mooring::adrift();
-    let (owner, _, _) =
+    let (owner, _) =
         PipelineGroup::prepare(std::sync::mpsc::channel().0, None).expect("anchor spawns");
     let joiner =
         PipelineGroup::joining(owner.membership(&crate::process::DurableRoot::default().child()));
@@ -1994,8 +1994,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let frame = DurableRoot::default().child();
             let shell = lone_shell(&frame);
             let (tx, rx) = std::sync::mpsc::channel();
-            let (mut group, _, _) =
-                PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
+            let (mut group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
             let before = rustix::termios::tcgetattr(pty.slave()).expect("initial modes");
             let mut collect = CollectState::new(
                 rx,

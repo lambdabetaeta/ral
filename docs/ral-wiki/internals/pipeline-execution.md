@@ -1,6 +1,6 @@
 ---
-verified_at_commit: decc891c
-verified_at_date: 2026-12-14
+verified_at_commit: 572816b6
+verified_at_date: 2026-12-15
 anchors: [PipeNode::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---
 
@@ -46,7 +46,7 @@ Every pipeline that owns its group, including one of only ral stages, runs in on
 - It writes a zero readiness byte after every handler is installed, and `prepare` waits for it. The group is therefore addressable from the moment `prepare` returns, with a real member in it, and a key cannot race the handler installation.
 - **Why an anchor.** A fast-exiting first stage cannot strand its successors without a group to join. And because the shell is not in the group, the anchor is the only party that witnesses a signal the tty delivers to it: with no external in the group, as in `!{ a } | !{ b }`, nothing else would hear Ctrl-C. A heard signal is a key only when the terminal was lent; otherwise it is inert ([[internals/signals-and-gestures|signals-and-gestures]]).
 - The anchor's own death, when it is not the collector's doing, ends the pipeline. The anchor ends before the fold: `join` is `drive`, then `end_anchor`, then `fold`. The tty signals the whole group in one pass, so by the time `end_anchor` returns every report is on the channel, even when every stage ended before `drive` read one.
-- **The terminal.** `PipeNode::run` asks `Shell::group_owner` once. An owning pipeline captures its terminal permit before the anchor exists, and `prepare` lends the terminal only after the readiness byte, to the group the anchor leads. Success selects a readable stdin, and no permit an empty hold and a withheld stdin; a refused loan refuses the pipeline ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
+- **The terminal.** `PipeNode::run` asks `Shell::group_owner` once. An owning pipeline captures its terminal permit before the anchor exists, and `prepare` lends the terminal only after the readiness byte, to the group the anchor leads. A refused loan refuses the pipeline, so `run` derives stdin from the permit alone: readable with one; with none, withheld, and the hold is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 - **Nested pipelines join.** A pipeline launched inside a stage thread builds `PipelineGroup::joining` from its stage's membership: no anchor, no foreground claim, and no whole-group signalling. Its stages share the outermost owner's membership, so a member at any depth answers to the outermost owner's stage scope.
 - Where each external landed decides what the collector may address ([[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). A `spawn` worker's externals lead groups of their own and never touch the pipeline's.
 - On Windows the anchor leads the Job Object every stage joins and witnesses nothing; every external a stage spawns joins the job at creation ([[internals/pipeline-collector|pipeline-collector]]).
