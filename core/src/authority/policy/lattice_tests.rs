@@ -204,8 +204,8 @@ fn detach_is_permitted_until_some_layer_withholds_it() {
 #[test]
 fn ipc_roundtrip_preserves_a_frozen_grant_stack() {
     let stack = test_helper::stack([layer(witness_a()), layer(witness_b())]);
-    let json = serde_json::to_string(&stack).unwrap();
-    let back: GrantStack = serde_json::from_str(&json).unwrap();
+    let json = crate::data::json::to_vec(&stack).unwrap();
+    let back: GrantStack = crate::data::json::from_slice(&json).unwrap();
     assert_eq!(stack, back);
 }
 
@@ -1313,10 +1313,14 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
     link(&root.join("target"), &root.join("l2"));
     link(&root.join("l2"), &root.join("l1"));
     let allowed = allowing(&spelled(&root.join("l1")));
-    let wire = serde_json::to_string(&allowed).unwrap();
+    let stack = GrantStack(vec![GrantLayer {
+        fs: Some(super::fs::FsLayer::new([allowed.clone()], [], [])),
+        ..GrantLayer::root()
+    }]);
+    let wire = crate::data::json::to_vec(&stack).unwrap();
     assert_eq!(
-        serde_json::from_str::<GrantPath<Extent>>(&wire).unwrap(),
-        allowed
+        crate::data::json::from_slice::<GrantStack>(&wire).unwrap(),
+        stack
     );
     let GrantPath {
         real: Extent::Under { position, passed },

@@ -7,6 +7,7 @@ use super::super::super::trace::Trace;
 use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
 use super::unix::{entered, root, spelled};
 use super::{Around, LINK_READ, named};
+use crate::data::json;
 use crate::path::{Depth, MatchedBy, Subject};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
@@ -421,18 +422,18 @@ fn rehold_of_an_absent_name_keeps_its_directory_after_the_name_is_made() {
 #[test]
 fn an_unheld_hold_is_reacquired_only_at_its_recorded_identity() {
     let (_tmp, dir, excluded) = secret();
-    let wire = serde_json::to_value(&excluded).unwrap();
-    let mut present: Excluded = serde_json::from_value(wire.clone()).unwrap();
+    let wire = json::to_vec(&excluded).unwrap();
+    let mut present: Excluded = json::from_slice(&wire).unwrap();
     assert_eq!(present.held_ids(), [None]);
     assert!(present.holds().next().unwrap().current().is_none());
     present.rehold();
     assert_eq!(present.held_ids(), excluded.held_ids());
     std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
-    let mut absent: Excluded = serde_json::from_value(wire.clone()).unwrap();
+    let mut absent: Excluded = json::from_slice(&wire).unwrap();
     absent.rehold();
     assert_eq!(absent.held_ids(), [None]);
     std::fs::write(dir.join("d/secret"), "replacement").unwrap();
-    let mut replaced: Excluded = serde_json::from_value(wire).unwrap();
+    let mut replaced: Excluded = json::from_slice(&wire).unwrap();
     replaced.rehold();
     assert_eq!(replaced.held_ids(), [None]);
 }
@@ -513,9 +514,9 @@ fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake
 fn a_hold_round_trips_as_its_trace_and_arrives_unheld() {
     let (_tmp, _dir, excluded) = secret();
     let named = excluded.holds().next().unwrap();
-    let wire = serde_json::to_value(named).unwrap();
-    assert_eq!(wire, serde_json::to_value(named.trace()).unwrap());
-    let back: Hold = serde_json::from_value(wire).unwrap();
+    let wire = json::to_vec(named).unwrap();
+    assert_eq!(wire, json::to_vec(named.trace()).unwrap());
+    let back: Hold = json::from_slice(&wire).unwrap();
     assert!(back.handle_for_test().is_none());
     assert_eq!(&back, named);
     assert!(named.handle_for_test().is_some());

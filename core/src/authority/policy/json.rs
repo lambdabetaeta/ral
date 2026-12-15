@@ -323,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn json_and_serde_encode_a_grant_stack_alike() {
+    fn a_grant_stack_round_trips() {
         let nowhere = crate::test_helper::Tree::nowhere();
         let secret = FrozenPath::from_surface(&nowhere.at("/both/secret"));
         let populated = GrantStack(vec![GrantLayer {
@@ -335,10 +335,6 @@ mod tests {
             ..GrantLayer::root()
         }]);
         for stack in [GrantStack::root(), populated] {
-            assert_eq!(
-                json::to_vec(&stack).unwrap(),
-                serde_json::to_vec(&stack).unwrap()
-            );
             assert_eq!(
                 json::from_slice::<GrantStack>(&json::to_vec(&stack).unwrap()).unwrap(),
                 stack
@@ -360,10 +356,6 @@ mod tests {
             ..GrantLayer::root()
         }]);
         assert_eq!(json::from_slice::<GrantStack>(&bytes).unwrap(), written);
-        assert_eq!(
-            serde_json::from_slice::<GrantStack>(&bytes).unwrap(),
-            written
-        );
     }
 
     #[test]
@@ -397,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn both_decoders_refuse_an_unknown_field_on_a_layer_and_on_each_axis() {
+    fn an_unknown_field_is_refused_on_a_layer_and_on_each_axis() {
         for unknown in [
             &br#"[{"unknown":true}]"#[..],
             br#"[{"exec":{"allows":[],"denies":[],"unknown":true}}]"#,
@@ -406,12 +398,17 @@ mod tests {
             assert!(
                 matches!(
                     json::from_slice::<GrantStack>(unknown),
-                    Err(crate::fact::JsonInputFailure::Decode(_))
+                    Err(crate::fact::JsonInputFailure::Decode(crate::fact::DecodeFailure {
+                        cause,
+                        ..
+                    })) if matches!(
+                        cause.as_ref(),
+                        crate::fact::DecodeCause::UnknownField(field) if field.field == "unknown"
+                    )
                 ),
                 "{}",
                 String::from_utf8_lossy(unknown)
             );
-            assert!(serde_json::from_slice::<GrantStack>(unknown).is_err());
         }
     }
 

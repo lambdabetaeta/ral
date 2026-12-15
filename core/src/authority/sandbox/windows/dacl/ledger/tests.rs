@@ -159,7 +159,6 @@ fn ledger_json_preserves_os_string_bytes_and_struct_policies() {
         profiles: vec!["profile".into()],
     };
     let bytes = json::to_vec_pretty(&ledger).unwrap();
-    assert_eq!(bytes, serde_json::to_vec_pretty(&ledger).unwrap());
     let decoded: Ledger = json::from_slice(&bytes).unwrap();
     assert_eq!(decoded.image_name, ledger.image_name);
     assert_eq!(decoded.started_at_filetime, u64::MAX);

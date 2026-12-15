@@ -11,11 +11,12 @@ use super::super::resolve::{
 };
 use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, host};
 use super::{writable, writing};
+use crate::data::json::{JsonDecode, JsonEncode};
 use crate::environ::EnvVars;
+use crate::fact::JsonInputFailure;
+use crate::path::RawOsString;
 use crate::path::{CwdPath, LexicalPath, Resolver};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -56,12 +57,23 @@ pub(super) fn root_user() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-fn json<T: Serialize>(value: &T) -> serde_json::Value {
-    serde_json::to_value(value).expect("it serialises")
+/// `value` in its one wire schema, as JSON to tamper with.
+fn json<T: JsonEncode>(value: &T) -> serde_json::Value {
+    serde_json::from_slice(&crate::data::json::to_vec(value).expect("it encodes"))
+        .expect("one JSON value")
 }
 
-fn decodes<T: DeserializeOwned>(value: serde_json::Value) -> bool {
-    serde_json::from_value::<T>(value).is_ok()
+/// `raw` as the wire spells an OS string.
+fn os_json(raw: &str) -> serde_json::Value {
+    serde_json::to_value(RawOsString::from(OsStr::new(raw))).expect("it serialises")
+}
+
+fn decode<T: JsonDecode>(value: &serde_json::Value) -> Result<T, JsonInputFailure> {
+    crate::data::json::from_slice(&serde_json::to_vec(value).expect("it serialises"))
+}
+
+fn decodes<T: JsonDecode>(value: &serde_json::Value) -> bool {
+    decode::<T>(value).is_ok()
 }
 
 pub(super) fn name(raw: &str) -> EntryName {
@@ -441,7 +453,7 @@ fn a_trace_keeps_what_the_walk_passed() {
         [dir.join("link"), dir.join("middle"), dir.join("sub")]
     );
     assert_eq!(
-        serde_json::from_value::<Trace>(json(chain.trace())).unwrap(),
+        decode::<Trace>(&json(chain.trace())).unwrap(),
         *chain.trace()
     );
 
@@ -624,19 +636,16 @@ fn a_trace_decodes_checked_and_recomputed() {
     let walked = located(&dir.join("d/f")).unwrap();
     let trace = walked.trace();
     let wire = json(trace);
-    assert_eq!(
-        serde_json::from_value::<Trace>(wire.clone()).unwrap(),
-        *trace
-    );
+    assert_eq!(decode::<Trace>(&wire).unwrap(), *trace);
 
     let mut lying = wire.clone();
     lying["real"] = json(located(&dir.join("d")).unwrap().real());
-    assert!(!decodes::<Trace>(lying), "a `real` the steps do not make");
+    assert!(!decodes::<Trace>(&lying), "a `real` the steps do not make");
 
     let [.., dstep, fstep] = trace.steps() else {
         panic!("a walk of d/f has steps");
     };
-    let root: RootName = serde_json::from_value(wire["root"].clone()).unwrap();
+    let root: RootName = decode(&wire["root"]).unwrap();
     let root_id = trace.root_id();
     let made = |steps: &[Step], tail: &[EntryName]| {
         json(&Trace::new(
@@ -651,23 +660,26 @@ fn a_trace_decodes_checked_and_recomputed() {
             Vec::new(),
         ))
     };
-    assert!(decodes::<Trace>(made(&[dstep.clone(), fstep.clone()], &[])));
+    assert!(decodes::<Trace>(&made(
+        &[dstep.clone(), fstep.clone()],
+        &[]
+    )));
     assert!(
-        !decodes::<Trace>(made(&[fstep.clone(), dstep.clone()], &[])),
+        !decodes::<Trace>(&made(&[fstep.clone(), dstep.clone()], &[])),
         "a step beneath a file"
     );
     assert!(
-        !decodes::<Trace>(made(&[dstep.clone(), fstep.clone()], &[name("more")])),
+        !decodes::<Trace>(&made(&[dstep.clone(), fstep.clone()], &[name("more")])),
         "a tail beneath a file"
     );
-    assert!(decodes::<Trace>(made(
+    assert!(decodes::<Trace>(&made(
         std::slice::from_ref(dstep),
         &[name("more")]
     )));
 
     let mut unnamed = wire;
-    unnamed["steps"][0]["name"] = json(&OsString::from("a/b"));
-    assert!(!decodes::<Trace>(unnamed), "a step named by a path");
+    unnamed["steps"][0]["name"] = os_json("a/b");
+    assert!(!decodes::<Trace>(&unnamed), "a step named by a path");
 }
 
 #[test]
@@ -677,15 +689,12 @@ fn an_entry_name_is_one_normal_component() {
             EntryName::parse(OsStr::new(refused)).is_err(),
             "{refused:?} is no entry name"
         );
-        assert!(!decodes::<EntryName>(json(&OsString::from(refused))));
+        assert!(!decodes::<EntryName>(&os_json(refused)));
     }
     for named in ["a", ".hidden", "..a", "a b", "a\\b", "a:b"] {
         let parsed = EntryName::parse(OsStr::new(named)).unwrap();
         assert_eq!(parsed.as_os_str(), named);
-        assert_eq!(
-            serde_json::from_value::<EntryName>(json(&parsed)).unwrap(),
-            parsed
-        );
+        assert_eq!(decode::<EntryName>(&json(&parsed)).unwrap(), parsed);
     }
     let refusal = EntryName::parse(OsStr::new("a/b")).unwrap_err().to_string();
     assert!(refusal.contains("separator"), "{refusal}");
@@ -693,12 +702,12 @@ fn an_entry_name_is_one_normal_component() {
 
 #[test]
 fn a_root_name_is_a_root_and_nothing_more() {
-    let root_of = |raw: &str| serde_json::from_value::<RootName>(json(&OsString::from(raw)));
+    let root_of = |raw: &str| decode::<RootName>(&os_json(raw));
     assert!(root_of("/").is_ok());
     for refused in ["", "x", "/a", "a/b", "."] {
         assert!(root_of(refused).is_err(), "{refused:?} is no root");
     }
-    assert_eq!(json(&root_of("/").unwrap()), json(&OsString::from("/")));
+    assert_eq!(json(&root_of("/").unwrap()), os_json("/"));
 }
 
 /// A position is absolute, spelled as the walk spells one, and without `.`
@@ -706,8 +715,8 @@ fn a_root_name_is_a_root_and_nothing_more() {
 #[test]
 fn a_real_path_decodes_checked_and_whole() {
     let position = |raw: &[u8]| {
-        let raw = OsStr::from_bytes(raw).to_owned();
-        serde_json::from_value::<RealPath>(json(&raw))
+        let raw = RawOsString::from(OsStr::from_bytes(raw));
+        decode::<RealPath>(&serde_json::to_value(raw).expect("it serialises"))
     };
     assert!(position(b"/").is_ok());
     assert!(position(b"/a/b").is_ok());
@@ -718,7 +727,7 @@ fn a_real_path_decodes_checked_and_whole() {
         );
     }
     let raw = position(b"/opt/\xFFtool").unwrap();
-    let back = serde_json::from_value::<RealPath>(json(&raw)).unwrap();
+    let back = decode::<RealPath>(&json(&raw)).unwrap();
     assert_eq!(back, raw);
     assert_eq!(back.as_path().as_os_str().as_bytes(), b"/opt/\xFFtool");
     assert_ne!(back, position("/opt/\u{FFFD}tool".as_bytes()).unwrap());

@@ -159,6 +159,10 @@ impl From<&Trace> for RawTrace {
 }
 
 impl RawTrace {
+    /// Each field checks itself, the shape is checked — every step but the
+    /// last has kind `Dir`, and a non-empty tail follows a `Dir` step or the
+    /// root — and `real` is recomputed, so a trace read off the wire is one
+    /// the walk could have made.
     pub(crate) fn validate(self) -> Result<Trace, DecodeFailure> {
         let root = self.root.root().map_err(|error| error.field("root"))?;
         let steps = self
@@ -338,7 +342,6 @@ mod tests {
 
     fn round_trip(trace: &Trace) {
         let bytes = to_vec(trace).unwrap();
-        assert_eq!(bytes, serde_json::to_vec(trace).unwrap());
         assert_eq!(from_slice::<Trace>(&bytes).unwrap(), *trace);
         let hold = from_slice::<Hold>(&bytes).unwrap();
         assert_eq!(hold.trace(), trace);

@@ -40,8 +40,7 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 ///
 /// Neither is not a deny; Both is not malformed: allowing a directory and
 /// excluding a subtree produces Both inside the subtree.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Evidence {
     pub positive: bool,
     pub negative: bool,
@@ -242,7 +241,7 @@ impl Flag {
 /// Where an allowance holds: everywhere (the root spelling `/`, on every
 /// host, or a spelling whose walk reached the root on a host whose root is
 /// `/`), or under a position.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Extent {
     Everywhere,
     Under {
@@ -285,7 +284,7 @@ impl Extent {
 /// A grant spelling in force: as written, and what the walk made of it.  `R`
 /// is [`Extent`] for an allowance and [`Excluded`](crate::path::Excluded)
 /// for an exclusion.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GrantPath<R> {
     pub written: FrozenPath,
     pub real: R,
@@ -325,11 +324,9 @@ impl GrantPath<Trace> {
 ///
 /// One representation: there is no authored copy beside it, and whatever shows
 /// a layer reads `written` off its rules ([`value`](Self::value)).  `None` on
-/// an axis is no opinion.  Serialises as its traces and deserialises as
-/// they were, for [`GrantLayer::rehold`] to take hold of again on the receiving
-/// host.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// an axis is no opinion.  Crosses a wire as its traces, unheld, for
+/// [`GrantLayer::rehold`] to take hold of again on the receiving host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantLayer {
     pub(crate) exec: Option<ExecRules>,
     pub(crate) fs: Option<FsLayer>,
@@ -452,10 +449,8 @@ impl GrantLayer {
 /// only its own layers.
 ///
 /// A newtype so the folds over it live together rather than being respelled
-/// as `iter().any(...)` at each call site; `transparent` serde keeps it free
-/// at every boundary.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+/// as `iter().any(...)` at each call site.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantStack(pub(super) Vec<GrantLayer>);
 
 impl GrantStack {

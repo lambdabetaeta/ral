@@ -162,7 +162,7 @@ pub(crate) enum Subject<'a> {
 }
 
 /// What an exec allowance admits.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ExecAllow {
     /// Every program.
     Any,
@@ -210,7 +210,7 @@ impl ExecAllow {
 ///
 /// `Name` comes first: the derived order is the order a refusal cites, and a
 /// denied bare name is cited as written before the file it was found as.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ExecDeny {
     Name(Veto),
     Dir(GrantPath<Excluded>),

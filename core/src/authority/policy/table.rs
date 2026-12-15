@@ -10,7 +10,6 @@
 
 use super::{Evidence, Join, Meet};
 use crate::path::MatchedBy;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
@@ -57,8 +56,7 @@ pub enum Withheld<D> {
 
 /// Allowances and exclusions, each a set.  Bounds sit on the impls, not the
 /// struct, so the derives bound nothing but the keys.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Table<A: Ord, D: Ord> {
     allows: BTreeSet<A>,
     denies: BTreeSet<D>,

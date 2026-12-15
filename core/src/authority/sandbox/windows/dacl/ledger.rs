@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Threading::{
 
 /// Upstream calls this `StateFile`, and its I/O `write_state_file` /
 /// `read_state_file`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 struct Ledger {
     run_id: String,
     pid: u32,

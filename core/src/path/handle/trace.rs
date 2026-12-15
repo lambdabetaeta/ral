@@ -1,6 +1,5 @@
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::ffi::{OsStr, OsString};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::fmt;
 #[cfg(unix)]
 use std::io;
@@ -103,7 +102,7 @@ pub(crate) struct Seen {
 
 /// One component the walk opened: its name as the filesystem stores it, its
 /// identity and its kind, all read from the handle the walk opened on it.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Step {
     pub(super) name: EntryName,
     pub(super) id: ObjectId,
@@ -127,12 +126,12 @@ impl Step {
 /// A position: an absolute path with no link, `.` or `..` in it.
 ///
 /// Each name is spelled as the filesystem stores it.  Made by the walk
-/// ([`Trace::real`]), and read off the wire — by a hand-written `Deserialize`,
-/// or, on Unix, a confined launch's warrant — through one private constructor
+/// ([`Trace::real`]), and read off the wire — through `RawOsString`, or,
+/// on Unix, a confined launch's warrant — through one private constructor
 /// ([`Self::parse`]) that applies the lexical check (absolute, parsed root,
 /// no `.` or `..`).  No `TryFrom` and no `From`: nothing mints a position from a
-/// string.  On the wire it is its `OsString`, serde's lossless form, so a
-/// position that is not Unicode crosses whole.  `Eq` and `Ord` compare
+/// string.  On the wire it is a `RawOsString`, lossless, so a position that
+/// is not Unicode crosses whole.  `Eq` and `Ord` compare
 /// stored components on Windows and components elsewhere.
 #[derive(Clone, Debug)]
 pub struct RealPath(PathBuf);
@@ -168,7 +167,7 @@ impl RealPath {
     }
 
     /// The position `raw` spells, read off a wire that carries one, such as
-    /// a warrant: lexically checked as `Deserialize` checks it.
+    /// a warrant: lexically checked as a decoded position is.
     ///
     /// # Errors
     /// `raw` is not a position's spelling.
@@ -274,18 +273,6 @@ impl fmt::Display for RealPath {
     }
 }
 
-impl Serialize for RealPath {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.as_os_str().serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for RealPath {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::parse(&OsString::deserialize(d)?).map_err(|cause| D::Error::custom(cause.describe()))
-    }
-}
-
 /// The transcript of a walk.
 ///
 /// `root` is the parsed root spelling; `root_id`
@@ -299,11 +286,9 @@ impl<'de> Deserialize<'de> for RealPath {
 /// of the steps, never a separate observation.  `passed` is, in order, the
 /// position of each link whose target the walk read and of each directory a
 /// `..` climbed out of: what else a lookup of the spelling looks up.
-/// `Deserialize` by hand: each field checks itself, the shape is checked —
-/// every step but the last has kind `Dir`, and a non-empty tail follows a
-/// `Dir` step or the root — and `real` is recomputed, so a trace read off the
-/// wire is one the walk could have made.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
+/// A trace read off the wire is one the walk could have made
+/// ([`RawTrace::validate`](super::json::RawTrace::validate)).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Trace {
     pub(super) root: RootName,
     pub(super) root_id: ObjectId,
@@ -417,13 +402,5 @@ impl Trace {
     /// else the root's.
     pub(crate) fn last_id(&self) -> ObjectId {
         self.steps.last().map_or(self.root_id, Step::id)
-    }
-}
-
-impl<'de> Deserialize<'de> for Trace {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        super::json::RawTrace::deserialize(d)?
-            .validate()
-            .map_err(D::Error::custom)
     }
 }

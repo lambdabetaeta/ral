@@ -30,7 +30,7 @@ use crate::path::{
     Depth, DirEntry, Excluded, FrozenPath, Handle, LexicalPath, MatchedBy, ObjectId, Op, Reading,
     RealPath, Subject, Trace, Writing, failure_trace,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::marker::PhantomData;
@@ -161,23 +161,6 @@ pub(super) struct FsWire<P, D> {
     pub(super) read: Vec<P>,
     pub(super) write: Vec<P>,
     pub(super) denies: Vec<D>,
-}
-
-impl Serialize for FsLayer {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.wire().serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for FsLayer {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let FsWire {
-            read,
-            write,
-            denies,
-        } = FsWire::deserialize(d)?;
-        Ok(Self::new(read, write, denies))
-    }
 }
 
 impl Join for FsLayer {

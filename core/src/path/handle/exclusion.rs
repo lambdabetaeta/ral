@@ -1,4 +1,3 @@
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[cfg(unix)]
 use std::fs::File;
 use std::io;
@@ -16,7 +15,7 @@ use crate::path::LexicalPath;
 use crate::path::RealPath;
 
 /// An exclusion's trace and its Unix handle, kept for the hold's lifetime.
-/// Serializes as its trace and deserializes unheld.
+/// Crosses a wire as its trace and arrives unheld.
 #[derive(Clone, Debug)]
 pub struct Hold {
     trace: Trace,
@@ -120,21 +119,9 @@ impl Ord for Hold {
     }
 }
 
-impl Serialize for Hold {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.trace.serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for Hold {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Trace::deserialize(d).map(Self::unheld)
-    }
-}
-
 /// What an exclusion holds: the object at the name as named and, where that
 /// was a link, what the link reached.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Excluded {
     pub(super) named: Hold,
     pub(super) target: Option<Hold>,

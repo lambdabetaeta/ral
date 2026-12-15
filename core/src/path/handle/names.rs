@@ -1,5 +1,3 @@
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -67,11 +65,11 @@ impl From<NotAnEntryName> for io::Error {
 /// separator, and on Windows no `:` (a stream is reached through its file; no
 /// listing shows one and ral has no way to name one).  [`parse`](Self::parse) is
 /// the one constructor and checks that; the walk's parse of a spelling, a
-/// listing, [`fresh`](Self::fresh) and `Deserialize` all go through it, so
+/// listing, [`fresh`](Self::fresh) and its decoder all go through it, so
 /// [`Dir::open_dir`](super::object::Dir::open_dir) cannot be handed `../x` or
-/// `a/b`.  Crosses the wire as serde's lossless `OsString` form, never through
-/// `Path`'s UTF-8-only one.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize)]
+/// `a/b`.  Crosses the wire as a lossless `RawOsString`, never through
+/// `Path`'s UTF-8-only form.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryName(OsString);
 
 impl EntryName {
@@ -128,15 +126,9 @@ impl EntryName {
     }
 }
 
-impl<'de> Deserialize<'de> for EntryName {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::parse(&OsString::deserialize(d)?).map_err(D::Error::custom)
-    }
-}
-
 /// A parsed root spelling, what [`rooted`] accepts: `/`; `C:\`,
-/// `\\server\share\` and their verbatim forms.  Crosses the wire as an
-/// `OsString`, checked on the way in.
+/// `\\server\share\` and their verbatim forms.  Crosses the wire as a
+/// `RawOsString`, checked on the way in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct RootName(pub(super) PathBuf);
 
@@ -151,18 +143,6 @@ impl RootName {
             } if names.is_empty() => Ok(root),
             _ => Err(LexicalPathFailure::MoreThanRoot),
         }
-    }
-}
-
-impl Serialize for RootName {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.as_os_str().serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for RootName {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::parse(&OsString::deserialize(d)?).map_err(|cause| D::Error::custom(cause.describe()))
     }
 }
 
