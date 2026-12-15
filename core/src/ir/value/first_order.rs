@@ -161,7 +161,7 @@ impl Assemble for Val {
         }
     }
 }
-/// Data is closed syntax: ⟨V, ∅⟩.
+/// Data is closed syntax: ⟨V, ∅⟩.  A map's repeated key keeps its last value.
 impl From<FOValue> for ValClos {
     fn from(fo: FOValue) -> Self {
         let Ok(val) = assemble(fo.tokens().map(|token| Ok::<_, Infallible>(token.owned())));

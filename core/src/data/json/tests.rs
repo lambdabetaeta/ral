@@ -1,4 +1,4 @@
-use super::write::{BytesAs, Spelling, VariantsAs};
+use super::write::Spelling;
 use super::*;
 use crate::data::{Bytes, Entries, FOValue, Finite, Items};
 use crate::fact::*;
@@ -652,39 +652,17 @@ fn the_user_spellings_are_exact() {
         ]
         .into(),
     };
-    for (variants, bytes, text) in [
+    for (spelling, text) in [
         (
-            VariantsAs::Tagged,
-            BytesAs::Ints,
+            Spelling::Codec,
             r#"[{"tag":"some","payload":null},{"tag":"none"},[104,105,255]]"#,
         ),
         (
-            VariantsAs::Tagged,
-            BytesAs::Lossy,
+            Spelling::Legible,
             r#"[{"tag":"some","payload":null},{"tag":"none"},"hi�"]"#,
         ),
-        (
-            VariantsAs::Tagged,
-            BytesAs::Base64,
-            r#"[{"tag":"some","payload":null},{"tag":"none"},"aGn/"]"#,
-        ),
-        (
-            VariantsAs::Keyed,
-            BytesAs::Ints,
-            r#"[{"some":null},"none",[104,105,255]]"#,
-        ),
-        (
-            VariantsAs::Keyed,
-            BytesAs::Lossy,
-            r#"[{"some":null},"none","hi�"]"#,
-        ),
-        (
-            VariantsAs::Keyed,
-            BytesAs::Base64,
-            r#"[{"some":null},"none","aGn/"]"#,
-        ),
+        (Spelling::Conventional, r#"[{"some":null},"none","aGn/"]"#),
     ] {
-        let spelling = Spelling::User(variants, bytes);
         assert_eq!(write(&value, CompactFormatter, spelling), text);
     }
 }
@@ -736,7 +714,7 @@ fn user_text_is_serde_jsons_compact_and_pretty() {
         .into(),
     };
     let json = serde_json::json!({"a": [1, 2.5, false, null], "b": "x\n\"y", "c": {"some": 3}, "d": [], "e": {}});
-    let spelling = Spelling::User(VariantsAs::Keyed, BytesAs::Base64);
+    let spelling = Spelling::Conventional;
     assert_eq!(
         write(&value, CompactFormatter, spelling),
         serde_json::to_string(&json).unwrap()

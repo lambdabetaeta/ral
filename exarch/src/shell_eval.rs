@@ -15,7 +15,7 @@ pub mod surface;
 use crate::bus::{AgentAddress, Input};
 use ral_core::Shell;
 use ral_core::data::FOValue;
-use ral_core::data::json::write::{BytesAs, Spelling, VariantsAs};
+use ral_core::data::json::write::Spelling;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, TitlePolicy};
 use std::sync::Arc;
@@ -159,13 +159,12 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
 }
 
 /// Project a `reply`'s first-order payload to the JSON a user-facing edge (the
-/// headless `result`) reads: core's user-JSON writer in exarch's spelling, a
-/// variant keyed by its label and bytes in base64 — deliberately **not**
+/// headless `result`) reads: [`Spelling::Conventional`], a variant keyed by
+/// its label and bytes in base64 — deliberately **not**
 /// [`Spelling::Transport`], which would hand the user a
 /// `{"string":{"value":…}}` wrapper where a bare JSON string was promised.
 pub(crate) fn user_json(v: &FOValue) -> String {
-    let spelling = Spelling::User(VariantsAs::Keyed, BytesAs::Base64);
-    ral_core::data::json::write(v, serde_json::ser::CompactFormatter, spelling)
+    ral_core::data::json::write(v, serde_json::ser::CompactFormatter, Spelling::Conventional)
 }
 
 #[cfg(test)]

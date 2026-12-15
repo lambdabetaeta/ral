@@ -3,10 +3,7 @@
 use ral_core::carrier::{IdentityTransport, Transport as _, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
-use ral_core::data::json::{
-    self,
-    write::{BytesAs, Spelling, VariantsAs},
-};
+use ral_core::data::json::{self, write::Spelling};
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, DoneEvent};
@@ -91,11 +88,10 @@ fn audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) -> String {
         ]
         .into(),
     };
-    let spelling = Spelling::User(VariantsAs::Tagged, BytesAs::Lossy);
     if pretty {
-        json::write(&report, PrettyFormatter::new(), spelling)
+        json::write(&report, PrettyFormatter::new(), Spelling::Legible)
     } else {
-        json::write(&report, CompactFormatter, spelling)
+        json::write(&report, CompactFormatter, Spelling::Legible)
     }
 }
 

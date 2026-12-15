@@ -21,7 +21,7 @@ use crate::shell::runtime::invalid;
 use crate::shell::runtime::{Mooring, Settled, Shell, decode_utf8_strict, pointer_token};
 
 use crate::data::FOValue;
-use crate::data::json::write::{BytesAs, Spelling, VariantsAs};
+use crate::data::json::write::Spelling;
 use crate::data::json::{self, JsonDocument, JsonRef, user};
 use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
@@ -472,9 +472,8 @@ pub(super) fn builtin_to_lines(args: &[ValClos], shell: &mut Shell) -> Settled<V
 /// # Errors
 /// If `v` or anything nested within it is a block, function or handle.
 fn value_to_json(v: VClosRef<'_>) -> Result<String, CodecFailureNotJson> {
-    let spelling = Spelling::User(VariantsAs::Tagged, BytesAs::Ints);
     FOValue::try_from(v)
-        .map(|fo| json::write(&fo, CompactFormatter, spelling))
+        .map(|fo| json::write(&fo, CompactFormatter, Spelling::Codec))
         .map_err(|e| CodecFailureNotJson {
             leaf: e.leaf.into(),
             nested: e.nested,

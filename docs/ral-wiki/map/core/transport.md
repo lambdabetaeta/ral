@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 5921eff0
+generated_at_commit: a6cda682
 generated_at_date: 2026-12-15
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
@@ -16,12 +16,12 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 - `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural` into raw representations, then validation; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
   - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in the transport spelling, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it.
   - `data/json/de.rs` — the structural decoder hands a node named `RawFOValue::NODE` over as its source text instead of descending; it is the one name it treats specially.
-  - `data/json/write.rs` — `write`, the one JSON writer for data, driving serde_json's formatter from tokens in a `Spelling`: `Transport` or `User(VariantsAs, BytesAs)`.
+  - `data/json/write.rs` — `write`, the one JSON writer for data, driving serde_json's formatter from tokens in the `Spelling` it holds: `Transport`, or a reader's, `Codec` (`to-json`), `Legible` (`--audit`) or `Conventional` (exarch's headless result).
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
   - `Structural<T>` — a plain serde representation, decoded and encoded as it stands: naming it is the caller's audit that it has no semantic validator, which would panic the decoder, and a total `Serialize`.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]).
-- `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`.
+- `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`, where a map's repeated key keeps its last value.
 
 ## Marshalled parent
 

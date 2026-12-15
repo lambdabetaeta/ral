@@ -53,11 +53,11 @@ pub enum FOValue {
 }
 
 /// A list's elements. Dropping them is a loop.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Items(Vec<FOValue>);
 
 /// A map's entries, in order, a key possibly repeated. Dropping them is a loop.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Entries(Vec<(std::string::String, FOValue)>);
 
 /// A variant's payload. Dropping it is a loop.

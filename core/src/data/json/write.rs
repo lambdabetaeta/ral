@@ -10,6 +10,10 @@ use serde_json::ser::Formatter;
 use std::io;
 
 /// How a value is spelled in JSON.
+///
+/// Every spelling but `Transport` is a reader's: `null`, plain scalars,
+/// arrays, and objects whose entries are written in order, repeats included;
+/// they differ in variants and bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spelling {
     /// The wire's: `"unit"`, `{"<kind>":{"value":…}}` with a float as its bits
@@ -17,26 +21,16 @@ pub enum Spelling {
     /// `{"map":{"entries":[["k",…],…]}}` and
     /// `{"variant":{"label":"l","payload":…}}`, an absent payload `null`.
     Transport,
-    /// A reader's: `null`, plain scalars, arrays, and objects whose entries
-    /// are written in order, repeats included.
-    User(VariantsAs, BytesAs),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VariantsAs {
-    /// `{"tag": l, "payload": p}`, the payload omitted when absent.
-    Tagged,
-    /// `{l: p}`, or `"l"` when the payload is absent.
-    Keyed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BytesAs {
-    /// An array of integers.
-    Ints,
-    /// A string, invalid UTF-8 replaced.
-    Lossy,
-    Base64,
+    /// `to-json`'s: a variant `{"tag": l, "payload": p}`, the payload omitted
+    /// when absent, and bytes the array of integers `ints-to-bytes` reads.
+    Codec,
+    /// `--audit`'s, legible before faithful: variants as in `Codec`, and
+    /// bytes a string, invalid UTF-8 replaced.
+    Legible,
+    /// As a JSON reader outside ral expects, serde's external tagging: a
+    /// variant `{l: p}`, or `"l"` when the payload is absent, and bytes in
+    /// base64.
+    Conventional,
 }
 
 /// `value` as JSON text in `spelling`.
@@ -47,9 +41,10 @@ pub fn write<F: Formatter>(value: &FOValue, formatter: F, spelling: Spelling) ->
     let mut json = Json {
         out: Vec::new(),
         formatter,
+        spelling,
         open: Vec::new(),
     };
-    json.value(value, spelling)
+    json.value(value)
         .expect("writing JSON to memory cannot fail");
     String::from_utf8(json.out).expect("serde_json writes UTF-8")
 }
@@ -62,11 +57,12 @@ struct Open {
     close: usize,
 }
 
-/// JSON text under construction: one entry per open array or object, whether
-/// its next value is its first.
+/// JSON text under construction in `spelling`: one entry per open array or
+/// object, whether its next value is its first.
 struct Json<F> {
     out: Vec<u8>,
     formatter: F,
+    spelling: Spelling,
     open: Vec<(Container, bool)>,
 }
 
@@ -77,47 +73,33 @@ enum Container {
 }
 
 impl<F: Formatter> Json<F> {
-    fn value(&mut self, value: &FOValue, spelling: Spelling) -> io::Result<()> {
-        let transport = spelling == Spelling::Transport;
+    fn value(&mut self, value: &FOValue) -> io::Result<()> {
         let mut open: Vec<Open> = Vec::new();
         for token in value.tokens() {
             let depth = self.open.len();
             let owed = match token {
                 Token::Key(key) => {
-                    if transport {
-                        self.open_array()?;
-                        self.string(key)?;
-                    } else {
-                        self.key(key)?;
-                    }
+                    self.entry(key)?;
                     continue;
                 }
                 Token::List(owed) => {
-                    if transport {
-                        self.wrapper("list", "items")?;
-                    }
-                    self.open_array()?;
+                    self.list()?;
                     owed
                 }
                 Token::Map(owed) => {
-                    if transport {
-                        self.wrapper("map", "entries")?;
-                        self.open_array()?;
-                    } else {
-                        self.open_object()?;
-                    }
+                    self.map()?;
                     owed
                 }
                 Token::Tag(label) => {
-                    self.variant(label, true, spelling)?;
+                    self.variant(label, true)?;
                     1
                 }
                 Token::Bare(label) => {
-                    self.variant(label, false, spelling)?;
+                    self.variant(label, false)?;
                     0
                 }
                 scalar => {
-                    self.scalar(scalar, spelling)?;
+                    self.scalar(scalar)?;
                     0
                 }
             };
@@ -153,61 +135,96 @@ impl<F: Formatter> Json<F> {
         self.key(field)
     }
 
+    /// A map entry up to its value: transport's is a `[key, value]` pair.
+    fn entry(&mut self, key: &str) -> io::Result<()> {
+        match self.spelling {
+            Spelling::Transport => {
+                self.open_array()?;
+                self.string(key)
+            }
+            Spelling::Codec | Spelling::Legible | Spelling::Conventional => self.key(key),
+        }
+    }
+
+    fn list(&mut self) -> io::Result<()> {
+        match self.spelling {
+            Spelling::Transport => self.wrapper("list", "items")?,
+            Spelling::Codec | Spelling::Legible | Spelling::Conventional => {}
+        }
+        self.open_array()
+    }
+
+    fn map(&mut self) -> io::Result<()> {
+        match self.spelling {
+            Spelling::Transport => {
+                self.wrapper("map", "entries")?;
+                self.open_array()
+            }
+            Spelling::Codec | Spelling::Legible | Spelling::Conventional => self.open_object(),
+        }
+    }
+
     /// A variant up to its payload, or whole when it has none.
-    fn variant(&mut self, label: &str, payload: bool, spelling: Spelling) -> io::Result<()> {
-        match spelling {
+    fn variant(&mut self, label: &str, payload: bool) -> io::Result<()> {
+        match self.spelling {
             Spelling::Transport => {
                 self.wrapper("variant", "label")?;
                 self.string(label)?;
                 self.key("payload")?;
                 if payload { Ok(()) } else { self.null() }
             }
-            Spelling::User(VariantsAs::Tagged, _) => {
+            Spelling::Codec | Spelling::Legible => {
                 self.open_object()?;
                 self.key("tag")?;
                 self.string(label)?;
                 if payload { self.key("payload") } else { Ok(()) }
             }
-            Spelling::User(VariantsAs::Keyed, _) if payload => {
+            Spelling::Conventional if payload => {
                 self.open_object()?;
                 self.key(label)
             }
-            Spelling::User(VariantsAs::Keyed, _) => self.string(label),
+            Spelling::Conventional => self.string(label),
         }
     }
 
-    fn scalar(&mut self, token: Token<&str, &[u8]>, spelling: Spelling) -> io::Result<()> {
-        let Spelling::User(_, bytes) = spelling else {
-            return match token {
-                Token::Unit => self.string("unit"),
-                Token::Bool(value) => self.boxed("bool", |json| json.bool(value)),
-                Token::Int(value) => self.boxed("int", |json| json.int(value)),
-                Token::Float(value) => self.boxed("float", |json| json.bits(value.get().to_bits())),
-                Token::String(value) => self.boxed("string", |json| json.string(value)),
-                Token::Bytes(value) => {
-                    self.boxed("bytes", |json| json.string(&encode_base64(value)))
+    fn scalar(&mut self, token: Token<&str, &[u8]>) -> io::Result<()> {
+        match (self.spelling, token) {
+            (Spelling::Transport, Token::Unit) => self.string("unit"),
+            (Spelling::Transport, Token::Bool(value)) => {
+                self.boxed("bool", |json| json.bool(value))
+            }
+            (Spelling::Transport, Token::Int(value)) => self.boxed("int", |json| json.int(value)),
+            (Spelling::Transport, Token::Float(value)) => {
+                self.boxed("float", |json| json.bits(value.get().to_bits()))
+            }
+            (Spelling::Transport, Token::String(value)) => {
+                self.boxed("string", |json| json.string(value))
+            }
+            (Spelling::Transport, Token::Bytes(value)) => {
+                self.boxed("bytes", |json| json.string(&encode_base64(value)))
+            }
+            (_, Token::Unit) => self.null(),
+            (_, Token::Bool(value)) => self.bool(value),
+            (_, Token::Int(value)) => self.int(value),
+            (_, Token::Float(value)) => self.float(value.get()),
+            (_, Token::String(value)) => self.string(value),
+            (Spelling::Codec, Token::Bytes(value)) => {
+                self.open_array()?;
+                for byte in value {
+                    self.int(i64::from(*byte))?;
                 }
-                _ => unreachable!("a scalar token"),
-            };
-        };
-        match token {
-            Token::Unit => self.null(),
-            Token::Bool(value) => self.bool(value),
-            Token::Int(value) => self.int(value),
-            Token::Float(value) => self.float(value.get()),
-            Token::String(value) => self.string(value),
-            Token::Bytes(value) => match bytes {
-                BytesAs::Ints => {
-                    self.open_array()?;
-                    for byte in value {
-                        self.int(i64::from(*byte))?;
-                    }
-                    self.close()
-                }
-                BytesAs::Lossy => self.string(&String::from_utf8_lossy(value)),
-                BytesAs::Base64 => self.string(&encode_base64(value)),
-            },
-            _ => unreachable!("a scalar token"),
+                self.close()
+            }
+            (Spelling::Legible, Token::Bytes(value)) => {
+                self.string(&String::from_utf8_lossy(value))
+            }
+            (Spelling::Conventional, Token::Bytes(value)) => self.string(&encode_base64(value)),
+            (
+                _,
+                Token::List(_) | Token::Map(_) | Token::Key(_) | Token::Tag(_) | Token::Bare(_),
+            ) => {
+                unreachable!("a scalar token")
+            }
         }
     }
 

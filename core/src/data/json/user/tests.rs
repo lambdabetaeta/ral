@@ -1,5 +1,5 @@
 use super::*;
-use crate::data::json::write::{BytesAs, Spelling, VariantsAs};
+use crate::data::json::write::Spelling;
 use crate::data::json::{JsonDocument, write};
 use crate::test_helper::deep::{DEPTH, deep_list, deep_map, on_a_small_stack};
 use serde_json::ser::CompactFormatter;
@@ -12,8 +12,7 @@ fn parsed(text: &str) -> Result<FOValue, CodecJsonNumberFailure> {
 fn deep_documents_are_written_and_read_in_constant_stack() {
     on_a_small_stack(|| {
         for value in [deep_list(DEPTH), deep_map(DEPTH)] {
-            let spelling = Spelling::User(VariantsAs::Tagged, BytesAs::Ints);
-            let text = write(&value, CompactFormatter, spelling);
+            let text = write(&value, CompactFormatter, Spelling::Codec);
             assert!(
                 parsed(&text).expect("data") == value,
                 "deep JSON reads back"
