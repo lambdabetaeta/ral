@@ -435,7 +435,10 @@ impl ProbeFailure {
             Self::Busy => "the engine is busy".into(),
             Self::WorkerPanicked => "the probe worker panicked".into(),
             Self::Unencodable(value) => {
-                format!("cannot encode the probe answer: {}", value.describe())
+                format!(
+                    "cannot encode the probe or its answer: {}",
+                    value.describe()
+                )
             }
         }
     }

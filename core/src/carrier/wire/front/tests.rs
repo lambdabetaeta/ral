@@ -526,21 +526,26 @@ fn a_refused_probe_names_itself() {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     let peer = std::thread::spawn(move || {
         let mut ch = WireChannel::from_stream(back);
-        let Some(Frame::Probe(id, _)) = ch.read_frame().unwrap() else {
+        let Some(Frame::Probe(id, sent)) = ch.read_frame().unwrap() else {
             panic!("expected a probe")
         };
         ch.write_frame(&Frame::Event(id, Event::Reading(Err(ProbeFailure::Busy))))
             .unwrap();
+        sent
     });
     let probe = Probe::PathBytes("/scratch".into());
     assert_eq!(
         transport.probe(&probe),
         Err(ProbeError::Rejected(ConnectionFaultProbeRejected {
-            probe,
+            probe: probe.clone(),
             cause: ProbeFailure::Busy,
         }))
     );
-    peer.join().unwrap();
+    assert_eq!(
+        peer.join().unwrap(),
+        probe,
+        "the probe refused is the one sent"
+    );
 }
 
 #[test]

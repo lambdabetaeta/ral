@@ -952,7 +952,7 @@ impl ViaFailure {
         match self {
             Self::Empty => "a via names at least one upstream".into(),
             Self::EmptyTag => "an upstream tag is empty".into(),
-            Self::DuplicateTag(c) => format!("upstream {:?} is given twice", c.tag),
+            Self::DuplicateTag(c) => format!("upstream '{}' is given twice", c.tag),
         }
     }
 }

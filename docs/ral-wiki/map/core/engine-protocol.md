@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e1389c9a
-generated_at_date: 2026-12-14
+generated_at_commit: 5921eff0
+generated_at_date: 2026-12-15
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
 
@@ -16,7 +16,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Frames
 
-- `protocol.rs` — `Frame` and its payloads: `Attach { engine: EngineSpec, origin: Origin }`, `Root`, `Run`, `Program`, `Event`, `SessionEvent`, `WireError`, `Control`, `Report`, `Ran` and the wire `Ending`. `PROTOCOL_VERSION` (currently 53) is checked at attach; a mismatch refuses ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
+- `protocol.rs` — `Frame` and its payloads: `Attach { engine: EngineSpec, origin: Origin }`, `Root`, `Run`, `Program`, `Event`, `SessionEvent`, `WireError`, `Control`, `Report`, `Ran` and the wire `Ending`. `PROTOCOL_VERSION` is checked at attach; a mismatch refuses ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - `protocol/probe.rs` — the row records a probe is answered in. The vocabulary is `fact::Probe`, each variant stating what it takes, in every build: one type is the frame's payload and the probe a fault names. A path in a probe is the engine's own spelling, a `String`.
 - `protocol/channel.rs` — `WireStream`, `WireChannel` (framing from [[map/core/io|io]]'s `frame.rs`), `poll_readable`, `set_write_deadline`, `write_or_sever` (the severance law), `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `protocol/json.rs` — the wire representation of the frames.
@@ -29,7 +29,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 - `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityDesk`; `child(&Marshalled)` makes a child transport.
 - `carrier/wire/front.rs` — `WireTransport`: `adopt`, `attach`, `await_attached`, `end`, with a reader and a heartbeat thread.
 - `carrier/wire/serve.rs` — the engine half: `run_engine` adopts `ENGINE_FD` and calls `engine_session` (read `Attach`, `restore_process_dirs`, `Engine::boot`, then the reader loop on a worker-fed `Dispatch`); `WireDesk` parks an enquiry until its `Answer`; `Patience` and `SETTLE_TIMEOUT` bound silence and teardown.
-- `carrier/json.rs` — serde for `Severed` and `ProbeError`.
+- `carrier/json.rs` — `RawSevered`, the one schema of `Severed`, which exarch's records also read.
 - `carrier/testkit.rs` (`cfg(test)`) — core's own test engines, booted as every engine is. `IdentityTransport::inspect` and `test_access` (feature `test-util`) are the reach tests have into engine state ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
 
 ## Report

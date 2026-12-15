@@ -285,12 +285,9 @@ mod tests {
         else {
             panic!("a repeated tag is a decode failure");
         };
-        assert_eq!(
-            *failure.cause,
-            DecodeCause::Via(ViaFailure::DuplicateTag(ViaFailureDuplicateTag {
-                tag: "a".into()
-            }))
-        );
+        let repeated = ViaFailure::DuplicateTag(ViaFailureDuplicateTag { tag: "a".into() });
+        assert_eq!(Via::parse("a,a"), Err(repeated.describe()));
+        assert_eq!(*failure.cause, DecodeCause::Via(repeated));
         assert_eq!(failure.path, [DataStep::Field("via".into())]);
         assert!(load(&dir).is_none());
     }

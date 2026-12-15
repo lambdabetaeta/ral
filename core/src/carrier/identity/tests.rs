@@ -612,6 +612,22 @@ mod probe_tests {
         assert_eq!(handle.state, crate::protocol::probe::HandleStatus::Consumed);
     }
 
+    /// A probe's path is a spelling read as it stands: `~` names the entry
+    /// of that name, never a home.
+    #[test]
+    fn a_probe_path_expands_no_sigil() {
+        let dir = tempfile::tempdir().expect("a tempdir");
+        std::fs::create_dir_all(dir.path().join("~/inside")).expect("a directory named ~");
+        let transport = at(dir.path());
+        let names = |entries: Vec<PathEntry>| -> Vec<String> {
+            entries.into_iter().map(|entry| entry.name).collect()
+        };
+        assert_eq!(
+            transport.path_entries("~").map(names),
+            Ok(vec!["inside".into()])
+        );
+    }
+
     #[test]
     fn path_entries_lists_under_the_engine_cwd() {
         let dir = tempfile::tempdir().expect("a tempdir");

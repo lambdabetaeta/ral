@@ -514,8 +514,11 @@ fn cache_dir(app: crate::app::App) -> Option<OwnDir> {
 fn read_cache(cache: &OwnDir) -> Option<CacheFile> {
     // A cache: an unreadable or corrupt file reads as empty, and the next
     // listing writes it afresh.
-    let Structural(file) = cache.load(CACHE_FILE).ok().flatten()?;
-    Some(file)
+    cache
+        .load(CACHE_FILE)
+        .ok()
+        .flatten()
+        .map(|Structural(file)| file)
 }
 
 fn no_provider_error() -> String {

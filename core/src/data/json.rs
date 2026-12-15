@@ -64,13 +64,14 @@ pub fn to_datum_vec<T: Datum + Clone>(value: &T) -> Vec<u8> {
     serialize_structural(&RawDatum::from_datum(value.clone()), JsonFormat::Compact)
 }
 
-/// A representation with no semantic serde validator, decoded as it stands:
-/// naming it is the caller's audit, for a type the orphan rule keeps from
-/// implementing [`JsonDecode`] in its own crate.
+/// A plain serde representation, decoded and encoded as it stands: naming it
+/// is the caller's audit that it has no semantic validator and a total
+/// `Serialize`.
 ///
 /// `try_from`, `deserialize_with`, a hand-written refusing impl, an untagged,
 /// internally tagged or flattened enum, and std's `NonZero*`, `Duration`,
-/// `char` and `SystemTime` all panic the decoder.
+/// `char` and `SystemTime` all panic the decoder; a non-UTF-8 `PathBuf` or a
+/// map with non-string keys panics the encoder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Structural<T>(pub T);
 

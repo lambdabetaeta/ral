@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: a75e734f
-verified_at_date: 2026-12-14
+verified_at_commit: 5921eff0
+verified_at_date: 2026-12-15
 anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk_dir_made, lock_strict, AccountHome, GrantNarrower, FreezeCtx::with_scratch, exit_if_served]
 ---
 
@@ -43,7 +43,7 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 - **Scratch lives in `$XDG_CACHE_HOME/<app>/scratch/`**, on disk and owned by type, not by name. The grant vocabulary has a `scratch` place, and the restrictive profiles use it alone for session temp, with `$TMPDIR` under it and no `tempdir` or `/tmp` grant ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]). A crashed session's scratch is cleared by the next launch's sweep, not by reboot.
 - **The scratch is carried as a spelling**, like `home` and `cwd`: `FreezeCtx::with_scratch` takes it, the engine root sets it from the host-authored root attach's `$EXARCH_SCRATCH` (never from the overlay, so `within [env: …]` cannot redirect it), and a spawned child restores it, so `GrantNarrower` takes a `FreezeCtx`. A held directory would have needed a process-wide registry and left synod's guest without scratch. Plain ral sets none and refuses `scratch` by name.
 - **No temp directory stands in for a missing home.** Where no `HOME` is bound, ral's own bases take the account's home from the user database (`AccountHome`), so `env -i`, cron and systemd units work; past that, `NoBase` says what to set. Bases, held roots and credential denies agree by construction.
-- **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A plain map or list with no validator of its own crosses as `Structural<T>`, which names the caller's audit that no serde validator lies beneath it.
+- **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A plain serde representation crosses as `Structural<T>`, which names the caller's audit that no validator lies beneath it and its encoding is total.
 - **`OwnDir::load` reports errors**: `Ok(None)` means only that nothing is there. A caller that wants a corrupt cache read as none says so with `.ok().flatten()`. **A `Secret` store read in order to be written back aborts on a failed read**: never write over a store that could not be read.
 - **Production code cannot open own state at a test-supplied path.** Test doubles sit behind `cfg(any(test, feature = "test-util"))`, built on `OwnDir::for_test` and `OwnDir::temp_for_test`.
 - **Old files are neither read nor denied:** a stale `~/.config/<app>/keys.json` stays readable to an agent granted `xdg-config` until the user deletes it.

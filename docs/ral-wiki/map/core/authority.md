@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 403e2cfe
+generated_at_commit: 5921eff0
 generated_at_date: 2026-12-15
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
@@ -20,7 +20,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 - `fs.rs` — the fs instance: `FsOp`, `FsAllow`, `FsDeny`, `FsLayer`, `FsRules`, `Baseline`, `region`, `ReadRegion`; `FsWire`, the one wire shape of an fs layer, which `json.rs`'s mirror instantiates; `GrantStack::{judge, locate, read, refusal_fs, admits_fs}` turn evidence into a `Verdict` that marks a handle; `Ungoverned` is the user's-own-authority mint.
 - `exec.rs` — the exec instance: `Program`, `Subject`, `ExecAllow`, `ExecDeny`, `Veto`, `ExecRules`; `GrantStack::{admit, admit_name}` and `Admitted` ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]); `KernelRules` (`ExecRules::for_kernel`, `with_support`) is the table as the kernel holds it.
 - `deputy.rs` — `deputy_prefixes`: the prefixes a stack makes both exec-admitted and fs-writable; reports and never denies.
-- `json.rs` — raw mirrors, a stack's one schema (the policy types carry no serde), that serialise a stack and validate its paths without resolving them ([[map/core/transport|transport]]).
+- `json.rs` — raw mirrors, a stack's one schema (the types they stand for carry no serde; the leaves they name keep theirs), that serialise a stack and validate its paths without resolving them ([[map/core/transport|transport]]).
 - `lattice_tests.rs` — the algebra's law tests (`law_N_*`).
 
 ### `guard/` — the in-process enforcer

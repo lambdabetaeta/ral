@@ -8,20 +8,15 @@
 
 use crate::authority::policy::ReadRegion;
 use crate::path::tree::Walk;
-use crate::path::{Dir, Kind, LeafMode, LexicalPath, Reading, walk_dir};
+use crate::path::{Dir, Kind, LeafMode, Reading, walk_dir};
 use crate::protocol::probe::PathEntry;
 use crate::shell::runtime::Shell;
 use std::path::PathBuf;
 
-/// `spelling` at the engine's cwd.
-fn anchored(shell: &Shell, spelling: &str) -> LexicalPath {
-    shell.anchor(&PathBuf::from(spelling))
-}
-
 /// `dir` held and judged for reading, with the region that judges what is
 /// beneath it; `None` where it cannot be entered or read.
 fn open(shell: &Shell, dir: &str) -> Option<(ReadRegion, Dir<Reading>)> {
-    let entered = walk_dir(&anchored(shell, dir)).ok()?;
+    let entered = walk_dir(&shell.anchor(&PathBuf::from(dir))).ok()?;
     let judged = (shell.context.grants)
         .judge::<Reading, _>(shell.baseline(), entered)
         .ok()?;
@@ -60,7 +55,7 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
 /// target may leave the tree), judged for reading under the live grant;
 /// what it withholds or cannot be read counts zero.
 pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
-    Walk::all(&anchored(shell, root))
+    Walk::all(&shell.anchor(&PathBuf::from(root)))
         .readable_by(shell.context.grants.read_region(shell.baseline()))
         .bytes()
 }

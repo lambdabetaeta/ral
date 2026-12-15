@@ -136,7 +136,7 @@ impl Mirror for RawVia {
         Via::check(&self.0).map_err(|cause| DecodeFailure::new(DecodeCause::Via(cause)))
     }
     fn hydrate(&self) -> Via {
-        Via::try_from(self.0.clone()).expect("via checked before hydration")
+        Via::new(self.0.clone()).expect("via checked before hydration")
     }
     fn from_value(v: &Via) -> Result<Self, JsonEncodeFailure> {
         Ok(Self(v.tags().to_vec()))

@@ -547,7 +547,7 @@ fn record_json_nonfinite_bits_and_base64_use_existing_pure_validators() {
 }
 
 #[test]
-fn record_json_severances_use_repeated_borrowed_validation_and_later_checks() {
+fn record_json_severances_use_repeated_validation_and_later_checks() {
     for cause in [
         Severed::Refused(wire()),
         Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
@@ -558,7 +558,6 @@ fn record_json_severances_use_repeated_borrowed_validation_and_later_checks() {
             cause: cause.clone(),
         });
         let raw = RawSevered::from_value(&cause);
-        assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
     }
@@ -937,7 +936,7 @@ fn record_json_chat_all_content_arms_are_audited_structural_reuse() {
 }
 
 #[test]
-fn record_json_deep_malformed_severance_preserves_borrowed_consuming_failures() {
+fn record_json_deep_malformed_severance_fails_alike_each_time() {
     on_a_small_stack(|| {
         let deep = format!(
             "{}\"unit\"{}",
@@ -948,7 +947,6 @@ fn record_json_deep_malformed_severance_preserves_borrowed_consuming_failures() 
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw: RawSevered = decode_structural(doc.root()).unwrap();
         let first = raw.validate().unwrap_err();
-        assert_eq!(first, raw.validate().unwrap_err());
         assert_eq!(first, raw.validate().unwrap_err());
         assert!(
             matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "Refused" && field == "reason")

@@ -365,6 +365,16 @@ fn error_record_and_wire_envelopes_preserve_the_same_reason_but_not_the_same_pro
 fn the_wire_spelling_is_pinned() {
     let text = |frame: Frame| String::from_utf8(to_vec(&frame).unwrap()).unwrap();
     assert_eq!(text(Frame::Ping(7)), r#"{"Ping":7}"#);
+    for (probe, spelled) in [
+        (Probe::BindingCount, r#""BindingCount""#),
+        (Probe::EnvVar("X".into()), r#"{"EnvVar":"X"}"#),
+        (Probe::PathBytes("a/b".into()), r#"{"PathBytes":"a/b"}"#),
+    ] {
+        assert_eq!(
+            text(Frame::Probe(DispatchId(1), probe)),
+            format!(r#"{{"Probe":[1,{spelled}]}}"#)
+        );
+    }
     let engine = EngineSpec {
         proto_version: 1,
         installer: "recipe".into(),
@@ -782,10 +792,6 @@ fn every_probe_crosses_a_frame_whole() {
             frame
         );
     }
-    assert_eq!(
-        to_vec(&Frame::Probe(DispatchId(1), Probe::PathBytes("a/b".into()))).unwrap(),
-        br#"{"Probe":[1,{"PathBytes":"a/b"}]}"#
-    );
 }
 
 #[test]

@@ -202,17 +202,16 @@ fn sentence_only_severances_and_message_only_refusals_are_not_accepted() {
 }
 
 #[test]
-fn raw_severed_borrowed_and_consuming_validation_are_equal_and_repeatable() {
+fn raw_severed_validation_is_repeatable() {
     for value in severances() {
         let raw = RawSevered::from_value(&value);
-        assert_eq!(raw.validate(), Ok(value.clone()));
         assert_eq!(raw.validate(), Ok(value.clone()));
         assert_eq!(raw.validate(), Ok(value));
     }
 }
 
 #[test]
-fn raw_severed_borrowed_and_consuming_failures_keep_exact_paths() {
+fn raw_severed_failures_keep_exact_paths_and_repeat() {
     for (input, path) in [
         (
             r#"{"Refused":{"reason":{"variant":{"label":"unknown"}},"context":"report","hints":["one","two"]}}"#,
@@ -236,15 +235,14 @@ fn raw_severed_borrowed_and_consuming_failures_keep_exact_paths() {
     ] {
         let doc = json::JsonDocument::parse(input.as_bytes()).unwrap();
         let raw: RawSevered = json::decode_structural(doc.root()).unwrap();
-        let borrowed = raw.validate().unwrap_err();
-        assert_eq!(borrowed.path, path);
-        assert_eq!(raw.validate(), Err(borrowed.clone()));
-        assert_eq!(raw.validate(), Err(borrowed));
+        let error = raw.validate().unwrap_err();
+        assert_eq!(error.path, path);
+        assert_eq!(raw.validate(), Err(error));
     }
 }
 
 #[test]
-fn raw_severed_borrowed_validation_drains_deep_malformed_reason() {
+fn raw_severed_validation_drains_deep_malformed_reason() {
     on_a_small_stack(|| {
         let deep = RawFOValue::from_value(&deep_list(DEPTH));
         let bytes = json::serialize_structural(&deep, JsonFormat::Compact);

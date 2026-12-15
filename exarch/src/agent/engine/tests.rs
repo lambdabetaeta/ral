@@ -6,32 +6,26 @@
 #[cfg(unix)]
 mod wire;
 
-/// A refused probe severs naming the probe the transport refused, never one
-/// the caller restates beside it.
+/// A refused probe severs the engine with the transport's fault, the probe
+/// it names included.
 #[test]
-fn a_rejected_probe_severs_naming_the_probe_sent() {
+fn a_rejected_probe_severs_with_its_fault() {
     use super::*;
     use ral_core::fact::{ConnectionFaultProbeRejected, Probe, ProbeFailure};
 
-    for probe in [
-        Probe::Workers,
-        Probe::EnvVar("EXARCH_SCRATCH".into()),
-        Probe::PathBytes("/scratch".into()),
-    ] {
-        let fault = ConnectionFaultProbeRejected {
-            probe,
-            cause: ProbeFailure::Busy,
-        };
-        let engine = Engine::child(crate::boot::test_transport());
-        let failure = engine
-            .read::<()>(|_| Err(ProbeError::Rejected(fault.clone())))
-            .unwrap_err();
-        assert_eq!(
-            failure,
-            Severed::Faulted(ConnectionFault::ProbeRejected(fault))
-        );
-        assert_eq!(engine.severed(), Some(failure));
-    }
+    let fault = ConnectionFaultProbeRejected {
+        probe: Probe::PathBytes("/scratch".into()),
+        cause: ProbeFailure::Busy,
+    };
+    let engine = Engine::child(crate::boot::test_transport());
+    let failure = engine
+        .read::<()>(|_| Err(ProbeError::Rejected(fault.clone())))
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        Severed::Faulted(ConnectionFault::ProbeRejected(fault))
+    );
+    assert_eq!(engine.severed(), Some(failure));
 }
 
 #[test]

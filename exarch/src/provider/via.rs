@@ -150,7 +150,7 @@ mod tests {
         }
         assert_eq!(
             Via::parse("a,b,a"),
-            Err("upstream \"a\" is given twice".into())
+            Err("upstream 'a' is given twice".into())
         );
         assert_eq!(
             Via::try_from(Vec::new()),

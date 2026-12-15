@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
+verified_at_commit: 5921eff0
+verified_at_date: 2026-12-15
 anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, Hold, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
 
@@ -20,7 +20,7 @@ The flow is four steps:
 **The walk descends from the root through directory handles and splices every link itself.** Each open is relative to a handle it already holds, so a swap between steps changes which child is obtained and the transcript says which.
 
 - **A `Trace` is the evidence.** The root's identity; one `Step` per component opened, each with the name as the filesystem stores it, its `ObjectId` and its kind, all read from the handle just opened; and the missing tail, empty for an object, one name for a create target. Its `RealPath` is computed from the steps by the one constructor, so it cannot disagree with them. It also records, as `passed`, each link whose target the walk read and each directory a `..` climbed out of: what else a lookup of the spelling looks up.
-- **A `RealPath` is a position**: no link, `.` or `..` in it. A `Trace` is a position and the proof of having walked to it; it is made by the walk, or read off the same-host wire by a `Deserialize` that checks the shape of the whole.
+- **A `RealPath` is a position**: no link, `.` or `..` in it. A `Trace` is a position and the proof of having walked to it; it is made by the walk, or read off the same-host wire by `RawTrace::validate`, which checks the shape of the whole.
 - **A link is read through the handle held on it** and its target walked from the link's own directory, so no name is read twice. A `..` climbs out of the link's target, not out of the link's place, and pops the cursor rather than opening the kernel's parent.
 - **The stored name is the one the host can prove**, read through the handle, not asked of the string; how each host folds names is in [[internals/name-identity|name-identity]].
 - **Anchoring is not folding.** A logical consumer (`cd`, `within [dir: …]`, `absolute-path`, a display base) folds `.` and `..` explicitly; what reaches the disk is handed unfolded, so a path with `link/..` means what the kernel makes of it.

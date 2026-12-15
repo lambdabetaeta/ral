@@ -224,7 +224,7 @@ impl Seeded {
         assert!(
             agent
                 .engine()
-                .read(|transport| { transport.bindings() })
+                .read(|transport| transport.bindings())
                 .unwrap()
                 .iter()
                 .any(|binding| binding.name == "keep" && binding.preview == "1")
