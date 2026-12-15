@@ -349,9 +349,7 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     }
     /// [`RawFOValue::NODE`] is the one name this decoder hands over whole: a
     /// data node is walked by [`RawFOValue::validate`], not by serde.
-    /// [`FOValue::SERDE_NODE`] it never serves: a graph naming `FOValue`, or a
-    /// serde-through-`Datum` leaf, would panic on bad data alone, so it panics
-    /// on its first input instead.
+    /// [`FOValue::SERDE_NODE`] it refuses outright, on good input as on bad.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
         name: &'static str,

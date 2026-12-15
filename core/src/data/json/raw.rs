@@ -83,8 +83,10 @@ impl Serialize for FOValue {
 
 impl FOValue {
     /// The newtype name `FOValue`'s own serde asks for. It refuses bad data
-    /// through `custom`, which the structural decoder cannot carry, so that
-    /// decoder refuses the name on every input, good or bad.
+    /// through `custom`, which panics the structural decoder, so that decoder
+    /// refuses the name on every input: a graph naming `FOValue`, or a
+    /// serde-through-`Datum` leaf, fails its first test, not its first bad
+    /// input.
     pub(crate) const SERDE_NODE: &str = "ral::FOValue";
 }
 

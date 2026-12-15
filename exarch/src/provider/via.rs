@@ -87,14 +87,15 @@ impl Via {
     }
 }
 
-/// The refusal of `tag`, which `endpoints` does not list, naming those it does.
+/// The refusal of `tag`, which `endpoints` does not list, naming those it
+/// does; every tag escaped, as [`ViaFailure`] shows one.
 fn unlisted(tag: &str, endpoints: &[ProviderEndpoint]) -> String {
     if endpoints.is_empty() {
-        return format!("'{tag}' is not a listed upstream; none are listed");
+        return format!("{tag:?} is not a listed upstream; none are listed");
     }
-    let tags: Vec<_> = endpoints.iter().map(|e| e.tag.as_str()).collect();
+    let tags: Vec<_> = endpoints.iter().map(|e| format!("{:?}", e.tag)).collect();
     format!(
-        "'{tag}' is not a listed upstream; the listed ones are {}",
+        "{tag:?} is not a listed upstream; the listed ones are {}",
         tags.join(", ")
     )
 }
@@ -187,11 +188,11 @@ mod tests {
         let via = Via::parse("a,c").unwrap();
         assert_eq!(
             via.window(&endpoints, None),
-            Err("'c' is not a listed upstream; the listed ones are a, b".into())
+            Err(r#""c" is not a listed upstream; the listed ones are "a", "b""#.into())
         );
         assert_eq!(
             via.window(&[], None),
-            Err("'a' is not a listed upstream; none are listed".into())
+            Err(r#""a" is not a listed upstream; none are listed"#.into())
         );
     }
 }
