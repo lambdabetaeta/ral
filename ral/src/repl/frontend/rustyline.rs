@@ -6,7 +6,6 @@ mod keys;
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
-use ral_core::fact::ReservedKeyAction;
 use ral_core::io::terminal;
 use ral_core::io::terminal::TerminalState;
 use ral_core::shell::runtime::HookName;
@@ -26,7 +25,7 @@ use super::super::plugin::{lock, pop_buffer_stack, reset_editor_hooks};
 use super::super::prompt::PromptText;
 use super::{EditBuffer, Frontend, Read, report_invalid_utf8};
 use crate::protocol::EDITOR_HOOK;
-use crate::protocol::keys::FRONTEND_KEYS;
+use crate::protocol::keys::{FRONTEND_KEYS, FrontendKeyAction};
 use crate::protocol::rc::Keymap;
 use keys::{CtrlDHandler, bind_plugin_keys, key_seq, snapshot_history};
 use ral_core::text::char_to_byte;
@@ -90,10 +89,10 @@ impl RustylineFrontend {
         for (chords, action) in FRONTEND_KEYS {
             let event = key_seq(chords);
             match action {
-                ReservedKeyAction::Newline => {
+                FrontendKeyAction::Newline => {
                     rl.bind_sequence(event, Cmd::Newline);
                 }
-                ReservedKeyAction::ExternalEditor => {
+                FrontendKeyAction::ExternalEditor => {
                     rl.bind_sequence(
                         event,
                         EventHandler::Conditional(Box::new(ExternalEditorKey(
@@ -101,8 +100,6 @@ impl RustylineFrontend {
                         ))),
                     );
                 }
-                // The session's own; not in FRONTEND_KEYS.
-                ReservedKeyAction::Interrupt | ReservedKeyAction::EndOfFile => {}
             }
         }
         rl.set_helper(Some(RalHelper::new(engine, host.clone(), terminal)));

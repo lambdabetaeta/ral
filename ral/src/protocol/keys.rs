@@ -172,10 +172,27 @@ const fn ctrl(c: char) -> KeyChord {
     }
 }
 
+/// What a [`FRONTEND_KEYS`] key does: the reserved actions the frontend
+/// itself binds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FrontendKeyAction {
+    Newline,
+    ExternalEditor,
+}
+
+impl From<FrontendKeyAction> for ReservedKeyAction {
+    fn from(action: FrontendKeyAction) -> Self {
+        match action {
+            FrontendKeyAction::Newline => Self::Newline,
+            FrontendKeyAction::ExternalEditor => Self::ExternalEditor,
+        }
+    }
+}
+
 /// The frontend's own keys: the frontend binds exactly these, after the
 /// plugins' keys, and [`reserved_action`] refuses them to plugins.
-pub(crate) const FRONTEND_KEYS: [(&[KeyChord], ReservedKeyAction); 5] = [
-    (&[ctrl('j')], ReservedKeyAction::Newline),
+pub(crate) const FRONTEND_KEYS: [(&[KeyChord], FrontendKeyAction); 5] = [
+    (&[ctrl('j')], FrontendKeyAction::Newline),
     (
         &[KeyChord {
             name: KeyName::Enter,
@@ -183,7 +200,7 @@ pub(crate) const FRONTEND_KEYS: [(&[KeyChord], ReservedKeyAction); 5] = [
             alt: false,
             shift: true,
         }],
-        ReservedKeyAction::Newline,
+        FrontendKeyAction::Newline,
     ),
     (
         &[KeyChord {
@@ -192,10 +209,10 @@ pub(crate) const FRONTEND_KEYS: [(&[KeyChord], ReservedKeyAction); 5] = [
             alt: true,
             shift: false,
         }],
-        ReservedKeyAction::Newline,
+        FrontendKeyAction::Newline,
     ),
-    (&[ctrl('g')], ReservedKeyAction::ExternalEditor),
-    (&[CTRL_X, ctrl('e')], ReservedKeyAction::ExternalEditor),
+    (&[ctrl('g')], FrontendKeyAction::ExternalEditor),
+    (&[CTRL_X, ctrl('e')], FrontendKeyAction::ExternalEditor),
 ];
 
 /// Why a key is off-limits to plugins entirely, guard or not; the installer
@@ -214,7 +231,7 @@ pub(crate) fn reserved_action(chords: &[KeyChord]) -> Option<ReservedKeyAction> 
         FRONTEND_KEYS
             .iter()
             .find(|(keys, _)| keys.starts_with(chords) || chords.starts_with(keys))
-            .map(|&(_, action)| action)
+            .map(|&(_, action)| action.into())
     })
 }
 
