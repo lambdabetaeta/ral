@@ -433,6 +433,43 @@ fn malformed_captured_bytes_are_refused_where_they_are() {
     assert!(matches!(*error.cause, DecodeCause::Base64(_)));
 }
 
+/// A kept prefix longer than its stream's total is refused, never read as
+/// whole.
+#[test]
+fn a_capture_keeping_more_than_its_total_is_refused() {
+    let captured = |bytes: &[u8], total| {
+        let mut raw = RawRan::from_value(&ran(Ending::Ok(FOValue::Unit)));
+        raw.captured.as_mut().unwrap().stdout = RawRetained::from_value(&Retained {
+            bytes: bytes.to_vec(),
+            total,
+        });
+        encode_raw(&RawReport::Ran(raw))
+    };
+    let error = failure::<Report>(&captured(b"hi", 1));
+    assert_eq!(
+        error.path,
+        [
+            DataStep::Payload("Ran".into()),
+            DataStep::Field("captured".into()),
+            DataStep::Field("stdout".into()),
+        ]
+    );
+    assert_eq!(
+        *error.cause,
+        DecodeCause::CaptureOverrun(CaptureOverrun {
+            kept: 2u64.into(),
+            total: 1u64.into(),
+        })
+    );
+    assert_eq!(
+        error.cause.describe(),
+        "a capture keeps 2 bytes of its stream, which wrote only 1: a kept prefix is never longer than the total"
+    );
+    for total in [2, 3] {
+        assert!(from_slice::<Report>(&captured(b"hi", total)).is_ok());
+    }
+}
+
 #[test]
 fn every_frame_and_event_arm_preserves_successful_compact_pretty_shapes() {
     let refusal = wire(Reason::Protocol(Box::new(

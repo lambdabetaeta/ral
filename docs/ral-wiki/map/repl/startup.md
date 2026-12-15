@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e05b402a
-generated_at_date: 2026-12-14
+generated_at_commit: 2bc913f5
+generated_at_date: 2026-12-15
 covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/host/login_env.rs, core/src/role.rs, core/src/invocation.rs, ral/src/startup.rs, ral/src/cli.rs, ral/src/batch.rs, ral/src/engine.rs, ral/src/protocol/boot.rs, ral/src/platform.rs, ral/build.rs]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 - `bridge.rs` — `ral` invoked as `ral-sh` (`docs/SPEC.md` §16.7), consulted before argv is read as text.
   - `decide` is pure, over the arguments after argv[0]: any short cluster containing `c`, or any argument that is neither a short cluster nor `--login`, goes to `/bin/sh`; otherwise a cluster containing `l` or `i`, `--login`, or no arguments with stdin and stdout both terminals goes to ral, and anything else to `/bin/sh`. So `-l script.sh` reaches `/bin/sh` and `-l` alone reaches ral.
   - `/bin/sh` is a literal path, resolved through no environment; argv is forwarded as `OsString` untouched; a leading dash on argv[0] becomes `-sh`. The ral branch does not exec: the process continues as `ral`. The one exec is the silent site `Silent::RespawnPosixSh`.
-- `startup.rs` — `identify` serves a hidden role if argv names one, else reads argv as text (a non-UTF-8 argument is refused with status 2) and answers `Invocation::Shell(Mode)` or `Invocation::Exit(code)`. The roles it serves boot `engine::INSTALLERS`.
+- `startup.rs` — `identify` serves a hidden role if argv names one, else reads argv as text (a non-UTF-8 argument is refused with status 2) and answers `Invocation::Session(Mode)` or `Invocation::Exit(code)`. The roles it serves boot `engine::INSTALLERS`.
 - `engine.rs` — `INSTALLERS` holds the two `EngineInstaller`s, `repl` and `batch`. The batch surface is core plus `watch` and `surface`; the REPL surface adds the `_ed-*` builtins. `repl_root` seats the interactive session and `batch_root` decodes `BatchConfig` for the script's arguments; each registers the `boot` session hook, and `repl_root` also the `external-editor` hook. `_ral-boot` and `_external-editor` are hook-only natives, in neither surface. Both installers refuse a child engine's grant (`no_child_engines`). The rest of the engine half is mapped with what it serves ([[map/repl/loop|loop]], [[map/repl/plugins|plugins]], [[map/repl/frontend|frontend]]).
 - `cli.rs` — `Mode::from_argv` is the one entry through clap: `Interactive(InteractiveOpts)`, `Script`, or `Command`. Login is a flag on `InteractiveOpts`, so `-l -c …` and `-l script` still resolve to `Command` and `Script`. `reads_stdin_as_script` orders `-s`, then `-i`, then whether stdin is a terminal, which core's one probe (`stdin_is_terminal`, a console-handle check on Windows) answers; `adopts_login_env` needs login, no `--norc`, and a REPL.
 - `batch.rs` — `run_source` is the one place line endings are normalised. It boots an `IdentityTransport` from the `batch` installer, dispatches the boot hook, then dispatches the script as `Program::Source` (`--check`: `Program::Check`; `--audit`: with a trail). The terminal is `Leased` only if the process started in the foreground. The exit status is `Report::code`.

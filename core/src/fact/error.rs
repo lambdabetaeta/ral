@@ -19,16 +19,17 @@ mod state;
 pub use compile::{CompileFailure, CompilePhase, TypeErrorCount};
 pub use decode::{
     Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
-    Base64FailureInvalidLength, CardFailure, CheckDecisionFailure, DanglingNode, DecodeCause,
-    DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength, DurationOverflow,
-    FiniteBitsFailure, InvalidResidual, JsonEncodeCause, JsonEncodeCauseNonUnicodePath,
-    JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault,
-    JsonNumberTarget, JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
-    LexicalPathFailureNotWorkingDirectory, NodeSort, NoteFailure, NoteFailureTooLong,
-    OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure, RecIndex,
-    ReservedEnvironmentFailure, ResidualDefect, RowDefect, SchemeNames, SealSpellingFailure,
-    TimestampParseFailure, TraceDecodeFailure, TraceDecodeFailurePositionMismatch, UnguardedCycle,
-    UnresolvedRow, VarSort, VariableConflict, ViaFailure, ViaFailureDuplicateTag,
+    Base64FailureInvalidLength, CaptureOverrun, CardFailure, CheckDecisionFailure, DanglingNode,
+    DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength,
+    DurationOverflow, FiniteBitsFailure, InvalidResidual, JsonEncodeCause,
+    JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure,
+    JsonNumberFailure, JsonNumberFault, JsonNumberTarget, JsonShape, JsonShapeFailure,
+    JsonStringFailure, LexicalPathFailure, LexicalPathFailureNotWorkingDirectory, NodeSort,
+    NoteFailure, NoteFailureTooLong, OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure,
+    RecIndex, ReservedEnvironmentFailure, ResidualDefect, RowDefect, SchemeNames,
+    SealSpellingFailure, TimestampParseFailure, TraceDecodeFailure,
+    TraceDecodeFailurePositionMismatch, UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
+    ViaFailure, ViaFailureDuplicateTag,
 };
 pub use denial::{
     Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorFlag,

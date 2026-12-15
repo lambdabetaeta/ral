@@ -11,7 +11,7 @@
 
 ## Where
 
-`lint/tests/arch/ral_layering.rs`, over every production `crate::` reference between top-level modules (`main` counts as `lib`; `testkit` is skipped): `ral_modules_form_a_layered_dag` rejects a cycle and every violated `LAYERED` pair; `the_halves_meet_only_in_protocol` pins that `protocol` names no ral module, that `engine` reaches none of `repl`, `batch`, `cli` and `startup`, and that `batch` and `repl` never reach each other; `only_the_engine_names_a_shell` pins the ban on `Shell`, `Mooring`, `ValClos` and `VClosRef` outside `engine.rs`, `engine/` and `testkit.rs`. The layers are on [[map/repl|repl]].
+`lint/tests/arch/ral_layering.rs`, over every production `crate::` reference between top-level modules (`main` counts as `lib`; `testkit` is skipped): `ral_modules_form_a_layered_dag` rejects a cycle and every violated `LAYERED` pair; `the_halves_meet_only_in_protocol` pins that `protocol` names no ral module, that `engine` reaches none of `repl`, `batch`, `cli` and `startup`, and that `batch` and `repl` never reach each other; `only_the_engine_names_a_shell` pins the ban on the whole words `Shell`, `Mooring`, `ValClos` and `VClosRef` outside `engine.rs`, `engine/` and `testkit.rs`, so a module-qualified or renamed path is caught too; nothing else in `ral` is called `Shell`. The layers are on [[map/repl|repl]].
 
 ## See also
 

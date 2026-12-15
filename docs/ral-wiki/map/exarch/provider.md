@@ -25,11 +25,11 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Catalogs and selection
 
-- `models.rs`: `ModelCatalog` (memoised, disk-cached listings), `LiveSource`, `Listed`, `ProviderEndpoint`, `list_login`, `plan_models`, `listing_of`; `models/native.rs`: one `Native` row each for Anthropic, DeepSeek and Gemini, with `Native::of` the only adapter pick.
+- `models.rs`: `ModelCatalog` (memoised, disk-cached listings), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`, `listing_of`; `models/native.rs`: one `Native` row each for Anthropic, DeepSeek and Gemini, with `Native::of` the only adapter pick.
 - `listing.rs`: `FetchState`, `Fetches` and `Listing`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
-- `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off.
+- `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `Via::new` is its one constructor, so the flag, the saved state, a record and the picker all meet `check`.
 - `request.rs`: `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec` and `Toolset`, wire definitions only (dispatch is `agent::tools`).
 
 ## Allowances and cost

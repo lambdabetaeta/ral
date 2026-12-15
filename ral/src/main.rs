@@ -40,7 +40,7 @@ fn main() -> ExitCode {
     startup::adopt_process_dispositions();
 
     match startup::identify() {
-        Invocation::Shell(mode) => run(mode),
+        Invocation::Session(mode) => run(mode),
         Invocation::Exit(code) => code,
     }
 }

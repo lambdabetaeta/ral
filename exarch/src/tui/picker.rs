@@ -336,7 +336,10 @@ impl Picker {
             choice: Choice {
                 account: account.clone(),
                 model: model.clone(),
-                via: self.active_via().map(|tag| Via::one(tag.to_owned())),
+                // A listed endpoint has a tag, so this refuses nothing.
+                via: self
+                    .active_via()
+                    .and_then(|tag| Via::new(vec![tag.to_owned()]).ok()),
             },
             tuning: self.tuning(),
         })

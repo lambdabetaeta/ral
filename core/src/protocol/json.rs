@@ -13,8 +13,8 @@ use crate::data::json::{
 };
 use crate::environ::EnvVars;
 use crate::fact::{
-    DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DurationOverflow,
-    ErrorFact, JsonEncodeFailure, Probe, ProbeFailure, Reason,
+    CaptureOverrun, DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget,
+    DurationOverflow, ErrorFact, JsonEncodeFailure, Probe, ProbeFailure, Reason,
 };
 use crate::io::{Retained, RunIo, RunStdin, Streams};
 use crate::path::RawEnginePath;
@@ -440,8 +440,17 @@ fn raw_ending(value: &Ending) -> RawEnding {
 }
 impl RawRetained {
     fn validate(self) -> Result<Retained, DecodeFailure> {
+        let bytes = decode_base64(&self.bytes).map_err(|e| e.field("bytes"))?;
+        if bytes.len() as u64 > self.total {
+            return Err(DecodeFailure::new(DecodeCause::CaptureOverrun(
+                CaptureOverrun {
+                    kept: bytes.len().into(),
+                    total: self.total.into(),
+                },
+            )));
+        }
         Ok(Retained {
-            bytes: decode_base64(&self.bytes).map_err(|e| e.field("bytes"))?,
+            bytes,
             total: self.total,
         })
     }

@@ -401,6 +401,17 @@ record!(DurationOverflow {
     nanos: "nanos"
 });
 
+/// A captured stream keeping more bytes than it claims were written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureOverrun {
+    pub kept: Count,
+    pub total: Count,
+}
+record!(CaptureOverrun {
+    kept: "kept",
+    total: "total"
+});
+
 /// Why a named row cannot be used where it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowDefect {
@@ -572,6 +583,7 @@ pub enum DecodeCause {
     ReservedEnvironment(ReservedEnvironmentFailure),
     Via(ViaFailure),
     DurationOverflow(DurationOverflow),
+    CaptureOverrun(CaptureOverrun),
     Timestamp(TimestampParseFailure),
     UnresolvedRow(UnresolvedRow),
     UnknownBuiltin(String),
@@ -601,7 +613,8 @@ variant!(DecodeCause {
     OsStringPlatform(OsStringPlatformFailure): "os-string-platform", Path(PathDecodeFailure): "path",
     Trace(TraceDecodeFailure): "trace", SealSpelling(SealSpellingFailure): "seal-spelling",
     ReservedEnvironment(ReservedEnvironmentFailure): "reserved-environment", Via(ViaFailure): "via",
-    DurationOverflow(DurationOverflow): "duration-overflow", Timestamp(TimestampParseFailure): "timestamp",
+    DurationOverflow(DurationOverflow): "duration-overflow", CaptureOverrun(CaptureOverrun): "capture-overrun",
+    Timestamp(TimestampParseFailure): "timestamp",
     UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
     InvalidResidual(InvalidResidual): "invalid-residual", OpenClosure(String): "open-closure",
     TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
@@ -717,6 +730,11 @@ impl DecodeCause {
             Self::DurationOverflow(c) => format!(
                 "duration overflows: {} seconds and {} nanoseconds",
                 c.seconds, c.nanos
+            ),
+            Self::CaptureOverrun(c) => format!(
+                "a capture keeps {} of its stream, which wrote only {}: a kept prefix is never longer than the total",
+                crate::text::plural(c.kept.to_u64(), "byte"),
+                c.total
             ),
             Self::Timestamp(c) => format!("invalid timestamp {:?}: {}", c.text, c.detail),
             Self::UnresolvedRow(c) => c.describe(),
@@ -952,7 +970,7 @@ impl ViaFailure {
         match self {
             Self::Empty => "a via names at least one upstream".into(),
             Self::EmptyTag => "an upstream tag is empty".into(),
-            Self::DuplicateTag(c) => format!("upstream '{}' is given twice", c.tag),
+            Self::DuplicateTag(c) => format!("upstream {:?} is given twice", c.tag),
         }
     }
 }

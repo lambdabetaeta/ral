@@ -851,7 +851,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
         Forensic::TurnStarted {
             turn: u64::MAX,
             tuning: Tuning::default(),
-            via: Some(Via::one("upstream".into())),
+            via: Some(Via::parse("upstream").unwrap()),
         },
         Forensic::UsageDelta {
             usage: Usage::default(),

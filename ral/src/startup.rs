@@ -16,8 +16,8 @@ use std::process::ExitCode;
 
 /// What a `ral` process turned out to be.
 pub(crate) enum Invocation {
-    /// The shell itself, in the mode its arguments name.
-    Shell(Mode),
+    /// A shell session, in the mode its arguments name.
+    Session(Mode),
     /// Not the shell: a re-exec child that has already done its work, or an
     /// invocation refused before it could become one. Exit with this code.
     Exit(ExitCode),
@@ -49,7 +49,7 @@ pub(crate) fn identify() -> Invocation {
         return Invocation::Exit(ExitCode::from(code));
     }
     match text_args(argv) {
-        Ok(args) => Invocation::Shell(Mode::from_argv(&args)),
+        Ok(args) => Invocation::Session(Mode::from_argv(&args)),
         Err(refusal) => {
             errln!("{refusal}");
             Invocation::Exit(ExitCode::from(2))

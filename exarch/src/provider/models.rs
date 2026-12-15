@@ -195,7 +195,7 @@ impl ModelSource for LiveSource {
                 .data
                 .endpoints
                 .into_iter()
-                .map(ProviderEndpoint::from_wire)
+                .filter_map(ProviderEndpoint::from_wire)
                 .collect())
         })
     }
@@ -342,13 +342,15 @@ struct EndpointWire {
 }
 
 impl ProviderEndpoint {
-    fn from_wire(wire: EndpointWire) -> Self {
-        Self {
+    /// `None` for an endpoint without a tag: `provider.order` cannot name it,
+    /// so it is no upstream.
+    fn from_wire(wire: EndpointWire) -> Option<Self> {
+        (!wire.tag.is_empty()).then_some(Self {
             provider_name: wire.provider_name,
             tag: wire.tag,
             context_length: wire.context_length,
             quantization: wire.quantization,
-        }
+        })
     }
 }
 
@@ -708,6 +710,18 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| Err(ListFailure::Request("unreachable".into())))
         }
+    }
+
+    /// An endpoint without a tag is no upstream: no via could name it.
+    #[test]
+    fn a_tagless_endpoint_is_not_listed() {
+        let endpoint = |json| ProviderEndpoint::from_wire(serde_json::from_str(json).unwrap());
+        assert_eq!(endpoint(r#"{"provider_name":"p"}"#), None);
+        assert_eq!(endpoint(r#"{"provider_name":"p","tag":""}"#), None);
+        assert_eq!(
+            endpoint(r#"{"provider_name":"p","tag":"p/fp8"}"#).map(|e| e.tag),
+            Some("p/fp8".into())
+        );
     }
 
     #[test]

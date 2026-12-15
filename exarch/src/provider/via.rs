@@ -16,11 +16,6 @@ use std::collections::BTreeSet;
 pub struct Via(Vec<String>);
 
 impl Via {
-    /// One upstream: what the picker's via row chooses.
-    pub fn one(tag: String) -> Self {
-        Self(vec![tag])
-    }
-
     /// Comma-separated tags, as `--via` takes them.
     ///
     /// # Errors
@@ -29,7 +24,7 @@ impl Via {
         Self::try_from(s.split(',').map(str::to_owned).collect::<Vec<_>>())
     }
 
-    /// `tags` as a via.
+    /// `tags` as a via: the one constructor, so every via is checked.
     ///
     /// # Errors
     /// As [`Self::check`].
@@ -150,8 +145,11 @@ mod tests {
         }
         assert_eq!(
             Via::parse("a,b,a"),
-            Err("upstream 'a' is given twice".into())
+            Err("upstream \"a\" is given twice".into())
         );
+        let hostile = "a\n\u{1b}[2J";
+        let refusal = Via::parse(&format!("{hostile},{hostile}")).unwrap_err();
+        assert!(!refusal.contains(['\n', '\u{1b}']), "{refusal:?}");
         assert_eq!(
             Via::try_from(Vec::new()),
             Err("a via names at least one upstream".into())
