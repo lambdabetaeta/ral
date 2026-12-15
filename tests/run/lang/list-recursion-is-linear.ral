@@ -1,0 +1,14 @@
+# Walking shared chunks on each drop makes both loops quadratic.
+# At 100 000 elements that exceeds the corpus timeout.
+let sum = { |xs acc|
+    if !{is-empty $xs} { return $acc } else {
+        let [x, ...rest] = $xs
+        sum $rest $[$acc + $x]
+    }
+}
+echo !{sum !{range 0 100000} 0}
+
+let build = { |i n acc|
+    if $[$i == $n] { return $acc } else { build $[$i + 1] $n [...$acc, $i] }
+}
+echo !{length !{build 0 100000 []}}

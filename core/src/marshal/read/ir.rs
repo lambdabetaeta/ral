@@ -5,9 +5,9 @@ use crate::data::Bytes;
 use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure, RecIndex, SchemeNames};
 use crate::ir::{
-    Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, Key, MapEntryV, Module, Name, Node,
-    Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel, UpdateFields, Val,
-    ValListElem,
+    Argv, CaseArm, Comp, CompKind, DefineSchemes, Element, Exec, FieldMap, Fields, FieldsOf, Key,
+    MapEntryV, Module, Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource,
+    Toplevel, UpdateFields, Val, ValListElem,
 };
 use crate::source::Spanned;
 use crate::ty::{RawGraph, RawSite, Scheme, Site};
@@ -31,7 +31,9 @@ pub(super) fn admit_val(value: &Val<RawData>) -> Result<Val, DecodeFailure> {
             .iter()
             .enumerate()
             .map(|(index, value)| {
-                admit_spanned_val(value).map_err(|error| error.index(index.into()))
+                admit_spanned_val(value)
+                    .map(Element::from)
+                    .map_err(|error| error.index(index.into()))
             })
             .collect::<Result<_, _>>()
             .map(|items| Val::List(Node::new(items)))
@@ -64,11 +66,9 @@ fn admit_spanned_val(value: &Spanned<Val<RawData>>) -> Result<Spanned<Val>, Deco
     })
 }
 
-type RawFields = [(Name, Spanned<Val<RawData>>)];
-
 /// The fields of a record, map, `within` or `grant`: strictly ascending, as
 /// the persistent map they become is searched by key.
-fn admit_sorted_fields(fields: &RawFields) -> Result<Fields, DecodeFailure> {
+fn admit_sorted_fields(fields: &FieldsOf<RawData>) -> Result<Fields, DecodeFailure> {
     let keys = fields.iter().map(|(key, _)| key);
     for (index, (before, key)) in keys.clone().zip(keys.skip(1)).enumerate() {
         let cause = match before.cmp(key) {
@@ -80,11 +80,13 @@ fn admit_sorted_fields(fields: &RawFields) -> Result<Fields, DecodeFailure> {
             .index(0usize.into())
             .index((index + 1).into()));
     }
-    admit_entries(fields)
+    admit_entries::<Element, _>(fields.entries())
 }
 
 /// The fields of a record update: written order, each key once.
-fn admit_update_fields(fields: &RawFields) -> Result<UpdateFields, DecodeFailure> {
+fn admit_update_fields(
+    fields: &[(Name, Spanned<Val<RawData>>)],
+) -> Result<UpdateFields, DecodeFailure> {
     let mut seen = HashSet::with_capacity(fields.len());
     for (index, (key, _)) in fields.iter().enumerate() {
         if !seen.insert(key) {
@@ -95,19 +97,18 @@ fn admit_update_fields(fields: &RawFields) -> Result<UpdateFields, DecodeFailure
             );
         }
     }
-    admit_entries(fields)
+    admit_entries(fields.iter().map(|(key, value)| (key, value)))
 }
 
-fn admit_entries<C: FromIterator<(Name, Spanned<Val>)>>(
-    entries: &RawFields,
+fn admit_entries<'a, V: From<Spanned<Val>>, C: FromIterator<(Name, V)>>(
+    entries: impl Iterator<Item = (&'a Name, &'a Spanned<Val<RawData>>)>,
 ) -> Result<C, DecodeFailure> {
     on_json_stack(|| {
         entries
-            .iter()
             .enumerate()
             .map(|(index, (name, value))| {
                 admit_spanned_val(value)
-                    .map(|value| (name.clone(), value))
+                    .map(|value| (name.clone(), V::from(value)))
                     .map_err(|error| error.index(1usize.into()).index(index.into()))
             })
             .collect()

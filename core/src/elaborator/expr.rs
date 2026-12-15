@@ -5,7 +5,7 @@ use super::{
 };
 
 use crate::compile::CompileError;
-use crate::ir::{Fields, FieldsNode, Key, Prim};
+use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
 use crate::syntax::parser::ParseError;
 use crate::typecheck::TypeError;
@@ -487,7 +487,7 @@ impl Elaborator<'_> {
     }
 
     fn options(&mut self, opts: &Options, binds: &mut Vec<(Pattern, Comp)>) -> Arc<FieldsNode> {
-        FieldsNode::new(self.fields(opts.iter().map(|(key, value)| (key, value)), binds))
+        FieldsNode::from_entries(self.fields(opts.iter().map(|(key, value)| (key, value)), binds))
     }
 
     /// A plain record or map literal's entries, elaborated in written order. A
@@ -497,7 +497,7 @@ impl Elaborator<'_> {
         &mut self,
         items: impl IntoIterator<Item = (&'a String, &'a Spanned<Ast>)>,
         binds: &mut Vec<(Pattern, Comp)>,
-    ) -> Fields {
+    ) -> Vec<(Name, Spanned<Val>)> {
         let mut written: Vec<(Name, _)> = items
             .into_iter()
             .map(|(key, value)| (key.as_str().into(), self.spanned_val(value, binds)))
@@ -512,6 +512,6 @@ impl Elaborator<'_> {
             repeats.sort_by_key(|error| error.pos.map(|span| span.start));
             self.refuse(CompileError::Types(repeats));
         }
-        written.into_iter().collect()
+        written
     }
 }

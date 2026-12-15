@@ -14,8 +14,8 @@ use super::error::{
 use super::table::{self, Table};
 use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
 use crate::ir::{
-    Argv, CommandName, CommandWord, Comp, CompKind, Exec, Fields, FieldsNode, GroupNode, Name,
-    Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
+    Argv, CommandName, CommandWord, Comp, CompKind, Exec, FieldMap, Fields, FieldsNode, GroupNode,
+    Name, Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Head, Label, RefusedArg, Scheme, Site};
@@ -72,7 +72,7 @@ pub(super) fn written(value: &Val) -> Option<&str> {
 
 /// Written fields ordered by their value spans; `Fields` itself is alphabetical.
 pub(super) fn in_span_order(fields: &Fields) -> Vec<(&Name, &Spanned<Val>)> {
-    let mut written: Vec<_> = fields.iter().collect();
+    let mut written: Vec<_> = fields.entries().collect();
     written.sort_by_key(|(_, value)| value.span.map(|span| span.start));
     written
 }

@@ -1,10 +1,10 @@
 //! The marshalled form: environment rows first, each naming only earlier rows;
 //! a value names a row and holds no value.
 
-use crate::ir::{IrData, Name, Val};
+use crate::ir::{Element, IrData, Name, Val};
 use crate::shell::grant::RawSpawnGrant;
 use crate::shell::runtime::{FrameKind, RawContext, Terms};
-use crate::source::{SourceDb, Spanned};
+use crate::source::SourceDb;
 use crate::ty::{Fixings, RawGraph, RawSite};
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ impl IrData for RawData {
     /// Checked by `Site::new` once decoded.
     type Site = RawSite;
     /// Pairs as written: any order, any repeat, until admission.
-    type Fields = Vec<(Name, Spanned<Val<Self>>)>;
+    type Fields = Vec<(Name, Element<Self>)>;
 }
 
 pub(super) type RowId = u32;

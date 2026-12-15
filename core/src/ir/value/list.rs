@@ -1,10 +1,10 @@
 //! Lists: one-layer views, and the lists built from other lists.
 
 use super::{VClosRef, ValClos};
-use crate::ir::{Env, Node, Val};
+use crate::ir::{Element, Env, Node, Val};
 use crate::source::Spanned;
 
-type Items = imbl::Vector<Spanned<Val>>;
+type Items = imbl::Vector<Element>;
 
 /// A list's elements and the environment closing them.
 #[derive(Debug, Clone, Copy)]
@@ -15,7 +15,7 @@ impl ValClos {
         let mut env = Env::EMPTY;
         let items = items
             .into_iter()
-            .map(|item| Spanned::synthetic(env.place(item)))
+            .map(|item| Element::from(Spanned::synthetic(env.place(item))))
             .collect();
         Self::rooted(items, env)
     }
@@ -48,7 +48,7 @@ impl<'a> ListRef<'a> {
     pub fn snoc(self, last: ValClos) -> ValClos {
         let mut env = self.1.clone();
         let mut items = self.0.clone();
-        items.push_back(Spanned::synthetic(env.place(last)));
+        items.push_back(Element::from(Spanned::synthetic(env.place(last))));
         ValClos::rooted(items, env)
     }
     /// `[...self, ...other]`: the larger side keeps its environment and takes
@@ -79,7 +79,7 @@ impl<'a> ListRef<'a> {
         let mut env = self.1.clone();
         let items = guest
             .iter()
-            .map(|elem| Spanned::synthetic(env.place(elem.into_owned())))
+            .map(|elem| Element::from(Spanned::synthetic(env.place(elem.into_owned()))))
             .collect();
         (env, items)
     }

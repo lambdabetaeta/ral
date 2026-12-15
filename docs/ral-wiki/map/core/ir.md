@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 8680f34d
+generated_at_date: 2026-12-15
 covers_paths: [core/src/ir.rs, core/src/ir/env.rs, core/src/ir/op.rs, core/src/ir/pattern.rs, core/src/ir/redirect.rs, core/src/ir/value.rs, core/src/ir/value/list.rs, core/src/ir/value/map.rs, core/src/ir/tests.rs]
 ---
 
@@ -14,6 +14,7 @@ covers_paths: [core/src/ir.rs, core/src/ir/env.rs, core/src/ir/op.rs, core/src/i
 - `Comp` is `Spanned<CompKind>`. `CompKind` has the control forms (`Return`, `Force`, `Lam`, `App`, `Bind`, `Seq`, `Rec`, `If`, `Case`, `Try`, `Guard`, `Capture`), `Prim`, and the shell layer (`Exec`, `Pipeline`, `Redirect`, `Within`, `Grant`, `Spawn`, `Gather`, `Audit`, `Tilde`, `Use`, and the runtime-only `Builtin`).
 - `Prim` — operations on values only: `Binary`, `Negate`, `Not`, `Render`, `Concat`, `Decode`, `Index`, `Update`, `List`, `Map`; `Prim::operands` is the common traversal.
 - `Exec { head, argv, redirects, site }` with `CommandWord`/`CommandName` (the structured head) and `Argv` (list slots admitting spreads); `site` is the sealed boundary type, `None` off a boundary.
+- `Element` — one spanned `Val` of a list, record or map node; its `Drop` hands a nesting value to the dismantler ([[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]]).
 - `Node<S>`, `Occ`, `Mentions` — a node shares its shape with the names it mentions, computed on first use; `ThunkNode`, `ListNode`, `FieldsNode` and `GroupNode` are the aliases. Serde carries the shape alone, so a decoded node recomputes its occ.
 - `Name = Arc<str>`; `synthetic` and `is_synthetic` mint and recognise compiler-written names (`%…`).
 - `SiteMap` — rebuilds a tree with each `Exec` site replaced by its image; used when the checker seals a unit ([[map/core/typecheck|typecheck]]).

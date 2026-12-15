@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: f8b419ad
-verified_at_date: 2026-12-14
+verified_at_commit: 8680f34d
+verified_at_date: 2026-12-15
 anchors: [Val, CompKind::Builtin, ValClos, VClosRef, VClosRef::sub, VClosRef::view, VClosRef::into_owned, VClosRef::peel_variants, ValClos::close, ValClos::thunk, ListRef::snoc, ListRef::concat, ListRef::suffix, Env::place, BuiltinEntry::eta, BuiltinEntry::residual, Stack::settle, Handle::Withheld, Marshalled, outcome_value, FOValue::tokens, assemble]
 ---
 
@@ -80,8 +80,8 @@ variables bound in ρ.** A list is ⟨[x₀…xₙ], {xᵢ ↦ vᵢ}⟩, a map
     restricting at every step would make a loop over a list O(n²).
   - *maps* are built fresh (`ValClos::map`); the last pair wins.
 - **Nodes are persistent, occurrences lazy.** A list node holds
-  `imbl::Vector<Spanned<Val>>`; a record or map node holds
-  `imbl::OrdMap<Name, Spanned<Val>>`, sorted and distinct by construction. A
+  `imbl::Vector<Element>`; a record or map node holds
+  `imbl::OrdMap<Name, Element>`, sorted and distinct by construction. A
   `Node`'s occurrence set is computed on first use (`OnceLock`): only source
   literals are restricted at formation, so a built node never pays for one.
 - **Fields are an `IrData` associated type**, like `Bytes` and `Scheme`: the
@@ -144,9 +144,10 @@ inherited image** ([[invariants/no-live-handle-reaches-a-child|no live handle re
   size. Compiled bounds: `Env ≤ 16`, `ValClos ≤ 48`, `Frame ≤ 128` bytes.
   Fused return avoids a per-result syntax allocation; larger values and η's
   binds remain real costs.
-- **Every traversal of a value closure is a loop.** Dropping is trampolined: a
-  dying value queues each environment and each uniquely owned list, record or
-  map node it alone owns, and a tag spine is walked in a loop. Marshalling,
+- **Every traversal of a value closure is a loop.** A closure queues its
+  nonempty environment. Both closures and dying list, record or map elements
+  queue their value if it nests. The drain peels tags in a loop and leaves
+  [[invariants/a-drop-costs-what-dies|shared chunks untouched]]. Marshalling,
   structural equality, ral's `==`, display, the size estimate and the
   live-work check run over explicit stacks. A value of any nesting is
   traversed in constant stack. Raw IR owners claim no such safety.
@@ -172,7 +173,7 @@ partitions.
 
 ## Where
 
-- `core/src/ir.rs`: `Val`, `Node`, `IrData` and its `Fields`, `CompKind::Builtin`;
+- `core/src/ir.rs`: `Val`, `Node`, `Element`, `IrData` and its `Fields`, `CompKind::Builtin`;
   it names `crate::builtin` and the `Handle` of `crate::shell::concurrency`, nothing else in
   `crate::shell`.
 - `core/src/ir/value.rs`: `ValClos`, `VClosRef`, `View`, the drop trampoline;

@@ -385,7 +385,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::Within {
-                opts: Node::new(Fields::unit("a".into(), b())),
+                opts: Node::new(Fields::unit("a".into(), b().into())),
                 body: Val::Unit,
             },
             vec![
@@ -405,7 +405,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::Grant {
-                caps: Node::new(Fields::unit("a".into(), b())),
+                caps: Node::new(Fields::unit("a".into(), b().into())),
                 body: Val::Unit,
             },
             vec![

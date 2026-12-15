@@ -2,7 +2,7 @@
 
 use super::control::JoinArm;
 use super::{Expected, Generator, Owed, written};
-use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
+use crate::ir::{Comp, CompKind, Element, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Binders, Ty};
 use crate::typecheck::builtins::{Arm, audit_record};
@@ -147,7 +147,10 @@ impl Generator {
                 let node = self.with_span(value.span, |this| {
                     this.check_option(label, &value.item, value.span, table, instance)
                 });
-                (label.clone(), Spanned::with_span(value.span, node))
+                (
+                    label.clone(),
+                    Element::from(Spanned::with_span(value.span, node)),
+                )
             })
             .collect();
         let missing: Vec<_> = table
@@ -189,7 +192,10 @@ impl Generator {
                     .into_iter()
                     .map(|(label, value)| {
                         let node = self.arm(&value.item, Arm::Named(label), value.span);
-                        (label.clone(), Spanned::with_span(value.span, node))
+                        (
+                            label.clone(),
+                            Element::from(Spanned::with_span(value.span, node)),
+                        )
                     })
                     .collect();
                 Val::Map(FieldsNode::new(nodes))
@@ -279,10 +285,8 @@ impl Generator {
     ) -> (CompId, CompKind) {
         let opts = self.check_options(opts, declared(Form::Within), None);
         let (cty, _, body) = self.scope(|this| {
-            if let Some(Spanned {
-                item: Val::Map(entries),
-                ..
-            }) = opts.shape().get("handlers")
+            if let Some(handlers) = opts.shape().get("handlers")
+                && let Val::Map(entries) = &handlers.item
             {
                 for name in entries.shape().keys() {
                     this.env.bind_handler(name.to_string());
@@ -428,11 +432,10 @@ mod tests {
     }
 
     fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
-        FieldsNode::new(
+        FieldsNode::from_entries(
             entries
                 .into_iter()
-                .map(|(key, value)| (Name::from(key), value))
-                .collect(),
+                .map(|(key, value)| (Name::from(key), value)),
         )
     }
 

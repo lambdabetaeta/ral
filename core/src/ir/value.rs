@@ -8,7 +8,6 @@ use crate::io::terminal::{InteractiveMode, TerminalState};
 use crate::ir::{Binding, Comp, CompKind, Env, Name, Node, Val};
 use crate::shell::concurrency::{Handle, HandleInner};
 use crate::ty::{Binders, Head, Scheme, Ty, closed_record};
-use either::Either;
 use std::fmt;
 use std::sync::Arc;
 
@@ -38,7 +37,7 @@ fn first_unbound(val: &Val, env: &Env) -> Result<(), Name> {
 #[derive(Debug, Clone, Copy)]
 pub struct VClosRef<'a>(&'a Val, &'a Env);
 
-/// What a dying value alone owns.
+/// A value or environment whose drop in place could recurse without bound.
 enum Owned {
     Env(Env),
     Val(Val),
@@ -52,12 +51,15 @@ fn nests(val: &Val) -> bool {
     )
 }
 
+pub(super) fn release(val: &mut Val) {
+    if nests(val) {
+        dismantle(Owned::Val(std::mem::replace(val, Val::Unit)));
+    }
+}
+
 impl Drop for ValClos {
     fn drop(&mut self) {
-        let val = std::mem::replace(&mut self.0, Val::Unit);
-        if nests(&val) {
-            dismantle(Owned::Val(val));
-        }
+        release(&mut self.0);
         let env = std::mem::take(&mut self.1);
         if !env.is_empty() {
             dismantle(Owned::Env(env));
@@ -101,20 +103,10 @@ fn dismantle(owned: Owned) {
     }
 }
 
-/// Queue the nested values of `val` that nothing else holds.
+/// Peel tags here. The terminal drops in place; its elements queue themselves.
 fn take_apart(mut val: Val) {
     while let Val::Variant { payload, .. } = val {
         val = *payload;
-    }
-    let children = match val {
-        Val::List(node) => Arc::into_inner(node)
-            .map(|node| Either::Left(node.into_shape().into_iter().map(|elem| elem.item))),
-        Val::Record(node) | Val::Map(node) => Arc::into_inner(node)
-            .map(|node| Either::Right(node.into_shape().into_iter().map(|(_, elem)| elem.item))),
-        _ => None,
-    };
-    for child in children.into_iter().flatten().filter(nests) {
-        dismantle(Owned::Val(child));
     }
 }
 
@@ -824,7 +816,10 @@ pub(crate) fn deep_list_chain(n: usize, foot: ValClos) -> ValClos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::FOValue;
+    use crate::ir::Element;
     use crate::source::Spanned;
+    use crate::test_helper::deep::{DEPTH, deep_spine};
 
     /// `n` tags over `foot`, in one spine.
     fn deep_tag_chain(n: usize, foot: ValClos) -> ValClos {
@@ -1058,13 +1053,28 @@ mod tests {
         });
     }
     #[test]
+    fn a_first_order_list_holding_a_deep_tag_chain_drops_on_a_small_stack() {
+        on_small_stack(|| {
+            let items = vec![deep_spine(DEPTH)].into();
+            drop(ValClos::from(FOValue::List { items }));
+        });
+    }
+    #[test]
+    fn a_standalone_element_holding_a_deep_tag_chain_drops_on_a_small_stack() {
+        on_small_stack(|| {
+            let spine: Val = (0..DEPTH).fold(Val::Unit, |inner, _| Val::Variant {
+                label: "t".into(),
+                payload: Box::new(inner),
+            });
+            drop(Element::from(Spanned::synthetic(spine)));
+        });
+    }
+    #[test]
     fn a_deep_list_chain_is_traversed_in_constant_stack() {
-        const DEPTH: usize = 200_000;
         traversals_hold_in_constant_stack(|foot| deep_list_chain(DEPTH, foot), 2 * DEPTH + 1, 8);
     }
     #[test]
     fn a_deep_tag_chain_is_traversed_in_constant_stack() {
-        const DEPTH: usize = 200_000;
         traversals_hold_in_constant_stack(
             |foot| deep_tag_chain(DEPTH, foot),
             3 * DEPTH + 1,

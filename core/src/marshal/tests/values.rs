@@ -4,7 +4,7 @@ use crate::fact::{
     ProtocolFailure, Reason, ResidualDefect, RowDefect, UnresolvedRow,
 };
 use crate::ir::{
-    Comp, CompKind, Name, Node, Prim, VClosRef, Val, ValClos, View, block_over, captured,
+    Comp, CompKind, Element, Name, Node, Prim, VClosRef, Val, ValClos, View, block_over, captured,
 };
 use crate::marshal::wire::{self, RawData, Row, Value, Wire};
 use crate::marshal::{self, Marshalled};
@@ -535,7 +535,7 @@ fn duplicate_environment_names_are_refused_at_the_duplicate() {
 }
 
 type RawVal = Val<RawData>;
-type RawPairs = Vec<(Name, Spanned<RawVal>)>;
+type RawPairs = Vec<(Name, Element<RawData>)>;
 /// A node's constructor and the path to its fields.
 type NodeCase = (fn(RawPairs) -> RawVal, Vec<DataStep>);
 
@@ -562,7 +562,7 @@ fn parent_over(val: RawVal) -> (Marshalled, Vec<DataStep>) {
 
 fn pairs(keys: &[&str]) -> RawPairs {
     keys.iter()
-        .map(|key| ((*key).into(), Spanned::synthetic(Val::Unit)))
+        .map(|key| ((*key).into(), Spanned::synthetic(Val::Unit).into()))
         .collect()
 }
 

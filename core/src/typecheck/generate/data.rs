@@ -2,7 +2,7 @@
 
 use super::{Generator, written};
 use crate::ir::{
-    ArithOp, BinaryOp, CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim,
+    ArithOp, BinaryOp, CommandName, CommandWord, Element, Fields, FieldsNode, Key, MapEntryV, Prim,
     Redirects, UpdateFields, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
@@ -64,7 +64,7 @@ impl Generator {
         for (key, value) in super::in_span_order(entries) {
             let (ty, node) = self.field_val(value);
             tys.insert(key.as_ref(), ty);
-            nodes.insert(key.clone(), node);
+            nodes.insert(key.clone(), Element::from(node));
         }
         let fields = entries
             .keys()
@@ -121,7 +121,7 @@ impl Generator {
                 self.with_span(value.span, |this| {
                     this.equate(value_ty, elem, Reason::MapElem);
                 });
-                (key.clone(), node)
+                (key.clone(), Element::from(node))
             })
             .collect();
         (self.u.map(elem), FieldsNode::new(nodes))
@@ -482,11 +482,10 @@ mod tests {
     use std::borrow::Cow;
 
     fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
-        FieldsNode::new(
+        FieldsNode::from_entries(
             entries
                 .into_iter()
-                .map(|(key, value)| (Name::from(key), value))
-                .collect(),
+                .map(|(key, value)| (Name::from(key), value)),
         )
     }
 

@@ -398,11 +398,10 @@ fn occ_is_sorted_distinct_and_includes_nested_nodes() {
 }
 
 fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
-    FieldsNode::new(
+    FieldsNode::from_entries(
         entries
             .into_iter()
-            .map(|(key, value)| (Name::from(key), value))
-            .collect(),
+            .map(|(key, value)| (Name::from(key), value)),
     )
 }
 
@@ -410,9 +409,10 @@ fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
 /// occ it was built with.
 #[test]
 fn a_node_crosses_the_wire_as_its_shape() {
-    let node = ListNode::new(vec![svar("a"), svar("a"), svar("b")].into());
+    let items = [svar("a"), svar("a"), svar("b")];
+    let shape_wire = serde_json::to_string(&items).expect("serialize shape");
+    let node = ListNode::new(items.map(Element::from).into());
     let wire = serde_json::to_string(&node).expect("serialize node");
-    let shape_wire = serde_json::to_string(node.shape()).expect("serialize shape");
     assert_eq!(wire, shape_wire, "the wire carries the shape alone");
 
     let decoded: Arc<ListNode> = serde_json::from_str(&wire).expect("deserialize node");

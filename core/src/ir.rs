@@ -44,31 +44,57 @@ pub trait IrData: Debug + Clone + PartialEq {
     type Site: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     /// A record or map node's fields: sorted and distinct at run time, the
     /// pairs as written on the wire, where admission checks them.
-    type Fields: FieldMap<Val = Val<Self>>
-        + FromIterator<(Name, Spanned<Val<Self>>)>
+    type Fields: FieldMap<Data = Self>
+        + FromIterator<(Name, Element<Self>)>
         + Debug
         + Clone
         + PartialEq;
+    /// Leave the value in place for Rust to drop unless the representation defers it.
+    fn release(_: &mut Val<Self>) {}
+}
+
+/// A list, record or map element. `imbl` drops it with the last reference to its chunk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent, bound = "")]
+pub struct Element<D: IrData = RuntimeData>(Spanned<Val<D>>);
+
+impl<D: IrData> std::ops::Deref for Element<D> {
+    type Target = Spanned<Val<D>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<D: IrData> From<Spanned<Val<D>>> for Element<D> {
+    fn from(value: Spanned<Val<D>>) -> Self {
+        Self(value)
+    }
+}
+
+impl<D: IrData> Drop for Element<D> {
+    fn drop(&mut self) {
+        D::release(&mut self.0.item);
+    }
 }
 
 /// The fields of a record or map node, as its representation reads them.
 pub trait FieldMap {
-    type Val;
+    type Data: IrData;
     /// In stored order: ascending by key at run time.
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Self::Val>)>;
+    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<Self::Data>>)>;
 }
 
-impl<D: IrData> FieldMap for imbl::OrdMap<Name, Spanned<Val<D>>> {
-    type Val = Val<D>;
+impl<D: IrData> FieldMap for imbl::OrdMap<Name, Element<D>> {
+    type Data = D;
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter()
+        self.iter().map(|(name, elem)| (name, &**elem))
     }
 }
 
-impl<D: IrData> FieldMap for Vec<(Name, Spanned<Val<D>>)> {
-    type Val = Val<D>;
+impl<D: IrData> FieldMap for Vec<(Name, Element<D>)> {
+    type Data = D;
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter().map(|(name, value)| (name, value))
+        self.iter().map(|(name, elem)| (name, &**elem))
     }
 }
 
@@ -81,7 +107,10 @@ impl IrData for RuntimeData {
     type Bytes = Bytes;
     type Scheme = std::sync::Arc<crate::ty::Scheme>;
     type Site = Arc<Site>;
-    type Fields = imbl::OrdMap<Name, Spanned<Val<Self>>>;
+    type Fields = imbl::OrdMap<Name, Element>;
+    fn release(val: &mut Val) {
+        value::release(val);
+    }
 }
 
 // ── Values ──────────────────────────────────────────────────────────────
@@ -158,10 +187,6 @@ impl<S> Node<S> {
         &self.shape
     }
 
-    pub(crate) fn into_shape(self) -> S {
-        self.shape
-    }
-
     pub(crate) fn occ(&self) -> &Occ
     where
         S: Mentions,
@@ -200,7 +225,7 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for Node<S> {
 
 pub type ThunkNode<D = RuntimeData> = Node<Arc<Comp<D>>>;
 pub type GroupNode<D = RuntimeData> = Node<Box<[(Name, Arc<Comp<D>>)]>>;
-pub type ListNode<D = RuntimeData> = Node<imbl::Vector<Spanned<Val<D>>>>;
+pub type ListNode<D = RuntimeData> = Node<imbl::Vector<Element<D>>>;
 /// A node's fields under `D`'s representation. Derives see no projection of
 /// `D` through the alias, so none adds a bound that recurses through `Val`.
 pub type FieldsOf<D> = <D as IrData>::Fields;
@@ -233,7 +258,7 @@ impl<D: IrData> Mentions for Box<[Spanned<Val<D>>]> {
     }
 }
 
-impl<D: IrData> Mentions for imbl::Vector<Spanned<Val<D>>> {
+impl<D: IrData> Mentions for imbl::Vector<Element<D>> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for elem in self {
             elem.item.mentions(out);
@@ -241,7 +266,7 @@ impl<D: IrData> Mentions for imbl::Vector<Spanned<Val<D>>> {
     }
 }
 
-impl<F: FieldMap<Val: Mentions>> Mentions for F {
+impl<F: FieldMap> Mentions for F {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for (_key, value) in self.entries() {
             value.item.mentions(out);
@@ -338,7 +363,7 @@ impl<D: IrData> Val<D> {
 
     /// A plain list literal with no spread.
     pub(crate) fn list(items: impl IntoIterator<Item = Spanned<Self>>) -> Self {
-        Self::List(Node::new(items.into_iter().collect()))
+        Self::List(Node::new(items.into_iter().map(Element::from).collect()))
     }
 
     /// The value under its tag spine.
@@ -434,15 +459,28 @@ impl<D: IrData> Val<D> {
     }
 }
 
+impl FieldsNode {
+    pub(crate) fn from_entries(
+        entries: impl IntoIterator<Item = (Name, Spanned<Val>)>,
+    ) -> Arc<Self> {
+        Self::new(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, Element::from(value)))
+                .collect(),
+        )
+    }
+}
+
 impl Val<RuntimeData> {
     /// `[key: val, …]`; the last of a repeated key wins.
     pub(crate) fn record(entries: impl IntoIterator<Item = (Name, Spanned<Self>)>) -> Self {
-        Self::Record(Node::new(entries.into_iter().collect()))
+        Self::Record(FieldsNode::from_entries(entries))
     }
 
     /// `[:, key: val, …]`; the last of a repeated key wins.
     pub(crate) fn map(entries: impl IntoIterator<Item = (Name, Spanned<Self>)>) -> Self {
-        Self::Map(Node::new(entries.into_iter().collect()))
+        Self::Map(FieldsNode::from_entries(entries))
     }
 }
 
@@ -484,11 +522,11 @@ impl<D: IrData> Clone for Val<D> {
 /// A node's fields on the wire: a sequence of pairs, collected as written (a
 /// run-time map keeps the last of a repeated key; the raw form keeps them all).
 mod pairs {
-    use super::{FieldMap, Name, Node, Spanned};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use super::{Element, FieldMap, Name, Node};
+    use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::Arc;
 
-    pub fn serialize<F: FieldMap<Val: Serialize>, S: Serializer>(
+    pub fn serialize<F: FieldMap, S: Serializer>(
         node: &Arc<Node<F>>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
@@ -497,11 +535,10 @@ mod pairs {
 
     pub fn deserialize<'de, F, De>(deserializer: De) -> Result<Arc<Node<F>>, De::Error>
     where
-        F: FieldMap + FromIterator<(Name, Spanned<F::Val>)>,
-        F::Val: Deserialize<'de>,
+        F: FieldMap + FromIterator<(Name, Element<F::Data>)>,
         De: Deserializer<'de>,
     {
-        Vec::<(Name, Spanned<F::Val>)>::deserialize(deserializer)
+        Vec::<(Name, Element<F::Data>)>::deserialize(deserializer)
             .map(|pairs| Node::new(pairs.into_iter().collect()))
     }
 }
@@ -1275,12 +1312,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
     fn val(&mut self, val: &Val<D>) -> Val<D> {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match val {
             Val::Thunk(node) => Val::thunk(self.arc(node.shape())),
-            Val::List(node) => Val::list(
-                node.shape()
-                    .iter()
-                    .map(|v| self.spanned(v))
-                    .collect::<Vec<_>>(),
-            ),
+            Val::List(node) => Val::list(node.shape().iter().map(|v| self.spanned(v))),
             Val::Record(node) => Val::Record(self.fields(node)),
             Val::Map(node) => Val::Map(self.fields(node)),
             Val::Variant { label, payload } => Val::Variant {
@@ -1314,7 +1346,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
         Node::new(
             node.shape()
                 .entries()
-                .map(|(name, value)| (name.clone(), self.spanned(value)))
+                .map(|(name, value)| (name.clone(), Element::from(self.spanned(value))))
                 .collect(),
         )
     }
@@ -1366,9 +1398,9 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
 /// sorted, distinct set of mentioned variables.
 #[cfg(test)]
 pub(crate) fn test_occ(names: &[&str]) -> Occ {
-    let elems: imbl::Vector<Spanned<Val>> = names
+    let elems: imbl::Vector<Element> = names
         .iter()
-        .map(|n| Spanned::synthetic(Val::Variable(Arc::from(*n))))
+        .map(|n| Element::from(Spanned::synthetic(Val::Variable(Arc::from(*n)))))
         .collect();
     ListNode::new(elems).occ().clone()
 }

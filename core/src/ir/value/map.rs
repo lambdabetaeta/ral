@@ -1,7 +1,7 @@
 //! Maps: one-layer views, and building a map.
 
 use super::{VClosRef, ValClos};
-use crate::ir::{Env, Fields, Name, Node, Val};
+use crate::ir::{Env, Fields, Name, Val};
 use crate::source::Spanned;
 use std::collections::BTreeMap;
 
@@ -19,9 +19,8 @@ impl ValClos {
         let mut env = Env::EMPTY;
         let fields = entries
             .into_iter()
-            .map(|(key, value)| (key, Spanned::synthetic(env.place(value))))
-            .collect();
-        Self(Val::Map(Node::new(fields)), env)
+            .map(|(key, value)| (key, Spanned::synthetic(env.place(value))));
+        Self(Val::map(fields), env)
     }
 }
 
