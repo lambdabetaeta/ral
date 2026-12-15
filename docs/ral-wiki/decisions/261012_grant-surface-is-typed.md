@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
-verified_at_commit: effa79d3
-verified_at_date: 2026-12-14
+verified_at_commit: e64fb988
+verified_at_date: 2026-12-15
 anchors: [Axes, Axes::freeze, Place, Anchor, Selector, FreezeCtx::walked, decode_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
 ---
 
@@ -72,7 +72,7 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 - `core/src/authority/grant/freeze.rs`: `Place`, `Anchor`, `Selector`, `FreezeCtx::walked`.
 - `core/src/authority/grant/value.rs`: `Axes`, the typed grant value.
 - `core/src/authority/grant/resolve.rs`: `Axes::freeze`, the one freeze.
-- `core/src/shell/grant/decode.rs`: `parse`, `decode_grant`, `decode_capability_map`; `Shell::decode_grant` in `core/src/shell/grant.rs`.
+- `core/src/shell/grant/decode.rs`: `parse`, `decode_grant`, `decode_capability_map`; `Shell::decode_grant_with_env` in `core/src/shell/grant.rs`.
 - `core/src/authority/policy/lattice.rs`: `Net`, `Gpu`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
 - SPEC §12.1 to §12.8; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

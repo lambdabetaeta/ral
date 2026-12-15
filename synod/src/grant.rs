@@ -90,6 +90,11 @@ const TOOLBOX: &[&str] = &[
 /// `shell` is omitted: the guest VM bounds every survivor a detach could create.
 #[must_use]
 pub fn vm_ceiling() -> GrantValue {
+    ceiling_axes().into()
+}
+
+/// The axes [`vm_ceiling`] encodes.
+fn ceiling_axes() -> Axes {
     let places = || {
         [guest_abi::layout::WORK, guest_abi::layout::SCRATCH]
             .map(|p| Anchor::Absolute.place(p.to_owned()))
@@ -111,7 +116,6 @@ pub fn vm_ceiling() -> GrantValue {
         editor: Some(BTreeSet::new()),
         ..Axes::default()
     }
-    .into()
 }
 
 /// Host workspace stack over the scratch directory and `shared` folders: offline networking,
@@ -201,8 +205,8 @@ mod tests {
     #[test]
     fn the_policy_admits_the_guest_namespace_and_denies_the_host_one() {
         let mut shell = ral_core::test_helper::core_shell();
-        let layer = (shell.decode_grant(&FOValue::from(vm_ceiling()), "the ceiling"))
-            .expect("the ceiling resolves");
+        let layer =
+            (shell.freeze_grant(&ceiling_axes(), "the ceiling")).expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             let admits = |op, path: &Path| sh.admits_fs(op, &ral_core::test_helper::trace(path));
             for root in [guest_abi::layout::WORK, guest_abi::layout::SCRATCH] {
@@ -235,7 +239,8 @@ mod tests {
         let bin =
             ral_core::test_helper::Tree::lay(tmp.path(), cuts.map(|cut| format!("/usr/bin/{cut}")));
         let mut shell = ral_core::test_helper::core_shell();
-        let layer = (shell.decode_grant(&ceiling, "the ceiling")).expect("the ceiling resolves");
+        let layer =
+            (shell.freeze_grant(&ceiling_axes(), "the ceiling")).expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             for cut in cuts {
                 let path = bin.at(&format!("/usr/bin/{cut}"));

@@ -28,17 +28,7 @@ impl Shell {
         FreezeCtx::at(env, self.context.cwd().clone()).with_scratch(self.scratch())
     }
 
-    /// `record`, a grant value that crossed as data, resolved against this
-    /// shell's own anchor.
-    ///
-    /// # Errors
-    /// As [`decode_grant`].
-    pub fn decode_grant(&self, record: &FOValue, err_prefix: &str) -> Result<GrantLayer, Error> {
-        decode_grant(record, err_prefix, &self.freeze_ctx())
-    }
-
-    /// `axes`, written on this shell's host, resolved against its own anchor:
-    /// the typed twin of [`Self::decode_grant`].
+    /// `axes`, written on this shell's host, resolved against its own anchor.
     ///
     /// # Errors
     /// As [`Axes::freeze`].
@@ -46,10 +36,11 @@ impl Shell {
         axes.freeze(err_prefix, &self.freeze_ctx())
     }
 
-    /// Decode against an effective environment overlay without installing it.
-    /// `env` replaces the shell's overlay snapshot; host fallback is unchanged.
-    /// The cwd and scratch remain this shell's, as in [`Self::decode_grant`].
-    /// A root recipe can thus resolve its ceiling before seeding its bindings.
+    /// `record`, a grant value that crossed as data, decoded against an
+    /// effective environment overlay without installing it. `env` replaces
+    /// the shell's overlay snapshot; host fallback is unchanged. The cwd and
+    /// scratch remain this shell's, as in [`Self::freeze_grant`]. A root
+    /// recipe can thus resolve its ceiling before seeding its bindings.
     ///
     /// # Errors
     /// As [`decode_grant`].
