@@ -13,7 +13,7 @@ use crate::fact::{DomainFailure, StandardStream};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{Admission, Domain, Session};
+pub(crate) use linux::{Admission, Domain, Session, enclosing};
 #[cfg(seccomp)]
 pub(in crate::process) use linux::{cgroup_dir, cgroup_name, write_control};
 
@@ -28,6 +28,13 @@ pub(crate) struct Adoption {
 }
 
 /// What a session's next ready boundary reports.
+#[cfg_attr(
+    not(any(test, target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "only a session makes news, and one exists on Linux alone"
+    )
+)]
 pub(crate) enum News {
     Adopted(Adoption),
     /// ral's cleanup failure, which the command's exit or stop outranked.
@@ -84,14 +91,6 @@ pub(crate) fn session() -> Option<&'static Session> {
     None
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use linux::enclosing;
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn enclosing() -> Option<String> {
-    None
-}
-
 /// No domain exists off Linux.
 #[cfg(not(target_os = "linux"))]
 pub(crate) enum Domain {}
@@ -103,29 +102,12 @@ pub(crate) enum Session {}
 #[cfg(not(target_os = "linux"))]
 #[allow(
     clippy::unused_self,
-    clippy::needless_pass_by_value,
     clippy::uninhabited_references,
     reason = "uninhabited: no body runs"
 )]
 impl Domain {
     pub(crate) fn kill(&self) -> Result<(), DomainFailure> {
         match *self {}
-    }
-
-    pub(crate) fn populated(&self) -> Result<bool, DomainFailure> {
-        match *self {}
-    }
-
-    pub(crate) fn finish(self, _: std::time::Duration) -> Result<(), DomainFailure> {
-        match self {}
-    }
-
-    pub(crate) fn release(self) -> Result<(), DomainFailure> {
-        match self {}
-    }
-
-    pub(crate) fn adopt(self, _: Vec<StandardStream>) -> Result<(), DomainFailure> {
-        match self {}
     }
 
     pub(crate) fn abandon(self) {

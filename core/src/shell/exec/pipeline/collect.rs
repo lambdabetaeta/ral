@@ -775,7 +775,7 @@ impl CollectState {
             for address in self.addresses(own) {
                 address.signal(signal);
             }
-            self.drain_until(Instant::now() + crate::process::TEARDOWN_GRACE);
+            self.drain_until(Instant::now() + TEARDOWN_GRACE);
         }
         // A live thread stage may be in a shielded cleanup whose children
         // share the group: it is waited for, up to the grace, before the

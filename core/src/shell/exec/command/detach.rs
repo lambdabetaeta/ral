@@ -20,6 +20,7 @@ pub(in crate::shell) fn detach(
 ) -> Settled<ValClos> {
     shell.check(Flag::Shell(ShellVerb::Detach), "detach")?;
     // The kernel would contain it anyway; refusing keeps the message honest.
+    #[cfg(target_os = "linux")]
     if let Some(domain) = crate::process::domain::enclosing() {
         let refusal = Reason::Launch(Box::new(LaunchFailure::DetachInDomain(domain)));
         return Err(Error::new(refusal).with_context("detach").into());
