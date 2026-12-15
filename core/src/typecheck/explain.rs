@@ -630,7 +630,7 @@ fn collection_hint(collection: Collection, kind: &TypeErrorKind) -> String {
             let name = fields
                 .labels
                 .first()
-                .map_or(Cow::Borrowed("name"), |(first, _)| quote_label(first));
+                .map_or(Cow::Borrowed("name"), |(first, _)| quote_label(first, 0));
             format!(
                 "`{key}:` is a map from {relation}, and `[{name}: …]` is a record: \
                  write `[:, {name}: {value}]`"

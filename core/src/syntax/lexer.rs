@@ -40,10 +40,17 @@ pub(crate) fn is_ident(s: &str) -> bool {
     chars.next().is_some_and(is_ident_start) && chars.all(is_ident_cont) && !s.ends_with('-')
 }
 
-/// Whether a raw fence of `level` hashes admits `body` without either fence inside it.
-pub(crate) fn fence_admits(body: &str, level: usize) -> bool {
-    let hashes = "#".repeat(level);
-    !body.contains(&format!("{hashes}'")) && !body.contains(&format!("'{hashes}"))
+/// The fewest `#`s a raw fence around `body` needs: neither `#…'` nor `'#…`
+/// of its width may occur inside, so one more than the longest `#` run
+/// touching a `'`. Linear: a run is read only from the quotes that bound it.
+pub(crate) fn fence_level(body: &str) -> usize {
+    fn hashes(run: impl Iterator<Item = u8>) -> usize {
+        run.take_while(|&b| b == b'#').count()
+    }
+    body.match_indices('\'')
+        .map(|(at, _)| 1 + hashes(body[..at].bytes().rev()).max(hashes(body[at + 1..].bytes())))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The whitespace within a line.
@@ -2582,22 +2589,31 @@ mod tests {
 
     // ── hash-bumped single-quoted strings ────────────────────────────────────
 
+    /// A fence relexes to its body exactly from `fence_level` hashes up.
     #[test]
-    fn raw_fence_admission_is_monotone_and_relexes() {
+    fn the_fence_level_is_the_least_that_relexes() {
         for body in [
-            "", "plain", "日本", "it's", "a#'b", "a'#b#'c", "#'", "'#", "###'", "'###",
+            "",
+            "plain",
+            "日本",
+            "it's",
+            "a#'b",
+            "a'#b#'c",
+            "#'",
+            "'#",
+            "###'",
+            "'###",
+            "#a'",
+            "'##'#",
+            "a##'#'###b",
         ] {
-            let mut admitted = false;
-            for level in 0..=4 {
-                let admits = fence_admits(body, level);
-                assert!(!admitted || admits, "{body:?} at level {level}");
-                admitted = admits;
+            for level in 0..=5 {
                 let hashes = "#".repeat(level);
                 let spelling = format!("{hashes}'{body}'{hashes}");
                 let round_trips = lex(&spelling).is_ok_and(|tokens| {
                     matches!(tokens.as_slice(), [Lexeme { token: Token::SingleQuoted(s), .. }, Lexeme { token: Token::Eof, .. }] if s == body)
                 });
-                assert_eq!(admits, round_trips, "{spelling:?}");
+                assert_eq!(level >= fence_level(body), round_trips, "{spelling:?}");
             }
         }
     }

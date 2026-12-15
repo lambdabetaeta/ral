@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a6cda682
+generated_at_commit: 35bb1434
 generated_at_date: 2026-12-15
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
@@ -20,7 +20,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
   - `Structural<T>` — a plain serde representation, decoded and encoded as it stands: naming it is the caller's audit that it has no semantic validator, which would panic the decoder, and a total `Serialize`.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
-- `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]).
+- `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed value pastes back as itself ([[map/core/syntax|syntax]]).
 - `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`, where a map's repeated key keeps its last value.
 
 ## Marshalled parent

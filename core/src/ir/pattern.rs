@@ -76,7 +76,7 @@ impl fmt::Display for Pattern {
                 .collect(),
             Self::Record(entries) => entries
                 .iter()
-                .map(|e| format!("{}: {}", quote_label(&e.key), e.pattern))
+                .map(|e| format!("{}: {}", quote_label(&e.key, 0), e.pattern))
                 .collect(),
         };
         write!(f, "[{}]", items.join(", "))

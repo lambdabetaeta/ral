@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 35bb1434
+generated_at_date: 2026-12-15
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/quote.rs, editors/]
 ---
 
@@ -13,7 +13,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group
   - `DelimKind` (`Brace`, `Bracket`, `Expr`), the innermost open delimiter, is the lexer's only mode: it decides whether a newline separates, whether `,` punctuates, and whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are `Token::Op(Operator)` (only inside `$[…]`; [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
   - `ends_unit` and `opens_comment` are its one other memory: a `#` where a unit just ended is refused.
   - `REDIRECTS` is the table of the nine redirect spellings and their tokens; `Display` reads it too ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
-  - `fence_admits` decides which `'…'` fences a body admits; `quote_word` and `data/print.rs` both ask it.
+  - `fence_level` is the fewest `#`s a `'…'` fence around a body needs, found in one pass.
   - `scan_splice` lexes a `"…"` interpolation as the tokens it would be outside the string; `bash_parameter` refuses `$0`, `$@`, `$?` and kin.
   - Bare words are shaped once, by `Word::{Tilde, Path, Plain}`, under `PathRules`.
 - `parser.rs`, `parser/` — `parse` and `parse_with(source, file)` return `Vec<Stmt>`; `parse_control_op` reads the eight operators; `parse_options` reads the option record of `within` and `grant`; `parse_index_key` emits `IndexKey::{Label, Position, Data}`; `parse_entry_value` reads a collection entry as one atom; `parse_binder` refuses a duplicate name in one pattern; `$[…]` is a Pratt parser (`parse_expr_prec`) over ordinary atoms.
@@ -25,7 +25,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group
 - `ast.rs` — the flat surface AST: `Ast`, `Stmt`, `Head` (a command head classified once as `Bare`, `^name`, `Path`, `TildePath` or `Value`), `ScopeAst`, `Word`, and `WordLiteral::classify`, which decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
 - `numeral.rs` — the one numeral grammar (`prefix`, `shape`), read by the lexer, `WordLiteral::classify` and `signed_numeral`.
 - `group.rs` — `parts` partitions a statement list into statements and stretches of block definitions (SPEC §5.7); `sccs` splits a stretch's dependency graph into recursive groups for the elaborator.
-- `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; shared with the REPL and the `ral-quote` builtin.
+- `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or `"…"` with escapes for a bidi control no raw quote may carry. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through it.
 - `highlight.rs` — `classify(src)` returns token `Class`es read off the lexer, for the exarch and synod highlighters.
 - `report.rs` — turns a `ParseError` into a `Report`; mapped in [[map/core/diagnostics|diagnostics]].
 - `editors/` — tree-sitter and TextMate grammars approximating this surface; the lexer and parser define it, and each grammar's README records regeneration.

@@ -18,8 +18,7 @@
 //! that would break across lines leaves the list to the ordinary layout.
 
 use super::FOValue;
-use crate::syntax::lexer::{fence_admits, is_bidi_control, is_ident};
-use crate::syntax::quote::quote_word;
+use crate::syntax::quote::{quote_label, quoted};
 use crate::ty::TAG_PREFIX;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -147,9 +146,9 @@ fn full<V: Printable + ?Sized>(
     match val.shape() {
         // A string that is the whole value prints whole; any string inside a
         // structure is a field, and elides — see the `shallow` arms.
-        Shape::String(s) if indent == 0 => quote_string(s, params),
+        Shape::String(s) if indent == 0 => quoted(s, params.min_quote_hashes),
         Shape::Bytes(b) if indent == 0 && params.quote_bytes => {
-            quote_string(&String::from_utf8_lossy(b), params)
+            quoted(&String::from_utf8_lossy(b), params.min_quote_hashes)
         }
         Shape::List { len, items } if len > 0 => {
             if len < 2 || indent >= params.max_depth {
@@ -163,7 +162,7 @@ fn full<V: Printable + ?Sized>(
             let (mut parts, more) = budgeted(len, entries, budget, String::len, |(k, v)| {
                 format!(
                     "{}: {}",
-                    label(k, params),
+                    quote_label(k, params.min_quote_hashes),
                     child(&*v, indent, params, budget)
                 )
             });
@@ -237,7 +236,7 @@ fn rows<V: Printable + ?Sized>(
                 .map(|(k, v)| {
                     format!(
                         "{}: {}",
-                        label(k, params),
+                        quote_label(k, params.min_quote_hashes),
                         child(&*v, indent + 1, params, budget)
                     )
                 })
@@ -288,10 +287,10 @@ fn child<V: Printable + ?Sized>(
 /// to its cardinality. Grouped tags render their nonvariant terminal once.
 fn shallow<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
     match val.shape() {
-        Shape::String(s) => quote_string(&elide(s, params.max_string), params),
-        Shape::Bytes(b) if params.quote_bytes => quote_string(
+        Shape::String(s) => quoted(&elide(s, params.max_string), params.min_quote_hashes),
+        Shape::Bytes(b) if params.quote_bytes => quoted(
             &elide(&String::from_utf8_lossy(b), params.max_string),
-            params,
+            params.min_quote_hashes,
         ),
         Shape::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
         Shape::List { len: 0, .. } => "[]".into(),
@@ -334,29 +333,6 @@ fn budgeted<T, P>(
         parts.push(part);
     }
     (parts, None)
-}
-
-/// Labels use the parser's identifier alphabet, not the broader bare-word
-/// grammar. Quoted keys stay whole, regardless of the string elision limit.
-fn label<'a>(key: &'a str, params: &PrintParams) -> Cow<'a, str> {
-    if is_ident(key) {
-        Cow::Borrowed(key)
-    } else if key.chars().any(is_bidi_control) {
-        // Raw quotes cannot carry bidi controls; the shared word quoter
-        // escapes them in a non-interpolating double-quoted string.
-        quote_word(key)
-    } else {
-        Cow::Owned(quote_string(key, params))
-    }
-}
-
-fn quote_string(body: &str, params: &PrintParams) -> String {
-    let mut level = params.min_quote_hashes;
-    while !fence_admits(body, level) {
-        level += 1;
-    }
-    let hashes = "#".repeat(level);
-    format!("{hashes}'{body}'{hashes}")
 }
 
 /// Elide the middle of `s` to a `budget`-char head and tail around an
@@ -572,15 +548,13 @@ mod tests {
             ),
             "[\n  ['x: 1, y': 1,  z: 2],\n  ['x: 1, y': 12, z: 2]\n]"
         );
+        let floored = PrintParams {
+            min_quote_hashes: 2,
+            ..params()
+        };
         assert_eq!(
-            label(
-                "a.b",
-                &PrintParams {
-                    min_quote_hashes: 2,
-                    ..params()
-                }
-            ),
-            "##'a.b'##"
+            pretty_print(&record("a.b", 1), 0, &floored),
+            "[##'a.b'##: 1]"
         );
     }
 
@@ -684,35 +658,64 @@ mod tests {
         }
     }
 
+    /// A printed value pastes back as itself, whatever its strings hold: a
+    /// bidi control no raw quote may carry, control bytes, fences.
     #[test]
-    fn raw_strings_round_trip_at_the_smallest_admitted_fence() {
-        use crate::syntax::lexer::{Lexeme, Token, lex};
-
-        let base = PrintParams {
-            max_width: 80,
-            max_string: 0,
-            max_depth: 3,
-            min_quote_hashes: 0,
-            quote_bytes: false,
-            max_bytes: 64 * 1024,
-        };
-        for body in ["", "plain", "it's", "a#'b", "a'#b#'c", "#'", "'#"] {
-            for floor in 0..=4 {
-                let params = PrintParams {
-                    min_quote_hashes: floor,
-                    ..base
-                };
-                let spelling = quote_string(body, &params);
-                let level = spelling.bytes().take_while(|&b| b == b'#').count();
-                assert!(level >= floor);
-                assert!((floor..level).all(|n| !fence_admits(body, n)));
-                let tokens = lex(&spelling).expect("printed string must lex");
-                assert!(
-                    matches!(tokens.as_slice(), [Lexeme { token: Token::SingleQuoted(s), .. }, Lexeme { token: Token::Eof, .. }] if s == body),
-                    "{spelling:?}: {tokens:?}"
-                );
+    fn printed_values_paste_back_whatever_their_strings_hold() {
+        let mut shell = crate::test_helper::core_shell();
+        for text in [
+            "a\u{202E}b",
+            "\u{2066}it's\u{2069}",
+            "~\u{202A}$x!\"",
+            "a\u{1}b\n\t\0\u{7f}",
+            "a'#b#'c",
+        ] {
+            let string = || FOValue::String { value: text.into() };
+            for value in [
+                string(),
+                FOValue::Variant {
+                    label: "some".into(),
+                    payload: Some(string().into()),
+                },
+                FOValue::List {
+                    items: vec![string()].into(),
+                },
+                FOValue::Map {
+                    entries: vec![(text.into(), string())].into(),
+                },
+            ] {
+                for floor in [0, 1] {
+                    let params = PrintParams {
+                        max_string: 0,
+                        min_quote_hashes: floor,
+                        ..params()
+                    };
+                    let printed = pretty_print(&value, 0, &params);
+                    let back = crate::shell::evaluator::run_source(
+                        &format!("return {printed}"),
+                        &mut shell,
+                    )
+                    .unwrap_or_else(|_| panic!("{printed:?} runs"));
+                    assert_eq!(
+                        FOValue::try_from(&back).expect("data"),
+                        value,
+                        "{printed:?}"
+                    );
+                }
             }
         }
-        assert_eq!(quote_string("a#'b", &base), "##'a#'b'##");
+    }
+
+    /// The fence is found in one pass: a quote beside a long `#` run once
+    /// took a search per candidate width.
+    #[test]
+    fn a_long_fence_prints_in_linear_time() {
+        let text = format!("'{}", "#".repeat(1 << 20));
+        let value = FOValue::Variant {
+            label: "some".into(),
+            payload: Some(FOValue::String { value: text }.into()),
+        };
+        let fence = "#".repeat((1 << 20) + 1);
+        assert!(pretty_print(&value, 0, &params()).ends_with(&format!("'{fence}")));
     }
 }

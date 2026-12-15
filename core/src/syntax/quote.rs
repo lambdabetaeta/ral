@@ -4,8 +4,8 @@
 //! Ral's single-quoted strings have no escapes, so a body containing `'`
 //! is written hash-bumped: `n` `#`s then `'`, closing only on `'` then
 //! `n` `#`s, with neither fence admitted inside the body. These are ral's
-//! rules, not POSIX's: `ral-quote` is this module, while `posix-quote` keeps
-//! POSIX semantics so it round-trips with
+//! rules, not POSIX's: `ral-quote` and the value printer quote through this
+//! module, while `posix-quote` keeps POSIX semantics so it round-trips with
 //! `posix-split`.  A body holding a character the lexer refuses even in
 //! quotes (a bidi control) has no raw spelling, so it is double-quoted with
 //! that character as a `\u{…}` escape.
@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::syntax::ast::{Word, WordLiteral};
-use crate::syntax::lexer::{Lexeme, Token, fence_admits, is_bidi_control, is_ident, lex};
+use crate::syntax::lexer::{Lexeme, Token, fence_level, is_bidi_control, is_ident, lex};
 
 /// True when `s` lexes as one bare word *and* reads back as the string `s`.
 ///
@@ -48,32 +48,29 @@ pub fn quote_word(s: &str) -> Cow<'_, str> {
     if is_bare_word(s) {
         Cow::Borrowed(s)
     } else {
-        Cow::Owned(quoted(s))
+        Cow::Owned(quoted(s, 0))
     }
 }
 
 /// Ral source for `s` as a record or map label: bare when an identifier,
-/// else [`quoted`].
-pub(crate) fn quote_label(s: &str) -> Cow<'_, str> {
+/// else [`quoted`] with at least `floor` hashes.
+pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
     if is_ident(s) {
         Cow::Borrowed(s)
     } else {
-        Cow::Owned(quoted(s))
+        Cow::Owned(quoted(s, floor))
     }
 }
 
-/// `s` single-quoted, hash-bumped to the smallest level the body leaves free,
-/// or (a body no raw quote can carry) double-quoted with escapes.
-fn quoted(s: &str) -> String {
+/// `s` single-quoted behind the smallest fence of at least `floor` hashes
+/// that admits it, or (a body no raw quote can carry) double-quoted with
+/// escapes.
+pub(crate) fn quoted(s: &str, floor: usize) -> String {
     if s.chars().any(is_bidi_control) {
         let home = if s.starts_with('~') { "\\" } else { "" };
         format!("\"{home}{}\"", escape_for_interpolation(s))
     } else {
-        let mut level = 0;
-        while !fence_admits(s, level) {
-            level += 1;
-        }
-        let hashes = "#".repeat(level);
+        let hashes = "#".repeat(fence_level(s).max(floor));
         format!("{hashes}'{s}'{hashes}")
     }
 }
@@ -329,6 +326,21 @@ mod tests {
             let src = quote_word(input);
             lex_round_trip(&src, input);
         }
+    }
+
+    /// A raw quote stands behind the fence the body needs, raised to the
+    /// floor, and relexes to the body.
+    #[test]
+    fn a_raw_quote_takes_the_least_fence_above_its_floor() {
+        for body in ["", "plain", "it's", "a#'b", "a'#b#'c", "#'", "'#"] {
+            for floor in 0..=4 {
+                let spelling = quoted(body, floor);
+                let level = spelling.bytes().take_while(|&b| b == b'#').count();
+                assert_eq!(level, fence_level(body).max(floor), "{spelling:?}");
+                lex_round_trip(&spelling, body);
+            }
+        }
+        assert_eq!(quoted("a#'b", 0), "##'a#'b'##");
     }
 
     /// The round trip the emission exists for, read at the grammar rather
