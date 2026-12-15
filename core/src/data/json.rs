@@ -70,8 +70,9 @@ pub fn to_datum_vec<T: Datum + Clone>(value: &T) -> Vec<u8> {
 ///
 /// `try_from`, `deserialize_with`, a hand-written refusing impl, an untagged,
 /// internally tagged or flattened enum, and std's `NonZero*`, `Duration`,
-/// `char` and `SystemTime` all panic the decoder; a non-UTF-8 `PathBuf` or a
-/// map with non-string keys panics the encoder.
+/// `char` and `SystemTime` all panic the decoder on bad input, and `FOValue`
+/// or a serde-through-`Datum` leaf on any; a non-UTF-8 `PathBuf` or a map
+/// with non-string keys panics the encoder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Structural<T>(pub T);
 

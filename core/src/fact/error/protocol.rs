@@ -132,7 +132,8 @@ label!(ConnectionOperation);
 ///
 /// A path is the engine's own spelling, read against its cwd with no sigil
 /// expansion: the host has no type for a guest's path. Each variant states
-/// what it takes, so the engine has no payload to refuse.
+/// what it takes, so the engine has no payload to refuse, and its structural
+/// serde is its wire form: a `Raw` mirror would be itself.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Probe {
     BindingCount,

@@ -2,6 +2,7 @@
 
 use super::syntax::{JsonKind, JsonMember};
 use super::{JsonRef, RawFOValue, on_json_stack};
+use crate::data::FOValue;
 use crate::fact::{
     Count, CountRule, DataStep, DecodeCause, DecodeFailure, DecodeLength, FiniteBitsFailure,
     JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
@@ -348,6 +349,9 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     }
     /// [`RawFOValue::NODE`] is the one name this decoder hands over whole: a
     /// data node is walked by [`RawFOValue::validate`], not by serde.
+    /// [`FOValue::SERDE_NODE`] it never serves: a graph naming `FOValue`, or a
+    /// serde-through-`Datum` leaf, would panic on bad data alone, so it panics
+    /// on its first input instead.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
         name: &'static str,
@@ -358,6 +362,11 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
                 std::str::from_utf8(self.0.source()).expect("a validated JSON node is UTF-8");
             return visitor.visit_borrowed_str(text);
         }
+        assert_ne!(
+            name,
+            FOValue::SERDE_NODE,
+            "a structural graph names `FOValue`, whose serde refuses through `custom`: name `RawFOValue` and validate it"
+        );
         visitor.visit_newtype_struct(self)
     }
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {

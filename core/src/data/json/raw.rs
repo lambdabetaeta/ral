@@ -29,7 +29,7 @@ pub struct RawFOValue(Box<RawValue>);
 impl RawFOValue {
     /// The newtype name under which the structural decoder hands over a data
     /// node's text instead of descending into it.
-    pub(crate) const NODE: &str = "ral::FOValue";
+    pub(crate) const NODE: &str = "ral::RawFOValue";
 
     /// # Errors
     /// Returns the first malformed node, field or leaf, with its path.
@@ -48,26 +48,29 @@ impl RawFOValue {
     }
 }
 
+/// A data node's text, under either newtype name.
+struct Node;
+
+impl<'de> Visitor<'de> for Node {
+    type Value = RawFOValue;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a first-order value")
+    }
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<RawFOValue, E> {
+        RawValue::from_string(text.to_owned())
+            .map(RawFOValue)
+            .map_err(E::custom)
+    }
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<RawFOValue, D::Error> {
+        Box::<RawValue>::deserialize(deserializer).map(RawFOValue)
+    }
+}
+
 impl<'de> Deserialize<'de> for RawFOValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Node;
-        impl<'de> Visitor<'de> for Node {
-            type Value = RawFOValue;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a first-order value")
-            }
-            fn visit_str<E: de::Error>(self, text: &str) -> Result<RawFOValue, E> {
-                RawValue::from_string(text.to_owned())
-                    .map(RawFOValue)
-                    .map_err(E::custom)
-            }
-            fn visit_newtype_struct<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<RawFOValue, D::Error> {
-                Box::<RawValue>::deserialize(deserializer).map(RawFOValue)
-            }
-        }
         deserializer.deserialize_newtype_struct(Self::NODE, Node)
     }
 }
@@ -78,9 +81,19 @@ impl Serialize for FOValue {
     }
 }
 
+impl FOValue {
+    /// The newtype name `FOValue`'s own serde asks for. It refuses bad data
+    /// through `custom`, which the structural decoder cannot carry, so that
+    /// decoder refuses the name on every input, good or bad.
+    pub(crate) const SERDE_NODE: &str = "ral::FOValue";
+}
+
+/// For serde's self-describing formats; a structural graph names
+/// [`RawFOValue`] instead.
 impl<'de> Deserialize<'de> for FOValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        RawFOValue::deserialize(deserializer)?
+        deserializer
+            .deserialize_newtype_struct(Self::SERDE_NODE, Node)?
             .validate()
             .map_err(de::Error::custom)
     }

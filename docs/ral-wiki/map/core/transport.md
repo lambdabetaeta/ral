@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 2bc913f5
+generated_at_commit: f9b643be
 generated_at_date: 2026-12-15
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
 ---
@@ -14,8 +14,8 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 - `data/token.rs` — `Token` and `FOValue::tokens`, a value's pre-order walk, and `assemble`, which builds any `Assemble` tree from one; `Clone`, `PartialEq` and `Debug` for `FOValue` are these loops.
 - `data/datum.rs` — `Datum`, the strict codec every typed payload uses (`encode`, `decode`, `as_datum`), and the `record!`, `variant!` and `label!` derivations; records ral reads back live in `fact`.
 - `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural` into raw representations, then validation; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
-  - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in the transport spelling, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it.
-  - `data/json/de.rs` — the structural decoder hands a node named `RawFOValue::NODE` over as its source text instead of descending; it is the one name it treats specially.
+  - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in the transport spelling, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it, for serde's self-describing formats.
+  - `data/json/de.rs` — the structural decoder hands a node named `RawFOValue::NODE` over as its source text instead of descending. `FOValue::SERDE_NODE`, the name `FOValue`'s own serde asks for, it refuses by panicking on any input: that serde refuses bad data through `custom`, which the decoder cannot carry, so a graph naming `FOValue` or a serde-through-`Datum` leaf (`as_datum`, `ErrorFact`, `WireError`) where it means `RawFOValue` fails its first test, not its first bad input.
   - `data/json/write.rs` — `write`, the one JSON writer for data, driving serde_json's formatter from tokens in the `Spelling` it holds: `Transport`, or a reader's, `Codec` (`to-json`), `Legible` (`--audit`) or `Conventional` (exarch's headless result).
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
   - `Structural<T>` — a plain serde representation, decoded and encoded as it stands: naming it is the caller's audit that it has no semantic validator, which would panic the decoder, and a total `Serialize`.
@@ -38,5 +38,5 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 - `io/frame.rs` — `encode`, `put`, `read_frame` and the `MAX_FRAME_LEN` fuse ([[map/core/io|io]]).
 - `protocol/json.rs`, `carrier/json.rs` — the raw wire graphs, validated before they become values ([[map/core/engine-protocol|engine-protocol]]).
-- The `Raw*` mirrors (those two, `authority/policy/json.rs`, `path/handle/json.rs`, `shell/runtime/state/json.rs`) are each wire type's one schema: the types they stand for carry no serde, and only the leaves they name keep theirs. A mirror decodes structurally, then `validate` makes each semantic refusal a typed `DecodeFailure` at its path, where serde has only a string; `from_value` refuses what has no JSON, a non-Unicode host path, as a typed `JsonEncodeFailure` before the total `serialize_structural`; a data position is a `RawFOValue`, read by an arena walk. `Severed` and `WireError` keep serde for exarch's record derives.
+- The `Raw*` mirrors (those two, `authority/policy/json.rs`, `path/handle/json.rs`, `shell/runtime/state/json.rs`) are each wire type's one schema: the types they stand for carry no serde, and only the leaves they name keep theirs. A leaf keeps serde only where its derive is structural and every value it spells is valid, so a mirror of it would be itself: `fact::Probe` (unit arms and `String` paths, [[map/core/engine-protocol|engine-protocol]]), `Control` and the dispatch and enquiry ids cross whole. A mirror decodes structurally, then `validate` makes each semantic refusal a typed `DecodeFailure` at its path, where serde has only a string; `from_value` refuses what has no JSON, a non-Unicode host path, as a typed `JsonEncodeFailure` before the total `serialize_structural`; a data position is a `RawFOValue`, read by an arena walk. `Severed` and `WireError` keep serde for exarch's record derives.
 - A run's captured stream, `Retained`, crosses as `RawRetained`: its kept prefix in base64, as every byte string, and its total. A prefix longer than the total is refused as `CaptureOverrun`, so none is read as whole.
