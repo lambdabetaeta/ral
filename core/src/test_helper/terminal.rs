@@ -250,6 +250,7 @@ impl Checkpoint {
 
     /// Await the end: every holder of the other endpoint is gone. A marker
     /// said instead is an error.
+    #[cfg(target_os = "linux")]
     pub(crate) fn ended(&mut self) -> io::Result<()> {
         let mut marker = [0];
         match self.socket.read(&mut marker)? {

@@ -66,7 +66,11 @@ impl Launcher {
     /// stderr a launcher shares with its program.
     #[cfg_attr(
         not(target_os = "linux"),
-        allow(unused_variables, reason = "only a Linux envelope hands a group over")
+        allow(
+            unused_variables,
+            clippy::needless_pass_by_ref_mut,
+            reason = "only a Linux envelope hands a group over"
+        )
     )]
     fn heard(
         self,
@@ -95,7 +99,7 @@ impl Launcher {
             *payload = Some(GroupHandle::payload(testimony.group(scope, &mut gone)?));
             testimony.acknowledge(scope)?;
         }
-        testimony.first(scope, gone)?;
+        testimony.first(scope, &mut gone)?;
         Ok(testimony)
     }
 }
