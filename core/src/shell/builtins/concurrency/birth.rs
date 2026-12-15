@@ -1,4 +1,4 @@
-//! A worker's birth, the one door `spawn` and `watch` share, and the exit
+//! A worker's birth, the one path `spawn` and `watch` share, and the exit
 //! rule a gather and a worker's base share: join the brood, or end it.
 
 use super::join;
@@ -115,7 +115,7 @@ where
     let receipt = flushed.map(|surface| (handle.started, title.clone(), surface));
     shell.spawn_worker(worker_mooring, sinks, move |mooring, child| {
         let end = child.base(&mooring.home, |child| {
-            // A panic drops the owner and stops accepted children (I4, I5).
+            // A panic drops the owner and stops accepted children.
             let owner = BroodGuard::new(BroodOwner::Worker(id));
             child.local.cradle = Cradle::owning(Scope::clone(&mooring.home), owner.brood());
             let body = work(mooring, child);
@@ -159,7 +159,7 @@ where
     Ok(handle)
 }
 
-/// The worker's switch (I6), applied to its base's ending: a cancel or a
+/// The worker's switch, applied to its base's ending: a cancel or a
 /// timeout raised anywhere inside the session becomes the handle's error,
 /// carrying the stop's cause and caret.  A stop the host owns (a root cause,
 /// an interrupt) passes as the stop it is.
@@ -179,7 +179,7 @@ pub(super) fn convert_own_stop(end: End, root: &DurableRoot) -> End {
     }
 }
 
-/// The exit rule a worker's base and a `gather` share (I4, I4′): a body
+/// The exit rule a worker's base and a `gather` share: a body
 /// that returned joins each unclaimed child in birth order, then waits for
 /// every accepted child to reach a terminal state; a body that halted, or a
 /// child that failed under the join, stops and drains them all.  The `Err` is

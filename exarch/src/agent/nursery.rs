@@ -53,7 +53,7 @@ impl Nursery {
             .filter_map(|(handle, thread)| thread.is_some().then_some(handle))
     }
 
-    /// Some unjoined helper owes a report (A5).
+    /// Some unjoined helper owes a report.
     pub(crate) fn owing(&self) -> bool {
         self.unjoined()
             .any(|handle| handle.status().is_ok_and(|status| status.owes))

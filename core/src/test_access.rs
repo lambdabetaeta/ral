@@ -4,7 +4,7 @@
 //! external crate, so an internal they assert on would otherwise have to be
 //! public to every embedder
 //! (`docs/ral-wiki/decisions/260909_pub-crate-by-default.md`).
-//! Representation-local tests belong beside their implementations. The doors
+//! Representation-local tests belong beside their implementations. The items
 //! here serve cross-component tests, and keep their test-only reach in one
 //! auditable list without widening the production API.
 //!
@@ -180,7 +180,7 @@ pub fn admits_file(shell: &Shell, real: &str) -> bool {
         .is_ok()
 }
 
-/// The exec door on the file whose real path is `real`, its refusal recorded.
+/// The exec check on the file whose real path is `real`, its refusal recorded.
 ///
 /// # Errors
 /// `Err` if the active grant denies the file.
@@ -268,7 +268,7 @@ pub fn workers(transport: &IdentityTransport) -> Vec<crate::shell::runtime::Work
 }
 
 /// The site of a boundary call whose result the checker solved as `ty`: what a
-/// test hands a door it calls directly, bypassing the checker.
+/// test hands a boundary it calls directly, bypassing the checker.
 pub fn site_of(ty: &Ty) -> Arc<crate::ty::Site> {
     let mut u = Unifier::new();
     let id = u.embed_ty(ty);

@@ -72,7 +72,7 @@ pub fn closed_variant(arms: &[(&str, Ty)]) -> Ty {
     variant_row(arms, Row::empty())
 }
 
-/// A variant left open on `tail`, so an unknown tag reaches the runtime door
+/// A variant left open on `tail`, so an unknown tag reaches the runtime check
 /// that enumerates the legal ones rather than dying as a row-unification
 /// mismatch.
 pub fn open_variant(tags: &[(&str, Ty)], tail: RowVar) -> Ty {

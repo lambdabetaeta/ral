@@ -56,7 +56,7 @@ A *live page* is a block the model fences as `live-html` in its prose. The machi
 | Linux | yes | none: the shell is served unconditionally |
 
 - Off macOS the link-hint, `target=_blank` and WebRTC channels are open, and whether any leaves the machine is unmeasured.
-- **A promise that a page reaches no network is true on macOS only.** Off macOS the most that holds is that the frame's CSP names no network source.
+- **A promise that a page reaches no network is true on macOS only.** Off macOS the most that holds is that the frame's CSP names no network source, so the prompt (`synod/data/live.md`) tells the model only that a page loads nothing.
 - Each platform spells the frame origin once: `ral-live://localhost` on macOS and Linux, `http://ral-live.localhost` on Windows, and `frame-src` names only the platform's spelling. Naming both would admit, on macOS, a loopback port-80 target a page could navigate itself to.
 
 ## Rejected

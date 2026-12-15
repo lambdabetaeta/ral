@@ -1,8 +1,8 @@
-//! Checked boundaries: a door admits a value against the type the checker
+//! Checked boundaries: a boundary admits a value against the type the checker
 //! solved at its call.
 //!
 //! The checker snapshots the [`Site`] (`ty::site`); this is the runtime
-//! walk over it.  A door that admits never converts: the value is what its
+//! walk over it.  A boundary that admits never converts: the value is what its
 //! source says, and admission only says whether the program may have it.
 
 use crate::fact::{
@@ -92,8 +92,8 @@ impl Mismatch {
     }
 
     /// The portable refusal and its report-only use witness.
-    pub fn refusal(&self, door: &str) -> Break {
-        invalid(door, InvalidCause::Admission(self.failure.clone()))
+    pub fn refusal(&self, operation: &str) -> Break {
+        invalid(operation, InvalidCause::Admission(self.failure.clone()))
             .with_witness(self.witness)
             .into()
     }
@@ -130,13 +130,13 @@ impl Site {
         self.walk(self.root(), value.into(), fixings)
     }
 
-    /// `value` let in at `door`, or `door`'s refusal of it.
+    /// `value` admitted for `operation`, or `operation`'s refusal of it.
     ///
     /// # Errors
     /// As [`Self::admit`], as [`Mismatch::refusal`] words it.
-    pub fn admitted(&self, door: &str, value: ValClos, shell: &Shell) -> Settled<ValClos> {
+    pub fn admitted(&self, operation: &str, value: ValClos, shell: &Shell) -> Settled<ValClos> {
         self.admit(&value, shell.fixings())
-            .map_err(|mismatch| mismatch.refusal(door))?;
+            .map_err(|mismatch| mismatch.refusal(operation))?;
         Ok(value)
     }
 

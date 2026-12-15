@@ -488,7 +488,7 @@ fn the_index_and_grep_name_items_by_span() {
 }
 
 #[test]
-fn context_doors_keep_refusal_separate_from_recording_unavailability() {
+fn context_requests_keep_refusal_separate_from_recording_unavailability() {
     use ral_core::fact::{
         ContextFailure, ContextFailureCurrentlyWritten, ExarchFailure, HostFailure, Reason,
     };
@@ -604,7 +604,7 @@ fn context_doors_keep_refusal_separate_from_recording_unavailability() {
 }
 
 #[test]
-fn context_doors_preserve_no_desk_after_the_loan_returns() {
+fn context_requests_preserve_no_desk_after_the_loan_returns() {
     let desk = with_desk(|desk, _| desk);
     let original = no_desk();
     for request in [

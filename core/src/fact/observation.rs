@@ -1,4 +1,4 @@
-//! One fact observed at a door, and the one record shape it reifies as.
+//! One fact observed as an effect happens, and the one record shape it reifies as.
 //!
 //! The surface rail, the audit trail, `--audit`, and the wire all speak this
 //! vocabulary: an [`Observation`] encodes as a record of `site`, `start`,
@@ -21,13 +21,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use strum::{IntoStaticStr, VariantArray};
 
-/// One fact observed at a door: a command settled, a write committed, a
+/// One fact observed as an effect happens: a command settled, a write committed, a
 /// redirect read opened, a capability check decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
     pub site: CallSite,
     /// Microseconds since the Unix epoch; equal to `end` at an instantaneous
-    /// door.
+    /// observation.
     pub start: i64,
     pub end: i64,
     /// `USER` at the time of observing; `None` where nothing named one.
@@ -46,8 +46,8 @@ record!(typed Observation {
 /// What was observed.
 ///
 /// A command carries one fact whether it was an external or a detached spawn;
-/// the door it passed through is `origin`.  A builtin application is not one:
-/// its effects are observed at the doors they pass through, as the `Write`,
+/// how it started is `origin`.  A builtin application is not one:
+/// its effects are observed where they happen, as the `Write`,
 /// `Read`, or `Worker` they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
@@ -92,7 +92,7 @@ pub struct Command {
 }
 
 impl Command {
-    /// The one place a [`Command`] fact is built, so every door that mints
+    /// The one place a [`Command`] fact is built, so every caller that builds
     /// one spells its argv the same way: the shown name, then its arguments.
     pub fn new(
         shown: &str,
@@ -295,7 +295,7 @@ record!(typed Act {
     refused: "refused",
 });
 
-/// Which door a command came through.
+/// How a command was started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum CommandOrigin {
@@ -307,7 +307,7 @@ pub enum CommandOrigin {
 
 label!(typed CommandOrigin);
 
-/// How a write door settled, ordered from best to worst.
+/// How a write settled, ordered from best to worst.
 #[derive(
     Debug,
     Clone,

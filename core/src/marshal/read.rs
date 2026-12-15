@@ -96,7 +96,7 @@ pub(super) fn image(
     ))
 }
 
-/// I1: each binding of the session root carries its checker's scheme; a
+/// Each binding of the session root carries its checker's scheme; a
 /// capture row's need not.
 ///
 /// # Errors

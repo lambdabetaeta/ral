@@ -180,8 +180,8 @@ pub enum SourceOrigin {
 /// An origin travels serialized — in a run, linked module, or [`SourceDb`] —
 /// and serde holds a path only as text,
 /// so a file whose path is not UTF-8 is refused here, before it is read,
-/// rather than failing late at serialization.  Deserialization is no second
-/// door: serde lifts a `PathBuf` only from UTF-8.
+/// rather than failing late at serialization.  Deserialization needs no
+/// second check: serde lifts a `PathBuf` only from UTF-8.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SourceFile(PathBuf);

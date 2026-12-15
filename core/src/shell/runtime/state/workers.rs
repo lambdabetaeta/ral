@@ -388,7 +388,7 @@ impl WorkerRegistry {
         self.0.lock_ignore_poison().grace = grace;
     }
 
-    /// Ticked at the run door's Source arm, beside the binding ledger's tick,
+    /// Ticked at `Shell::run`'s Source arm, beside the binding ledger's tick,
     /// so the two ledgers read one logical clock.
     pub(crate) fn tick_epoch(&self) {
         self.0.lock_ignore_poison().epoch += 1;

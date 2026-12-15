@@ -160,7 +160,7 @@ impl Root {
     }
 }
 
-/// One ordered ingress (L7): messages go to the root's mailbox until an order is queued, then
+/// One ordered ingress: messages go to the root's mailbox until an order is queued, then
 /// wait behind it until it is made. No message waits behind a rewind: what it would meet,
 /// the cut context or the uncut, is unknown until the agent answers.
 #[derive(Default)]

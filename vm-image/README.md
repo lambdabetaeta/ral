@@ -118,7 +118,7 @@ Two consequences worth stating before they surprise anyone:
   scripts take the mirror from `common.sh`, so the pair cannot disagree, and an
   explicit `MIRROR` still wins (for a `snapshot.ubuntu.com` pin). It is `https`:
   `mmdebstrap` bakes it into the guest's `sources.list`, and the guest's only
-  door out is a `CONNECT`-only proxy on port 443.
+  route out is a `CONNECT`-only proxy on port 443.
 - **You build the media for the host that will boot it.** The container is the
   image's own architecture, and `common.sh` refuses a podman machine of another
   architecture before any build work: apt resolves the kernel package for the

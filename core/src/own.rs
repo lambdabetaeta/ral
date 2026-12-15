@@ -1106,7 +1106,7 @@ impl UserFile {
 
 // ── The files a user names ────────────────────────────────────────────
 
-// `clippy.toml` bans these doors: each caller names whose path it is.
+// `clippy.toml` bans the `*_named` calls: each caller names whose path it is.
 
 /// A read handle and the identity of the same walked object.
 fn opened_named(path: &Path) -> Result<(File, RealPath), OwnError> {

@@ -1,6 +1,6 @@
 # `styled` is plain text when stdout is not a colour terminal — this
 # harness always captures stdout as a pipe, so `_ansi-ok` reads false and
-# every style name is a no-op (S14).
+# every style name is a no-op.
 
 let assert_eq = { |name expected actual|
     if $[$expected != $actual] {

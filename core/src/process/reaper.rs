@@ -13,7 +13,7 @@
 //! is the only way to signal the child, and it holds the zombie open until
 //! its owner says otherwise.
 //!
-//! [`crate::process::ChildHandle::into_watch`] is the one door from a spawned
+//! [`crate::process::ChildHandle::into_watch`] is the one way from a spawned
 //! child to a watch, `watch` being private to `process`: the pipeline
 //! collector, every external's one waiter, and `spawn_detached`'s
 //! intermediate all watch through it.

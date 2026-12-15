@@ -69,7 +69,7 @@ pub fn cloexec_socketpair() -> std::io::Result<(
     )
 }
 
-/// The standard spawn door: locks cover `Command::spawn` and nothing else.
+/// The standard spawn path: locks cover `Command::spawn` and nothing else.
 ///
 /// `.output()`/`.status()` are fork *plus wait-for-exit*, so a caller needing
 /// either must call this and wait outside it — see [`output`] and [`status`].

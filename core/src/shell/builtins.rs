@@ -403,7 +403,7 @@ static CORE_BASE_FRAMES_ARR: [BuiltinEntry; 1] = [BuiltinEntry::base_frame(
 )];
 pub(crate) static CORE_BASE_FRAMES: &[BuiltinEntry] = &CORE_BASE_FRAMES_ARR;
 
-/// Core's boundaries: the doors through which a value of a shape the program
+/// Core's boundaries: the builtins through which a value of a shape the program
 /// did not decide enters typed code.  Each is handed the
 /// [`Site`](crate::ty::Site) the checker solved at its call and admits what
 /// it lets in against it; they sit apart from [`CORE_BUILTINS`] because their

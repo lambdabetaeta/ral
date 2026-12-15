@@ -148,7 +148,7 @@ mod tests {
         Finite::new(f).expect("finite")
     }
 
-    /// B5, B6: bits, exactly; and no `u64` is a float unless it is a finite one.
+    /// Bits, exactly; and no `u64` is a float unless it is a finite one.
     #[test]
     fn serde_round_trips_by_bits_and_refuses_the_rest() {
         for f in [-0.0, 1.5, f64::MIN_POSITIVE, f64::MAX, 0.1] {

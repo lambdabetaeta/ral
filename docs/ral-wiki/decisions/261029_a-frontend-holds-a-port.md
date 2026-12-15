@@ -15,11 +15,11 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 
 ## Decision
 
-- **P1, one reach.** Frontends name agents by `AgentId` and act only through `Port`. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **P2, folded, not copied.** An agent owns its immutable client in `Body.client`. The port reads the cell's status, including the mail's debt and `Model::selected()`, exposed as `AgentRow.selected`, never the client. Model, account and tuning come from that fold, so a frontend has no second copy to drift.
-- **P3, frontends never write a log.** `Born.reader` permits catch-up, not append. `Emitter` and `AgentLog` are crate-private; the agent records its own model switches.
-- **P4, a port never retains a launch.** It holds `Arc<Registry>` and a usage meter, not `Fleet` or `Launch`, so a port kept across `Host::end` cannot keep Synod's engine factory alive.
-- **P5, a frontend's end is observed.** After a drain to empty the TUI finishes once no root tab is still attended, that is, every root has received `Died`. Initial births precede `tui::run`; a later root's birth precedes its creator's death; a helper's death precedes its root's, because teardown joins helpers first. So no producer can remain unseen after that drain.
+- **One reach.** Frontends name agents by `AgentId` and act only through `Port`. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
+- **Folded, not copied.** An agent owns its immutable client in `Body.client`. The port reads the cell's status, including the mail's debt and `Model::selected()`, exposed as `AgentRow.selected`, never the client. Model, account and tuning come from that fold, so a frontend has no second copy to drift.
+- **Frontends never write a log.** `Born.reader` permits catch-up, not append. `Emitter` and `AgentLog` are crate-private; the agent records its own model switches.
+- **A port never retains a launch.** It holds `Arc<Registry>` and a usage meter, not `Fleet` or `Launch`, so a port kept across `Host::end` cannot keep Synod's engine factory alive.
+- **A frontend's end is observed.** After a drain to empty the TUI finishes once no root tab is still attended, that is, every root has received `Died`. Initial births precede `tui::run`; a later root's birth precedes its creator's death; a helper's death precedes its root's, because teardown joins helpers first. So no producer can remain unseen after that drain.
 
 ## Rejected
 

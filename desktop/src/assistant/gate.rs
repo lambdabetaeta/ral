@@ -1,4 +1,4 @@
-//! The gated job loop and the ordered ingress (L7): each settled job is walked and certified
+//! The gated job loop and the ordered ingress: each settled job is walked and certified
 //! before the next is released, and an order heading the window's queue (a folder change or
 //! a rewind) waits for that and for the messages ahead of it; a change, also for a hold on
 //! the fleet. A posted rewind holds the queue until the root answers it.

@@ -570,7 +570,7 @@ mod tests {
     use crate::ty::Typed;
 
     #[test]
-    fn a_unit_payload_is_absent_at_both_doors() {
+    fn a_unit_payload_is_absent_in_tag_and_untag() {
         let raw = |payload: Option<FOValue>| FOValue::Variant {
             label: "ok".into(),
             payload: payload.map(Box::new),

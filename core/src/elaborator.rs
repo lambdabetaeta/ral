@@ -139,7 +139,7 @@ impl<'a> Elaborator<'a> {
         self.error.get_or_insert_with(|| error.into());
     }
 
-    /// The one door into scope, hence the one place `SCRIPT` is refused as
+    /// The one place a name enters scope, hence the one place `SCRIPT` is refused as
     /// a binder; `span` is the binder's own.
     fn bind(&mut self, span: Option<Span>, names: impl IntoIterator<Item = Name>) {
         for name in names {

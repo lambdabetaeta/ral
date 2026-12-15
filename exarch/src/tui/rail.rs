@@ -26,7 +26,8 @@ pub(super) enum RailKind {
     /// block, so deliberation and conclusion stay distinct in the rail.
     Thinking,
     Subagent,
-    /// `spawn`, `cancel`, `message`, `reply` — an act on the fleet, landing now.
+    /// Any other [`DeskAct`](crate::agent::desk::DeskAct): an act on the fleet,
+    /// landing now.
     FleetAct,
     /// `schedule`, `unschedule` — an act that lands on a clock instead.
     TimeAct,
@@ -73,7 +74,7 @@ pub(super) const RAIL_SHAPES: &[(RailKind, &str)] = &[
     (RailKind::Subagent, "agent notification"),
     (
         RailKind::FleetAct,
-        "agent action (spawn, message, cancel, reply)",
+        "agent action (spawn, stop, dismiss, message, reply, evict)",
     ),
     (RailKind::TimeAct, "scheduling"),
     (RailKind::Turn, "turn boundary"),

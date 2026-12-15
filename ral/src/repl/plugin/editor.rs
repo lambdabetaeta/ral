@@ -1,5 +1,5 @@
 //! The editor context the host installs around a plugin hook's dispatch, and
-//! the `` `repl-editor `` requests the engine's `_ed-*` doors put to it.
+//! the `` `repl-editor `` requests the engine's `_ed-*` builtins put to it.
 //!
 //! ## Cursor unit
 //!

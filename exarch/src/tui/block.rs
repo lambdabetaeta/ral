@@ -158,8 +158,8 @@ enum Shape<'a> {
         answer_chars: u32,
         floors: Option<&'a HashMap<BlockId, u8>>,
     },
-    /// A harness act — `spawn`, `cancel`, `message`, `reply`, `schedule`,
-    /// `unschedule`.  It changes the world outside the turn, so it is no
+    /// A harness act, one [`DeskAct`](crate::agent::desk::DeskAct)'s verb.
+    /// It changes the world outside the turn, so it is no
     /// observation: never folded into a run, and carrying no magnitude.
     Act {
         verb: &'a str,

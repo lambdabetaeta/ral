@@ -32,7 +32,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) type CapturedBuiltinFn =
     Arc<dyn Fn(&[ValClos], &Mooring, &mut Shell) -> Settled<ValClos> + Send + Sync>;
 
-/// A door: handed the [`Site`] the checker solved at its call, which it
+/// A boundary: handed the [`Site`] the checker solved at its call, which it
 /// admits the value it lets in against.
 pub type BoundaryFn = fn(&[ValClos], &Arc<Site>, &Mooring, &mut Shell) -> Settled<ValClos>;
 
@@ -208,7 +208,7 @@ impl BuiltinEntry {
             (BuiltinBody::Captured(f), _) => f(args, mooring, shell),
             (BuiltinBody::Boundary(f), Some(site)) => f(args, site, mooring, shell),
             // Checking gives every boundary call a frozen site; only a host calling
-            // a door outside a checked program reaches this.
+            // a boundary outside a checked program reaches this.
             (BuiltinBody::Boundary(_), None) => Err(Error::new(Reason::Invariant(Box::new(
                 InvariantFailure::BoundaryWithoutSite(self.decl.name.to_string()),
             )))
@@ -435,7 +435,7 @@ mod tests {
 
     /// The soundness perimeter: a value of a type the program did not decide
     /// enters typed code only through a boundary.  A row whose scheme
-    /// quantifies a variable only its result mentions is such a door, so each
+    /// quantifies a variable only its result mentions is such an entry point, so each
     /// must be a boundary or diverge.  The enumeration is not the whole
     /// perimeter: a bound head that is not a block is refused as
     /// `HeadBoundToValue`, and `tests/reject` pins that rule. `env` is checked
@@ -467,7 +467,7 @@ mod tests {
             );
             assert!(
                 casts || !entry.decl.is_boundary() || name == "_ed-state",
-                "{name}: a boundary whose result is decided by its arguments is no door"
+                "{name}: its arguments decide its result, so it admits nothing; declare it an ordinary builtin, not a boundary"
             );
         }
     }

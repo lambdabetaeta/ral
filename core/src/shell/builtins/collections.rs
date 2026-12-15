@@ -3,7 +3,7 @@
 //!
 //! Neither a combinator nor its per-element applications is an observation:
 //! whatever effects an element's body performs land in the enclosing trail
-//! unwrapped, from the doors that performed them.
+//! unwrapped, from the operations that performed them.
 
 use crate::error::Error;
 use crate::fact::{
@@ -25,11 +25,16 @@ const INTERRUPT_POLL_CHUNK: usize = 1024;
 /// erroring.  Past it the vector just grows.
 const RANGE_INITIAL_CAP: usize = 1 << 16;
 
-/// One element's application, each preceded by the cancellation poll that the
-/// combinators owe every element.
-fn call(func: &ValClos, item: ValClos, mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+/// One element's application, preceded by the cancellation poll that the
+/// combinators owe every element: a native `func` polls nowhere itself.
+fn call(
+    func: &ValClos,
+    args: Vec<ValClos>,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<ValClos> {
     shell.poll()?;
-    apply(func, vec![item], mooring, shell)
+    apply(func, args, mooring, shell)
 }
 
 /// `nth i xs`: the position read, at a position computed at run time.
@@ -60,7 +65,7 @@ pub(super) fn builtin_each(
     let items = args[1].as_list("each")?;
     items
         .iter()
-        .try_for_each(|item| call(&args[0], item.into_owned(), mooring, shell).map(drop))?;
+        .try_for_each(|item| call(&args[0], vec![item.into_owned()], mooring, shell).map(drop))?;
     Ok(ValClos::UNIT)
 }
 
@@ -72,7 +77,7 @@ pub(super) fn builtin_map(
     let items = args[1].as_list("map")?;
     let mapped = items
         .iter()
-        .map(|item| call(&args[0], item.into_owned(), mooring, shell))
+        .map(|item| call(&args[0], vec![item.into_owned()], mooring, shell))
         .collect::<Settled<Vec<_>>>()?;
     Ok(ValClos::list(mapped))
 }
@@ -86,7 +91,7 @@ pub(super) fn builtin_filter(
     let kept = items
         .iter()
         .filter_map(
-            |item| match call(&args[0], item.into_owned(), mooring, shell) {
+            |item| match call(&args[0], vec![item.into_owned()], mooring, shell) {
                 Ok(result) => match result.view() {
                     View::Bool(keep) => keep.then(|| Ok(item.into_owned())),
                     _ => Some(Err(result
@@ -127,7 +132,7 @@ pub(super) fn builtin_sort_by(
         .iter()
         .map(|item| {
             let item = item.into_owned();
-            Ok((call(&args[0], item.clone(), mooring, shell)?, item))
+            Ok((call(&args[0], vec![item.clone()], mooring, shell)?, item))
         })
         .collect::<Settled<Vec<_>>>()?;
     ordered_sort(keyed, "sort-list-by")
@@ -185,8 +190,7 @@ pub(super) fn builtin_fold(
     let mut acc = args[1].clone();
     let items = args[2].as_list("fold")?;
     for item in items.iter() {
-        shell.poll()?;
-        acc = apply(func, vec![acc, item.into_owned()], mooring, shell)?;
+        acc = call(func, vec![acc, item.into_owned()], mooring, shell)?;
     }
     Ok(acc)
 }
@@ -202,7 +206,7 @@ pub(super) fn builtin_fold_lines(
     for line in super::util::stdin_lines("fold-lines", shell)? {
         let line =
             crate::shell::runtime::decode_utf8_strict(line?, "fold-lines", Utf8Subject::Input)?;
-        acc = apply(func, vec![acc, ValClos::string(line)], mooring, shell)?;
+        acc = call(func, vec![acc, ValClos::string(line)], mooring, shell)?;
     }
     Ok(acc)
 }
@@ -213,9 +217,7 @@ mod tests {
     use crate::fact::ExitCode as _;
 
     /// Force a lambda literal to a `ValClos` so a combinator can be driven
-    /// directly.  The bodies below are bare values, so applying one reaches
-    /// no statement-level poll point: the only cancellation checkpoint left
-    /// is the combinator's own, which is what these tests pin.
+    /// directly.
     fn lambda(mooring: &Mooring, shell: &mut Shell, src: &str) -> ValClos {
         let top = crate::compile::compile_and_typecheck(
             src,
@@ -241,51 +243,70 @@ mod tests {
         ValClos::list((0..n).map(ValClos::int).collect())
     }
 
-    #[test]
-    fn map_polls_cancellation_within_its_loop() {
+    /// A native callback, of `rule`'s arity, that cancels the scope and
+    /// answers `true`.  A native application polls nowhere, unlike a λ's β
+    /// step, so only the combinator's own checkpoint can refuse the next
+    /// element.
+    fn cancelling(rule: crate::typecheck::builtins::TypeRule) -> ValClos {
+        ValClos::builtin(std::sync::Arc::new(crate::builtin::BuiltinEntry::new(
+            "cancel-home".into(),
+            rule,
+            "test callback",
+            crate::builtin::BuiltinBody::Static(|_, mooring, _| {
+                mooring
+                    .home
+                    .cancel(crate::process::CancelCause::Interrupted);
+                Ok(ValClos::bool(true))
+            }),
+        )))
+    }
+
+    /// Drive `combinator` with a shell in `mooring`'s home scope.
+    fn under_home(
+        combinator: impl FnOnce(&Mooring, &mut Shell) -> Settled<ValClos>,
+    ) -> Settled<ValClos> {
         let mut shell = crate::test_helper::core_shell();
         let m = Mooring::adrift();
-        let func = lambda(&m, &mut shell, "{ |x| $x }");
         shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_map(&[func, ints(500)], &m, &mut shell)
-            .expect_err("a cancelled scope must abort map");
-        assert_eq!(err.code(), 130);
+        combinator(&m, &mut shell)
     }
 
     #[test]
-    fn filter_polls_cancellation_within_its_loop() {
-        let mut shell = crate::test_helper::core_shell();
-        let m = Mooring::adrift();
-        let func = lambda(&m, &mut shell, "{ |x| $[0 == 0] }");
-        shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_filter(&[func, ints(500)], &m, &mut shell)
-            .expect_err("a cancelled scope must abort filter");
-        assert_eq!(err.code(), 130);
+    fn unary_combinators_poll_cancellation_between_elements() {
+        use crate::typecheck::builtins::scheme::length;
+        type Combinator = fn(&[ValClos], &Mooring, &mut Shell) -> Settled<ValClos>;
+        for (name, combinator) in [
+            ("each", builtin_each as Combinator),
+            ("map", builtin_map),
+            ("filter", builtin_filter),
+            ("sort-list-by", builtin_sort_by),
+        ] {
+            let err = under_home(|m, shell| combinator(&[cancelling(length), ints(2)], m, shell))
+                .expect_err(name);
+            assert_eq!(err.code(), 130, "{name}");
+        }
     }
 
     #[test]
-    fn fold_polls_cancellation_within_its_loop() {
-        let mut shell = crate::test_helper::core_shell();
-        let m = Mooring::adrift();
-        let func = lambda(&m, &mut shell, "{ |acc x| $x }");
-        shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_fold(&[func, ValClos::int(0), ints(500)], &m, &mut shell)
+    fn fold_polls_cancellation_between_elements() {
+        let func = cancelling(crate::typecheck::builtins::scheme::has);
+        let err = under_home(|m, shell| builtin_fold(&[func, ValClos::int(0), ints(2)], m, shell))
             .expect_err("a cancelled scope must abort fold");
         assert_eq!(err.code(), 130);
     }
 
+    /// Both lines arrive in one read, so the second comes from the buffer
+    /// with no read to notice the cancellation.
     #[test]
-    fn each_polls_cancellation_within_its_loop() {
-        let mut shell = crate::test_helper::core_shell();
-        let m = Mooring::adrift();
-        let func = lambda(&m, &mut shell, "{ |x| $x }");
-        shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_each(&[func, ints(500)], &m, &mut shell)
-            .expect_err("a cancelled scope must abort each");
+    fn fold_lines_polls_cancellation_between_lines() {
+        let func = cancelling(crate::typecheck::builtins::scheme::has);
+        let err = under_home(|m, shell| {
+            shell.io.stdin = crate::io::Source::Reader(
+                crate::io::SourceReader::from_bytes(b"a\nb\n".to_vec()).expect("stdin pipe"),
+            );
+            builtin_fold_lines(&[func, ValClos::int(0)], m, shell)
+        })
+        .expect_err("a cancelled scope must abort fold-lines");
         assert_eq!(err.code(), 130);
     }
 

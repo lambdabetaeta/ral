@@ -9,7 +9,7 @@ use genai::adapter::AdapterKind;
 
 /// A service's identity, and what a human types after `--provider`.
 ///
-/// Two doors, because the two sources differ in trust: the built-in table is
+/// Two constructors, because the two sources differ in trust: the built-in table is
 /// known good, a declaration is input. A colon is refused because it separates
 /// the halves of an [`AccountId`] below, and a name that could contain one
 /// would make that rendering ambiguous.

@@ -6,14 +6,14 @@ use crate::fact::{Observation, Observed};
 use crate::source::CallSite;
 
 impl Observation {
-    /// An instantaneous door: the observation is stamped now, and its window
+    /// An instantaneous observation: the observation is stamped now, and its window
     /// has no width.
     pub fn instant(site: CallSite, principal: Option<String>, what: Observed) -> Self {
         let now = epoch_us();
         Self::spanning(site, now, now, principal, what)
     }
 
-    /// A door with a body behind it: the caller stamped `start` before the
+    /// An observation with a body behind it: the caller stamped `start` before the
     /// body ran and `end` after it settled.
     pub(crate) fn spanning(
         site: CallSite,

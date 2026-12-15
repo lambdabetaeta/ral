@@ -6,8 +6,8 @@
 //! enters at `pipeline::PipeNode::run`, `resolve::Resolution::of`,
 //! `command::Command::run`, and `redirect::RedirectState`.  Up, a stage thread
 //! re-enters the machine through the `pipeline::StageEval` the evaluator hands
-//! `PipeNode::run`, so the recursion is irreducible but the runtime never
-//! names the evaluator.
+//! `PipeNode::run`, so the recursion is irreducible but only tests here name
+//! the evaluator.
 
 pub(crate) mod capture;
 pub(crate) mod command;

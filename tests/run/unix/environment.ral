@@ -1,11 +1,11 @@
 # The `env` builtin reads the shell's own environment
 
-# A numeric use is refused at the env door.
+# A numeric use is refused when `env` reads.
 let refused = try {
     let n = $[!{env}[HOME] + 1]
     return false
 } { |e| return !{re-match '^env:.*`/HOME`' $e[message]} }
-if $[not $refused] { fail 'env must refuse the numeric HOME use at its door, naming /HOME' }
+if $[not $refused] { fail 'env must refuse the numeric HOME use when read, naming /HOME' }
 echo $[!{env}[HOME] == !{home}]
 
 # within [env:] is visible to `env`; nested overrides stack; none leaks

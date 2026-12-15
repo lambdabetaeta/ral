@@ -337,7 +337,7 @@ impl Conversation {
         exarch::vm::room_for(live().count() + 1)?;
         let folder = grant::admit(&chosen.path, self.product)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
-        // A vacated mount may still pin its folder until the machine is confirmed stopped (Q3).
+        // A vacated mount may still pin its folder until the machine is confirmed stopped.
         let stopped = self.stopped();
         let pinned = (self.tenures.iter()).find(|t| {
             !stopped

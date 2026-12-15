@@ -1,5 +1,5 @@
 //! What a write or an edit did to one file: the one fact every file mutation
-//! lands as, whichever door it came through.
+//! lands as, whichever way it was made.
 
 use ral_core::shell::runtime::{Observed, WriteOutcome};
 use serde::{Deserialize, Serialize};

@@ -219,8 +219,9 @@ impl Excluded {
 /// is finer.  NFKD comes first: `𝚤` decomposes to ı, which ZFS upcases to I,
 /// yet has no uppercase of its own.
 ///
-/// Seen by the macOS host's stored-name rule alone, which asks whether the
-/// name a directory answers is a spelling of the name asked.
+/// Used by the macOS host's stored-name rule alone, to narrow a directory's
+/// entries to the spellings the name asked may be; a lookup, not the key,
+/// decides which of them reaches the object.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn collision_key(name: &OsStr) -> Cow<'_, OsStr> {
     let Some(s) = site!(Silent::CollisionKey, name => to_str()) else {
@@ -588,7 +589,7 @@ mod tests {
         );
     }
 
-    /// T1: the key merges every pair some filesystem merges, and nothing
+    /// The key merges every pair some filesystem merges, and nothing
     /// finer.
     #[test]
     fn collision_key_merges_what_some_filesystem_merges() {
@@ -613,7 +614,7 @@ mod tests {
         }
     }
 
-    /// T1: no filesystem folds a name that is not UTF-8, so the key is the
+    /// No filesystem folds a name that is not UTF-8, so the key is the
     /// name, byte for byte.
     #[cfg(unix)]
     #[test]
@@ -624,7 +625,7 @@ mod tests {
         assert_ne!(collision_key(ff), collision_key(fe));
     }
 
-    /// T2: a deny's relation folds within a component and never across one;
+    /// A deny's relation folds within a component and never across one;
     /// an allow's does not fold at all.
     #[test]
     fn collision_folds_components_and_stored_does_not() {
@@ -636,7 +637,7 @@ mod tests {
         assert!(!within("/w/secrets/t", "/w/Secrets", Identity::Stored));
     }
 
-    /// T2 under the Windows split, pinned on every host: heads and
+    /// The Windows split, pinned on every host: heads and
     /// separators fold as [`starts_with_identity`] folds them, and non-ASCII
     /// case, which the stored identity misses, collides.
     #[test]

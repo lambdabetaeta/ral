@@ -66,12 +66,13 @@ const HANDSHAKE_TIMEOUT: Refusal = Refusal {
     reason: Cow::Borrowed("CONNECT head deadline exceeded"),
 };
 
-struct Doorbell {
+/// A dirty flag the core thread sleeps on, raised by whatever wakes it.
+struct Signal {
     dirty: Mutex<bool>,
     cvar: Condvar,
 }
 
-impl Doorbell {
+impl Signal {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             dirty: Mutex::new(false),
@@ -79,7 +80,7 @@ impl Doorbell {
         })
     }
 
-    fn ring(&self) {
+    fn raise(&self) {
         *self.dirty.lock_ignore_poison() = true;
         self.cvar.notify_one();
     }
@@ -154,10 +155,10 @@ impl Session {
 /// # Errors
 /// Reports wire cloning or thread startup failure.
 pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
-    let doorbell = Doorbell::new();
+    let signal = Signal::new();
     let wake: Wake = {
-        let doorbell = doorbell.clone();
-        Arc::new(move || doorbell.ring())
+        let signal = signal.clone();
+        Arc::new(move || signal.raise())
     };
     let (device, stop) = device::spawn(wire, wake.clone())?;
 
@@ -172,7 +173,7 @@ pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
             Core::new(
                 device,
                 config,
-                doorbell,
+                signal,
                 wake,
                 core_connections,
                 core_failures,
@@ -200,14 +201,14 @@ struct Core {
     /// A final packet needs one more poll before these sockets can be removed.
     pending_removal: Vec<SocketHandle>,
     wake: Wake,
-    doorbell: Arc<Doorbell>,
+    signal: Arc<Signal>,
 }
 
 impl Core {
     fn new(
         mut device: TunDevice,
         config: Config,
-        doorbell: Arc<Doorbell>,
+        signal: Arc<Signal>,
         wake: Wake,
         connections: Arc<Mutex<Vec<Connection>>>,
         failures: Arc<Mutex<Vec<&'static str>>>,
@@ -236,7 +237,7 @@ impl Core {
             failures,
             pending_removal: Vec::new(),
             wake,
-            doorbell,
+            signal,
         }
     }
 
@@ -260,7 +261,7 @@ impl Core {
                 .map_or(MAX_WAIT, |d| {
                     Duration::from_micros(d.total_micros()).min(MAX_WAIT)
                 });
-            self.doorbell.wait(wait);
+            self.signal.wait(wait);
         }
     }
 
@@ -591,7 +592,7 @@ mod tests {
                         audit: AuditLog::in_scratch(),
                         dialer: Arc::new(vet::System),
                     },
-                    Doorbell::new(),
+                    Signal::new(),
                     Arc::new(|| {}),
                     Arc::new(Mutex::new(Vec::new())),
                     Arc::new(Mutex::new(Vec::new())),

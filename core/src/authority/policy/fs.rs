@@ -45,8 +45,8 @@ pub enum FsOp {
     Write,
 }
 
-/// An fs door's say-so for the op `O`, which [`Handle::judged`] asks for.  Its
-/// field is private to this module, so the doors alone make one, and they are
+/// An fs judgment's say-so for the op `O`, which [`Handle::judged`] asks for.  Its
+/// field is private to this module, so only the judging functions make one, and they are
 /// the constructions to audit: [`GrantStack::judge`], [`ReadRegion::judge`]
 /// and [`Ungoverned`]'s two, its write side crate-private.  `pub` only to stand
 /// in that public signature: this module is private.
@@ -481,7 +481,7 @@ impl GrantStack {
     }
 
     /// `rp` walked to an `H`, its failure [judged](Self::judge_failure)
-    /// before it is told, then [`judge`](Self::judge).  The shell's door adds
+    /// before it is told, then [`judge`](Self::judge).  `Shell::locate` adds
     /// the device-name refusal and the audit.
     ///
     /// # Errors
@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     /// A walk failing under a denied name is refused, not reported absent,
-    /// whichever kind the one door walks to; under an allowance the failure
+    /// whichever kind `locate` walks to; under an allowance the failure
     /// is the walk's.
     #[test]
     fn locate_refuses_a_denied_name_that_names_nothing() {

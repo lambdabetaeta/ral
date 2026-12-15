@@ -212,7 +212,7 @@ fn refuse_built_in(account: &Account) -> Result<(), String> {
 
 /// A typed-in key as it will be kept, or a question about what was pasted.
 ///
-/// Every door a key is typed at asks this — one screen, one rule — and it is
+/// Every place a key is typed asks this — one rule — and it is
 /// exarch's own well-formedness rule ([`well_formed_key`]), so a key refused
 /// here is not one that would have been accepted from the environment.
 ///

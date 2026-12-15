@@ -16,7 +16,7 @@ fn test_origin() -> SourceOrigin {
 
 /// Install `name`, a builtin running `act` inside whichever run calls it,
 /// with that run's mooring — how a test acts mid-run, as an engine-side
-/// door does.
+/// builtin does.
 pub(crate) fn install_act(
     runtime: &mut crate::Runtime,
     name: &'static str,
@@ -486,8 +486,8 @@ fn a_settled_run_leaves_the_anchor_untouched() {
     );
 }
 
-/// A settled worker whose result outlives the retention bound is reaped at a
-/// run door, and its reap surfaces as a `` `notice `` at the next ready
+/// A settled worker whose result outlives the retention bound is reaped by
+/// `Shell::run`, and its reap surfaces as a `` `notice `` at the next ready
 /// boundary.
 #[test]
 fn ready_boundary_notice_surfaces_a_pending_retention_reap() {
@@ -781,7 +781,7 @@ fn inherit_leaves_session_streams_untouched() {
     );
 }
 
-// ── Run-door durability ──────────────────────────────────────────
+// ── Run durability ──────────────────────────────────────────
 //
 // A panic anywhere in the run reports as a failed run with the shell's
 // fields already rolled back to their run-entry state.
@@ -792,7 +792,7 @@ fn builtin_panic_now(
     _mooring: &Mooring,
     _shell: &mut Shell,
 ) -> crate::shell::runtime::Settled<crate::ir::ValClos> {
-    panic!("run-door test: deliberate mid-eval panic");
+    panic!("run test: deliberate mid-eval panic");
 }
 
 fn scheme_panic_now(_: &mut crate::ty::Binders) -> crate::ty::Ty {
@@ -842,7 +842,7 @@ fn panicking_run_reports_panic_and_rolls_back() {
             trail,
             ..
         } => {
-            assert_eq!(text, "run-door test: deliberate mid-eval panic");
+            assert_eq!(text, "run test: deliberate mid-eval panic");
             assert_eq!(trail, []);
         }
         _ => panic!("a panicking run must report a panic ending"),
@@ -867,7 +867,7 @@ fn panicking_run_reports_panic_and_rolls_back() {
 }
 
 /// A host-supplied handler panicking mid-enquiry unwinds back through the
-/// run, so the door catches it like any other.
+/// run, so `Shell::run` catches it like any other.
 struct PanickingDesk;
 impl crate::shell::runtime::EnquiryDesk for PanickingDesk {
     fn enquire(
@@ -875,12 +875,12 @@ impl crate::shell::runtime::EnquiryDesk for PanickingDesk {
         _req: crate::data::FOValue,
         _cancel: &crate::process::Scope,
     ) -> Settled<crate::data::FOValue> {
-        panic!("run-door test: desk handler panic");
+        panic!("run test: desk handler panic");
     }
 }
 
 #[test]
-fn desk_handler_panic_is_caught_at_the_door() {
+fn desk_handler_panic_is_caught_by_the_run() {
     let mut runtime = crate::test_helper::core_runtime();
     install_act(&mut runtime, "enquire", |mooring, shell| {
         let _ = shell.enquire(mooring, crate::data::FOValue::Unit);

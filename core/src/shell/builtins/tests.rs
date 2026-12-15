@@ -1,9 +1,9 @@
-//! Registry-driven property test (rec. A9): *a reducer's returned value
+//! Registry-driven property test: *a reducer's returned value
 //! inhabits its declared return type*.  Nothing else asserts that running
 //! a reducer on inhabitants of its argument types yields an inhabitant of
 //! its return type — the gap where a builtin's missing arms return the
-//! wrong shape (B1), a builtin typed `Bool` but compares `to_string` (B2),
-//! an arity-1 string builtin silently accepts zero args (B5), or `echo`'s
+//! wrong shape, a builtin typed `Bool` but compares `to_string`,
+//! an arity-1 string builtin silently accepts zero args, or `echo`'s
 //! String-vs-Unit reconciliation goes wrong would hide.
 //!
 //! Runtime values are first-order, so inhabitation is a direct structural

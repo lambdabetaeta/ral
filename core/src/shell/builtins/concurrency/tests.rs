@@ -2130,7 +2130,7 @@ fn a_foreign_stop_is_reraised_by_await_and_poll() {
     );
 }
 
-/// I6: a cancel struck anywhere inside the session, a parent worker's node
+/// A cancel struck anywhere inside the session, a parent worker's node
 /// included, is the worker's own error; a stop the host owns passes.
 #[test]
 fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
@@ -2262,7 +2262,7 @@ fn within(secs: u64, done: impl Fn() -> bool) -> bool {
     true
 }
 
-/// I4: a worker's return awaits the children it left, so their bytes follow
+/// A worker's return awaits the children it left, so their bytes follow
 /// its own and the parent settles only after them.
 #[test]
 fn a_birth_inside_a_worker_hangs_under_it_and_is_settled_by_it() {
@@ -2290,7 +2290,7 @@ fn a_childs_failure_is_its_parents() {
     assert_eq!(status(ended.expect_err("the child failed")), 1);
 }
 
-/// I5: a child's node hangs under its parent's, so `cancel` on the parent
+/// A child's node hangs under its parent's, so `cancel` on the parent
 /// reaches it, and the parent's halt claims it.
 #[test]
 fn cancelling_a_worker_cancels_its_children() {
@@ -2651,7 +2651,7 @@ fn retention_spares_a_gathers_settled_child() {
     assert_eq!(shell.local.workers.count(), 0);
 }
 
-/// I4 for a gather: its return awaits the children it left, so their bytes
+/// A gather's return awaits the children it left, so their bytes
 /// follow its own.  Were the child the session's, the gather would return
 /// before it.
 #[test]
@@ -2721,7 +2721,7 @@ fn a_halting_gather_drains_its_children_within_the_grace() {
     assert_eq!(Arc::strong_count(&shell.local.workers.live_ticket()), 2);
 }
 
-/// I5 for a gather: its child hangs under the run's scope, so a stop striking
+/// A gather's child hangs under the run's scope, so a stop striking
 /// the run while the body is parked on the child reaches the child itself.
 #[test]
 fn a_gather_cancels_its_children_on_an_interrupt() {
@@ -2748,7 +2748,7 @@ fn a_gather_cancels_its_children_on_an_interrupt() {
     assert_eq!(shell.local.workers.count(), 0);
 }
 
-/// I4′: a gather's exit waits for a child the body cancelled, though the
+/// A gather's exit waits for a child the body cancelled, though the
 /// `cancel` claimed it.  The child outlives its cancel by a beat, as an
 /// external's teardown does, so a gather that did not wait returns first.
 #[test]
@@ -2818,7 +2818,7 @@ fn a_spawn_inside_a_worker_is_not_announced() {
     assert_eq!(dones, 1, "only the outer worker reports its completion");
 }
 
-/// A claimed, running (`stopping`) child stays enrolled for I4′; a claimed,
+/// A claimed, running (`stopping`) child stays enrolled so the exit waits for it; a claimed,
 /// ended (`consumed`) one is pruned when the owner closes (or compacts).
 #[test]
 fn a_brood_prunes_only_a_claimed_and_ended_child() {

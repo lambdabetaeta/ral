@@ -1,4 +1,4 @@
-//! The order of every sharing change (L2): expose on the host, then mount in the guest; certify
+//! The order of every sharing change: expose on the host, then mount in the guest; certify
 //! the guest's unmount, then withdraw on the host. A change that cannot be confirmed ends the
 //! machine, and every later call refuses.
 

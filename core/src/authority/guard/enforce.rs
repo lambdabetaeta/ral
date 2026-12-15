@@ -106,7 +106,7 @@ impl Display for LocateError {
     }
 }
 
-/// Judge a program: the one exec door.
+/// Judge a program: the one exec check.
 pub(crate) fn check_exec(
     grants: &GrantStack,
     baseline: &Baseline,

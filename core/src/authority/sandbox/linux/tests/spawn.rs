@@ -518,7 +518,7 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
     }
 }
 
-/// T3 (design doc §6): the grace signal must reach the confined payload's
+/// The grace signal must reach the confined payload's
 /// own session, not bwrap's mortal monitor.  Spawns through the same
 /// `EnvelopedLaunch` + collector path a real command takes, so the group the
 /// trampoline hands over is exercised end to end, then cancels with

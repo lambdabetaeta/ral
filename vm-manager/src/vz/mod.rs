@@ -2,7 +2,7 @@
 //!
 //! Listeners and weak delegates outlive the running machine; boot waits for both guest dials,
 //! then dials the guest's mounts port. Folders occupy `MAX_FOLDERS` fixed slots, each idle until
-//! it serves one (Q1). Validation and boot require the process virtualization entitlement.
+//! it serves one. Validation and boot require the process virtualization entitlement.
 
 use std::ffi::c_void;
 use std::io;
@@ -446,7 +446,7 @@ struct Slots {
     commands: Sender<Command>,
     mark: Mark,
     /// Freed on withdrawal, before the guest's `Vacated`: `Shares` ends the machine unless that
-    /// confirms the slot idle, so a free slot is always an idle one (L4).
+    /// confirms the slot idle, so a free slot is always an idle one.
     taken: [bool; MAX_FOLDERS],
 }
 

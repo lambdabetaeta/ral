@@ -161,7 +161,7 @@ impl BroodGuard {
         wait_ended(Instant::now() + grace, || all_ended(&children));
     }
 
-    /// The halt rule (I4) with its drain (I4′): stop every child, then wait up
+    /// The halt rule with its drain: stop every child, then wait up
     /// to `grace` for all of them to reach a terminal state.
     pub(crate) fn end(&self, grace: Duration) {
         self.stop();

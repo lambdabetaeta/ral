@@ -239,7 +239,7 @@ fn a_par_childs_external_dies_with_the_call() {
 /// The cleanup grace a batch run's gather drains within.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// I4′: a gather whose body cancels its child returns within the grace, and
+/// A gather whose body cancels its child returns within the grace, and
 /// the child's external tree is gone.  The body cancels only once the tree
 /// is up.
 #[test]

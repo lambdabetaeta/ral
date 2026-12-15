@@ -229,8 +229,8 @@ impl Bureau {
         }
     }
 
-    /// Mint `choice` on this session's engine — the door every
-    /// selection passes (bar [`Provider::scripted`]): its account must list
+    /// Mint `choice` on this session's engine — the one place every
+    /// selection is built (bar [`Provider::scripted`]): its account must list
     /// its model, and serve it via its upstreams.
     ///
     /// # Errors

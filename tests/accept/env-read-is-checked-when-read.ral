@@ -1,0 +1,2 @@
+# The numeric use is checked when `env` reads, not statically.
+let n = $[!{env}[HOME] + 1]

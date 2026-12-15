@@ -1,5 +1,5 @@
 //! The shell's authority boundary: its live grant stack handed to
-//! [`crate::authority::guard`], refusals recorded at one door, and scope
+//! [`crate::authority::guard`], refusals recorded in one place, and scope
 //! guards that push and pop grant layers. A layer holding no opinion on an
 //! effect abstains, so a check passes unless some layer withholds.
 
@@ -46,7 +46,7 @@ impl Shell {
         self.session.runtime.baseline()
     }
 
-    /// An object a door already holds, judged for `O` by the live stack: the
+    /// An object a caller already holds, judged for `O` by the live stack: the
     /// absent leaf a name ral invents is, before anything makes it.
     ///
     /// # Errors
@@ -89,7 +89,7 @@ impl Shell {
         .into()
     }
 
-    /// The fs door: walk `path` to the object it names, symlink-free, and
+    /// The fs check: walk `path` to the object it names, symlink-free, and
     /// authorise *that object* for `O`.  The handle handed back performs
     /// every operation relative to the object's directory handle, so what was
     /// judged is what gets opened — a dangling link is judged at its target,
@@ -162,7 +162,7 @@ impl Shell {
     }
 
     /// Whether the live stack admits `op` on an access already walked — no
-    /// audit, no refusal: the question a door asks about a *side* read it
+    /// audit, no refusal: the question an fs check asks about a *side* read it
     /// may simply forgo, such as a write's before-image.
     pub fn admits_fs(&self, op: FsOp, trace: &Trace) -> bool {
         self.context.grants.admits_fs(self.baseline(), op, trace)

@@ -202,16 +202,16 @@ pub(crate) fn builtin_from_json_at(
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<ValClos> {
-    const DOOR: &str = "from-json-at";
+    const NAME: &str = "from-json-at";
     let tokens: Vec<String> = args[0]
-        .as_list(DOOR)?
+        .as_list(NAME)?
         .iter()
         .enumerate()
         .map(|(index, token)| match token.view() {
             View::String(s) => Ok(s.to_string()),
             _ => Err(Error::new(Reason::Invalid(Box::new(
                 InvalidFailure::new(
-                    DOOR.into(),
+                    NAME.into(),
                     InvalidCause::Shape(ShapeFailure {
                         expected: Expected::Shape(ValueShape::String),
                         found: token.found(),
@@ -222,19 +222,19 @@ pub(crate) fn builtin_from_json_at(
             )))),
         })
         .collect::<Result<_, _>>()?;
-    let text = decode_utf8_strict(read_stdin_bytes(DOOR, shell)?, DOOR, Utf8Subject::Input)?;
+    let text = decode_utf8_strict(read_stdin_bytes(NAME, shell)?, NAME, Utf8Subject::Input)?;
     let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| codec(DOOR, CodecFailure::JsonSyntax(json_syntax(&e))))?;
+        .map_err(|e| codec(NAME, CodecFailure::JsonSyntax(json_syntax(&e))))?;
     let mut leaf = &json;
     let mut at = String::new();
     for token in &tokens {
-        leaf = step(leaf, token, &at).map_err(|why| codec(DOOR, CodecFailure::JsonPointer(why)))?;
+        leaf = step(leaf, token, &at).map_err(|why| codec(NAME, CodecFailure::JsonPointer(why)))?;
         at.push('/');
         at.push_str(&pointer_token(token));
     }
     let value =
-        json_to_value(leaf.clone()).map_err(|e| codec(DOOR, CodecFailure::JsonNumber(e)))?;
-    site.admitted(DOOR, value, shell)
+        json_to_value(leaf.clone()).map_err(|e| codec(NAME, CodecFailure::JsonNumber(e)))?;
+    site.admitted(NAME, value, shell)
 }
 
 /// JSON Lines: a JSON text on each line the one line rule splits, a blank line

@@ -327,7 +327,7 @@ struct Devices {
     /// The process and its session disk, taken by the first stop: `Guest::stop` or `Devices::end`.
     /// The process is gone before its disk.
     live: Option<(Vmm, SessionDisk)>,
-    /// The next device's index; never reused within a machine (L4).
+    /// The next device's index; never reused within a machine.
     next: u32,
 }
 

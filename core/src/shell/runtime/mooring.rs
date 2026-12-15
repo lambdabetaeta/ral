@@ -123,8 +123,9 @@ pub struct Mooring {
     /// it: the run's [`Run::cleanup_grace`](crate::protocol::Run::cleanup_grace),
     /// [`DEFAULT_CLEANUP_GRACE`] when adrift; a child thread inherits it.
     pub(crate) cleanup_grace: Duration,
-    /// Admission cap enforced at the spawn, counting only *running*
-    /// entries — settled ones lingering under retention never block a birth.
+    /// Admission cap enforced at the spawn, counting live (`running` or
+    /// `stopping`) workers and reserved seats; settled ones lingering under
+    /// retention never block a birth.
     pub(crate) worker_cap: Option<usize>,
     pub(crate) worker_title: TitlePolicy,
     pub(crate) terminal_access: TerminalAccess,

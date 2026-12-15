@@ -205,7 +205,7 @@ mod tests {
             networked
                 .iter()
                 .any(|(n, v)| *n == "HTTPS_PROXY" && v == "http://10.0.2.2:3128"),
-            "HTTPS_PROXY does not name the gateway's proxy door"
+            "HTTPS_PROXY does not name the gateway's proxy"
         );
         assert!(
             networked

@@ -65,7 +65,7 @@ pub enum Decoded {
 /// is [`Decoded::Unknown`].
 ///
 /// The register is not among them: a pin is *state*, keyed to a slot and
-/// overwritten in place, and `exarch-pins` is its only door.
+/// overwritten in place, and `exarch-pins` is the only way to set it.
 pub fn decode_surface(ev: &FOValue) -> Decoded {
     if let Some(event) = Observation::from_surface(ev) {
         // Core reports every observation it makes and judges none of them;

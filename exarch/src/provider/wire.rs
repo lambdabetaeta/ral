@@ -1,4 +1,4 @@
-//! The wire door: the one place owned `genai` request values are made.
+//! Wire requests: the one place owned `genai` request values are made.
 //!
 //! In genai 0.7.3, Anthropic's `into_anthropic_request_parts` consumes
 //! message cache controls by value. Its dedicated system field loses the

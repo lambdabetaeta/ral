@@ -411,7 +411,7 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
     });
 }
 
-/// The in-process door checks a name, but a wire peer need not have come
+/// The in-process `exarch-agents` builtin checks a name, but a wire peer need not have come
 /// through one — so the spawn spine checks it too, before a log is forked
 /// or a listener dialled, rather than leaving it all to the enrolment.
 #[test]

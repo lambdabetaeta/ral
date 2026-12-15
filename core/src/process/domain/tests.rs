@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// Bounds every wait a root case makes on a helper or a cgroup.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// D6's refusal, and the way out it offers.
+/// The refusal of `detach` inside a command domain, and the way out it offers.
 const REFUSED: &str = "detach: this ral runs inside guest command domain \
                        `ral-exec/session-3/exec-17`, which ends when that command is cancelled \
                        or its session ends, so nothing started here can outlive it";
@@ -215,7 +215,7 @@ fn finishing_a_leaf_already_gone_succeeds() {
         .expect("nothing is left to kill");
 }
 
-/// D3: a kill that fails leaves the leaf to the session, unkilled.
+/// A kill that fails leaves the leaf to the session, unkilled.
 #[test]
 fn a_failed_kill_keeps_the_leaf_as_unkilled() {
     let (dir, session) = stand_in();
@@ -312,7 +312,7 @@ fn a_failed_release_is_a_removal_failure() {
     );
 }
 
-/// D3: a domain dropped by an unwind only requests the kill; the leaf waits
+/// A domain dropped by an unwind only requests the kill; the leaf waits
 /// for the session's end.
 #[test]
 fn a_dropped_domain_requests_the_kill_and_keeps_its_leaf() {
@@ -375,7 +375,7 @@ fn adopting_a_leaf_with_no_processes_finishes_it_without_news() {
     assert!(session.take_news().is_empty() && session.remnants().is_empty());
 }
 
-/// D5: at most three processes are named, with `comm`; one whose `comm`
+/// At most three processes are named, with `comm`; one whose `comm`
 /// cannot be read is counted but not named.
 #[test]
 fn a_populated_leaf_is_adopted_and_reported_once() {
@@ -425,7 +425,7 @@ fn a_leaf_whose_population_cannot_be_read_is_still_adopted() {
     assert_eq!(session.remnants(), [remnant(1, false)]);
 }
 
-/// D7: a remnant leaves the ledger on its own exit, released at the next
+/// A remnant leaves the ledger on its own exit, released at the next
 /// adoption; one whose release fails reaches the notices.
 #[test]
 fn adopting_prunes_remnants_that_emptied() {
@@ -462,7 +462,7 @@ fn adopting_prunes_remnants_that_emptied() {
     );
 }
 
-/// D7: the probe reads `pids.current` and lists only the running; it never
+/// The probe reads `pids.current` and lists only the running; it never
 /// prunes.
 #[test]
 fn the_remnant_list_reads_and_never_prunes() {
@@ -535,7 +535,7 @@ fn a_domain_failure_names_its_domain_and_the_fate_of_its_processes() {
     );
 }
 
-/// D6: only a leaf of a session encloses; `detached` and the tree's root do not.
+/// Only a leaf of a session encloses; `detached` and the tree's root do not.
 #[test]
 fn a_domain_is_read_from_the_unified_hierarchy_line() {
     for (text, domain) in [
@@ -558,7 +558,7 @@ fn a_domain_is_read_from_the_unified_hierarchy_line() {
     }
 }
 
-/// D6's words, as the `detach` builtin raises them.
+/// The refusal's words, as the `detach` builtin raises them.
 #[test]
 fn a_detach_refusal_names_its_domain_and_the_way_out() {
     let refusal = crate::error::Error::new(crate::fact::Reason::Launch(Box::new(
@@ -826,7 +826,7 @@ fn a_real_leaf_is_killed_until_empty_then_removed() {
     assert!(session.take_news().is_empty() && session.remnants().is_empty());
 }
 
-/// D6: `enclosing` reads `/proc/self/cgroup`, so the helper roots a cgroup
+/// `enclosing` reads `/proc/self/cgroup`, so the helper roots a cgroup
 /// namespace where `ral-exec` would stand and moves itself through it; in a
 /// leaf, `detach` refuses before preparing anything.
 #[test]

@@ -1,7 +1,7 @@
 //! Private-terminal fixtures for core's Unix unit tests.
 //!
 //! [`isolated`] re-enters one exact libtest test, using the existing spawn
-//! door. Only that fresh session's helper installs stdin or acquires a tty.
+//! path. Only that fresh session's helper installs stdin or acquires a tty.
 //! Neither terminal setup nor signal masking runs in the outer test process.
 //! Use [`checkpoints`] for explicit readiness/release between test actors.
 
@@ -36,7 +36,7 @@ pub(crate) enum Mode {
 pub(crate) fn isolated(test: &str, mode: Mode, check: impl FnOnce(&PrivatePty)) {
     super::subprocess::isolated(test, || {
         // This assertion precedes every operation that could change stdin or
-        // acquire a controlling terminal. The spawn door created our session.
+        // acquire a controlling terminal. The spawn path created our session.
         // SAFETY: these calls only inspect this process's IDs.
         assert_eq!(unsafe { libc::getsid(0) }, unsafe { libc::getpid() });
         let _mask = SigttouMask::block().expect("block helper SIGTTOU");

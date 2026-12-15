@@ -1,5 +1,5 @@
-//! A command's domain at settlement: killed, released or adopted (D3), and
-//! ral's cleanup failure folded into the stage's ending (D8).
+//! A command's domain at settlement: killed, released or adopted, and
+//! ral's cleanup failure folded into the stage's ending.
 
 use super::*;
 use crate::fact::{Failure, Reason};
@@ -200,7 +200,7 @@ mod failed {
     }
 }
 
-/// D3 over stand-in leaves: a cause in force kills, none releases an empty
+/// Over stand-in leaves: a cause in force kills, none releases an empty
 /// domain and adopts a populated one. A regular file at `cgroup.kill` shows
 /// whether the kill came.
 #[cfg(target_os = "linux")]

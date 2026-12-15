@@ -640,7 +640,7 @@ fn assert_names_the_absent_deny(out: &common::Output, kind: &str, denied: &std::
     );
 }
 
-/// E1: an exec deny frozen while its name is absent holds the program a
+/// An exec deny frozen while its name is absent holds the program a
 /// later create makes under another spelling, and the refusal says why.
 /// Without `Evil` on disk the deny keeps its spelling; the body makes `evil`.
 #[cfg(unix)]
@@ -687,7 +687,7 @@ fn an_absent_exec_deny_holds_a_case_variant() {
     );
 }
 
-/// E1, for a path key: a deny on the absent `Tool` holds a created `tool`.
+/// Likewise for a path key: a deny on the absent `Tool` holds a created `tool`.
 #[cfg(unix)]
 #[test]
 fn an_absent_exec_path_deny_holds_a_case_variant() {
@@ -709,7 +709,7 @@ fn an_absent_exec_path_deny_holds_a_case_variant() {
     assert_names_the_absent_deny(&out, "`absolute ", &bin.join("Tool"));
 }
 
-/// E2: Seatbelt folds an exec deny as the guard does, so a child's exec of
+/// Seatbelt folds an exec deny as the guard does, so a child's exec of
 /// the case variant is refused and the stored sibling admitted.
 #[cfg(target_os = "macos")]
 #[test]
@@ -737,7 +737,7 @@ fn seatbelt_refuses_a_case_variant_of_an_absent_exec_deny() {
     );
 }
 
-/// E3: a stack whose layers both allow `B` and one also `b` admits `B/x`: a
+/// A stack whose layers both allow `B` and one also `b` admits `B/x`: a
 /// key one layer never mentioned is not written down as a deny.
 #[cfg(unix)]
 #[test]

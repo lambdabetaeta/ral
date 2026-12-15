@@ -43,7 +43,7 @@ impl Context {
     }
 
     /// The turn being written, when the protocol is mid-turn: the one turn no
-    /// eviction takes and no door reads back, the turns before it having
+    /// eviction takes and no read returns, the turns before it having
     /// closed. `None` at [`State::ReadyForUser`], where nothing is in hand, and
     /// while the newest row is withdrawn: no turn is being written then.
     pub(crate) fn unclosed_turn(&self) -> Option<u64> {

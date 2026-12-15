@@ -179,7 +179,7 @@ fn bindings_persist_across_tool_calls() {
     );
 }
 
-/// X6: a `MaxTokens` reply carrying captured tool calls must run them
+/// A `MaxTokens` reply carrying captured tool calls must run them
 /// and continue, not return `Truncated` while the session is
 /// `AwaitingToolResults` (which strands the protocol and fails the next
 /// `append_user`).  The truncated-with-tools reply runs the tool; the next
@@ -287,7 +287,7 @@ fn stalled_stream_commits_partial_and_truncates() {
     assert_admissible(&session);
 }
 
-/// X7: an empty assistant reply (zero content parts) must never be
+/// An empty assistant reply (zero content parts) must never be
 /// committed empty — a stub is substituted so the transcript stays
 /// admissible — while the outcome still surfaces as `Empty` for the nudge.
 #[test]
@@ -420,7 +420,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
     );
 }
 
-/// X2: a tool call whose `fn_arguments` is not a JSON object is repaired to
+/// A tool call whose `fn_arguments` is not a JSON object is repaired to
 /// `{}` at the commit boundary, so the re-serialised transcript is one a
 /// strict backend accepts, and the turn still reaches quiescence.
 #[test]

@@ -33,7 +33,7 @@ fn write_under_deny(dir: &Path, deny: &str, path: &Path) -> common::Output {
     under(dir, dir, &[&dir.join(deny)], &body)
 }
 
-/// T4: an absent deny holds a case variant the create would make, and the
+/// An absent deny holds a case variant the create would make, and the
 /// refusal names the deny and why.
 #[test]
 fn an_absent_deny_refuses_a_case_variant_create() {
@@ -62,7 +62,7 @@ fn an_absent_deny_refuses_a_case_variant_create() {
     admitted(&proof, &out, "key");
 }
 
-/// T5: normalisation, as case: an NFC deny holds the NFD spelling.
+/// Normalisation, as case: an NFC deny holds the NFD spelling.
 #[test]
 fn an_absent_nfc_deny_refuses_an_nfd_create() {
     let proof = ral_core::require_confinement!();
@@ -98,7 +98,7 @@ fn a_deny_holding_the_stored_name_refuses_plainly() {
     admitted(&proof, &out, "key");
 }
 
-/// T6's pairs, in a case-sensitive `d` holding the distinct `Work` and
+/// The allow-side pairs, in a case-sensitive `d` holding the distinct `Work` and
 /// `work`.  A deny on `Work` reaches `work` — the over-deny a deny accepts,
 /// so that it holds on every volume; an allow on `Work` does not.
 fn allow_side_pairs(proof: &Confining, d: &Path) {
@@ -127,7 +127,7 @@ fn allow_side_pairs(proof: &Confining, d: &Path) {
     unallowed_by_grant(proof, &control, &out, "key");
 }
 
-/// T6 on Linux, whose tempdirs are case-sensitive.
+/// The allow-side pairs on Linux, whose tempdirs are case-sensitive.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_allow_side_keeps_case_on_a_case_sensitive_directory() {
@@ -136,7 +136,7 @@ fn the_allow_side_keeps_case_on_a_case_sensitive_directory() {
     allow_side_pairs(&proof, &d.0);
 }
 
-/// T6 on macOS, inside a case-sensitive APFS image.  Ignored: it attaches a
+/// The allow-side pairs on macOS, inside a case-sensitive APFS image.  Ignored: it attaches a
 /// disk image, which a CI runner may not allow.
 #[cfg(target_os = "macos")]
 #[test]
@@ -178,7 +178,7 @@ fn the_allow_side_keeps_case_on_a_case_sensitive_volume() {
     }
 }
 
-/// T6 on Windows, in a directory made case-sensitive with `fsutil`.
+/// The allow-side pairs on Windows, in a directory made case-sensitive with `fsutil`.
 #[cfg(windows)]
 #[test]
 fn the_allow_side_keeps_case_in_a_case_sensitive_folder() {
@@ -200,7 +200,7 @@ fn the_allow_side_keeps_case_in_a_case_sensitive_folder() {
     allow_side_pairs(&proof, &d.0);
 }
 
-/// T7: Seatbelt already matches a deny under canonical caseless
+/// Seatbelt already matches a deny under canonical caseless
 /// equivalence, for absent names too.  An OS release that drops that fold
 /// fails here.
 #[cfg(target_os = "macos")]
@@ -220,7 +220,7 @@ fn seatbelt_refuses_a_case_variant_of_an_absent_deny() {
     assert!(d.join("other").is_dir());
 }
 
-/// T9: NTFS does not fold normalisation but does fold non-ASCII case, which
+/// NTFS does not fold normalisation but does fold non-ASCII case, which
 /// the ASCII stored identity misses and the deny relation does not.
 #[cfg(windows)]
 #[test]

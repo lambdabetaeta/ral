@@ -142,7 +142,7 @@ impl Unit {
 /// The agent-side facts one nudge decision reads, assembled by `follow_up` in
 /// `agent/attend.rs`.
 pub(crate) struct Facts {
-    /// The agent owes a reply (A5).
+    /// The agent owes a reply.
     pub must_reply: bool,
     /// One-line digest of the whole pin register, `None` when nothing is
     /// pinned.

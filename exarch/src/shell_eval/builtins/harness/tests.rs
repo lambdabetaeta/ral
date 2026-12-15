@@ -54,7 +54,7 @@ fn unknown_grant_label_errors_before_any_enquiry_crosses() {
 }
 
 #[test]
-fn inherit_and_restrict_pass_the_grant_door() {
+fn inherit_and_restrict_are_accepted_as_grants() {
     let mut session = trunk();
     for grant in ["`inherit", "`restrict [net: `offline]"] {
         let result = eval(

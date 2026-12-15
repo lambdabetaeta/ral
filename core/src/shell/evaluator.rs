@@ -140,8 +140,8 @@ impl Ran {
 
 /// Push `args` and force a thunk or builtin, with a run frame installed.
 ///
-/// Builtins that take function arguments call this, as does the run
-/// door's hook arm ([`crate::Shell::run`]), which establishes that frame first.
+/// Builtins that take function arguments call this, as does the hook
+/// arm of [`crate::Shell::run`], which establishes that frame first.
 ///
 /// # Errors
 /// If `val` is not a function value, or the applied body fails.
@@ -170,10 +170,10 @@ fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
     for (name, site) in &top.admits {
         if let Some(value) = env.get(name) {
             site.admit(value, shell.fixings()).map_err(|mismatch| {
-                let door = format!("${name}");
+                let operation = format!("${name}");
                 mismatch
-                    .refusal(&door)
-                    .locate(&door, mismatch.witness(), shell)
+                    .refusal(&operation)
+                    .locate(&operation, mismatch.witness(), shell)
             })?;
         }
     }

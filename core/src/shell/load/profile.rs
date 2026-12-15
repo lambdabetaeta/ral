@@ -47,7 +47,7 @@ pub fn load_capabilities_from_str(
 ///
 /// `path` is anchored against the shell's cwd, not the process's, and the
 /// bytes are read through the very file the source is keyed by, judged for
-/// reading at the shell's door, so the identity and the text are one file.
+/// reading by the shell's fs check, so the identity and the text are one file.
 ///
 /// # Errors
 /// Its real path is not UTF-8, the grant refuses the file, it cannot be read,
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(layer, GrantLayer::root());
     }
 
-    /// A capability file under a denied name is refused at the shell's door,
+    /// A capability file under a denied name is refused by the shell's fs check,
     /// absent or not; elsewhere its absence is said.
     #[test]
     fn a_denied_absent_capability_file_is_refused_not_reported_absent() {

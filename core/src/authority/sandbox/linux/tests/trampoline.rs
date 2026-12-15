@@ -123,7 +123,7 @@ fn run_trampoline(
 /// Swapped on disk after its pin, the trampoline still runs the pinned
 /// bytes, with no name left to lock: bwrap execs the inode by descriptor,
 /// and nothing on Linux re-stats the name to refuse the launch first.
-/// Needs a filesystem that execs an unlinked file (M16: not virtiofs).
+/// Needs a filesystem that execs an unlinked file (not virtiofs).
 #[test]
 fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
     let policy = unrestricted();

@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(trapper.hits(), 1);
     }
 
-    /// The audit's P4: Ctrl-C lands while the pipeline launches, then a later
+    /// Ctrl-C lands while the pipeline launches, then a later
     /// stage fails to.  The rollback and join strike the key on the run's node
     /// and tear the started stage down.  The stage traps the key and the grace
     /// signal, so the kill waits out the grace and cannot race the anchor's

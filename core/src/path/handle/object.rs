@@ -250,7 +250,7 @@ mod stamp {
 
 use stamp::Stamp;
 
-/// A handle the walk returns, unjudged: [`Located`] or [`Dir`].  Each fs door
+/// A handle the walk returns, unjudged: [`Located`] or [`Dir`].  Each fs check
 /// is written once over the two kinds and mints through
 /// [`judged`](Self::judged) alone.  Sealed.
 pub trait Handle: private::Sealed + Sized {

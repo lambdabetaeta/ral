@@ -481,7 +481,7 @@ impl Shell {
     }
 
     /// The hook registered under `name`, for a host applying it directly
-    /// inside an existing command frame rather than through a dispatch door.
+    /// inside an existing command frame rather than through hook dispatch.
     pub fn hook(&self, name: &HookName) -> Option<&Hook> {
         self.session.hooks.as_ref()?.hooks.get(name)
     }

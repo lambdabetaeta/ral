@@ -1,9 +1,9 @@
-//! The regime a run asks of its streams: intent, which the run doors turn
+//! The regime a run asks of its streams: intent, which `Shell::run` turns
 //! into resources.
 
 use serde::{Deserialize, Serialize};
 
-/// The IO regime of a run — intent, which the run doors turn into resources.
+/// The IO regime of a run — intent, which `Shell::run` turns into resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunIo {
     /// Clone the run's byte sinks from the ambient `shell.io`: the REPL and

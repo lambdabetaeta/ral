@@ -12,7 +12,7 @@ When a result is worth handling rather than reading — a chart to hover over, f
     </script>
     ```
 
-A page is sealed. It cannot reach the network, the folder, or anything else on this computer, so everything it shows must be written into it: put the figures in as JSON. It cannot open windows, show alerts, submit forms, download files, or remember anything once the conversation moves on. Nothing it does comes back to you, so keep it simple enough to be right the first time.
+A page can load nothing from the network, the folder, or anything else on this computer, so everything it shows must be written into it: put the figures in as JSON. It cannot open windows, show alerts, submit forms, download files, or remember anything once the conversation moves on. Nothing it does comes back to you, so keep it simple enough to be right the first time.
 
 It may load these, and nothing else:
 

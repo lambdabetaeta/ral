@@ -21,8 +21,8 @@ use ral_core::{VClosRef, ValClos};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Admission cap on concurrently *running* workers per agent, enforced by core
-/// at the spawn. A settled entry lingering under retention holds no slot.
+/// Admission cap on live (`running` or `stopping`) workers per agent, enforced
+/// by core at the spawn. A settled entry lingering under retention holds no slot.
 pub(crate) const LIVE_WORKER_CAP: usize = 64;
 
 /// Retention bound, in ral calls, on a settled worker's unclaimed result,

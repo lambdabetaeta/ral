@@ -100,7 +100,7 @@ fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
 }
 
 impl ExarchDesk {
-    /// `request` as its door sends it: encoded by the vocabulary, and
+    /// `request` as a wire peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&self, request: Request) -> Result<FOValue, Error> {
         self.handle(&request.encode())

@@ -2,8 +2,8 @@
 //! wrote, what a detach hands over.
 //!
 //! Each owns its encoding and its ral type, and knows no `Value` or `Shell`: the
-//! checker reads its types off these declarations, and the doors that mint
-//! them live above (`shell::runtime::error`, `shell::runtime::audit`, the builtins).
+//! checker reads its types off these declarations, and the code that mints
+//! them lives above (`shell::runtime::error`, `shell::runtime::audit`, the builtins).
 
 mod ending;
 mod error;

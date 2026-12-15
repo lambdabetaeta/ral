@@ -1101,7 +1101,7 @@ pub struct Exec<D: IrData = RuntimeData> {
     /// handler arm, a base frame, or the syscall itself.
     pub(crate) argv: Argv<D>,
     pub(crate) redirects: Redirects<Val<D>>,
-    /// The type the checker solved at a boundary call, which its door admits
+    /// The type the checker solved at a boundary call, which the boundary admits
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,
     /// `None` means no boundary head, since that is decided by name resolution
     /// at run time.

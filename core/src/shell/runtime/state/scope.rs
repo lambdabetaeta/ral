@@ -1,4 +1,4 @@
-//! The persistent-handler lifecycle and the lexical scope doors.
+//! The persistent-handler lifecycle and the lexical scope guards.
 //!
 //! ral evaluation never unwinds for control flow, so each guard here is an
 //! inline save-modify-restore around the body rather than an RAII type.

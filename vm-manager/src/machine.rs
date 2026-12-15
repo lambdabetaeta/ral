@@ -4,7 +4,7 @@ use crate::dial::DialError;
 use crate::error::{Error, GuestConsole};
 use crate::spec::Share;
 
-/// The most folders a machine shares at once; VZ boots one slot device for each (Q1).
+/// The most folders a machine shares at once; VZ boots one slot device for each.
 pub const MAX_FOLDERS: usize = 8;
 
 pub trait Hypervisor {
@@ -44,7 +44,7 @@ pub enum Withdrawn {
     /// The hypervisor removed the device: nothing in the machine, its kernel included, reaches the folder.
     Removed,
     /// No guest process holds the folder and a fresh mount reaches nothing; the hypervisor gives no
-    /// evidence about handles the guest kernel already holds (Q3). A `Confirmed` stop completes it.
+    /// evidence about handles the guest kernel already holds. A `Confirmed` stop completes it.
     Vacated,
 }
 

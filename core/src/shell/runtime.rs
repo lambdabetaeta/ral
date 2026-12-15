@@ -17,7 +17,7 @@ mod handler;
 pub use handler::{FrameHandle, HandlerEntry};
 pub(crate) use handler::{FrameKind, HandlerArity, HandlerFrame, HandlerLookup};
 
-// A boundary's checked type, and what a door admits against it.
+// A boundary's checked type, and what a boundary admits against it.
 mod admit;
 pub use admit::Mismatch;
 pub(crate) use admit::pointer_token;

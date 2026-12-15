@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Agents by id, through what their mailboxes publish; retaining one never
-/// retains the launch (P4).
+/// retains the launch.
 #[derive(Clone)]
 pub struct Port {
     registry: Arc<Registry>,

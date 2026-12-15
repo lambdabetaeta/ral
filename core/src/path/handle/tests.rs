@@ -61,8 +61,8 @@ pub(super) fn after_scoped_mkdir() {
 }
 
 /// What these tests hold: the walk's own handles, which judge nothing, so the
-/// tests retag them with a door only this module has.  The grant's own door,
-/// and what it refuses, are `authority/policy/fs.rs`'s to test.
+/// tests retag them with a marking only this module applies.  The grant's own
+/// judgment, and what it refuses, are `authority/policy/fs.rs`'s to test.
 pub(super) fn writing(l: Located) -> Located<Writing> {
     l.marked()
 }

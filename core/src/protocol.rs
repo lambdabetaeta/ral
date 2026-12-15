@@ -240,8 +240,8 @@ pub struct Run {
     /// What a `guard` cleanup gets, from the strike, before the stop ends
     /// it: the host's policy, as `wall` is.
     pub cleanup_grace: std::time::Duration,
-    /// Enforced at the spawn door: `Some(cap)` refuses a spawn while `cap`
-    /// workers still run. Settled entries lingering under
+    /// Enforced at `spawn`: `Some(cap)` refuses a spawn while `cap` workers
+    /// are live (`running` or `stopping`). Settled entries lingering under
     /// retention never block admission.
     pub worker_cap: Option<usize>,
     /// Whether a `spawn` must name its work, checked at the spawn step.

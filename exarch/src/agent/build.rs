@@ -844,7 +844,7 @@ impl TestLaunch {
 impl Drop for Agent {
     fn drop(&mut self) {
         self.body.schedules.clear();
-        // An unwind leaves the fields to end the home and join helpers (A3).
+        // An unwind leaves the fields to end the home and join helpers.
         if !std::thread::panicking() {
             let _unclaimed = self.teardown();
             self.recorder()

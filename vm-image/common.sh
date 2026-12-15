@@ -10,7 +10,7 @@ BASE_IMAGE="${BASE_IMAGE:-docker.io/library/ubuntu:24.04}"
 # The guest is the host's own architecture: nothing here cross-builds. The two
 # mirrors do not serve each other; an explicit MIRROR (a snapshot.ubuntu.com
 # timestamp) wins. https, because mmdebstrap bakes it into the guest's
-# sources.list and the guest's only door out is a CONNECT-only proxy on 443.
+# sources.list and the guest's only route out is a CONNECT-only proxy on 443.
 case "$(uname -m)" in
   arm64 | aarch64)
     ARCH=arm64 RUST_TARGET=aarch64-unknown-linux-musl

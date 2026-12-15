@@ -145,7 +145,7 @@ impl Launch {
         }
     }
 }
-/// The fleet's root scope and its named agents: all a port may reach (P4).
+/// The fleet's root scope and its named agents: all a port may reach.
 pub(crate) struct Registry {
     pub(crate) root: DurableRoot,
     directory: Mutex<Directory>,

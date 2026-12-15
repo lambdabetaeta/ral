@@ -184,7 +184,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }
 
-/// A real engine-side enquiry door, for provenance/report fixtures.
+/// A real engine-side enquiry builtin, for provenance/report fixtures.
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::ir::ValClos;

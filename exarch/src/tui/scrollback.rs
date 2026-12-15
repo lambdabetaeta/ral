@@ -8,7 +8,7 @@
 //!
 //! [`Scrollback::commit`] is the sole producer: it steps the mirror and acts on
 //! what the step reports, and `App::transient` draws whatever is live-only —
-//! [`Scrollback::push_chrome`], the chrome door, and [`Scrollback::push_token`]
+//! [`Scrollback::push_chrome`], for chrome, and [`Scrollback::push_token`]
 //! and [`Scrollback::push_thinking`], which carry the open lines the live tail
 //! draws.
 //!

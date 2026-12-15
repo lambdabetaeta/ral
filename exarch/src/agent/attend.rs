@@ -120,7 +120,7 @@ impl Agent {
                 }
             };
             let final_outcome = agent_outcome(&outcome);
-            // A12: read debts before checking the queue.
+            // Read debts before checking the queue.
             let rest = self.rest();
             let Ok((must_reply, schedules)) = self.mailbox.transact(|txn| {
                 (
@@ -207,7 +207,7 @@ impl Agent {
         }
     }
 
-    /// A8, once: a later call finds the engine retired and does nothing.
+    /// Ends the engine once; a later call finds it retired and does nothing.
     pub(crate) fn teardown(&mut self) -> Teardown {
         // Read before the engine ends: its detach's EOF severs it.
         let Some(severed) = self.engine.as_ref().map(Engine::severed) else {

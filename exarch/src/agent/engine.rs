@@ -164,7 +164,7 @@ impl Engine {
     pub(crate) const CANNOT_REBOOT: &str = "/clear cannot start this conversation over: its engine was not booted here; start a new conversation instead";
 }
 impl Body {
-    /// A11: retire each outgoing engine once, retaining uncertified teardown.
+    /// Retire each outgoing engine once, retaining uncertified teardown.
     pub(crate) fn retire_engine(&mut self, name: &str, engine: &Engine) {
         if let Err(cause) = engine.end() {
             let failure =

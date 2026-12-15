@@ -1,4 +1,4 @@
-//! Immutable identity and the one door into an agent.
+//! Immutable identity and the one way to address an agent.
 
 #[cfg(test)]
 mod tests;
@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Identity and the one door into an agent; retaining it never retains the owner.
+/// Identity and the one way to address an agent; retaining it never retains the owner.
 #[derive(Clone)]
 pub struct AgentHandle(pub(crate) Arc<Shared>);
 pub(crate) struct Shared {
