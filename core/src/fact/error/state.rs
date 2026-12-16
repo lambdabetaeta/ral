@@ -283,7 +283,7 @@ impl StateFailure {
             Self::GatherClosed => vec!["no worker was started".into()],
             Self::HookRegistration(HookRegistrationFailure::NoSession) => vec!["did you mean to register it from the rc or the prompt itself?".into()],
             Self::Depth(DepthFailure { kind: DepthKind::EvalStack, .. }) => vec!["usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit".into()],
-            Self::Depth(DepthFailure { kind: DepthKind::NativeReentry, .. }) => vec!["a builtin such as `map` applied a function that itself applied `map`, too deep: restructure with a tail-recursive loop".into()],
+            Self::Depth(DepthFailure { kind: DepthKind::NativeReentry, .. }) => vec!["a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function".into()],
             Self::CaptureLimit(_) => vec!["did you mean to write this to a file? `cmd > out.txt` keeps every byte".into()],
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
             _ => Vec::new(),
@@ -319,7 +319,7 @@ mod tests {
                 DepthKind::NativeReentry,
                 "native re-entry depth exceeded (1)",
                 vec![
-                    "a builtin such as `map` applied a function that itself applied `map`, too deep: restructure with a tail-recursive loop",
+                    "a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function",
                 ],
             ),
         ] {

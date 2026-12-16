@@ -1,4 +1,4 @@
-# B3 — `map { |x| $[$x * 2] } $xs` over 10^5 elements: the nested-machine boundary.
+# B3 — `map { |x| $[$x * 2] } $xs` over 10^5 elements: a prelude fold.
 
 let xs = range 1 100001
 

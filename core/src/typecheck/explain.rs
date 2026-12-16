@@ -15,8 +15,8 @@ use crate::source::Span;
 use crate::syntax::quote::quote_label;
 use crate::text::{code, indefinite, plural};
 use crate::ty::{
-    CompIx, CompShape, Fields, GradeShape, Graph, Ix, Kind, Label, Nodes, RefusedArg, TAG_PREFIX,
-    Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
+    CompIx, CompShape, Fields, GradeShape, Graph, Head, Ix, Kind, Label, Nodes, RefusedArg,
+    TAG_PREFIX, Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
 };
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -488,8 +488,18 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             "this {form} returns {} and an earlier one is a command; give that one a value of that type too (`… | from-json`, or `return` one), or write this {form}'s value out with `echo`",
             describe(value)
         ),
-        (None, true, ValShape::String | ValShape::Free { .. }) =>
-            "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`".into(),
+        (None, true, ValShape::Free { kind: Kind::Number, .. }) =>
+            "this block is a command, but a block that returns a number is wanted here: decode its output (`return !{… | from-json}`) or `return` a number".into(),
+        (None, true, ValShape::String | ValShape::Free { .. }) => {
+            let capture = "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`";
+            if matches!(value, ValShape::Free { kind, .. } if kind.admits(Head::Unit)) {
+                format!("{capture}, or end it with `return ()` to let the output through")
+            } else {
+                capture.into()
+            }
+        }
+        (None, true, ValShape::Unit) =>
+            "this block is a command, but a block that returns `()` is wanted here: end it with `return ()` to let the output through".into(),
         (None, true, ValShape::Bool) =>
             "this block is a command, but a block that returns a Bool is wanted here; for a yes/no answer, `succeeds { … }`".into(),
         (None, true, _) => format!(

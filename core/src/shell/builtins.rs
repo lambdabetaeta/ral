@@ -76,7 +76,7 @@ macro_rules! builtin_registry {
             }
         ),+ $(,)?
     ) => {
-        // A module, so a variant name like `Map` cannot collide with a type in scope.
+        // A module, so a variant name like `Range` cannot collide with a type in scope.
         mod __core_thunks {
             #[allow(unused_imports)]
             use super::*;
@@ -133,21 +133,9 @@ builtin_registry! {
     Reset { names: ["reset"], ty: scheme::terminal_control,
         doc: "reset  — emit ESC c (RIS) to reset the terminal. Does not touch stty modes; use `^reset` for the full ncurses terminfo reset.",
         call: |args, _mooring, shell| misc::builtin_reset(args, shell), },
-    Each { names: ["each"], ty: scheme::each_op,
-        doc: "each <fn> <list>  — call fn on each element for side effects.",
-        call: |args, mooring, shell| collections::builtin_each(args, mooring, shell), },
-    Map { names: ["map"], ty: scheme::map_op,
-        doc: "map <fn> <list>  — apply fn to each element, return new list.",
-        call: |args, mooring, shell| collections::builtin_map(args, mooring, shell), },
-    Filter { names: ["filter"], ty: scheme::filter_op,
-        doc: "filter <fn> <list>  — keep elements where fn returns true.",
-        call: |args, mooring, shell| collections::builtin_filter(args, mooring, shell), },
-    SortListBy { names: ["sort-list-by"], ty: scheme::sort_list_by,
-        doc: "sort-list-by <fn> <list>  — sort by a key function.",
-        call: |args, mooring, shell| collections::builtin_sort_by(args, mooring, shell), },
-    Fold { names: ["fold"], ty: scheme::fold_op,
-        doc: "fold <fn> <init> <list>  — reduce list left-to-right with fn and accumulator.",
-        call: |args, mooring, shell| collections::builtin_fold(args, mooring, shell), },
+    SortIndices { names: ["sort-indices"], ty: scheme::sort_indices,
+        doc: "sort-indices <list>  — the positions of the list's elements in stable ascending order (numbers numerically, strings lexicographically): `nth` them in turn to sort the list.",
+        call: |args, _, _| collections::builtin_sort_indices(args), },
     Range { names: ["range"], ty: scheme::range,
         doc: "range <start> <end>  — generate a list of integers from start (inclusive) to end (exclusive).",
         call: |args, _, shell| collections::builtin_range(args, shell), },
@@ -239,7 +227,7 @@ builtin_registry! {
         doc: "warn <message>  — write one diagnostic line to standard error: the message, then a newline. This is how a script says something to the human without putting it on the byte channel a caller might be binding; `2> f` files it, and a capture keeps it apart from the value. ral has no `1>&2`; diagnostics are this builtin, not fd plumbing.",
         call: |args, _mooring, shell| misc::builtin_warn(args, shell), },
     FoldLines { names: ["fold-lines"], ty: scheme::fold_lines,
-        doc: "fold-lines <fn> <init>  — fold over stdin lines, split as from-lines splits them, in bounded memory.",
+        doc: "fold-lines <fn> <init>  — fold over stdin lines, split as from-lines splits them, in bounded memory. fn takes the accumulator and a line and returns the next accumulator.",
         call: |args, mooring, shell| collections::builtin_fold_lines(args, mooring, shell), },
     FromBytes { names: ["from-bytes"], ty: scheme::from_bytes,
         doc: "from-bytes  — read raw bytes from the channel (stdin / `< file` / pipe) as Bytes.",

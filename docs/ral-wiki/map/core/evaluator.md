@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 911705fe
-generated_at_date: 2026-12-14
+generated_at_commit: a75f09f6
+generated_at_date: 2026-12-15
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
 
@@ -10,12 +10,12 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 
 - `evaluator.rs` — phrase-level entry.
   - `run_phrases(top, env, mode, mooring, shell)` readmits `top.admits` against `env`, then runs each `Phrase` as its own machine; a landed `Define` extends `Ran::env`, so earlier definitions survive a later failure. `Mode::Session` also writes bindings to the shell and its lease ledger; `Mode::Local` does not.
-  - `apply(val, args, mooring, shell)` is `pub`: builtins that take functions and `ral`'s plugin builtins call it. `with_capture` is re-exported from `shell::exec::capture`.
+  - `apply(val, args, mooring, shell)` is the public entry for `fold-lines`, host builtins and hooks. `with_capture` is re-exported from `shell::exec::capture`.
 - `evaluator/machine.rs` — `Machine`, `Stack` (the frames and the run's `mooring`), `Frame`, and `Stack::step`.
   - `evaluate` runs ⟨(M, ρ), ε⟩; `apply` forces a thunk or builtin to arguments; both are `pub(crate)`.
   - `spawn`, beside `evaluate`, is the `CompKind::Spawn` arm: it refuses an untitled `spawn` under `TitlePolicy::Required` and hands `shell::concurrency::spawn_child` the body `evaluate` runs ([[map/core/shell-state|shell-state]], [[internals/workers|workers]]).
   - `shell/exec/` pipeline stages re-enter the machine through `machine::evaluate`, handed in as the `StageEval` ([[map/core/exec|exec]]).
-  - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack; the frame stack is capped by `session.stack_limit`, checked before any effect is installed.
+  - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack (`fold-lines` callbacks, host re-entry and `use`). Recursion through [[map/core/prelude|prelude]] list combinators uses the ordinary frame stack, capped by `session.stack_limit` before any effect is installed.
   - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `use` runs its linked module through `shell::load::run_module`; `Exec` resolves its head to a binding, handler, base handler or external ([[internals/handler-dispatch|handler-dispatch]]).
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
 - `evaluator/assemble.rs` — `eval_list`, `eval_update`, `eval_map`: collections built from already-run operands.

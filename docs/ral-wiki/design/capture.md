@@ -14,7 +14,7 @@ A *grade* says how a computation produces its result, not whether it writes.
 ## Where grades come from
 
 - **`w`: commands.** Externals, base frames such as `echo`, and builtins declared to write.
-- **`p`: value demands and boundaries.** A builtin parameter such as `filter`'s predicate demands a value. Checked boundaries (`from-json`, `from-csv`, `env`) supply data, so their grade is `p` and joining one with a command does not turn the data into `()` ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
+- **`p`: value demands and boundaries.** A parameter such as `filter`'s predicate demands a value. Checked boundaries (`from-json`, `from-csv`, `env`) supply data, so their grade is `p` and joining one with a command does not turn the data into `()` ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
 - **A `let` fixes an undecided grade to `p`.** A payload whose type excludes `Unit` already entails `p`.
 - **Fresh grades: every other producer.** `return`, primitives, `~`, `spawn`, `audit`, ordinary builtin results, the text and byte decoders (`from-bytes`, `from-string`, `from-line`, `from-lines`), and a stdout redirect `M > f : F^ν A`.
 - Stdin and stderr redirects preserve their input grade. `within` and `gather` preserve their body's type. `guard A K R` has `K`'s type and grade: acquisition and release contribute neither.
@@ -48,9 +48,9 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 
 ## Blocks run as written
 
-- `map` accepts a callback of either grade and collects its values: `map { |f| echo $f } [1, 2]` writes `1` and `2` and returns `[(), ()]`. To collect text, return a capture: `map { |f| return !{echo $f} } [1, 2]`.
-- `each` runs either grade, streams its output and **discards the callback's value**; it returns `()`.
-- `fold` and `fold-lines` run either grade, stream the output and keep their accumulator; `audit` wraps the body's value in its report.
+- `map`, `cross` and `par` collect returned values. `fold` and `fold-lines` require the step to return the next accumulator; only the result grade of the fold itself is free. None captures a callback's output.
+- `{ |f| echo $f; return () }` lets the command's output through and returns `()`. To collect text, return a capture: `map { |f| return !{echo $f} } [1, 2]`.
+- `each` runs either grade, streams its output and **discards the callback's value**; it returns `()`. `audit` accepts either grade and wraps the body's value in its report.
 - `filter` requires a returned `Bool` and `sort-list-by` a returned comparable key; a command callback is refused with an argument hint.
 - `spawn` and `watch` keep the body's grade in the handle and `await` restores it, so `let out = await $h` captures a command worker's output.
 
@@ -71,7 +71,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 | `try { mkdir d } { \|e\| warn no }` | one `Command` |
 | `within [handlers: [:, curl: { \|a\| return () }]] { let x = curl foo }` | captures `""` |
 | `let u = (); if $c { return $u } else { echo a }` | one `Command` |
-| `let x = map { \|f\| echo $f } [1, 2]` | writes `1` and `2`; binds `[(), ()]` |
+| `let x = map { \|f\| echo $f } [1, 2]` | refused (T0011): return `!{echo $f}` or end the block with `return ()` to let the output through |
 | `let x = try { echo a } { \|e\| return 'none' }` | refused, join hint |
 | `let x = if $c { hostname } else { return 'b' }` | refused, join hint |
 | `sort-list-by { \|f\| echo $f } $xs` | refused, argument hint |

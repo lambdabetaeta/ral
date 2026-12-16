@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: a75f09f6
+verified_at_date: 2026-12-15
 anchors: [Machine, Stack, Stack::step, Frame, Frame::abandon, CompClosure, Next, ValClos::close, ValClos::thunk, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
@@ -303,7 +303,10 @@ continuation.**
   unwinds.
 - β consumes its `Arg`, and force retains no consumed frame, so tail
   recursion needs bounded stack, not bounded data. Pending binds, cleanup and
-  captures retain their work.
+  captures retain their work. The [[map/core/prelude|prelude]]'s list
+  combinators run here: `each` and `fold` tail-call themselves, and a
+  callback recursing through `map` leaves its pending binds on K
+  (`recursion_through_map_uses_the_eval_stack`).
 - **Every frame is counted against `session.stack_limit` before its effect.**
   `Slot`, from `reserve`, guards every computational push (default 100 000,
   `--recursion-limit`); only `CallSite` frames are exempt. The check precedes
@@ -312,11 +315,12 @@ continuation.**
   `stack_cap_refuses_and_leaves_stdout_untouched`.
 - Cancellation is cooperative at binds, sequences, application, β, recursion,
   guard entry and host poll points. No step promises constant work or one poll.
-- A builtin that applies a function nests a machine on the host stack;
-  `NESTED_MACHINE_LIMIT` (24) bounds the nesting and `Machine::run` refuses
-  past it before any step. The value is calibrated so the nesting fits a
-  worker's stack (`nested_machines_fit_a_worker_stack`). Builtin bodies
-  receive no caller ρ, and no frame crosses a thread or marshalling boundary.
+- A callback from `fold-lines`, a host builtin or a hook can nest a machine
+  on the host stack, as can fresh phrases from `use` or host-loaded source.
+  `Machine::run` checks [[map/core/evaluator|the nesting limit]] before any
+  step. The limit is calibrated to a worker's stack
+  (`nested_machines_fit_a_worker_stack`). Builtin bodies receive no caller ρ,
+  and no frame crosses a thread or marshalling boundary.
 - A value's depth costs no host stack: [[invariants/value-depth-costs-no-stack|value depth costs no stack]].
 
 **Provenance and panic undo are implementation work the equations erase.**

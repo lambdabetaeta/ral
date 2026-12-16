@@ -425,57 +425,7 @@ pub mod scheme {
     // has :: ∀α. Map<α> → Str → F Bool
     scheme!(has<av: Kind::Any>: [Ty::map(Ty::var(av)), Ty::string()] -> Ty::bool());
 
-    /// `map :: ∀ε ν α β. U(α → F^ε β) → [α] → F^ν [β]` — outer ν quantified by `Decl::scheme`.
-    pub(crate) fn map_op(binders: &mut Binders) -> Ty {
-        let (a, b) = (
-            Ty::var(binders.ty(Kind::Any)),
-            Ty::var(binders.ty(Kind::Any)),
-        );
-        let step = CompTy::ret(Grade::Var(binders.grade()), b.clone());
-        thunk(fun(
-            thunk(fun(a.clone(), step)),
-            fun(Ty::list(a), pure(Ty::list(b))),
-        ))
-    }
-
-    // filter :: ∀α. U(α → F Bool) → [α] → F [α]
-    scheme!(filter_op<av: Kind::Any>: [
-        thunk(fun(Ty::var(av), pure(Ty::bool()))),
-        Ty::list(Ty::var(av))
-    ] -> Ty::list(Ty::var(av)));
-
-    /// `each :: ∀ε α β. U(α → F^ε β) → [α] → F Unit` — the block's output
-    /// streams, whatever it produces.
-    pub(crate) fn each_op(binders: &mut Binders) -> Ty {
-        let (a, b) = (
-            Ty::var(binders.ty(Kind::Any)),
-            Ty::var(binders.ty(Kind::Any)),
-        );
-        let step = CompTy::ret(Grade::Var(binders.grade()), b);
-        thunk(fun(
-            thunk(fun(a.clone(), step)),
-            fun(Ty::list(a), pure(Ty::unit())),
-        ))
-    }
-
-    /// `fold :: ∀ε α β. U(β → α → F^ε β) → β → [α] → F β`
-    pub(crate) fn fold_op(binders: &mut Binders) -> Ty {
-        let (a, b) = (
-            Ty::var(binders.ty(Kind::Any)),
-            Ty::var(binders.ty(Kind::Any)),
-        );
-        let step = CompTy::ret(Grade::Var(binders.grade()), b.clone());
-        thunk(fun(
-            thunk(fun(b.clone(), fun(a.clone(), step))),
-            fun(b.clone(), fun(Ty::list(a), pure(b))),
-        ))
-    }
-
-    // sort-list-by :: ∀α β:comparable. U(α → F β) → [α] → F [α]
-    scheme!(sort_list_by<av: Kind::Any, bv: Kind::Comparable>: [
-        thunk(fun(Ty::var(av), pure(Ty::var(bv)))),
-        Ty::list(Ty::var(av))
-    ] -> Ty::list(Ty::var(av)));
+    scheme!(sort_indices<kv: Kind::Comparable>: [Ty::list(Ty::var(kv))] -> Ty::list(Ty::int()));
 
     // ── Strings & paths ──────────────────────────────────────────────────
 
@@ -510,15 +460,10 @@ pub mod scheme {
 
     // ── Streaming reducers ───────────────────────────────────────────────
 
-    /// `fold-lines :: ∀ε α. U(α → Str → F^ε α) → α → F α`
-    pub(crate) fn fold_lines(binders: &mut Binders) -> Ty {
-        let a = Ty::var(binders.ty(Kind::Any));
-        let step = CompTy::ret(Grade::Var(binders.grade()), a.clone());
-        thunk(fun(
-            thunk(fun(a.clone(), fun(Ty::string(), step))),
-            fun(a.clone(), pure(a)),
-        ))
-    }
+    scheme!(fold_lines<av: Kind::Any>: [
+        thunk(fun(Ty::var(av), fun(Ty::string(), pure(Ty::var(av))))),
+        Ty::var(av)
+    ] -> Ty::var(av));
 
     // ── Concurrency ──────────────────────────────────────────────────────
 

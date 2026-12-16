@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e05b402a
-generated_at_date: 2026-12-14
+generated_at_commit: a75f09f6
+generated_at_date: 2026-12-15
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 
@@ -28,13 +28,14 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 
 - `ambient.rs` — `cwd`, `args`, `user`, `home`, `nproc`, `env` ([[decisions/261005_ambient-reads-are-builtins|ambient-reads-are-builtins]]).
 - `codecs.rs` — the `from-*` and `to-*` codecs and `echo` ([[design/codecs|codecs]]).
-- `collections.rs` (list combinators, `range`, `nth`), `predicates.rs` (`keys`, `has`), `strings.rs` (string, regex and coercion), `math.rs` (rounding); equality and order are `ValClos::equals` and `ValClos::compare`.
+- `collections.rs` — `nth`, `length`, `range`, `sort-indices` and `fold-lines`, the sole core builtin that applies a function. The list combinators are in the [[map/core/prelude|prelude]].
+- `predicates.rs` (`keys`, `has`), `strings.rs` (string, regex and coercion), `math.rs` (rounding); equality and order are `ValClos::equals` and `ValClos::compare`.
 - `fs.rs` — the path predicates, `list-dir`, `file-info`, `glob`, `resolve-path`, `absolute-path`, `abbreviate-home`, `temp-dir`, `temp-file`; `with-temp-*` are the prelude's ([[map/core/prelude|prelude]]).
 - `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).
 - `concurrency.rs` — the rows `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`: each decodes its arguments, calls the verb in `shell::concurrency` and shapes the value. `spawn` is the machine's ([[map/core/shell-state|shell-state]]).
 - `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` is checked complete against the parser's keyword tables.
 - `print.rs` — `Printable` for `VClosRef` over the one printer, `data/print.rs`. The builtins re-export no printer: each reader owns its `PrintParams` (`ral/src/repl/exec.rs`, `exarch/src/shell_eval.rs`, `core/src/authority/grant/value.rs`).
-- `util.rs` — argument, IO and conversion helpers; `read_lines` is the one line reader.
+- `util.rs` — argument, IO and conversion helpers; `read_lines` is the one line reader, `stdin_lines` its buffered stdin instance.
 
 ## Bundled tools (`uutils.rs`)
 

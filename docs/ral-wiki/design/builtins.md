@@ -5,12 +5,16 @@
 ## Why a capability earns a Rust body
 
 - **It reaches outside the value language.** A structured OS query (`list-dir`, `file-info`, `glob`, `resolve-path`) or the shell's own state, which a spawned process cannot touch (`cd`, `cwd`, `warn`, `ask`). A query is a syscall bridge: it answers with records and lists, so a shell-out to `stat` or `ls` and a re-parse of its text never arises.
-- **It is a base computation.** The prelude has no smaller pieces to build it from: the regex engine, string transforms, structural comparison dispatched on the runtime value, scalar coercion.
+- **It is a base computation.** The prelude has no smaller pieces to build it from: the regex engine, string transforms, structural comparison dispatched on the runtime value, stable ordering of positions (`sort-indices`), scalar coercion.
 - **Its type cannot be given to an ordinary binding.** A decoder returns an `A` the byte stream decides, an encoder writes, and `fail` diverges with an open result ([[design/codecs|codecs]], [[design/types|types]]).
 
 A filesystem effect is none of these. There is no `copy-file` or `make-dir`: `cp`, `mv`, `rm` and `mkdir` own them, and a second spelling would be a second thing to keep capability-checked ([[design/name-resolution|name-resolution]]).
 
-`use`, `spawn` and `gather` are not builtins either: each needs a machine frame or check-time linking ([[design/control-operators|control-operators]]). `sort-list`, `is-empty`, `lt` and `gt` are prelude functions over builtins.
+`use`, `spawn` and `gather` are not builtins either: each needs a machine frame or check-time linking ([[design/control-operators|control-operators]]).
+
+The prelude defines `each` and `fold` by tail recursion, `map` and `filter` by `fold`, and `sort-list` and `sort-list-by` by `map`, `sort-indices` and `nth`. Only `fold-lines` among core builtins applies a function: it holds one buffered reader across calls ([[design/codecs|codecs]]).
+
+**A prelude combinator that collects values cannot be polymorphic in its callback's grade.** A [[design/capture|`let`]] fixes an undecided grade to `p`, and a command would contribute only `()`. That does not warrant a second, uncoerced binder beside `let`. A traversal frame per combinator would add machine rules for library functions outside the [[decisions/261102_the-checked-ir-is-the-calculus|IR partition]].
 
 **A temporary path is a structured acquisition.** `temp-dir` and `temp-file` return a fresh path only if `rm`, bundled or on `PATH`, is admitted by the active grants, because a program should make only what it may remove. The prelude's `with-temp-dir` and `with-temp-file` pair the acquisition with its removal in a `guard` ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 

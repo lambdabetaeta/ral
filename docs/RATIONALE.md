@@ -154,9 +154,14 @@ A name's meaning is therefore its defining expression, not the history of
 assignments which happened to precede its use.
 
 Stateful iteration threads state explicitly through `fold`, `reduce`, or
-`fold-lines`. This gives up mutable accumulators, but buys local reasoning and
-safe concurrency: a `spawn` receives an isolated copy of the captured
-environment, with no shared cell on which parent and worker can race.
+`fold-lines`: the step returns the next accumulator. Likewise `map`, `cross`,
+and `par` collect returned values, not output. `each` needs no value, so it
+can run a command directly. Where a value is required, a block such as
+`{ |x| echo $x; return () }` lets the output through and supplies `()`.
+
+Giving up mutable accumulators buys local reasoning and safe concurrency:
+a `spawn` receives an isolated copy of the captured environment, with no
+shared cell on which parent and worker can race.
 
 The working directory, environment overlays, handlers, and capability
 restrictions follow the call instead. `within` and `grant` push dynamic frames
@@ -382,7 +387,10 @@ Exactly seven control operators qualify: `within`, `grant`, `try`, `guard`,
 capabilities (`grant`), halts (`try`, `guard`), observations (`audit`), or
 ownership of work (`spawn`, `gather`). A native function could run such an
 operand only on a nested machine, losing tail position and meeting the nested
-machine limit.
+machine limit. The list combinators are prelude functions, so recursion
+through `map` uses the same stack as a direct call. Only `fold-lines` among
+core builtins applies a function: it must keep one buffered reader open
+across calls to the step.
 
 Capture `!{…}` and redirection also scope machine frames, but are not named
 forms: they are already syntax in block and command notation. `if`, `case`,

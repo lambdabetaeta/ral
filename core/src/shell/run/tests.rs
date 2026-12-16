@@ -2212,6 +2212,7 @@ fn the_closing_poll_keeps_a_located_stop() {
 #[test]
 fn a_stage_panic_stops_its_siblings_and_is_reraised() {
     let mut runtime = crate::test_helper::core_runtime();
+    crate::shell::boot::BakedPrelude::runtime().seat(&mut runtime);
     install_act(&mut runtime, "boom", |_, _| panic!("stage panic"));
     let started = std::time::Instant::now();
     let report = Shell::root(runtime.into(), crate::test_helper::process_cwd()).run(Run::captured(

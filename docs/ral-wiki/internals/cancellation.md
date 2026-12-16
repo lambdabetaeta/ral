@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5068104a
-verified_at_date: 2026-12-14
+verified_at_commit: a75f09f6
+verified_at_date: 2026-12-15
 anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
 ---
 
@@ -57,7 +57,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 **Step boundaries.** `Shell::poll` reads the current scope and raises the stop in force at:
 
 - the machine's step arms: the β-step, `Bind`, `Seq`, `App`, `Rec`, guard entry and the exec step, so any loop of ral calls is preemptible;
-- every iterating builtin, once per element ([[invariants/an-iterating-builtin-polls-per-element|an-iterating-builtin-polls-per-element]]);
+- the native loops in `fold-lines` and `range` ([[invariants/an-iterating-builtin-polls-per-element|iteration polls]]);
 - pipeline launch, before and between stage spawns;
 - a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll.
 

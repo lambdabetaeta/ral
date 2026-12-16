@@ -10,8 +10,33 @@ let is-empty = { |xs| return $[!{length $xs} == 0] }
 ## The identity function: returns its argument unchanged.  Useful as the
 ## key for `-by` combinators when the element is already the magnitude.
 let identity = { |x| return $x }
+
+## each <fn> <list>  — call fn on each element in order, for its effects: its output passes through, its value is dropped.
+let each = { |f xs|
+    if !{is-empty $xs} { return () } else {
+        let [x, ...rest] = $xs
+        $f $x
+        each $f $rest
+    }
+}
+## fold <fn> <init> <list>  — reduce the list left to right: fn takes the accumulator and an element and returns the next accumulator.
+let fold = { |f acc xs|
+    if !{is-empty $xs} { return $acc } else {
+        let [x, ...rest] = $xs
+        fold $f !{$f $acc $x} $rest
+    }
+}
+## map <fn> <list>  — fn's value on each element, in order.
+let map = { |f xs| fold { |ys x| return [...$ys, !{$f $x}] } [] $xs }
+## filter <fn> <list>  — the elements on which fn returns true, in order.
+let filter = { |keep xs| fold { |ys x| if !{$keep $x} { return [...$ys, $x] } else { return $ys } } [] $xs }
+## sort-list-by <fn> <list>  — the list stably sorted by fn's key of each element.
+let sort-list-by = { |key xs|
+    let keys = map $key $xs
+    map { |i| nth $i $xs } !{sort-indices $keys}
+}
 ## Sort a list ascending: numbers numerically (Int and Float exactly), strings lexicographically.
-let sort-list = { |xs| sort-list-by $identity $xs }
+let sort-list = { |xs| map { |i| nth $i $xs } !{sort-indices $xs} }
 
 # Strings — direct builtins: upper, lower, re-split, re-match,
 # re-replace, re-replace-all, string-replace, intercalate, slice,
@@ -37,8 +62,7 @@ let from-words = {
 # size/line-count wrappers live below under "Filesystem queries".
 
 # Control flow
-# `each`, `map`, `filter`, `sort-list-by`, `fold`
-# are builtins under their bare names, all data-last.
+# `each`, `map`, `filter`, `sort-list-by` and `fold` are defined above, all data-last.
 # `for` is the traditional loop form: for <list> <fn>.
 ## Loop over a list for side effects.
 let for = { |list fn| each $fn $list }
@@ -50,10 +74,7 @@ let reduce = { |f items|
     }
 }
 
-## Reverse a list.  Uses `fold` so the iteration is one Rust loop with
-## one closure invocation per element, avoiding the O(n) per-call
-## evaluator overhead that explicit ral-level recursion incurs.  Cons
-## (`[$x, ...$acc]`) is O(1) amortised on the persistent list rep.
+## Reverse a list.
 let reverse = { |items|
     fold { |acc x| return [$x, ...$acc] } [] $items
 }
@@ -365,11 +386,11 @@ let concat = { |xss|
 # because a stage feeds the next by writing.
 ## Map a function over stdin lines, echoing results.
 let map-lines = { |f|
-    fold-lines { |_ line| echo !{$f $line} } ()
+    fold-lines { |_ line| echo !{$f $line}; return () } ()
 }
 ## Filter stdin lines by a predicate.
 let filter-lines = { |pred|
-    fold-lines { |_ line| if !{$pred $line} { echo $line } else {} } ()
+    fold-lines { |_ line| if !{$pred $line} { echo $line } else {}; return () } ()
 }
 ## Apply a function to each stdin line.
 let each-line = { |f|

@@ -173,18 +173,20 @@ fn gather_passes_its_bodys_type() {
     assert_eq!(scheme_at(&top, 1), "Returns Integer");
 }
 
-/// `par` command callbacks replay output;
-/// the list holds their unit values, not captured strings.
 #[test]
-fn par_accepts_a_command_callback_and_returns_its_unit_values() {
-    let src = "let xs = par { |x| echo $x } [1, 2] 2\nreturn ()";
-    let top = toplevel_ok(src);
-    assert_eq!(scheme_at(&top, 0), "[Unit]");
-    assert_eq!(captures(src), 0);
+fn par_requires_a_value_callback_and_captures_only_on_request() {
+    one_error_with_hint(
+        "let xs = par { |x| echo $x } [1, 2] 2",
+        "T0011",
+        COMMAND_VALUE_ARGUMENT_HINT,
+    );
+    let replay = "let xs = par { |x| echo $x; return () } [1, 2] 2";
+    assert_eq!(scheme_at(&toplevel_ok(replay), 0), "[Unit]");
+    assert_eq!(captures(replay), 0);
 
-    let repaired = "let xs = par { |x| return !{echo $x} } [1, 2] 2\nreturn ()";
-    assert_eq!(scheme_at(&toplevel_ok(repaired), 0), "[String]");
-    assert_eq!(captures(repaired), 1);
+    let capture = "let xs = par { |x| return !{echo $x} } [1, 2] 2";
+    assert_eq!(scheme_at(&toplevel_ok(capture), 0), "[String]");
+    assert_eq!(captures(capture), 1);
 }
 
 #[cfg(unix)]
@@ -1363,15 +1365,13 @@ fn a_let_captures_a_pipeline_and_a_join_whole() {
     );
 }
 
-/// Literal and in-hand `map` callbacks are never implicitly captured.
 #[test]
-fn map_command_callbacks_are_not_implicitly_captured() {
-    for (src, index) in [
-        ("let xs = map { |f| echo $f } [1, 2]", 0),
-        ("let g = { |n| echo $n }; let xs = map $g [1, 2]", 1),
+fn map_refuses_literal_and_in_hand_command_callbacks() {
+    for src in [
+        "let xs = map { |f| echo $f } [1, 2]",
+        "let g = { |n| echo $n }; let xs = map $g [1, 2]",
     ] {
-        assert_eq!(scheme_at(&toplevel_ok(src), index), "[Unit]");
-        assert_eq!(captures(src), 0);
+        one_error_with_hint(src, "T0011", COMMAND_VALUE_ARGUMENT_HINT);
     }
 }
 
@@ -1484,7 +1484,7 @@ const COMMAND_AFTER_VALUE_BRANCH_HINT: &str = "this branch is a command and an e
 const VALUE_AFTER_COMMAND_BRANCH_HINT: &str = "this branch returns a value and an earlier one is a command; a branch's output is not captured: make that one return it, `{ return !{…} }`";
 const COMMAND_AFTER_INT_BRANCH_HINT: &str = "this branch is a command and an earlier one returns an Int; give this branch a value of that type too (`… | from-json`, or `return` one), or write the earlier one's value out with `echo`";
 const INT_AFTER_COMMAND_BRANCH_HINT: &str = "this branch returns an Int and an earlier one is a command; give that one a value of that type too (`… | from-json`, or `return` one), or write this branch's value out with `echo`";
-const COMMAND_VALUE_ARGUMENT_HINT: &str = "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`";
+const COMMAND_VALUE_ARGUMENT_HINT: &str = "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`, or end it with `return ()` to let the output through";
 
 #[test]
 fn command_compatible_unit_producers_join_without_capture() {
@@ -1629,8 +1629,9 @@ fn rejected_producer_equations_do_not_poison_later_command_joins() {
 
 #[test]
 fn rejected_data_payload_equation_does_not_poison_a_later_let() {
+    // The redirect lets `to-json` constrain the payload without fixing f's grade.
     let src = "let broken = { |f g| \
-               to-json !{map $f []}; \
+               to-json !{f () > out}; \
                if true { g () } else { return [fn: { return () }] }; \
                if true { f () } else { g () }; \
                if true { f () } else { echo hi }; \
@@ -1654,7 +1655,7 @@ fn rejected_data_payload_equation_does_not_poison_a_later_let() {
         (at, "g ()"),
         "the join that makes the data a block, not the later let, is reported"
     );
-    assert_eq!(text(*witness), "to-json !{map $f []}");
+    assert_eq!(text(*witness), "to-json !{f () > out}");
 }
 
 #[test]
@@ -1726,6 +1727,18 @@ fn twice_fixes_its_callbacks_grade_until_an_explicit_unit_return() {
     let repaired = src.replace("twice { return () }", "twice { return () }; return ()");
     toplevel_ok(&repaired);
     assert_eq!(captures(&repaired), 0);
+}
+
+#[test]
+fn a_key_that_cannot_be_unit_is_not_offered_unit() {
+    for name in ["group-by", "sort-list-by"] {
+        let src = format!("{name} {{ |x| echo $x }} [1, 2]");
+        one_error_with_hint(
+            &src,
+            "T0011",
+            "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`",
+        );
+    }
 }
 
 #[test]

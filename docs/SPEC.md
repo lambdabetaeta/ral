@@ -1824,9 +1824,10 @@ One rule says where a line ends:
 | `"a\r"` | `["a\r"]` |
 | `"a\r\r\n"` | `["a\r"]` |
 
-Every line reader splits by this rule — `from-lines`, `from-jsonl`,
-`fold-lines`, and the prelude's `map-lines`, `filter-lines`, `each-line`, and
-`line-count` — as does `lines` on a string. Capture (§7.2), `from-line`, and
+`from-lines` and `from-jsonl` build lists by this rule; `fold-lines` passes
+one line at a time to its step, which returns the next accumulator (§14.5).
+The prelude's `map-lines`, `filter-lines`, `each-line`, and `line-count`
+use the same rule, as does `lines` on a string. Capture (§7.2), `from-line`, and
 `ask` do not split: they remove at most one terminator from the end of what
 they read, so `"a\r\n\r\n"` becomes `"a\r\n"` and `"a\r"` stays `"a\r"`.
 
@@ -2779,7 +2780,7 @@ returned record:
 
 ```ral
 # lib/math.ral
-let _sum = { |xs| fold add 0 $xs }
+let _sum = { |xs| fold { |s x| return $[$s + $x] } 0 $xs }
 let mean = { |xs| return $[!{_sum $xs} / !{length $xs}] }
 ```
 
@@ -3346,7 +3347,7 @@ outlive the expression goes outside any gather, where the session owns it
 Three standard-prelude functions are written over `gather`:
 
 ```ral
-let converted = par { |path| convert-one $path } $paths 4
+let replies = par { |u| return !{curl $u} } $urls 4
 let checks = both { return !{cargo build -q} } { return !{cargo clippy -q} }
 let data = first-of [{ fetch 'https://a.example/data' }, { fetch 'https://b.example/data' }]
 ```
@@ -3355,11 +3356,11 @@ let data = first-of [{ fetch 'https://a.example/data' }, { fetch 'https://b.exam
   workers run at once; a non-positive limit permits one worker per item. A
   new item starts as soon as any running worker settles. The first failure
   observed is raised at once, and the other workers are cancelled and
-  drained. The items are awaited in input order, so each item's output is
-  written in input order and the result is the list of their values in input
-  order, whatever order the workers finished in. A command callback's value
-  is `()`: `par { |u| curl $u } $urls 4` replays output and returns unit
-  elements; use `{ |u| return !{curl $u} }` to collect text instead.
+  drained. On success, `par` awaits the workers in input order, replaying
+  their output and collecting their returned values in that order. Like `map`,
+  it requires a value-returning function. To replay a command's output rather
+  than collect its text, write `par { |u| curl $u; return () } $urls 4`;
+  the result is one `()` per URL.
 - `both first second` runs two value-returning blocks at once and returns
   the record of their values, `[fst: …, snd: …]`, the fixed-arity form of fan-out into a record.
   It awaits `fst`, then `snd`, so it does not fail fast: a failure in either
@@ -4596,13 +4597,15 @@ For example:
 ```text
 cd     : ∀ν. String → Command[ν] Unit
 length : ∀α. [α] → Returns Integer
-map    : ∀α β ν. {α → Command[ν] β} → [α] → Returns [β]
+map    : ∀α β. {α → Returns β} → [α] → Returns [β]
+fold   : ∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α
 both   : ∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]
 await  : ∀α ν. Handle (Command[ν] α) → Command[ν] α
 ```
 
 `Returns` means a value, never a command; `Command[ν]` permits either producer
-kind, as ν is chosen. Unit values are written `()` in programs.
+kind, as ν is chosen. In `fold` the result grade is free, but the step must
+return a value. Unit values are written `()` in programs.
 
 `help` is the canonical catalogue of documented standard and host-library
 entries, not a list of every command that might be reachable. Arbitrary handlers,
@@ -4616,47 +4619,58 @@ programs should not.
 
 ### 14.2. Values, collections, and comparison
 
-The collection family includes:
+The collection builtins include `length`, `nth`, `range start end` (end
+exclusive), `keys`, `has`, and `sort-indices`. The last has type
+`∀κ:comparable. [κ] → Returns [Integer]` and returns the zero-based positions
+in stable ascending order: `sort-indices [3, 1, 1]` returns `[1, 2, 0]`.
+Numbers compare numerically, strings lexicographically.
 
-- `each`, `map`, and `filter` for applying a function to list elements;
-- `fold` for a left-to-right reduction;
-- `sort-list` and `sort-list-by`;
-- `range start end`, whose end is exclusive;
-- `length`, `is-empty`, `keys`, and `has`;
-- `lt` and `gt`.
+The prelude defines the list combinators:
+
+- `each f xs` runs `f` on each element in order, passes its output through,
+  discards its value, and returns `()`. `for xs f` reverses the arguments.
+- `map f xs` collects the values `f` returns, in order. `filter f xs` keeps
+  the elements for which `f` returns `true`.
+- `fold f init xs` reduces left to right: `f` takes the accumulator and an
+  element and returns the next accumulator. On `[]` the result is `init`.
+- `sort-list` reads the elements with `nth` in the order `sort-indices` gives.
+  `sort-list-by f xs` sorts by the comparable keys `f` returns, preserving
+  input order among equal keys.
 
 ```ral
 let items = range 0 5
 let squares = map { |n| return $[$n * $n] } $items
-let names = keys $record
+let order = sort-indices $squares
 ```
 
-These are value operations: ordinary composition uses application and bind. Higher-order
-operations stop and propagate an error if their callback fails. Lists remain
+A failing callback stops the operation and propagates its error. Lists remain
 homogeneous, and the typechecker rejects a callback or accumulator with an
 incompatible type.
 
-`lt` and `gt` compare numbers numerically and strings lexicographically, both of one
-type; unsupported or incompatible shapes are type errors. `length` and
+The prelude's `lt` and `gt` compare two numbers or two strings of one type;
+unsupported or incompatible shapes are type errors. `length` and the prelude's
 `is-empty` take a list, and `sort-list` a list of numbers or of text; text is
 measured as `length !{chars $s}` and a map as `length !{keys $m}`. The
 predicate family returns `Bool`. A result of `false` is a successful
 computation; there is no status register, and a returning run exits 0.
 
-The prelude builds the familiar derived operations from these primitives:
-`for`, `reduce`, `reverse`, `last`, `take`, `drop`, `take-while`, `drop-while`,
+The prelude also provides
+`reduce`, `reverse`, `last`, `take`, `drop`, `take-while`, `drop-while`,
 `first-where`, `option-or`, `elem`, `contains`, `nub`, `zip`, `flat-map`, `enumerate`,
 `concat`, `sum`, `max`, `min`, `maximum`, `minimum`, `cross`,
 `group-by`, `median`, and `median-by`.
 
-`map` accepts a block of either grade. `map { |f| echo $f } [1, 2]`
-writes `1` and `2` and returns `[(), ()]`. To collect output, return it:
-`map { |f| return !{echo $f} } [1, 2]`. A `let` around `map` binds its list;
-it does not capture individual callbacks. `cross` and `par` also accept
-command callbacks. `flat-map` never implicitly captures either, but requires
-list-valued callbacks: it maps, then concatenates the returned lists.
-`filter` demands a returned Bool, and `sort-list-by` a returned comparable
-key; command blocks are refused there.
+`each` and `for` accept either grade. `map`, `fold`, and `reduce` require a
+value-returning block. So do `cross` and `par`, which collect their results
+through `map`. `flat-map` requires returned lists and concatenates them.
+A `let` around `map` binds its list, never the output of individual calls.
+Thus `map { |f| echo $f } [1, 2]` is refused. Choose what to do with the output:
+
+```ral
+each { |f| echo $f } [1, 2]             # writes 1 and 2
+map { |f| return !{echo $f} } [1, 2]    # returns ["1", "2"]
+map { |f| echo $f; return () } [1, 2]   # writes 1 and 2, returns [(), ()]
+```
 
 ### 14.3. Strings, numbers, and shell text
 
@@ -4798,8 +4812,8 @@ its last dot when a character other than a dot precedes that dot, so
 `a.tar.gz` has `gz`, `foo.` the empty extension, and `Makefile`, `.bashrc`,
 `..hidden` and `..` none. `line-count` counts a file's lines by the line rule
 of §7.3, in bounded memory. `from-lines < $path` reads a file's lines as a
-list; for bounded-memory processing, redirect the file into `fold-lines`,
-`map-lines`, `filter-lines`, or `each-line`.
+list; to process one line at a time, redirect the file into `fold-lines`,
+`map-lines`, `filter-lines`, or `each-line` (§14.5).
 
 Filesystem mutations deliberately use command-shaped tools such as `cp`, `mv`,
 `rm`, `mkdir`, and `ln`. They are effects with byte-oriented command
@@ -4821,10 +4835,12 @@ Codecs do not silently reinterpret arbitrary values or output. Their exact
 UTF-8, newline, JSON, CSV, and capture rules are specified with pipelines and
 input/output.
 
-`fold-lines` is the bounded-memory primitive for a byte pipe of UTF-8 lines. It
-splits by the line rule of §7.3, calls `fn accumulator line`, and returns the
-final accumulator. It does not first build a list, though the accumulator and
-callback may of course retain data themselves.
+`fold-lines f init` reads UTF-8 lines from stdin through one buffered reader,
+splitting by the line rule of §7.3. Its type is
+`∀α ν. {α → String → Returns α} → α → Command[ν] α`. Each call
+`f accumulator line` must return the next accumulator; any output passes
+through. The result is the final accumulator, `init` on empty input. No list
+of lines is built unless the callback builds one.
 
 The prelude builds three bounded-memory filters on that primitive:
 
@@ -4832,8 +4848,9 @@ The prelude builds three bounded-memory filters on that primitive:
   output line;
 - `filter-lines predicate` echoes the original line when the predicate returns
   `true`;
-- `each-line f` calls `f` and discards its returned value, while any bytes the
-  callback itself writes continue through the active byte pipe.
+- `each-line f` accepts either grade, discards the result, and lets the
+  callback's output through. The prelude returns `()` to `fold-lines` after
+  each line.
 
 Use them with a byte pipe or redirect, for example
 `map-lines $clean < input.txt`. Calling a line reader with terminal stdin and
@@ -5994,8 +6011,8 @@ are atomic, and a free grade is quantified in every stored scheme.
 - Commands introduce `w`.
 - A binding fixes an undecided grade to `p` as soon as its right-hand side
   finishes (§17.5). A non-unit payload entails `p` immediately through grade
-  watchers on its value variable. A builtin parameter demanding a value, such
-  as `filter`'s block, requires `p`.
+  watchers on its value variable. A parameter demanding a value, such as
+  the predicate of `filter` or the step of `fold-lines`, requires `p`.
 - Boundary results are `p`: checked-boundary JSON/CSV decoders and
   other checked boundaries supply data. A free boundary grade would let a command
   join type that data `Unit` and admit a program whose supplied value then
@@ -6091,7 +6108,7 @@ admits every head and is not printed; the other four print as `∀α:number. …
 
 ```text
 number       Int, Float                          + - * /, unary -
-comparable   Int, Float, String                  < > <= >=, lt, gt, sort-list, int, float
+comparable   Int, Float, String                  < > <= >=, lt, gt, sort-indices, sort-list, int, float
 scalar       Bool, Int, Float, String            each interpolation part
 data (deep)  every head but U and Handle         == !=, str, the encoders
 ```
@@ -6236,9 +6253,10 @@ A row's scheme says what it produces. The rows that write — the encoders
 end in `Command`, and a row writes only when applied at its full arity:
 `to-json` alone is a function, and `to-json $x` is a command. The rest end in
 freshly graded returners, with `warn` among them: stderr is not the byte
-channel. Boundary results remain `p`. `map`, `each`, `fold`, `fold-lines`
-and `audit` run a body of either grade, stream its output and keep its value;
-`filter` and `sort-list-by` demand value-returning callbacks.
+channel. Boundary results remain `p`. The step of `fold-lines` requires `p`,
+as do the callbacks of the prelude's `map`, `fold`, `filter`, `sort-list-by`,
+`cross`, and `par`. `each` runs a body of either grade and discards its value;
+`audit` admits either grade and records the value in its report.
 `watch`, like the `spawn` form, keeps the body's grade in the `Handle_ε A` it
 returns, and `await` and `race` give it back (§11.2); `fail`, `raise`, `exit` and `diverges` inhabit
 every grade. Every base frame, including `echo`, is `[String] → Command`
@@ -6502,11 +6520,12 @@ echo note; echo body }` binds `"note\nbody"`.
 
 `audit` absorbs its body: `audit { grep -c ERROR app.log }` has type
 `F_ν Report(Unit)` for a fresh ν and outcome `` `ok () ``, while the bytes its
-body wrote sit in the trail's observations. `map`, `each`, `fold` and `fold-lines` absorb a command
-body likewise: they run it, stream its output, and keep its value, which for a
-command is `()`. `spawn` and `watch` do not absorb: the handle keeps the body's
-grade, so `let x = await $h` binds what a command block wrote, as
-`let x = !{ … }` would.
+body wrote sit in the trail's observations. `each` sequences its callback,
+so a command writes without capture. Where a callback must return a value
+(§14.2, §14.5), `{ |x| echo $x; return () }` lets the output through and
+`{ |x| return !{echo $x} }` captures it. With `spawn` and `watch` the handle
+keeps the body's grade, so `let x = await $h` binds what a command block
+wrote, as `let x = !{ … }` would.
 
 ### 17.6. Branch and variant rules
 

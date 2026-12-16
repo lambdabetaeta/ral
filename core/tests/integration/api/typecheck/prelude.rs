@@ -96,10 +96,8 @@ fn bake_inserts_an_interior_capture() {
     );
 }
 
-/// The prelude's producers carry the grades the design gives them: a
-/// wrapper that runs a block produces what the block produces, a wrapper
-/// that binds a value demands one, and a stream combinator's callback may
-/// be a command.
+/// A wrapper that runs a block produces what the block produces. A
+/// combinator that collects values requires its callback to return one.
 #[test]
 fn prelude_schemes_carry_their_grades() {
     let schemes = schemes_on_defines(&rebake());
@@ -119,8 +117,25 @@ fn prelude_schemes_carry_their_grades() {
     assert_eq!(shown("succeeds"), "∀α ν. {Command[ν] α} → Returns Bool");
     assert_eq!(shown("is-empty"), "∀α. [α] → Returns Bool");
     assert_eq!(
+        shown("each"),
+        "∀α β ν ξ. {α → Command[ν] β} → [α] → Command[ξ] Unit"
+    );
+    assert_eq!(
         shown("for"),
         "∀α β ν ξ. [α] → {α → Command[ν] β} → Command[ξ] Unit"
+    );
+    assert_eq!(shown("map"), "∀α β. {α → Returns β} → [α] → Returns [β]");
+    assert_eq!(
+        shown("fold"),
+        "∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α"
+    );
+    assert_eq!(
+        shown("filter"),
+        "∀α. {α → Returns Bool} → [α] → Returns [α]"
+    );
+    assert_eq!(
+        shown("sort-list-by"),
+        "∀α β:comparable. {α → Returns β} → [α] → Returns [α]"
     );
     assert_eq!(
         shown("map-lines"),
@@ -138,7 +153,7 @@ fn prelude_schemes_carry_their_grades() {
     // `par` replays its callback's output rather than capturing it.
     assert_eq!(
         shown("par"),
-        "∀α β ν. {α → Command[ν] β} → [α] → Integer → Returns [β]"
+        "∀α β. {α → Returns β} → [α] → Integer → Returns [β]"
     );
     assert_eq!(
         shown("both"),
@@ -147,9 +162,8 @@ fn prelude_schemes_carry_their_grades() {
     assert_eq!(shown("first-of"), "∀α ν. [{Command[ν] α}] → Command[ν] α");
 }
 
-/// The builtin rows the design grades: writers are commands, the runners of
-/// blocks absorb any grade, a handle carries its block's grade and `await`
-/// returns it, `map` accepts either grade, `fail` inhabits every producer type.
+/// Writers are commands, `await` returns its handle's producer, `fold-lines`
+/// requires a value step, and `fail` inhabits every producer type.
 #[test]
 fn builtin_schemes_carry_their_grades() {
     let table = ral_core::HostSurface::default().manifest();
@@ -163,17 +177,8 @@ fn builtin_schemes_carry_their_grades() {
         "∀α ν. Handle (Command[ν] α) → Returns Bool"
     );
     assert_eq!(
-        shown("each"),
-        "∀α β ν ξ. {α → Command[ν] β} → [α] → Command[ξ] Unit"
-    );
-    // `map { |f| echo $f }` requires a grade-polymorphic callback.
-    assert_eq!(
-        shown("map"),
-        "∀α β ν. {α → Command[ν] β} → [α] → Returns [β]"
-    );
-    assert_eq!(
         shown("fold-lines"),
-        "∀α ν ξ. {α → String → Command[ν] α} → α → Command[ξ] α"
+        "∀α ν. {α → String → Returns α} → α → Command[ν] α"
     );
     assert_eq!(shown("fail"), "∀α ν. String → Command[ν] α");
     // No printed quantifier for a grade paired with a non-unit type.

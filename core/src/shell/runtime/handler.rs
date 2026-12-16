@@ -285,15 +285,14 @@ mod tests {
     #[test]
     fn a_residual_is_refused_as_a_handler_arm() {
         let mut shell = crate::test_helper::core_shell();
-        let entry = shell.lookup_builtin("map").expect("map builtin");
-        let function = crate::ir::block_over(&shell.env);
+        let entry = shell.lookup_builtin("nth").expect("nth builtin");
         let residual = crate::shell::evaluator::machine::apply(
             ValClos::builtin(Arc::new(entry)),
-            vec![function],
+            vec![ValClos::int(0)],
             &crate::shell::runtime::Mooring::adrift(),
             &mut shell,
         )
-        .expect("one argument leaves map's η residual");
+        .expect("one argument leaves nth's η residual");
         assert!(residual.residual().is_some());
         let Err(error) = shell.install_handler("echo".into(), residual.clone()) else {
             panic!("a residual is not a handler closure")

@@ -9,7 +9,7 @@ echo ...$xs
 
 # The first failure is raised; its sibling is cancelled, not waited for.
 try {
-    par { |x| if $[$x == 1] { fail boom } else { sleep 30 } } [1, 2] 2
+    par { |x| if $[$x == 1] { fail boom } else { sleep 30; return () } } [1, 2] 2
 } { |e| echo 'par failed message=' $e[message]; return [] }
 # Expected: par failed message= boom
 

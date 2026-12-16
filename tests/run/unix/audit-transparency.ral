@@ -27,8 +27,7 @@ echo !{commands $report2}[0][status]
 echo !{commands $report2}[1][argv][0]
 echo !{commands $report2}[2][argv][0]
 
-# for/map/each are transparent, and so is the builtin that performs the
-# iteration: only the body's commands land, flat, in the trail
+# `for` and `each` are transparent: only the body's commands land in the trail
 let report3 = audit { for [a, b] { |x| /bin/echo $x } }
 echo !{succeeded $report3}
 echo !{length !{commands $report3}}

@@ -9,7 +9,7 @@
 - `gather` owns the births under its body's extent: join on return, cancel and drain on halt ([[decisions/261020_gather|gather]]).
 - `use` links a written path under Σ during checking; the linked body runs when evaluated ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
 
-**Functions over thunks remain functions.** `map`, `for`, `retry`, `attempt`, `par` and `with-temp-*` are prelude or builtin code over the eight; none needs a frame of its own. A Rust builtin cannot implement a runtime-extent operator: it would run its operand in a nested machine, which loses tail position and has bounded depth.
+**Functions over thunks remain functions.** The list combinators, `retry`, `attempt`, `par` and `with-temp-*` are prelude code; none needs a frame of its own. Recursing through `map` uses the caller's machine. Of the [[design/builtins|builtins]], only `fold-lines` and host builtins can apply a callback in a nested machine. Such a call loses tail position and has bounded nesting depth, so it cannot implement a runtime-extent operator.
 
 **`gather` cannot be written over `guard`, because a release sees only what was bound when it was installed.** ral has no mutable cell, so a worker born later reaches a release only through a frame of its own.
 

@@ -195,3 +195,5 @@ partitions.
   `core/src/shell/runtime/state/construct.rs`: `Shell::marshal`,
   `Shell::child_of`; `exarch/src/shell_eval/builtins/harness.rs`: `` `start ``
   marshals the parent before enquiring.
+
+**Amended 2026-12-15.** In the η example use `let m = { |i| nth $i }; m 0 $xs`: `nth` is a builtin, `map` a [[map/core/prelude|prelude]] function.

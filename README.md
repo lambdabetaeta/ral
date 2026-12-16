@@ -20,8 +20,8 @@ rm $file                         # exactly one argument, always
 
 curl $primary ? curl $fallback   # ? reacts to failure; | moves data
 
-glob '*.rs' | map { |f| wc -l $f }         # typed pipelines,
-let cfg = curl -s $url | from-json         # checked before anything runs
+each { |f| wc -l $f } !{glob '*.rs'}       # run a command for each file
+let cfg = curl -s $url | from-json         # typed pipeline, checked before it runs
 
 with-temp-dir { |dir|                     # removed when the body ends
     curl -fsS -o "$dir/archive" $url

@@ -167,13 +167,12 @@ struct Machine<'m> {
     stk: Stack<'m>,
 }
 
-/// Nested `machine::evaluate`/`machine::apply` re-entry cap: a
-/// native such as `map` applying a user function runs a machine over the
-/// *host* stack, so this bounds how deep those nest rather than the
-/// machine's own frame count. Calibrated by `nested_machines_fit_a_worker_stack`
-/// against a debug build's per-frame cost on a 2 MiB stack, a quarter of a
-/// worker's 8 MiB — 256 and 64 both overflowed before tripping the check; 24
-/// leaves headroom.
+/// Bounds machines nested on the host stack, not frames on the machine stack.
+/// `fold-lines`, host builtins and hooks call `evaluator::apply`; `use` and
+/// host-loaded source evaluate fresh phrases. List combinators stay on the
+/// current machine. `nested_machines_fit_a_worker_stack` calibrates the cap
+/// in debug on a 2 MiB stack, a quarter of a worker's 8 MiB: 256 and 64
+/// both overflowed before tripping the check; 24 leaves headroom.
 pub(crate) const NESTED_MACHINE_LIMIT: usize = 24;
 
 // ── Small pure helpers ────────────────────────────────────────────────
@@ -1201,7 +1200,7 @@ mod tests {
     use crate::ir::{GroupNode, Name, Occ, Phrase};
     use crate::shell::evaluator::{run_source, with_capture};
     use crate::shell::runtime::{Break, Escape, Stop};
-    use crate::ty::{Binders, CompTy, Grade, Kind, Ty};
+    use crate::ty::{Binders, Ty};
     use std::borrow::Cow;
 
     /// Run every phrase of `source` through the machine: a `Define` binds
@@ -1586,7 +1585,7 @@ mod tests {
 
     #[test]
     fn a_partial_map_runs_when_saturated() {
-        let mut shell = new_shell();
+        let mut shell = crate::test_helper::fresh_shell();
         let out = run_source(
             "let inc = { |x| return $[$x + 1] }; let m = map $inc; m [1, 2]",
             &mut shell,
@@ -1632,30 +1631,15 @@ mod tests {
     #[test]
     fn an_under_applied_builtin_in_a_body_takes_the_callers_next_argument() {
         let mut shell = new_shell();
-        let out = run_source(
-            "let m = { |f| map $f }; m { |x| return $[$x + 1] } [1, 2]",
-            &mut shell,
-        )
-        .expect("the residual lambda crosses the body's call site");
-        assert_eq!(out, ValClos::list(vec![ValClos::int(2), ValClos::int(3)]));
+        let out = run_source("let at = { |i| nth $i }; at 1 [2, 3]", &mut shell)
+            .expect("the residual lambda crosses the body's call site");
+        assert_eq!(out, ValClos::int(3));
     }
 
     #[test]
     fn native_arg_errors_name_the_builtin_at_the_saturating_call() {
         let mut shell = new_shell();
-        let f = run_source("{ |x| return $x }", &mut shell).expect("callback");
-        let entry = shell.lookup_builtin("map").expect("map builtin");
-        let map = ValClos::builtin(entry.into());
-        let mooring = Mooring::adrift();
-        let partial = apply(map, vec![f], &mooring, &mut shell).expect("partial map");
-        let held = Binders::close(|b| {
-            let elems = Ty::list(Ty::var(b.ty(Kind::Any)));
-            Ty::thunk(CompTy::fun(
-                elems.clone(),
-                CompTy::ret(Grade::Var(b.grade()), elems),
-            ))
-        });
-        shell.set_var("held".into(), partial, held);
+        run_source("let held = nth 0", &mut shell).expect("partial nth");
         let file = shell.install_script_context(
             &crate::source::SourceOrigin::named("<native-call>"),
             "held           held 1",
@@ -1672,12 +1656,12 @@ mod tests {
                 args: Box::new([Spanned::with_span(Some(call_span), Val::Int(1))]),
             },
         ));
-        let out = evaluate(app, shell.env.clone(), &mooring, &mut shell);
+        let out = evaluate(app, shell.env.clone(), &Mooring::adrift(), &mut shell);
         let Err(Break::Error(error)) = out else {
-            panic!("expected map's list refusal, got {out:?}")
+            panic!("expected nth's list refusal, got {out:?}")
         };
         let prov = error.prov.as_ref().expect("located native refusal");
-        assert_eq!(prov.name(), "map");
+        assert_eq!(prov.name(), "nth");
         assert_eq!(prov.span(), Some(call_span));
     }
 
@@ -2112,19 +2096,105 @@ mod tests {
         }
     }
 
-    /// A native (`map`) applying a function that itself calls `map`
-    /// nests one host stack frame's worth of `machine::run` per level.  That
-    /// must fit a worker's stack up to `NESTED_MACHINE_LIMIT`, and stop there
-    /// with the depth-exceeded error rather than a raw overflow — run on
-    /// `std::thread::spawn`'s 2 MiB default, well under the 8 MiB
-    /// `Shell::spawn_thread` gives a worker.
+    /// Enter `map $length [[1], [1, 2]]` at β, bypassing the phrase and
+    /// application polls.
+    #[test]
+    fn map_polls_cancellation_with_a_native_callback() {
+        use crate::fact::ExitCode as _;
+
+        let mut shell = crate::test_helper::fresh_shell();
+        let map = shell.scope_lookup("map").expect("prelude map").clone();
+        let length = shell.scope_lookup("length").expect("native length").clone();
+        let lists = run_source("[[1], [1, 2]]", &mut shell).expect("lists");
+        let mooring = Mooring::adrift();
+        shell.scope = Scope::clone(&mooring.home);
+        mooring
+            .home
+            .cancel(crate::process::CancelCause::Interrupted);
+        let err = apply(map, vec![length, lists], &mooring, &mut shell)
+            .expect_err("a cancelled scope must abort map");
+        assert_eq!(err.code(), 130);
+    }
+
+    #[test]
+    fn map_stops_between_elements() {
+        use crate::fact::ExitCode as _;
+
+        let mut shell = crate::test_helper::fresh_shell();
+        let map = shell.scope_lookup("map").expect("prelude map").clone();
+        let stop = ValClos::builtin(Arc::new(BuiltinEntry::new(
+            "stop".into(),
+            crate::typecheck::builtins::scheme::length,
+            "test-only: interrupt on the first element",
+            crate::builtin::BuiltinBody::Static(|_, mooring, _| {
+                assert!(!mooring.home.is_cancelled(), "visited a second element");
+                mooring
+                    .home
+                    .cancel(crate::process::CancelCause::Interrupted);
+                Ok(ValClos::int(0))
+            }),
+        )));
+        let lists = run_source("[[], []]", &mut shell).expect("lists");
+        let mooring = Mooring::adrift();
+        shell.scope = Scope::clone(&mooring.home);
+        let err = apply(map, vec![stop, lists], &mooring, &mut shell)
+            .expect_err("map must notice its callback's interrupt");
+        assert_eq!(err.code(), 130);
+    }
+
+    #[test]
+    fn recursion_through_map_uses_the_eval_stack() {
+        std::thread::spawn(|| {
+            let mut shell = crate::test_helper::fresh_shell();
+            let out = run_source(
+                "let f = { |n| if $[$n == 0] { return 0 } else { \
+                 let r = map { |k| f $k } [$[$n - 1]]; return $[$r[0] + 1] } }\n\
+                 f 1000",
+                &mut shell,
+            );
+            assert_eq!(out.expect("map stays on the machine"), ValClos::int(1000));
+            let Err(Break::Error(error)) = run_source("f 100000", &mut shell) else {
+                panic!("expected a recursion-limit error")
+            };
+            assert_eq!(
+                error.reason,
+                Reason::State(Box::new(StateFailure::Depth(DepthFailure {
+                    kind: DepthKind::EvalStack,
+                    limit: shell.stack_limit().into(),
+                })))
+            );
+        })
+        .join()
+        .expect("recursion through map must fit a 2 MiB host stack");
+    }
+
+    /// A host callback nests `machine::run` once per level. Test on
+    /// `std::thread::spawn`'s 2 MiB default, well under a worker's 8 MiB.
     #[test]
     fn nested_machines_fit_a_worker_stack() {
+        use crate::typecheck::builtins::{fun, pure, thunk};
+
+        static REENTER: [BuiltinEntry; 1] = [BuiltinEntry::new(
+            Cow::Borrowed("re-enter"),
+            |_| thunk(fun(thunk(pure(Ty::int())), pure(Ty::int()))),
+            "test-only: force a callback on the host stack",
+            crate::builtin::BuiltinBody::Static(|args, mooring, shell| {
+                crate::shell::evaluator::apply(&args[0], vec![], mooring, shell)
+            }),
+        )];
         let handle = std::thread::spawn(|| {
-            let mut shell = new_shell();
+            let mut shell = crate::HostSurface {
+                statics: vec![&REENTER],
+                ..crate::HostSurface::default()
+            }
+            .shell(
+                crate::io::terminal::TerminalState::default(),
+                crate::test_helper::process_cwd(),
+            )
+            .expect("a test host resolves its baseline");
             let out = run_source(
                 "let f = { |n| if $[$n <= 0] { return 0 } else { \
-                 let r = map $f [$[$n - 1]]; return $r[0] } }\n\
+                 re-enter { f $[$n - 1] } } }\n\
                  f 100000",
                 &mut shell,
             );
@@ -2141,8 +2211,9 @@ mod tests {
         });
         handle
             .join()
-            .expect("nested map re-entry must not overflow a worker's own stack");
+            .expect("nested host calls must not overflow a worker's own stack");
     }
+
     #[test]
     fn the_nested_machine_cap_refuses_before_any_step() {
         let mut shell = new_shell();

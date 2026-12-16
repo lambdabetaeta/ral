@@ -1,0 +1,5 @@
+# codes: T0011
+# status: 1
+# at: 5:11
+# contains: `return ()`
+map { |f| echo $f } [1, 2]

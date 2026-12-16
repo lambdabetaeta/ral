@@ -379,19 +379,22 @@ fn capture_program_table_accepted_rows_have_exactly_the_written_coercions() {
             0,
         ),
         ("each { |b| !$b } [{ echo hi }, { return () }]", 0),
-        ("map { |f| echo $f } [1, 2]", 0),
-        ("let x = map { |f| echo $f } [1, 2]", 0),
-        ("let g = { |f| echo $f }; let x = map $g [1, 2]", 0),
-        ("cross [1, 3] [2] { |x y| echo \"$x$y\" }", 0),
-        ("let us = ['a', 'b']; par { |u| curl $u } $us 4", 0),
+        ("map { |f| echo $f; return () } [1, 2]", 0),
+        ("cross [1, 3] [2] { |x y| echo \"$x$y\"; return () }", 0),
+        (
+            "let us = ['a', 'b']; par { |u| curl $u; return () } $us 4",
+            0,
+        ),
     ] {
         assert_eq!(captures(&checked(source)), written, "{source}");
     }
     for source in [
-        "let x = map { |f| echo $f } [1, 2]",
-        "let g = { |f| echo $f }; let x = map $g [1, 2]",
+        "let x = map { |f| echo $f; return () } [1, 2]",
+        "let g = { |f| echo $f; return () }; let x = map $g [1, 2]",
     ] {
-        assert_eq!(scheme(&checked(source), "x"), "[Unit]");
+        let tree = checked(source);
+        assert_eq!(captures(&tree), 0, "{source}");
+        assert_eq!(scheme(&tree, "x"), "[Unit]", "{source}");
     }
 }
 
@@ -403,6 +406,7 @@ fn capture_program_table_refused_rows_keep_join_and_argument_hints() {
             "let c = true; let x = if $c { hostname } else { return 'b' }",
             "branch",
         ),
+        ("let x = map { |f| echo $f } [1, 2]", "`return ()`"),
         ("both { echo a } { echo b }", "this block is a command"),
         (
             "let c = true; let x = if $c { echo a } else { from-json < f }",
@@ -506,27 +510,32 @@ fn capture_program_table_accepted_rows_write_and_return_as_documented() {
             "",
             ValClos::UNIT,
         ),
-        ("map { |f| echo $f } [1, 2]", "1\n2\n", "", units()),
         (
-            "let x = map { |f| echo $f } [1, 2]; return $x",
+            "map { |f| echo $f; return () } [1, 2]",
             "1\n2\n",
             "",
             units(),
         ),
         (
-            "let g = { |f| echo $f }; let x = map $g [1, 2]; return $x",
+            "let x = map { |f| echo $f; return () } [1, 2]; return $x",
             "1\n2\n",
             "",
             units(),
         ),
         (
-            "cross [1, 3] [2] { |x y| echo \"$x$y\" }",
+            "let g = { |f| echo $f; return () }; let x = map $g [1, 2]; return $x",
+            "1\n2\n",
+            "",
+            units(),
+        ),
+        (
+            "cross [1, 3] [2] { |x y| echo \"$x$y\"; return () }",
             "12\n32\n",
             "",
             units(),
         ),
         (
-            "within [handlers: [:, curl: { |a| echo ...$a }]] { let us = ['a', 'b']; par { |u| curl $u } $us 4 }",
+            "within [handlers: [:, curl: { |a| echo ...$a }]] { let us = ['a', 'b']; par { |u| curl $u; return () } $us 4 }",
             "a\nb\n",
             "",
             units(),

@@ -156,8 +156,8 @@ pub struct LocalState {
     /// a run and an aside, a worker's own node and brood inside a worker.  A
     /// stage shares its parent's.
     pub(crate) cradle: Cradle,
-    /// Nested `machine::evaluate`/`machine::apply` re-entries live on this
-    /// host stack frame: a native such as `map` applying a user function.
+    /// Machines nested on this host stack, as when a callback re-enters
+    /// `fold-lines` or a host builtin.
     /// `machine::run` increments before its `catch_unwind` and decrements right
     /// after, so a panic unwinding out still leaves it lowered before the
     /// payload resumes.

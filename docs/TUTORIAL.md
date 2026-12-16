@@ -312,7 +312,14 @@ Blocks are values, so functions can take them:
     filter { |x| return $[$x > 2] } [1, 2, 3]   # [3]
     fold   { |s x| return $[$s + $x] } 0 [1, 2, 3]   # 6
 
-`for` puts the data first:
+`map` collects the values your block returns; `fold` needs the next
+accumulator back at every step. A command alone won't do. Use `each` to run
+commands, or return the captured text to collect it:
+
+    each { |f| echo $f } [1, 2]            # prints 1 and 2
+    map { |f| return !{echo $f} } [1, 2]   # ["1", "2"]
+
+`for` is `each` with the data first:
 
     for $hosts { |host|
         echo "checking $host"
@@ -459,6 +466,10 @@ return values:
 line at a time, in bounded memory, so they belong in a pipeline:
 
     cat access.log | filter-lines { |line| re-match ' 500 ' $line } | wc -l
+
+As with lists, the block for `map-lines` returns a value, `filter-lines`
+needs a Boolean, and `fold-lines` needs the next accumulator. Use `each-line`
+for a command whose output should pass through.
 
 `from-lines` instead reads to the end and returns a list, so it ends the
 pipeline like any other decoder:
@@ -683,12 +694,15 @@ When the block returns, every worker in it that no one has awaited is awaited
 in the order it was born; when it fails or is interrupted, they are all
 cancelled. The prelude builds the common shapes on it:
 
-    par { |file| convert $file } $files !{nproc}
+    par { |file| convert $file; return () } $files !{nproc}
     both { return !{cargo test -q} } { return !{cargo clippy -q} }
     first-of [{ fetch-from a }, { fetch-from b }]
     race [$first, $second]
 
-`par` is a bounded parallel `map` that keeps input order, output included.
+`par` is a bounded parallel `map`: it collects returned values and replays
+output in input order. Here `return ()` lets `convert`'s output through and
+gives `par` a value for each file. To collect the text instead, use
+`{ |file| return !{convert $file} }`.
 `both` runs two value-returning blocks at once and returns `[fst: …, snd: …]`;
 it awaits `fst` then `snd`, so a failure in either is raised in its turn and
 the other is cancelled. `first-of` runs several blocks and behaves as the first to
