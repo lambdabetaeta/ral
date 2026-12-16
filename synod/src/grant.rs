@@ -316,8 +316,7 @@ mod tests {
         );
 
         let (stack, _cwd) = host_stack(&shared, &scratch).expect("host stack resolves");
-        let probes = ral_core::protocol::probe::Grants::of(&stack);
-        assert!(probes.withholds_gpu);
+        assert_eq!(stack.gpu(), Some(Gpu::Withheld));
         assert_eq!(stack.net(), Some(Net::Offline));
         assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
         assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)));

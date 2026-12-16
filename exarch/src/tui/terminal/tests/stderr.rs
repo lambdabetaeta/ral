@@ -26,6 +26,14 @@ fn child(test: &str) -> Command {
     command
 }
 
+fn isolated_child(test: &str, dir: &Path) -> Command {
+    let mut command = child(test);
+    command
+        .env(DIRECTORY, dir)
+        .env(ral_core::path::XdgKind::State.env_var(), dir);
+    command
+}
+
 #[test]
 #[ignore = "writes to the stderr supplied by its parent"]
 fn editor_stderr_writer() {
@@ -41,10 +49,11 @@ fn saved_stderr_is_reusable_and_only_routed_to_the_child() {
 
 fn check_routing(scenario: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let mut command = child("tui::terminal::tests::stderr::saved_stderr_routing_child");
-    command
-        .env(DIRECTORY, dir.path())
-        .env("EXARCH_EDITOR_STDERR_SCENARIO", scenario);
+    let mut command = isolated_child(
+        "tui::terminal::tests::stderr::saved_stderr_routing_child",
+        dir.path(),
+    );
+    command.env("EXARCH_EDITOR_STDERR_SCENARIO", scenario);
     assert!(ral_core::process::status(&mut command).unwrap().success());
     // Actual bytes also prove the exact child tests were selected and ran.
     assert_eq!(
@@ -136,8 +145,10 @@ fn install_crt_stderr(file: File) {
 #[test]
 fn absent_native_stderr_never_inherits_the_log() {
     let dir = tempfile::tempdir().unwrap();
-    let mut command = child("tui::terminal::tests::stderr::absent_native_stderr_child");
-    command.env(DIRECTORY, dir.path());
+    let mut command = isolated_child(
+        "tui::terminal::tests::stderr::absent_native_stderr_child",
+        dir.path(),
+    );
     assert!(ral_core::process::status(&mut command).unwrap().success());
     assert_eq!(
         std::fs::read(dir.path().join("log")).unwrap(),

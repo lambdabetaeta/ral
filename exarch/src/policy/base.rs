@@ -815,8 +815,13 @@ mod tests {
     #[test]
     fn all_bases_evaluate_and_freeze_against_linux_guest_ctx() {
         let cwd = CwdPath::new(PathBuf::from("/work")).expect("/work is absolute on Unix");
-        let ctx = FreezeCtx::at(EnvVars::from_pairs([("HOME", "/tmp/home")]).unwrap(), cwd)
-            .with_scratch(Some("/tmp"));
+        // Empty overrides select the guest's XDG defaults, not the runner's paths.
+        let env = EnvVars::from_pairs(
+            std::iter::once(("HOME", "/tmp/home"))
+                .chain(XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""))),
+        )
+        .unwrap();
+        let ctx = FreezeCtx::at(env, cwd).with_scratch(Some("/tmp"));
         for &base in Base::VARIANTS {
             let val =
                 base_value(base).unwrap_or_else(|e| panic!("base_value({base}) failed: {e:?}"));

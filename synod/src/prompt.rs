@@ -137,7 +137,7 @@ mod tests {
             profile: None,
         };
         let vm = assemble_vm(&opts(RuntimeMode::Vm), &Shared::new()).expect("the VM prompt");
-        let cwd = CwdPath::new(std::path::PathBuf::from(WORK)).expect("an absolute cwd");
+        let cwd = ral_core::test_helper::process_cwd();
         let host = assemble_host(
             &opts(RuntimeMode::Host),
             &Shared::new(),

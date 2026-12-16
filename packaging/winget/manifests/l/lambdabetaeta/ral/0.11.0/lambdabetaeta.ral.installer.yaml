@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: lambdabetaeta.ral
-PackageVersion: 0.10.0
+PackageVersion: 0.11.0
 InstallerType: wix
 Commands:
   - ral
@@ -10,7 +10,7 @@ InstallModes:
   - silentWithProgress
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/lambdabetaeta/ral/releases/download/v0.10.0/ral-windows.msi
-    InstallerSha256: DDE7750ABE3F35515280839D5D2CDB2B057AAF72ED0B66663512FD541C37EC82
+    InstallerUrl: https://github.com/lambdabetaeta/ral/releases/download/v0.11.0/ral-windows.msi
+    InstallerSha256: 4CE8B454B82B7CADD63D0AB2DE9E1972EE7F81BE5EC31EFC0291EADE66777F12
 ManifestType: installer
 ManifestVersion: 1.10.0

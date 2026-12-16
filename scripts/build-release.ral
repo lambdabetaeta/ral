@@ -1,12 +1,8 @@
 #!/usr/bin/env ral
 
 # Builds the Unix release matrix locally, as build-binaries.yml does on Actions.
-# Publishing is Actions' alone: push a `v*` tag.  Windows and synod are built
-# only by Actions.  Packaging generates third-party notices on the host, which
-# needs just and cargo-about 0.9.3 there.
-# For a stable release, the `v<version>` tag must match [workspace.package].version
-# in Cargo.toml. Update both HomebrewFormula URLs together, with the same SHA-256
-# computed from the actual GitHub tag archive, not a local archive.
+# Windows and synod are built only by Actions; see packaging/README.md for
+# publishing. Local packaging needs just and cargo-about 0.9.3 on the host.
 #
 # Flags:
 #   --linux          include the Linux musl matrix (docker)

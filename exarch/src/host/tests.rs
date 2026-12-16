@@ -478,8 +478,11 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         grants: grants_a,
         terminal: ral_core::io::terminal::TerminalState::default(),
     };
-    let read_a = format!("cat {}", ral_core::text::quote_native(file_a.as_os_str()));
-    let read_b = "cat b.txt";
+    let read_a = format!(
+        "from-string < {}",
+        ral_core::syntax::quote_word(&ral_core::path::shown(&file_a))
+    );
+    let read_b = "from-string < b.txt";
     let provider = scripted(
         "test-model",
         Script::new()
@@ -545,12 +548,14 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let probe_a = results.iter().find(|r| r.id == "probe_a").unwrap();
     let probe_b = results.iter().find(|r| r.id == "probe_b").unwrap();
     assert!(
-        !probe_a.content.contains("EXIT: 0") && !probe_a.content.contains("alpha"),
+        probe_a.content.contains("grant does not allow read access")
+            && !probe_a.content.lines().any(|line| line == "EXIT: 0"),
         "withdrawn dir-a must be denied after rebind: {}",
         probe_a.content
     );
     assert!(
-        probe_b.content.contains("beta"),
+        probe_b.content.contains("VALUE:\nbeta\n")
+            && probe_b.content.lines().any(|line| line == "EXIT: 0"),
         "new dir-b must be readable after rebind: {}",
         probe_b.content
     );
@@ -664,34 +669,24 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         );
     }
 
-    // Stop the helper and wait until the root joins it; spare_busy now succeeds.
     host.port()
         .command(helper.id(), Command::Rewrite(Rewrite::Close))
         .unwrap();
     let deadline = Instant::now() + WAIT;
-    while helper.is_live() {
-        assert!(Instant::now() < deadline, "helper did not stop");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // Wait until root processes Next::Gone and joins the helper thread.
     loop {
-        let mut hold = host.try_hold().expect("idle host can be held");
-        match host
-            .rebind_engine(
-                root_id,
-                &mut hold,
-                ral_core::authority::policy::GrantStack::default(),
-                None,
-                None,
-                crate::host::RebindMode::SpareBusy,
-            )
-            .unwrap()
-        {
-            RebindOutcome::Busy { .. } if Instant::now() < deadline => {
-                drop(hold);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            outcome => {
+        // Both Close and Gone can keep the fleet leased until the helper is joined.
+        if let Some(mut hold) = host.try_hold() {
+            let outcome = host
+                .rebind_engine(
+                    root_id,
+                    &mut hold,
+                    ral_core::authority::policy::GrantStack::default(),
+                    None,
+                    None,
+                    crate::host::RebindMode::SpareBusy,
+                )
+                .unwrap();
+            if !matches!(outcome, RebindOutcome::Busy { .. }) {
                 assert_eq!(
                     outcome,
                     RebindOutcome::Rebound {
@@ -701,6 +696,8 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
                 break;
             }
         }
+        assert!(Instant::now() < deadline, "root did not join the helper");
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(host.end(), Vec::<String>::new());
 }
@@ -714,11 +711,15 @@ fn rebind_engine_on_ended_root_returns_ended() {
         .command(root_id, Command::Rewrite(Rewrite::Close))
         .unwrap();
     let deadline = Instant::now() + WAIT;
-    while handle.is_live() {
-        assert!(Instant::now() < deadline, "root did not end");
+    let mut hold = loop {
+        if !handle.is_live()
+            && let Some(hold) = host.try_hold()
+        {
+            break hold;
+        }
+        assert!(Instant::now() < deadline, "root did not finish closing");
         std::thread::sleep(Duration::from_millis(5));
-    }
-    let mut hold = host.try_hold().expect("held after root end");
+    };
     let err = host
         .rebind_engine(
             root_id,

@@ -1,4 +1,16 @@
-# Release legal files
+# Packaging and releases
+
+1. Set the shared workspace version in `Cargo.toml`, refresh `Cargo.lock`,
+   and write `packaging/releases/v<VERSION>.md` for the GitHub release.
+2. Get CI green on the candidate commit. Manually dispatch **Build Binaries**
+   for it, then smoke-test the resulting packages. A manual run never publishes.
+3. Push the matching `v<VERSION>` tag on that commit. **Build Binaries** runs CI
+   on the tag and publishes the release only if CI and packaging both pass.
+4. Update both `HomebrewFormula/` formulae to the new tag and the SHA-256 of
+   GitHub's tag archive. Update the versioned Ral manifests in `packaging/winget/`
+   to the new release and the SHA-256 of the published `ral-windows.msi`.
+
+## Release legal files
 
 Original workspace code is MIT OR Apache-2.0. The modified Codex portions
 identified in the root `NOTICE` remain Apache-2.0-only: the workspace's dual

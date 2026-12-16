@@ -1,5 +1,5 @@
 name: Build Binaries
-# A release on a `v*` tag; a manual dispatch builds without publishing.
+# A `v*` tag publishes only after CI passes; a manual dispatch builds only.
 on:
   push:
     tags:
@@ -7,6 +7,10 @@ on:
   workflow_dispatch:
 
 jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   # `artifact: release-*` is published by the `release` job; anything else is an
   # intermediate for another job.  Every entry cross-compiles, even to its own
   # host, so the binary is always at target/<triple>/release/.
@@ -347,13 +351,31 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
-    needs: [build, msi, synod-bundle]
+    needs: [ci, build, msi, synod-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release metadata
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import tomllib
+
+          tag = os.environ['GITHUB_REF_NAME']
+          with open('Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['workspace']['package']['version']
+          if tag != f'v{version}':
+              raise SystemExit(f'Release tag {tag} does not match workspace version {version}')
+          notes = Path('packaging/releases') / f'{tag}.md'
+          if not notes.is_file() or not notes.read_text(encoding='utf-8').strip():
+              raise SystemExit(f'Write the release notes in {notes} before tagging')
+          PY
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*
@@ -366,4 +388,5 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           fail_on_unmatched_files: true
+          body_path: packaging/releases/${{ github.ref_name }}.md
           files: release/*
