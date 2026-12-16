@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- The one entitlements file for `exarch --vm`, Synod and Exarch: exarch::vm
-     boots each one's guest with Virtualization.framework, which needs
-     com.apple.security.virtualization; an ad-hoc signature carries it.
-     com.apple.vm.networking is never needed: the guest's only interface is a
-     tun to netgate, a user-mode stack in this process
-     (docs/ral-wiki/design/egress.md). -->
 <dict>
     <key>com.apple.security.virtualization</key>
     <true/>
