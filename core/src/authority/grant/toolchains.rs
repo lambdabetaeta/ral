@@ -666,9 +666,7 @@ fn system_reads<'a>(
 mod tests {
     use super::*;
     use crate::authority::grant::freeze::Anchor;
-    use crate::fact::{
-        GrantFailure, GrantFailureWorldSelector, InvalidCause, Reason, WorldRelation,
-    };
+    use crate::fact::{GrantFailure, InvalidCause, Reason, WorldRelation};
     use crate::path::{Depth, Excluded, Subject};
     use std::path::Path;
 
@@ -804,7 +802,7 @@ mod tests {
         assert_eq!(failure.path, [] as [crate::fact::DataStep; 0]);
         assert_eq!(
             failure.cause,
-            InvalidCause::Grant(GrantFailure::WorldSelector(GrantFailureWorldSelector {
+            InvalidCause::Grant(GrantFailure::WorldSelector {
                 selector: Selector::Toolchain(toolchain),
                 requested: shown(default),
                 relation: match what {
@@ -812,7 +810,7 @@ mod tests {
                     "the home directory itself" => WorldRelation::Home,
                     _ => WorldRelation::AncestorOfHome,
                 },
-            }))
+            })
         );
         let report = err.plain();
         assert!(
@@ -1166,7 +1164,7 @@ mod tests {
             assert_eq!(failure.path, [] as [crate::fact::DataStep; 0]);
             assert_eq!(
                 failure.cause,
-                InvalidCause::Grant(GrantFailure::WorldSelector(GrantFailureWorldSelector {
+                InvalidCause::Grant(GrantFailure::WorldSelector {
                     selector: Selector::Toolchain(Toolchain::Rustup),
                     requested,
                     relation: match what {
@@ -1174,7 +1172,7 @@ mod tests {
                         "the home directory itself" => WorldRelation::Home,
                         _ => WorldRelation::AncestorOfHome,
                     },
-                }))
+                })
             );
             assert!(err.plain().contains("hint: Is RUSTUP_HOME set correctly?"));
         }

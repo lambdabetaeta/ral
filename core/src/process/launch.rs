@@ -619,37 +619,34 @@ fn fork<T>(
         (Prepare(error), _) => {
             Unstarted::Refused(refused(evidence.reported_failure().unwrap_or_else(|| {
                 LaunchFailure::Launcher(match error.raw_os_error() {
-                    Some(_) => LauncherFailure::SpawnBeforeSetup(
-                        crate::fact::LauncherFailureSpawnBeforeSetup {
-                            subject,
-                            cause: OsFailure::from(&error),
-                        },
-                    ),
-                    None => LauncherFailure::NonNativeExecError(
-                        crate::fact::LauncherFailureNonNativeExecError {
-                            subject,
-                            cause: Box::new(crate::io::failure(&error)),
-                        },
-                    ),
+                    Some(_) => LauncherFailure::SpawnBeforeSetup {
+                        subject,
+                        cause: OsFailure::from(&error),
+                    },
+                    None => LauncherFailure::NonNativeExecError {
+                        subject,
+                        cause: Box::new(crate::io::failure(&error)),
+                    },
                 })
             })))
         }
         (Setup(failure), _) => Unstarted::Refused(refused(failure)),
         (Exec(error), None) => Unstarted::Program(error),
-        (Exec(error), Some(launcher)) => Unstarted::Refused(refused(LaunchFailure::Launcher(
-            LauncherFailure::Exec(crate::fact::LauncherFailureExec {
+        (Exec(error), Some(launcher)) => {
+            Unstarted::Refused(refused(LaunchFailure::Launcher(LauncherFailure::Exec {
                 launcher: launcher.role,
                 cause: OsFailure::from(&error),
-            }),
-        ))),
+            })))
+        }
     })
 }
 
 #[cfg(unix)]
 fn vanished(launcher: LauncherRole, stderr: Option<String>) -> Error {
-    refused(LaunchFailure::Launcher(LauncherFailure::DiedBeforeReport(
-        crate::fact::LauncherFailureDiedBeforeReport { launcher, stderr },
-    )))
+    refused(LaunchFailure::Launcher(LauncherFailure::DiedBeforeReport {
+        launcher,
+        stderr,
+    }))
 }
 
 /// Refuse `text` if it holds a NUL: no process byte string can.
@@ -988,7 +985,7 @@ mod tests {
             );
         };
         assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec(_)))));
+            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. }))));
     }
 
     /// A stand-in envelope isolates placement from backend support; actual

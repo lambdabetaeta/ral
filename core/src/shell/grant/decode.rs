@@ -1244,11 +1244,11 @@ mod tests {
                 DataStep::Payload("dir".into()),
                 DataStep::Payload("cwd".into()),
             ],
-            InvalidCause::Grant(GrantFailure::Subpath(crate::fact::GrantFailureSubpath {
+            InvalidCause::Grant(GrantFailure::Subpath {
                 anchor: Anchor::Cwd,
                 raw: "/x".into(),
-                cause: crate::fact::RelativeSubpathRefusal::Rooted,
-            })),
+                cause: crate::path::RelativeSubpathRefusal::Rooted,
+            }),
         );
         assert_eq!(error.context(), Some("test exec"));
         assert!(error.describe().contains("takes a relative path"));

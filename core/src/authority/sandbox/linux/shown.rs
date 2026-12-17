@@ -11,8 +11,7 @@ use super::{Envelope, Options};
 use crate::authority::policy::FsOp;
 use crate::fact::{
     BinaryRole, IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure,
-    ProjectionFailure, ProjectionFailureCopyHandle, ProjectionFailurePinnedDirectoryRedirected,
-    ProjectionFailureResolve, ProjectionOpenFailure, ProjectionOpenFailureFailed,
+    ProjectionFailure, ProjectionOpenFailure,
 };
 use crate::path::{
     Dir, Installing, Kind, LeafMode, LexicalPath, Located, Object, RealPath, Rendered, Trace,
@@ -71,12 +70,10 @@ impl Bind {
             return Ok(None);
         };
         if real != *name {
-            return Err(ProjectionFailure::PinnedDirectoryRedirected(
-                ProjectionFailurePinnedDirectoryRedirected {
-                    granted: crate::path::shown(name.as_str()),
-                    reached: crate::path::shown(real.as_str()),
-                },
-            ));
+            return Err(ProjectionFailure::PinnedDirectoryRedirected {
+                granted: crate::path::shown(name.as_str()),
+                reached: crate::path::shown(real.as_str()),
+            });
         }
         Ok(Some(Self {
             layer: Layer::Spine,
@@ -160,12 +157,10 @@ impl Binds {
             // Absent: a name that shows nothing binds nothing.
             if let Some(Some(held)) = opened.get(&bind.position) {
                 let source = leaf_fd(held).map_err(|e| {
-                    LaunchFailure::Projection(ProjectionFailure::CopyHandle(
-                        ProjectionFailureCopyHandle {
-                            path: bind.object.as_str().to_owned(),
-                            cause: Box::new(crate::io::failure(&e)),
-                        },
-                    ))
+                    LaunchFailure::Projection(ProjectionFailure::CopyHandle {
+                        path: bind.object.as_str().to_owned(),
+                        cause: Box::new(crate::io::failure(&e)),
+                    })
                 })?;
                 lent.push((
                     handoff
@@ -338,10 +333,10 @@ pub(super) fn object(
             Ok(rendered.map(|name| (real, name)))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ProjectionFailure::Resolve(ProjectionFailureResolve {
+        Err(e) => Err(ProjectionFailure::Resolve {
             path: crate::path::shown(name),
             cause: Box::new(crate::io::failure(&e)),
-        })),
+        }),
     }
 }
 
@@ -352,10 +347,10 @@ pub(super) fn open_object(
     optional: bool,
 ) -> Result<Option<Located<Installing>>, ProjectionFailure> {
     match open_nofollow(position) {
-        Err(ProjectionOpenFailure::Failed(failure))
+        Err(ProjectionOpenFailure::Failed { cause, .. })
             if optional
                 && matches!(
-                    failure.cause.leaf.as_ref(),
+                    cause.leaf.as_ref(),
                     IoLeaf::Os(os) if os.kind == IoKind::PermissionDenied
                 ) =>
         {
@@ -398,10 +393,10 @@ pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpe
     if is_loop(source) {
         ProjectionOpenFailure::Linked(path)
     } else {
-        ProjectionOpenFailure::Failed(ProjectionOpenFailureFailed {
+        ProjectionOpenFailure::Failed {
             path,
             cause: Box::new(crate::io::failure(source)),
-        })
+        }
     }
 }
 

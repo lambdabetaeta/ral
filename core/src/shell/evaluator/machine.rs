@@ -1,8 +1,8 @@
 //! CBPV CEK machine: computations, partial natives, and returned values step in one loop.
 
 use crate::fact::{
-    ApplyFailure, ArityFailure, CallOrForce, CaptureLimit, CaseArmFailure, CountRule, DepthFailure,
-    DepthKind, ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause, InvariantFailure, Reason,
+    ApplyFailure, CallOrForce, CaptureLimit, CaseArmFailure, CountRule, DepthFailure, DepthKind,
+    ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause, InvariantFailure, Reason,
     StateFailure, ValueShape, tag,
 };
 use crate::shell::runtime::invalid;
@@ -353,10 +353,10 @@ fn run_boundary(
         let name = &entry.decl.name;
         return Err(invalid(
             name,
-            InvalidCause::Arity(ArityFailure {
+            InvalidCause::Arity {
                 expected: CountRule::Exactly(arity.into()),
                 got: argv.len().into(),
-            }),
+            },
         )
         .into());
     }
@@ -2461,7 +2461,7 @@ mod tests {
             panic!("arity backstop")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity(ArityFailure { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() }))
+            matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
         );
     }
 

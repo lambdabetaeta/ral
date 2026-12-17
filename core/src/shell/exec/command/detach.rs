@@ -3,7 +3,7 @@
 use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
-use crate::fact::{DetachedPidFailure, LaunchFailure, Reason, Receipt};
+use crate::fact::{LaunchFailure, Reason, Receipt};
 use crate::ir::CommandName;
 use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
@@ -61,10 +61,10 @@ impl Prepared {
         match survivor {
             Survivor::Named(pid) => Ok(pid),
             Survivor::Unnamed(cause) => Err(Error::new(Reason::Launch(Box::new(
-                LaunchFailure::DetachedPid(DetachedPidFailure {
+                LaunchFailure::DetachedPid {
                     program: program.shown,
                     cause,
-                }),
+                },
             )))
             .into()),
         }

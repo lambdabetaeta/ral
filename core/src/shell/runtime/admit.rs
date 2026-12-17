@@ -5,10 +5,7 @@
 //! walk over it.  A boundary that admits never converts: the value is what its
 //! source says, and admission only says whether the program may have it.
 
-use crate::fact::{
-    AdmissionCause, AdmissionExtraField, AdmissionFailure, AdmissionShares, AdmissionUses,
-    Expected, Found, InvalidCause, ValueShape,
-};
+use crate::fact::{AdmissionCause, AdmissionFailure, Expected, Found, InvalidCause, ValueShape};
 use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View, invalid};
 use crate::source::Span;
 use crate::sync::LockExt as _;
@@ -190,10 +187,7 @@ impl Walk<'_> {
     }
 
     fn uses_found(&self, found: Found, expected: Expected, witness: Option<Span>) -> Mismatch {
-        self.mismatch(
-            witness,
-            AdmissionCause::Uses(AdmissionUses { found, expected }),
-        )
+        self.mismatch(witness, AdmissionCause::Uses { found, expected })
     }
 
     fn run(
@@ -314,10 +308,10 @@ impl Walk<'_> {
                 Tail::Closed => {
                     return Err(self.mismatch(
                         at,
-                        AdmissionCause::ExtraField(AdmissionExtraField {
+                        AdmissionCause::ExtraField {
                             field: key.to_string(),
                             fields: fields.unique_names(),
-                        }),
+                        },
                     ));
                 }
                 Tail::Open { deep: true, .. } => {
@@ -353,11 +347,11 @@ impl Walk<'_> {
                 .map_err(|first| {
                     self.mismatch(
                         at,
-                        AdmissionCause::Shares(AdmissionShares {
+                        AdmissionCause::Shares {
                             other: first.pointer,
                             other_side: first.side.into(),
                             side: side.into(),
-                        }),
+                        },
                     )
                 })?;
         }

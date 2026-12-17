@@ -5,7 +5,7 @@ use super::{Value, View};
 use crate::data::datum::Datum;
 use crate::data::token::{Assemble, assemble};
 use crate::data::{FOValue, NotData, Opaque, Token};
-use crate::fact::{NonData, OpaqueKind, ValueShape};
+use crate::fact::{InvalidCause, OpaqueKind, ValueShape};
 use std::convert::Infallible;
 
 impl From<Opaque> for OpaqueKind {
@@ -17,9 +17,9 @@ impl From<Opaque> for OpaqueKind {
     }
 }
 
-impl From<NotData> for NonData {
+impl From<NotData> for InvalidCause {
     fn from(error: NotData) -> Self {
-        Self {
+        Self::NonData {
             leaf: error.leaf.into(),
             nested: error.nested,
         }

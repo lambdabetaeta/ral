@@ -30,11 +30,7 @@ pub(crate) use trampoline::serve_warrant;
 use super::launch::Image;
 #[cfg(target_os = "linux")]
 use super::linux::landlock::Landlocked;
-use crate::fact::{
-    Count, HandoffField, LaunchFailure, ParcelRole, WarrantFailure, WarrantFailureArgumentCount,
-    WarrantFailureInvalidProgram, WarrantFailureMissingDescriptor, WarrantFailureSize,
-    WarrantFailureUtf8, WarrantField,
-};
+use crate::fact::{Count, HandoffField, LaunchFailure, ParcelRole, WarrantFailure, WarrantField};
 use crate::path::{RealPath, shown};
 #[cfg(target_os = "linux")]
 use crate::process::Ownership;
@@ -204,10 +200,10 @@ impl<'a> Warrant<'a> {
             ),
         )?);
         if bytes.len() > CAP {
-            return Err(WarrantFailure::Size(WarrantFailureSize {
+            return Err(WarrantFailure::Size {
                 actual: bytes.len().into(),
                 limit: CAP.into(),
-            }));
+            });
         }
         Ok(bytes)
     }
@@ -238,11 +234,9 @@ impl Warrant<'static> {
 
     /// The warrant the launch left at `at`, which this takes and closes.
     fn receive(at: Slot) -> Result<Self, WarrantFailure> {
-        let fd = at.take().ok_or_else(|| {
-            WarrantFailure::MissingDescriptor(WarrantFailureMissingDescriptor {
-                field: HandoffField::Warrant,
-                fd: at.fd(),
-            })
+        let fd = at.take().ok_or_else(|| WarrantFailure::MissingDescriptor {
+            field: HandoffField::Warrant,
+            fd: at.fd(),
         })?;
         Self::unparcel(fd)
     }
@@ -277,10 +271,10 @@ impl Warrant<'static> {
         let image = match kind {
             b"file" => Image::File {
                 real: RealPath::off_the_wire(program).map_err(|e| {
-                    WarrantFailure::InvalidProgram(WarrantFailureInvalidProgram {
+                    WarrantFailure::InvalidProgram {
                         shown: shown(program),
                         cause: Box::new(crate::io::failure(&e)),
-                    })
+                    }
                 })?,
                 arg0: OsStr::from_bytes(next(WarrantField::Argv0)?).into(),
             },
@@ -305,10 +299,10 @@ impl Warrant<'static> {
             .map(|arg| Cow::Owned(OsStr::from_bytes(arg).to_owned()))
             .collect();
         if args.len() != argc {
-            return Err(WarrantFailure::ArgumentCount(WarrantFailureArgumentCount {
+            return Err(WarrantFailure::ArgumentCount {
                 declared: argc.into(),
                 actual: args.len().into(),
-            }));
+            });
         }
         let warrant = Self {
             confinement,
@@ -342,12 +336,10 @@ fn owned(field: &[u8]) -> Result<Ownership, WarrantFailure> {
 }
 
 fn text(bytes: &[u8], field: WarrantField) -> Result<&str, WarrantFailure> {
-    std::str::from_utf8(bytes).map_err(|e| {
-        WarrantFailure::Utf8(WarrantFailureUtf8 {
-            field,
-            valid_up_to: e.valid_up_to().into(),
-            error_len: e.error_len().map(Count::from),
-        })
+    std::str::from_utf8(bytes).map_err(|e| WarrantFailure::Utf8 {
+        field,
+        valid_up_to: e.valid_up_to().into(),
+        error_len: e.error_len().map(Count::from),
     })
 }
 
@@ -613,10 +605,10 @@ mod tests {
         let bytes = framed(&[MAGIC, b"\xff"]);
         assert!(matches!(
             Warrant::decode(&bytes),
-            Err(WarrantFailure::Utf8(WarrantFailureUtf8 {
+            Err(WarrantFailure::Utf8 {
                 field: WarrantField::Confinement,
                 ..
-            }))
+            })
         ));
         let missing = framed(&[MAGIC]);
         assert_eq!(

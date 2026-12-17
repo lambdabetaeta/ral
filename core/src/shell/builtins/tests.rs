@@ -242,7 +242,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
         let failure = invalid(super::math::builtin_round(&args), "round");
         assert!(matches!(
             failure.cause,
-            InvalidCause::Shape(_) | InvalidCause::Range(_)
+            InvalidCause::Shape(_) | InvalidCause::Range { .. }
         ));
     }
     assert!(
@@ -255,7 +255,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             "nth"
         )
         .cause,
-        InvalidCause::Range(_)
+        InvalidCause::Range { .. }
     ));
     assert!(matches!(
         invalid(
@@ -266,7 +266,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             "range"
         )
         .cause,
-        InvalidCause::AddressableRange(_)
+        InvalidCause::AddressableRange { .. }
     ));
     for arg in [Value::string(""), Value::int(1)] {
         let _ = invalid(super::shell::builtin_chdir(&[arg], &mut shell), "cd");
@@ -286,6 +286,6 @@ fn byte_list_validation_keeps_the_element_path() {
             panic!("invalid input")
         };
         assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
-        assert_eq!(matches!(failure.cause, InvalidCause::Range(_)), range);
+        assert_eq!(matches!(failure.cause, InvalidCause::Range { .. }), range);
     }
 }

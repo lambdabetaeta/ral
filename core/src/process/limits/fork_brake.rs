@@ -4,7 +4,7 @@
 //! measured at launch: the user's own session growing past it makes the
 //! confined command's forks fail first, never the desktop's.
 
-use crate::fact::{BudgetCountFailure, BudgetCountFailureKernel, BudgetProbeOperation, OsFailure};
+use crate::fact::{BudgetCountFailure, BudgetProbeOperation, OsFailure};
 use std::io;
 
 use super::ACTIVE_PROCESS_CAP;
@@ -76,10 +76,10 @@ fn live_processes(capacity: libc::rlim_t) -> Result<libc::rlim_t, BudgetCountFai
 }
 
 fn kernel(operation: BudgetProbeOperation) -> BudgetCountFailure {
-    BudgetCountFailure::Kernel(BudgetCountFailureKernel {
+    BudgetCountFailure::Kernel {
         operation,
         cause: OsFailure::from(&io::Error::last_os_error()),
-    })
+    }
 }
 
 #[cfg(test)]

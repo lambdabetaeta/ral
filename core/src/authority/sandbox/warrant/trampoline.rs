@@ -12,10 +12,7 @@
 
 use super::super::launch::Image;
 use super::{Confined, Slots, Warrant};
-use crate::fact::{
-    HandoffField, LaunchFailure, LaunchImageSubject, WarrantFailure,
-    WarrantFailureMissingDescriptor,
-};
+use crate::fact::{HandoffField, LaunchFailure, LaunchImageSubject, WarrantFailure};
 use crate::path::RealPath;
 #[cfg(target_os = "linux")]
 use crate::path::shown;
@@ -27,11 +24,7 @@ use std::path::Path;
 use std::process::Command;
 #[cfg(target_os = "linux")]
 use {
-    crate::fact::{
-        LauncherFailure, LauncherFailureChildFork, LauncherFailureChildPipe,
-        LauncherFailureChildSetup, LauncherFailureNonNativeExecError,
-        LauncherFailureSpawnBeforeSetup, OsFailure,
-    },
+    crate::fact::{LauncherFailure, OsFailure},
     crate::process::Ownership,
     libc::c_int,
     rustix::process::Pid,
@@ -74,12 +67,10 @@ fn received(args: &[OsString]) -> Result<(Slots, Witness), LaunchFailure> {
     let slots = Slots::parse(args).map_err(LaunchFailure::Warrant)?;
     let at = slots.report;
     let fd = at.take().ok_or_else(|| {
-        LaunchFailure::Warrant(WarrantFailure::MissingDescriptor(
-            WarrantFailureMissingDescriptor {
-                field: HandoffField::Report,
-                fd: at.fd(),
-            },
-        ))
+        LaunchFailure::Warrant(WarrantFailure::MissingDescriptor {
+            field: HandoffField::Report,
+            fd: at.fd(),
+        })
     })?;
     let witness = Witness::new(fd)
         .ok_or_else(|| LaunchFailure::Warrant(WarrantFailure::NotReportSocket(at.fd())))?;
@@ -227,10 +218,10 @@ fn start_file(
     let subject = LaunchImageSubject::File(shown(real.as_path()));
     let ours = |cause| Unbegun::Ours(LaunchFailure::Launcher(cause));
     let (hears, tells) = crate::process::cloexec_pipe().map_err(|e| {
-        ours(LauncherFailure::ChildPipe(LauncherFailureChildPipe {
+        ours(LauncherFailure::ChildPipe {
             subject: subject.clone(),
             cause: OsFailure::from(&e),
-        }))
+        })
     })?;
     let mut program = program(real, arg0, args);
     // SAFETY: `die_with` and the write make only async-signal-safe syscalls.
@@ -248,22 +239,18 @@ fn start_file(
         .map(|child| Pid::from_child(&child))
         .map_err(|e| match Dawn::heard(hears) {
             Dawn::Begun if e.raw_os_error().is_some() => Unbegun::Program(e),
-            Dawn::Begun => ours(LauncherFailure::NonNativeExecError(
-                LauncherFailureNonNativeExecError {
-                    subject: subject.clone(),
-                    cause: Box::new(crate::io::failure(&e)),
-                },
-            )),
-            Dawn::Failed(setup) => ours(LauncherFailure::ChildSetup(LauncherFailureChildSetup {
+            Dawn::Begun => ours(LauncherFailure::NonNativeExecError {
+                subject: subject.clone(),
+                cause: Box::new(crate::io::failure(&e)),
+            }),
+            Dawn::Failed(setup) => ours(LauncherFailure::ChildSetup {
                 subject: subject.clone(),
                 cause: OsFailure::from(&setup),
-            })),
-            Dawn::Silent => ours(LauncherFailure::SpawnBeforeSetup(
-                LauncherFailureSpawnBeforeSetup {
-                    subject: subject.clone(),
-                    cause: OsFailure::from(&e),
-                },
-            )),
+            }),
+            Dawn::Silent => ours(LauncherFailure::SpawnBeforeSetup {
+                subject: subject.clone(),
+                cause: OsFailure::from(&e),
+            }),
         })
 }
 
@@ -284,10 +271,10 @@ fn start_tool(
         Err(e) => {
             return (
                 witness,
-                Err(ours(LauncherFailure::ChildPipe(LauncherFailureChildPipe {
+                Err(ours(LauncherFailure::ChildPipe {
                     subject,
                     cause: OsFailure::from(&e),
-                }))),
+                })),
             );
         }
     };
@@ -302,12 +289,10 @@ fn start_tool(
             drop(tells);
             let started = match Dawn::heard(hears) {
                 Dawn::Begun => Ok(pid),
-                Dawn::Failed(e) => Err(ours(LauncherFailure::ChildSetup(
-                    LauncherFailureChildSetup {
-                        subject,
-                        cause: OsFailure::from(&e),
-                    },
-                ))),
+                Dawn::Failed(e) => Err(ours(LauncherFailure::ChildSetup {
+                    subject,
+                    cause: OsFailure::from(&e),
+                })),
                 Dawn::Silent => Err(ours(LauncherFailure::ChildDiedBeforeSetup(subject))),
             };
             if started.is_err() {
@@ -317,10 +302,10 @@ fn start_tool(
         }
         Err(e) => (
             witness,
-            Err(ours(LauncherFailure::ChildFork(LauncherFailureChildFork {
+            Err(ours(LauncherFailure::ChildFork {
                 subject,
                 cause: OsFailure::from(&e),
-            }))),
+            })),
         ),
     }
 }
@@ -532,7 +517,7 @@ mod tests {
             matches!(
                 &started,
                 Err(Unbegun::Ours(LaunchFailure::Launcher(
-                    LauncherFailure::ChildSetup(_)
+                    LauncherFailure::ChildSetup { .. }
                 )))
             ),
             "{started:?}"
@@ -559,7 +544,7 @@ mod tests {
             matches!(
                 &started,
                 Err(Unbegun::Ours(LaunchFailure::Launcher(
-                    LauncherFailure::ChildSetup(_)
+                    LauncherFailure::ChildSetup { .. }
                 )))
             ),
             "{started:?}"

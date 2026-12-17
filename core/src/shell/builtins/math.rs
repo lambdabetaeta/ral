@@ -6,8 +6,8 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    ArithmeticFailure, EvalFailure, Expected, InvalidCause, InvalidFailure, Number, NumberRange,
-    Reason, RoundUnrepresentable, ShapeFailure, ValueShape,
+    ArithmeticFailure, EvalFailure, Expected, InvalidCause, InvalidFailure, Number, Reason,
+    RoundUnrepresentable, ShapeFailure, ValueShape,
 };
 use crate::shell::runtime::{Settled, Value, View, invalid};
 
@@ -46,11 +46,11 @@ pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
         .into());
     };
     if !(0..=MAX_PLACES).contains(&places) {
-        return Err(invalid_places(InvalidCause::Range(NumberRange {
+        return Err(invalid_places(InvalidCause::Range {
             value: Number::Int(places),
             minimum: Number::Int(0),
             maximum: Number::Int(MAX_PLACES),
-        }))
+        })
         .into());
     }
     #[allow(

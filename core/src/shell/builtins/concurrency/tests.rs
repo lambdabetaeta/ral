@@ -2,7 +2,7 @@ use super::*;
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::data::FOValue;
 use crate::fact::{ExitCode as _, FailureCode as _};
-use crate::fact::{InvalidCause, Multiline, OperationState, Reason, StateFailure, WorkerCap};
+use crate::fact::{InvalidCause, OperationState, Reason, StateFailure, WorkerCap};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
 use crate::shell::concurrency::{
@@ -2498,9 +2498,7 @@ fn a_title_must_be_legible() {
         (r#"spawn "" { return 1 }"#, InvalidCause::Empty),
         (
             "spawn \"a\nb\" { return 1 }",
-            InvalidCause::Multiline(Multiline {
-                lines: 2usize.into(),
-            }),
+            InvalidCause::Multiline(2usize.into()),
         ),
     ] {
         let Break::Error(e) = run_captured(&mut shell, src, None)

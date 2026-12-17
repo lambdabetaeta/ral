@@ -318,10 +318,10 @@ fn non_utf8_skill_file_carries_the_utf8_hint() {
                     if failure.operation == "skill"
                         && matches!(
                             &failure.cause,
-                            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                            InvalidCause::Codec(CodecFailure::Utf8 {
                                 subject: Utf8Subject::Path(_),
                                 ..
-                            }))
+                            })
                         )
             ),
             "unexpected reason: {:?}",

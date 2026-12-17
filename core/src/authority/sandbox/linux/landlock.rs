@@ -32,8 +32,7 @@ use crate::authority::policy::{ExecDeny, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, RenderedFs};
 use crate::error::Error;
 use crate::fact::{
-    KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure,
-    RulesetFailureAdmit, UnavailableFailure,
+    KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure, UnavailableFailure,
 };
 use crate::path::{Dir, Hold, Installing, Kind, LeafMode, Located, Object, ObjectId, RealPath};
 use crate::site::{Silent, site};
@@ -425,10 +424,10 @@ fn refused(e: RulesetFailure) -> Error {
 }
 
 fn admit_failure(name: &(impl fmt::Display + ?Sized), source: &io::Error) -> RulesetFailure {
-    RulesetFailure::Admit(RulesetFailureAdmit {
+    RulesetFailure::Admit {
         name: name.to_string(),
         cause: Box::new(crate::io::failure(source)),
-    })
+    }
 }
 
 /// Stated writes alone admit outside sockets; denies are masked by bwrap.

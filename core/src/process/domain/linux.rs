@@ -7,10 +7,7 @@
 //! cgroup was removed, so it holds nothing.
 
 use super::{Adoption, News};
-use crate::fact::{
-    Count, DomainFailure, DomainFailureOs, DomainFailureOutlived, DomainStep, OsFailure,
-    StandardStream,
-};
+use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
 use crate::process::site::Silent;
 use crate::protocol::probe::RemnantRow;
 use crate::site::site;
@@ -282,11 +279,11 @@ impl Domain {
     }
 
     fn outlived(&self, grace: Duration) -> DomainFailure {
-        DomainFailure::Outlived(DomainFailureOutlived {
+        DomainFailure::Outlived {
             domain: self.name(),
             grace_ms: Count::from_u64(u64::try_from(grace.as_millis()).unwrap_or(u64::MAX)),
             pids: self.pids().unwrap_or_default(),
-        })
+        }
     }
 
     /// The processes inside, from `cgroup.procs`.
@@ -458,11 +455,11 @@ fn leaf_name(leaf: u64) -> String {
 }
 
 fn failure(domain: String, step: DomainStep, e: &io::Error) -> DomainFailure {
-    DomainFailure::Os(DomainFailureOs {
+    DomainFailure::Os {
         domain,
         step,
         cause: OsFailure::from(e),
-    })
+    }
 }
 
 fn gone(e: &io::Error) -> bool {

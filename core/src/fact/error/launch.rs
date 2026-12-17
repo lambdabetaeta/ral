@@ -24,9 +24,30 @@ pub enum LaunchFailure {
     DetachInDomain(String),
     Launcher(LauncherFailure),
     BatchImage(String),
-    DetachedPid(DetachedPidFailure),
+    DetachedPid {
+        program: String,
+        cause: DetachedPidCause,
+    },
 }
-variant!(LaunchFailure { Unavailable(UnavailableFailure): "unavailable", Prepare(PrepareFailure): "prepare", Pin(PinFailure): "pin", Projection(ProjectionFailure): "projection", Parcel(ParcelFailure): "parcel", Ruleset(RulesetFailure): "ruleset", Filter(FilterFailure): "filter", Warrant(WarrantFailure): "warrant", Seatbelt(SeatbeltFailure): "seatbelt", Dacl(DaclFailure): "dacl", Budget(BudgetFailure): "budget", Jail(JailFailure): "jail", Domain(DomainFailure): "domain", DetachInDomain(String): "detach-in-domain", Launcher(LauncherFailure): "launcher", BatchImage(String): "batch-image", DetachedPid(DetachedPidFailure): "detached-pid" });
+variant!(LaunchFailure {
+    Unavailable(UnavailableFailure): "unavailable",
+    Prepare(PrepareFailure): "prepare",
+    Pin(PinFailure): "pin",
+    Projection(ProjectionFailure): "projection",
+    Parcel(ParcelFailure): "parcel",
+    Ruleset(RulesetFailure): "ruleset",
+    Filter(FilterFailure): "filter",
+    Warrant(WarrantFailure): "warrant",
+    Seatbelt(SeatbeltFailure): "seatbelt",
+    Dacl(DaclFailure): "dacl",
+    Budget(BudgetFailure): "budget",
+    Jail(JailFailure): "jail",
+    Domain(DomainFailure): "domain",
+    DetachInDomain(String): "detach-in-domain",
+    Launcher(LauncherFailure): "launcher",
+    BatchImage(String): "batch-image",
+    DetachedPid { program: "program", cause: "cause" }: "detached-pid",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -41,35 +62,60 @@ pub enum NativeStatus {
     Exited(i32),
     Signaled(i32),
 }
-variant!(NativeStatus { Exited(i32): "exited", Signaled(i32): "signaled" });
+variant!(NativeStatus {
+    Exited(i32): "exited",
+    Signaled(i32): "signaled",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnavailableFailure {
     MissingBootPin(BinaryRole),
     Unsupported(UnsupportedConfinement),
-    BwrapProbe(UnavailableFailureBwrapProbe),
+    BwrapProbe {
+        binary: String,
+        cause: BwrapProbeFailure,
+    },
     Kernel(KernelFeatureFailure),
 }
-variant!(UnavailableFailure { MissingBootPin(BinaryRole): "missing-boot-pin", Unsupported(UnsupportedConfinement): "unsupported", BwrapProbe(UnavailableFailureBwrapProbe): "bwrap-probe", Kernel(KernelFeatureFailure): "kernel" });
+variant!(UnavailableFailure {
+    MissingBootPin(BinaryRole): "missing-boot-pin",
+    Unsupported(UnsupportedConfinement): "unsupported",
+    BwrapProbe { binary: "binary", cause: "cause" }: "bwrap-probe",
+    Kernel(KernelFeatureFailure): "kernel",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsupportedConfinement {
-    WindowsEveryPath(UnsupportedConfinementWindowsEveryPath),
-    WindowsAllowanceExclusion(UnsupportedConfinementWindowsAllowanceExclusion),
+    WindowsEveryPath(bool),
+    WindowsAllowanceExclusion { granted: String, denied: String },
 }
-variant!(UnsupportedConfinement { WindowsEveryPath(UnsupportedConfinementWindowsEveryPath): "windows-every-path", WindowsAllowanceExclusion(UnsupportedConfinementWindowsAllowanceExclusion): "windows-allowance-exclusion" });
+variant!(UnsupportedConfinement {
+    WindowsEveryPath(bool): "windows-every-path",
+    WindowsAllowanceExclusion { granted: "granted", denied: "denied" }: "windows-allowance-exclusion",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BwrapProbeFailure {
     Prepare(PrepareFailure),
     Spawn(OsFailure),
-    Exited(BwrapProbeFailureExited),
+    Exited {
+        status: NativeStatus,
+        stderr: Option<String>,
+    },
     RootOpen(ProjectionOpenFailure),
     RootAbsent,
     Lend(ParcelFailure),
     RedirectedDestinationAccepted,
 }
-variant!(BwrapProbeFailure { Prepare(PrepareFailure): "prepare", Spawn(OsFailure): "spawn", Exited(BwrapProbeFailureExited): "exited", RootOpen(ProjectionOpenFailure): "root-open", RootAbsent: "root-absent", Lend(ParcelFailure): "lend", RedirectedDestinationAccepted: "redirected-destination-accepted" });
+variant!(BwrapProbeFailure {
+    Prepare(PrepareFailure): "prepare",
+    Spawn(OsFailure): "spawn",
+    Exited { status: "status", stderr: "stderr" }: "exited",
+    RootOpen(ProjectionOpenFailure): "root-open",
+    RootAbsent: "root-absent",
+    Lend(ParcelFailure): "lend",
+    RedirectedDestinationAccepted: "redirected-destination-accepted",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KernelFeatureFailure {
@@ -78,7 +124,12 @@ pub enum KernelFeatureFailure {
     CloseRangeAbsent,
     GroupPidfd(OsFailure),
 }
-variant!(KernelFeatureFailure { LandlockAbsent: "landlock-absent", LandlockProbe(OsFailure): "landlock-probe", CloseRangeAbsent: "close-range-absent", GroupPidfd(OsFailure): "group-pidfd" });
+variant!(KernelFeatureFailure {
+    LandlockAbsent: "landlock-absent",
+    LandlockProbe(OsFailure): "landlock-probe",
+    CloseRangeAbsent: "close-range-absent",
+    GroupPidfd(OsFailure): "group-pidfd",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrepareFailure {
@@ -141,7 +192,19 @@ pub enum PrepareSubject {
     Capability(String),
     Child,
 }
-variant!(PrepareSubject { Program(String): "program", Stream(StandardStream): "stream", Argument(Count): "argument", EnvironmentKey(String): "environment-key", EnvironmentValue(String): "environment-value", Path(String): "path", Group(Count): "group", SessionLimit(SessionLimit): "session-limit", GrantLimit(GrantLimit): "grant-limit", Capability(String): "capability", Child: "child" });
+variant!(PrepareSubject {
+    Program(String): "program",
+    Stream(StandardStream): "stream",
+    Argument(Count): "argument",
+    EnvironmentKey(String): "environment-key",
+    EnvironmentValue(String): "environment-value",
+    Path(String): "path",
+    Group(Count): "group",
+    SessionLimit(SessionLimit): "session-limit",
+    GrantLimit(GrantLimit): "grant-limit",
+    Capability(String): "capability",
+    Child: "child",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -166,14 +229,21 @@ pub enum PrepareCause {
     Invalid(PrepareInvalid),
     Hresult(i32),
 }
-variant!(PrepareCause { Io(Box<IoCause>): "io", Invalid(PrepareInvalid): "invalid", Hresult(i32): "hresult" });
+variant!(PrepareCause {
+    Io(Box<IoCause>): "io",
+    Invalid(PrepareInvalid): "invalid",
+    Hresult(i32): "hresult",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrepareInvalid {
     Nul,
     NoCapabilitySid(String),
 }
-variant!(PrepareInvalid { Nul: "nul", NoCapabilitySid(String): "no-capability-sid" });
+variant!(PrepareInvalid {
+    Nul: "nul",
+    NoCapabilitySid(String): "no-capability-sid",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinFailure {
@@ -196,27 +266,62 @@ pub enum PinCause {
     CurrentExecutableRead(Box<IoCause>),
     RelativePath,
 }
-variant!(PinCause { Unavailable: "unavailable", VerificationWalk(Box<IoCause>): "verification-walk", ChangedIdentity: "changed-identity", CurrentNameRead(Box<IoCause>): "current-name-read", CurrentExecutableRead(Box<IoCause>): "current-executable-read", RelativePath: "relative-path" });
+variant!(PinCause {
+    Unavailable: "unavailable",
+    VerificationWalk(Box<IoCause>): "verification-walk",
+    ChangedIdentity: "changed-identity",
+    CurrentNameRead(Box<IoCause>): "current-name-read",
+    CurrentExecutableRead(Box<IoCause>): "current-executable-read",
+    RelativePath: "relative-path",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionFailure {
     UnrenderablePath(String),
-    PinnedDirectoryRedirected(ProjectionFailurePinnedDirectoryRedirected),
+    PinnedDirectoryRedirected {
+        granted: String,
+        reached: String,
+    },
     Open(ProjectionOpenFailure),
-    Resolve(ProjectionFailureResolve),
-    Carve(ProjectionFailureCarve),
-    CopyHandle(ProjectionFailureCopyHandle),
-    HiddenWorkingDirectory(ProjectionFailureHiddenWorkingDirectory),
-    ProcExcluded(ProjectionFailureProcExcluded),
+    Resolve {
+        path: String,
+        cause: Box<IoCause>,
+    },
+    Carve {
+        path: String,
+        step: CarveStep,
+        cause: Box<IoCause>,
+    },
+    CopyHandle {
+        path: String,
+        cause: Box<IoCause>,
+    },
+    HiddenWorkingDirectory {
+        cwd: String,
+        exclusion: String,
+    },
+    ProcExcluded(String),
 }
-variant!(ProjectionFailure { UnrenderablePath(String): "unrenderable-path", PinnedDirectoryRedirected(ProjectionFailurePinnedDirectoryRedirected): "pinned-directory-redirected", Open(ProjectionOpenFailure): "open", Resolve(ProjectionFailureResolve): "resolve", Carve(ProjectionFailureCarve): "carve", CopyHandle(ProjectionFailureCopyHandle): "copy-handle", HiddenWorkingDirectory(ProjectionFailureHiddenWorkingDirectory): "hidden-working-directory", ProcExcluded(ProjectionFailureProcExcluded): "proc-excluded" });
+variant!(ProjectionFailure {
+    UnrenderablePath(String): "unrenderable-path",
+    PinnedDirectoryRedirected { granted: "granted", reached: "reached" }: "pinned-directory-redirected",
+    Open(ProjectionOpenFailure): "open",
+    Resolve { path: "path", cause: "cause" }: "resolve",
+    Carve { path: "path", step: "step", cause: "cause" }: "carve",
+    CopyHandle { path: "path", cause: "cause" }: "copy-handle",
+    HiddenWorkingDirectory { cwd: "cwd", exclusion: "exclusion" }: "hidden-working-directory",
+    ProcExcluded(String): "proc-excluded",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionOpenFailure {
     Linked(String),
-    Failed(ProjectionOpenFailureFailed),
+    Failed { path: String, cause: Box<IoCause> },
 }
-variant!(ProjectionOpenFailure { Linked(String): "linked", Failed(ProjectionOpenFailureFailed): "failed" });
+variant!(ProjectionOpenFailure {
+    Linked(String): "linked",
+    Failed { path: "path", cause: "cause" }: "failed",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -252,7 +357,18 @@ pub enum ParcelRole {
     EnvelopeNullStreams,
     EnvelopeDiagnostics,
 }
-variant!(ParcelRole { Warrant: "warrant", Seccomp: "seccomp", BwrapArgs: "bwrap-args", ReportSocket: "report-socket", Trampoline: "trampoline", Ruleset: "ruleset", Bind(String): "bind", PayloadStream(StandardStream): "payload-stream", EnvelopeNullStreams: "envelope-null-streams", EnvelopeDiagnostics: "envelope-diagnostics" });
+variant!(ParcelRole {
+    Warrant: "warrant",
+    Seccomp: "seccomp",
+    BwrapArgs: "bwrap-args",
+    ReportSocket: "report-socket",
+    Trampoline: "trampoline",
+    Ruleset: "ruleset",
+    Bind(String): "bind",
+    PayloadStream(StandardStream): "payload-stream",
+    EnvelopeNullStreams: "envelope-null-streams",
+    EnvelopeDiagnostics: "envelope-diagnostics",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -275,59 +391,127 @@ label!(ParcelStep);
 pub enum ParcelCause {
     Io(Box<IoCause>),
     ChangedBytes,
-    SocketTooSmall(ParcelCauseSocketTooSmall),
+    SocketTooSmall { bytes: Count, cause: Box<IoCause> },
 }
-variant!(ParcelCause { Io(Box<IoCause>): "io", ChangedBytes: "changed-bytes", SocketTooSmall(ParcelCauseSocketTooSmall): "socket-too-small" });
+variant!(ParcelCause {
+    Io(Box<IoCause>): "io",
+    ChangedBytes: "changed-bytes",
+    SocketTooSmall { bytes: "bytes", cause: "cause" }: "socket-too-small",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RulesetFailure {
     Create(OsFailure),
-    Admit(RulesetFailureAdmit),
+    Admit { name: String, cause: Box<IoCause> },
     Open(ProjectionOpenFailure),
     Restrict(OsFailure),
     MissingFd(i32),
     MissingRoot,
 }
-variant!(RulesetFailure { Create(OsFailure): "create", Admit(RulesetFailureAdmit): "admit", Open(ProjectionOpenFailure): "open", Restrict(OsFailure): "restrict", MissingFd(i32): "missing-fd", MissingRoot: "missing-root" });
+variant!(RulesetFailure {
+    Create(OsFailure): "create",
+    Admit { name: "name", cause: "cause" }: "admit",
+    Open(ProjectionOpenFailure): "open",
+    Restrict(OsFailure): "restrict",
+    MissingFd(i32): "missing-fd",
+    MissingRoot: "missing-root",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterFailure {
-    Arch(FilterFailureArch),
-    Compile(FilterFailureCompile),
+    Arch {
+        architecture: String,
+        detail: String,
+    },
+    Compile(String),
 }
-variant!(FilterFailure { Arch(FilterFailureArch): "arch", Compile(FilterFailureCompile): "compile" });
+variant!(FilterFailure {
+    Arch { architecture: "architecture", detail: "detail" }: "arch",
+    Compile(String): "compile",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarrantFailure {
     MissingTerminator,
     Magic,
     MissingField(WarrantField),
-    Utf8(WarrantFailureUtf8),
+    Utf8 {
+        field: WarrantField,
+        valid_up_to: Count,
+        error_len: Option<Count>,
+    },
     Confinement(String),
     Ownership(String),
-    Slot(WarrantFailureSlot),
-    SlotCount(WarrantFailureSlotCount),
+    Slot {
+        field: HandoffField,
+        spelling: String,
+    },
+    SlotCount(Count),
     DuplicateSlot(i32),
-    MissingDescriptor(WarrantFailureMissingDescriptor),
+    MissingDescriptor {
+        field: HandoffField,
+        fd: i32,
+    },
     NotReportSocket(i32),
     UnknownImageKind(String),
-    InvalidProgram(WarrantFailureInvalidProgram),
+    InvalidProgram {
+        shown: String,
+        cause: Box<IoCause>,
+    },
     UnknownBundledTool(String),
     ArgumentCountSyntax(String),
-    ArgumentCount(WarrantFailureArgumentCount),
+    ArgumentCount {
+        declared: Count,
+        actual: Count,
+    },
     Nul(WarrantField),
     Noncanonical,
-    Size(WarrantFailureSize),
+    Size {
+        actual: Count,
+        limit: Count,
+    },
     Read(Box<IoCause>),
     SealProbe(OsFailure),
     MissingSeals,
     Rewind(OsFailure),
     NotSocket,
     SocketStat(OsFailure),
-    StreamInstall(WarrantFailureStreamInstall),
+    StreamInstall {
+        stream: StandardStream,
+        source: i32,
+        cause: OsFailure,
+    },
     DescriptorSweep(DescriptorSweepFailure),
 }
-variant!(WarrantFailure { MissingTerminator: "missing-terminator", Magic: "magic", MissingField(WarrantField): "missing-field", Utf8(WarrantFailureUtf8): "utf8", Confinement(String): "confinement", Ownership(String): "ownership", Slot(WarrantFailureSlot): "slot", SlotCount(WarrantFailureSlotCount): "slot-count", DuplicateSlot(i32): "duplicate-slot", MissingDescriptor(WarrantFailureMissingDescriptor): "missing-descriptor", NotReportSocket(i32): "not-report-socket", UnknownImageKind(String): "unknown-image-kind", InvalidProgram(WarrantFailureInvalidProgram): "invalid-program", UnknownBundledTool(String): "unknown-bundled-tool", ArgumentCountSyntax(String): "argument-count-syntax", ArgumentCount(WarrantFailureArgumentCount): "argument-count", Nul(WarrantField): "nul", Noncanonical: "noncanonical", Size(WarrantFailureSize): "size", Read(Box<IoCause>): "read", SealProbe(OsFailure): "seal-probe", MissingSeals: "missing-seals", Rewind(OsFailure): "rewind", NotSocket: "not-socket", SocketStat(OsFailure): "socket-stat", StreamInstall(WarrantFailureStreamInstall): "stream-install", DescriptorSweep(DescriptorSweepFailure): "descriptor-sweep" });
+variant!(WarrantFailure {
+    MissingTerminator: "missing-terminator",
+    Magic: "magic",
+    MissingField(WarrantField): "missing-field",
+    Utf8 { field: "field", valid_up_to: "valid-up-to", error_len: "error-len" }: "utf8",
+    Confinement(String): "confinement",
+    Ownership(String): "ownership",
+    Slot { field: "field", spelling: "spelling" }: "slot",
+    SlotCount(Count): "slot-count",
+    DuplicateSlot(i32): "duplicate-slot",
+    MissingDescriptor { field: "field", fd: "fd" }: "missing-descriptor",
+    NotReportSocket(i32): "not-report-socket",
+    UnknownImageKind(String): "unknown-image-kind",
+    InvalidProgram { shown: "shown", cause: "cause" }: "invalid-program",
+    UnknownBundledTool(String): "unknown-bundled-tool",
+    ArgumentCountSyntax(String): "argument-count-syntax",
+    ArgumentCount { declared: "declared", actual: "actual" }: "argument-count",
+    Nul(WarrantField): "nul",
+    Noncanonical: "noncanonical",
+    Size { actual: "actual", limit: "limit" }: "size",
+    Read(Box<IoCause>): "read",
+    SealProbe(OsFailure): "seal-probe",
+    MissingSeals: "missing-seals",
+    Rewind(OsFailure): "rewind",
+    NotSocket: "not-socket",
+    SocketStat(OsFailure): "socket-stat",
+    StreamInstall { stream: "stream", source: "source", cause: "cause" }: "stream-install",
+    DescriptorSweep(DescriptorSweepFailure): "descriptor-sweep",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarrantField {
@@ -340,7 +524,16 @@ pub enum WarrantField {
     Argument(Count),
     BwrapOption(Count),
 }
-variant!(WarrantField { Confinement: "confinement", Ownership: "ownership", ImageKind: "image-kind", Program: "program", Argv0: "argv0", ArgumentCount: "argument-count", Argument(Count): "argument", BwrapOption(Count): "bwrap-option" });
+variant!(WarrantField {
+    Confinement: "confinement",
+    Ownership: "ownership",
+    ImageKind: "image-kind",
+    Program: "program",
+    Argv0: "argv0",
+    ArgumentCount: "argument-count",
+    Argument(Count): "argument",
+    BwrapOption(Count): "bwrap-option",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoffField {
@@ -349,43 +542,112 @@ pub enum HandoffField {
     Stream(StandardStream),
     Ruleset,
 }
-variant!(HandoffField { Warrant: "warrant", Report: "report", Stream(StandardStream): "stream", Ruleset: "ruleset" });
+variant!(HandoffField {
+    Warrant: "warrant",
+    Report: "report",
+    Stream(StandardStream): "stream",
+    Ruleset: "ruleset",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DescriptorSweepFailure {
-    CloseRange(DescriptorSweepFailureCloseRange),
-    SetReportCloexec(DescriptorSweepFailureSetReportCloexec),
-    BufferTooLarge(DescriptorSweepFailureBufferTooLarge),
+    CloseRange {
+        first: Count,
+        last: Count,
+        cause: OsFailure,
+    },
+    SetReportCloexec {
+        fd: i32,
+        cause: OsFailure,
+    },
+    BufferTooLarge(Count),
     ListDescriptors(OsFailure),
-    PartialDescriptorRecord(DescriptorSweepFailurePartialDescriptorRecord),
-    CloseDescriptor(DescriptorSweepFailureCloseDescriptor),
+    PartialDescriptorRecord {
+        bytes: Count,
+        width: Count,
+    },
+    CloseDescriptor {
+        fd: i32,
+        cause: OsFailure,
+    },
 }
-variant!(DescriptorSweepFailure { CloseRange(DescriptorSweepFailureCloseRange): "close-range", SetReportCloexec(DescriptorSweepFailureSetReportCloexec): "set-report-cloexec", BufferTooLarge(DescriptorSweepFailureBufferTooLarge): "buffer-too-large", ListDescriptors(OsFailure): "list-descriptors", PartialDescriptorRecord(DescriptorSweepFailurePartialDescriptorRecord): "partial-descriptor-record", CloseDescriptor(DescriptorSweepFailureCloseDescriptor): "close-descriptor" });
+variant!(DescriptorSweepFailure {
+    CloseRange { first: "first", last: "last", cause: "cause" }: "close-range",
+    SetReportCloexec { fd: "fd", cause: "cause" }: "set-report-cloexec",
+    BufferTooLarge(Count): "buffer-too-large",
+    ListDescriptors(OsFailure): "list-descriptors",
+    PartialDescriptorRecord { bytes: "bytes", width: "width" }: "partial-descriptor-record",
+    CloseDescriptor { fd: "fd", cause: "cause" }: "close-descriptor",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatbeltFailure {
-    AlreadyConfined(SeatbeltFailureAlreadyConfined),
+    AlreadyConfined(Option<String>),
     Profile(ProjectionFailure),
     Nul,
-    Entry(SeatbeltFailureEntry),
+    Entry {
+        cause: OsFailure,
+        detail: Option<String>,
+    },
 }
-variant!(SeatbeltFailure { AlreadyConfined(SeatbeltFailureAlreadyConfined): "already-confined", Profile(ProjectionFailure): "profile", Nul: "nul", Entry(SeatbeltFailureEntry): "entry" });
+variant!(SeatbeltFailure {
+    AlreadyConfined(Option<String>): "already-confined",
+    Profile(ProjectionFailure): "profile",
+    Nul: "nul",
+    Entry { cause: "cause", detail: "detail" }: "entry",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaclFailure {
     NotLocal(String),
     NotUnicode(String),
-    Redirected(DaclFailureRedirected),
-    WriteDacDenied(DaclFailureWriteDacDenied),
-    Reachable(DaclFailureReachable),
-    AccessCheck(DaclFailureAccessCheck),
-    Win32(DaclFailureWin32),
+    Redirected {
+        granted: String,
+        at: String,
+        target_kind: RedirectedTargetKind,
+    },
+    WriteDacDenied {
+        path: String,
+        operation: DaclOperation,
+        cause: OsFailure,
+    },
+    Reachable {
+        denied: String,
+        at: String,
+    },
+    AccessCheck {
+        operation: AccessCheckOperation,
+        cause: OsFailure,
+    },
+    Win32 {
+        path: Option<String>,
+        operation: DaclOperation,
+        cause: DaclWin32Cause,
+    },
     LedgerIo(LedgerIoFailure),
-    LedgerParse(DaclFailureLedgerParse),
+    LedgerParse {
+        path: String,
+        cause: JsonInputFailure,
+    },
     InvalidSid(SidFailure),
-    MutexTimeout(DaclFailureMutexTimeout),
+    MutexTimeout {
+        path: String,
+        timeout_ms: Count,
+    },
 }
-variant!(DaclFailure { NotLocal(String): "not-local", NotUnicode(String): "not-unicode", Redirected(DaclFailureRedirected): "redirected", WriteDacDenied(DaclFailureWriteDacDenied): "write-dac-denied", Reachable(DaclFailureReachable): "reachable", AccessCheck(DaclFailureAccessCheck): "access-check", Win32(DaclFailureWin32): "win32", LedgerIo(LedgerIoFailure): "ledger-io", LedgerParse(DaclFailureLedgerParse): "ledger-parse", InvalidSid(SidFailure): "invalid-sid", MutexTimeout(DaclFailureMutexTimeout): "mutex-timeout" });
+variant!(DaclFailure {
+    NotLocal(String): "not-local",
+    NotUnicode(String): "not-unicode",
+    Redirected { granted: "granted", at: "at", target_kind: "target-kind" }: "redirected",
+    WriteDacDenied { path: "path", operation: "operation", cause: "cause" }: "write-dac-denied",
+    Reachable { denied: "denied", at: "at" }: "reachable",
+    AccessCheck { operation: "operation", cause: "cause" }: "access-check",
+    Win32 { path: "path", operation: "operation", cause: "cause" }: "win32",
+    LedgerIo(LedgerIoFailure): "ledger-io",
+    LedgerParse { path: "path", cause: "cause" }: "ledger-parse",
+    InvalidSid(SidFailure): "invalid-sid",
+    MutexTimeout { path: "path", timeout_ms: "timeout-ms" }: "mutex-timeout",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -434,30 +696,48 @@ pub enum DaclWin32Cause {
     Io(Box<IoCause>),
     UnexpectedWaitResult(u32),
 }
-variant!(DaclWin32Cause { Io(Box<IoCause>): "io", UnexpectedWaitResult(u32): "unexpected-wait-result" });
+variant!(DaclWin32Cause {
+    Io(Box<IoCause>): "io",
+    UnexpectedWaitResult(u32): "unexpected-wait-result",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerIoFailure {
     Io(Box<IoCause>),
-    RetryExhausted(LedgerIoFailureRetryExhausted),
+    RetryExhausted(Count),
 }
-variant!(LedgerIoFailure { Io(Box<IoCause>): "io", RetryExhausted(LedgerIoFailureRetryExhausted): "retry-exhausted" });
+variant!(LedgerIoFailure {
+    Io(Box<IoCause>): "io",
+    RetryExhausted(Count): "retry-exhausted",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidFailure {
     Empty,
-    TooLong(SidFailureTooLong),
-    Parse(SidFailureParse),
+    TooLong { bytes: Count, limit: Count },
+    Parse { text: String, cause: OsFailure },
     Invalid(String),
 }
-variant!(SidFailure { Empty: "empty", TooLong(SidFailureTooLong): "too-long", Parse(SidFailureParse): "parse", Invalid(String): "invalid" });
+variant!(SidFailure {
+    Empty: "empty",
+    TooLong { bytes: "bytes", limit: "limit" }: "too-long",
+    Parse { text: "text", cause: "cause" }: "parse",
+    Invalid(String): "invalid",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetFailure {
     CountProcesses(BudgetCountFailure),
-    SetBudget(BudgetFailureSetBudget),
+    SetBudget {
+        subject: BudgetSubject,
+        limit: Count,
+        cause: BudgetSetFailure,
+    },
 }
-variant!(BudgetFailure { CountProcesses(BudgetCountFailure): "count-processes", SetBudget(BudgetFailureSetBudget): "set-budget" });
+variant!(BudgetFailure {
+    CountProcesses(BudgetCountFailure): "count-processes",
+    SetBudget { subject: "subject", limit: "limit", cause: "cause" }: "set-budget",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -469,12 +749,20 @@ label!(BudgetSubject);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetCountFailure {
-    Kernel(BudgetCountFailureKernel),
+    Kernel {
+        operation: BudgetProbeOperation,
+        cause: OsFailure,
+    },
     InvalidCeiling(i32),
     CapacityUnaddressable(Count),
     BufferTooLarge(Count),
 }
-variant!(BudgetCountFailure { Kernel(BudgetCountFailureKernel): "kernel", InvalidCeiling(i32): "invalid-ceiling", CapacityUnaddressable(Count): "capacity-unaddressable", BufferTooLarge(Count): "buffer-too-large" });
+variant!(BudgetCountFailure {
+    Kernel { operation: "operation", cause: "cause" }: "kernel",
+    InvalidCeiling(i32): "invalid-ceiling",
+    CapacityUnaddressable(Count): "capacity-unaddressable",
+    BufferTooLarge(Count): "buffer-too-large",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -489,23 +777,48 @@ pub enum BudgetSetFailure {
     CreateJob(OsFailure),
     SetJobLimit(OsFailure),
 }
-variant!(BudgetSetFailure { CreateJob(OsFailure): "create-job", SetJobLimit(OsFailure): "set-job-limit" });
+variant!(BudgetSetFailure {
+    CreateJob(OsFailure): "create-job",
+    SetJobLimit(OsFailure): "set-job-limit",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JailFailure {
-    Limit(JailFailureLimit),
-    Membership(JailFailureMembership),
+    Limit {
+        cgroup: String,
+        file: CgroupLimitFile,
+        cause: Box<IoCause>,
+    },
+    Membership {
+        cgroup: String,
+        step: MembershipStep,
+        cause: OsFailure,
+    },
 }
-variant!(JailFailure { Limit(JailFailureLimit): "limit", Membership(JailFailureMembership): "membership" });
+variant!(JailFailure {
+    Limit { cgroup: "cgroup", file: "file", cause: "cause" }: "limit",
+    Membership { cgroup: "cgroup", step: "step", cause: "cause" }: "membership",
+});
 
 /// A guest command domain's lifetime step that failed: ral's cleanup
 /// failure, never the program's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainFailure {
-    Os(DomainFailureOs),
-    Outlived(DomainFailureOutlived),
+    Os {
+        domain: String,
+        step: DomainStep,
+        cause: OsFailure,
+    },
+    Outlived {
+        domain: String,
+        grace_ms: Count,
+        pids: Vec<u32>,
+    },
 }
-variant!(DomainFailure { Os(DomainFailureOs): "os", Outlived(DomainFailureOutlived): "outlived" });
+variant!(DomainFailure {
+    Os { domain: "domain", step: "step", cause: "cause" }: "os",
+    Outlived { domain: "domain", grace_ms: "grace-ms", pids: "pids" }: "outlived",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -520,6 +833,10 @@ label!(DomainStep);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "names match cgroupfs control files memory.max, pids.max, cpu.max"
+)]
 pub enum CgroupLimitFile {
     MemoryMax,
     PidsMax,
@@ -546,23 +863,63 @@ label!(MembershipStep);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LauncherFailure {
-    Exec(LauncherFailureExec),
-    DiedBeforeReport(LauncherFailureDiedBeforeReport),
+    Exec {
+        launcher: LauncherRole,
+        cause: OsFailure,
+    },
+    DiedBeforeReport {
+        launcher: LauncherRole,
+        stderr: Option<String>,
+    },
     ReportRead(Box<IoCause>),
     ReportUnknownTag(u8),
     ReportEndedBeforeStarted,
     ReportDecode(JsonInputFailure),
-    ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge),
-    ChildPipe(LauncherFailureChildPipe),
-    ChildFork(LauncherFailureChildFork),
-    ChildSetup(LauncherFailureChildSetup),
+    ReportEncodingTooLarge {
+        actual: Count,
+        limit: Count,
+    },
+    ChildPipe {
+        subject: LaunchImageSubject,
+        cause: OsFailure,
+    },
+    ChildFork {
+        subject: LaunchImageSubject,
+        cause: OsFailure,
+    },
+    ChildSetup {
+        subject: LaunchImageSubject,
+        cause: OsFailure,
+    },
     ChildDiedBeforeSetup(LaunchImageSubject),
-    SpawnBeforeSetup(LauncherFailureSpawnBeforeSetup),
-    NonNativeExecError(LauncherFailureNonNativeExecError),
+    SpawnBeforeSetup {
+        subject: LaunchImageSubject,
+        cause: OsFailure,
+    },
+    NonNativeExecError {
+        subject: LaunchImageSubject,
+        cause: Box<IoCause>,
+    },
     AnchorReadiness(AnchorReadinessFailure),
     GroupHandshake(GroupHandshakeFailure),
 }
-variant!(LauncherFailure { Exec(LauncherFailureExec): "exec", DiedBeforeReport(LauncherFailureDiedBeforeReport): "died-before-report", ReportRead(Box<IoCause>): "report-read", ReportUnknownTag(u8): "report-unknown-tag", ReportEndedBeforeStarted: "report-ended-before-started", ReportDecode(JsonInputFailure): "report-decode", ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge): "report-encoding-too-large", ChildPipe(LauncherFailureChildPipe): "child-pipe", ChildFork(LauncherFailureChildFork): "child-fork", ChildSetup(LauncherFailureChildSetup): "child-setup", ChildDiedBeforeSetup(LaunchImageSubject): "child-died-before-setup", SpawnBeforeSetup(LauncherFailureSpawnBeforeSetup): "spawn-before-setup", NonNativeExecError(LauncherFailureNonNativeExecError): "non-native-exec-error", AnchorReadiness(AnchorReadinessFailure): "anchor-readiness", GroupHandshake(GroupHandshakeFailure): "group-handshake" });
+variant!(LauncherFailure {
+    Exec { launcher: "launcher", cause: "cause" }: "exec",
+    DiedBeforeReport { launcher: "launcher", stderr: "stderr" }: "died-before-report",
+    ReportRead(Box<IoCause>): "report-read",
+    ReportUnknownTag(u8): "report-unknown-tag",
+    ReportEndedBeforeStarted: "report-ended-before-started",
+    ReportDecode(JsonInputFailure): "report-decode",
+    ReportEncodingTooLarge { actual: "actual", limit: "limit" }: "report-encoding-too-large",
+    ChildPipe { subject: "subject", cause: "cause" }: "child-pipe",
+    ChildFork { subject: "subject", cause: "cause" }: "child-fork",
+    ChildSetup { subject: "subject", cause: "cause" }: "child-setup",
+    ChildDiedBeforeSetup(LaunchImageSubject): "child-died-before-setup",
+    SpawnBeforeSetup { subject: "subject", cause: "cause" }: "spawn-before-setup",
+    NonNativeExecError { subject: "subject", cause: "cause" }: "non-native-exec-error",
+    AnchorReadiness(AnchorReadinessFailure): "anchor-readiness",
+    GroupHandshake(GroupHandshakeFailure): "group-handshake",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -577,14 +934,20 @@ pub enum LaunchImageSubject {
     File(String),
     Bundled(String),
 }
-variant!(LaunchImageSubject { File(String): "file", Bundled(String): "bundled" });
+variant!(LaunchImageSubject {
+    File(String): "file",
+    Bundled(String): "bundled",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnchorReadinessFailure {
     Read(Box<IoCause>),
     UnexpectedByte(u8),
 }
-variant!(AnchorReadinessFailure { Read(Box<IoCause>): "read", UnexpectedByte(u8): "unexpected-byte" });
+variant!(AnchorReadinessFailure {
+    Read(Box<IoCause>): "read",
+    UnexpectedByte(u8): "unexpected-byte",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupHandshakeFailure {
@@ -601,16 +964,19 @@ pub enum GroupHandshakeFailure {
     Unacknowledged,
     Unawaited,
 }
-variant!(GroupHandshakeFailure { MissingDescriptor: "missing-descriptor", ExcessDescriptors: "excess-descriptors", Truncated: "truncated", DescriptorOnRecord(u8): "descriptor-on-record", NotAGroup(OsFailure): "not-a-group", StartedBeforeGroup: "started-before-group", Receive(Box<IoCause>): "receive", Acknowledge(Box<IoCause>): "acknowledge", Acquire(OsFailure): "acquire", Send(OsFailure): "send", Unacknowledged: "unacknowledged", Unawaited: "unawaited" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DetachedPidFailure {
-    pub program: String,
-    pub cause: DetachedPidCause,
-}
-record!(DetachedPidFailure {
-    program: "program",
-    cause: "cause"
+variant!(GroupHandshakeFailure {
+    MissingDescriptor: "missing-descriptor",
+    ExcessDescriptors: "excess-descriptors",
+    Truncated: "truncated",
+    DescriptorOnRecord(u8): "descriptor-on-record",
+    NotAGroup(OsFailure): "not-a-group",
+    StartedBeforeGroup: "started-before-group",
+    Receive(Box<IoCause>): "receive",
+    Acknowledge(Box<IoCause>): "acknowledge",
+    Acquire(OsFailure): "acquire",
+    Send(OsFailure): "send",
+    Unacknowledged: "unacknowledged",
+    Unawaited: "unawaited",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -621,549 +987,15 @@ pub enum DetachedPidCause {
     ReceiptRead(Box<IoCause>),
     InvalidPid(i32),
 }
-variant!(DetachedPidCause { ReaperSilent: "reaper-silent", Reap(Box<IoCause>): "reap", IntermediateEnded(NativeStatus): "intermediate-ended", ReceiptRead(Box<IoCause>): "receipt-read", InvalidPid(i32): "invalid-pid" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnavailableFailureBwrapProbe {
-    pub binary: String,
-    pub cause: BwrapProbeFailure,
-}
-record!(UnavailableFailureBwrapProbe {
-    binary: "binary",
-    cause: "cause"
+variant!(DetachedPidCause {
+    ReaperSilent: "reaper-silent",
+    Reap(Box<IoCause>): "reap",
+    IntermediateEnded(NativeStatus): "intermediate-ended",
+    ReceiptRead(Box<IoCause>): "receipt-read",
+    InvalidPid(i32): "invalid-pid",
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnsupportedConfinementWindowsEveryPath {
-    pub excluding: bool,
-}
-record!(UnsupportedConfinementWindowsEveryPath {
-    excluding: "excluding"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnsupportedConfinementWindowsAllowanceExclusion {
-    pub granted: String,
-    pub denied: String,
-}
-record!(UnsupportedConfinementWindowsAllowanceExclusion {
-    granted: "granted",
-    denied: "denied"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BwrapProbeFailureExited {
-    pub status: NativeStatus,
-    pub stderr: Option<String>,
-}
-record!(BwrapProbeFailureExited {
-    status: "status",
-    stderr: "stderr"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailurePinnedDirectoryRedirected {
-    pub granted: String,
-    pub reached: String,
-}
-record!(ProjectionFailurePinnedDirectoryRedirected {
-    granted: "granted",
-    reached: "reached"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureResolve {
-    pub path: String,
-    pub cause: Box<IoCause>,
-}
-record!(ProjectionFailureResolve {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureCarve {
-    pub path: String,
-    pub step: CarveStep,
-    pub cause: Box<IoCause>,
-}
-record!(ProjectionFailureCarve {
-    path: "path",
-    step: "step",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureCopyHandle {
-    pub path: String,
-    pub cause: Box<IoCause>,
-}
-record!(ProjectionFailureCopyHandle {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureHiddenWorkingDirectory {
-    pub cwd: String,
-    pub exclusion: String,
-}
-record!(ProjectionFailureHiddenWorkingDirectory {
-    cwd: "cwd",
-    exclusion: "exclusion"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureProcExcluded {
-    pub exclusion: String,
-}
-record!(ProjectionFailureProcExcluded {
-    exclusion: "exclusion"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionOpenFailureFailed {
-    pub path: String,
-    pub cause: Box<IoCause>,
-}
-record!(ProjectionOpenFailureFailed {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParcelCauseSocketTooSmall {
-    pub bytes: Count,
-    pub cause: Box<IoCause>,
-}
-record!(ParcelCauseSocketTooSmall {
-    bytes: "bytes",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RulesetFailureAdmit {
-    pub name: String,
-    pub cause: Box<IoCause>,
-}
-record!(RulesetFailureAdmit {
-    name: "name",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FilterFailureArch {
-    pub architecture: String,
-    pub detail: String,
-}
-record!(FilterFailureArch {
-    architecture: "architecture",
-    detail: "detail"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FilterFailureCompile {
-    pub detail: String,
-}
-record!(FilterFailureCompile { detail: "detail" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureUtf8 {
-    pub field: WarrantField,
-    pub valid_up_to: Count,
-    pub error_len: Option<Count>,
-}
-record!(WarrantFailureUtf8 {
-    field: "field",
-    valid_up_to: "valid-up-to",
-    error_len: "error-len"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureSlot {
-    pub field: HandoffField,
-    pub spelling: String,
-}
-record!(WarrantFailureSlot {
-    field: "field",
-    spelling: "spelling"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureSlotCount {
-    pub actual: Count,
-}
-record!(WarrantFailureSlotCount { actual: "actual" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureMissingDescriptor {
-    pub field: HandoffField,
-    pub fd: i32,
-}
-record!(WarrantFailureMissingDescriptor {
-    field: "field",
-    fd: "fd"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureInvalidProgram {
-    pub shown: String,
-    pub cause: Box<IoCause>,
-}
-record!(WarrantFailureInvalidProgram {
-    shown: "shown",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureArgumentCount {
-    pub declared: Count,
-    pub actual: Count,
-}
-record!(WarrantFailureArgumentCount {
-    declared: "declared",
-    actual: "actual"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureSize {
-    pub actual: Count,
-    pub limit: Count,
-}
-record!(WarrantFailureSize {
-    actual: "actual",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WarrantFailureStreamInstall {
-    pub stream: StandardStream,
-    pub source: i32,
-    pub cause: OsFailure,
-}
-record!(WarrantFailureStreamInstall {
-    stream: "stream",
-    source: "source",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorSweepFailureCloseRange {
-    pub first: Count,
-    pub last: Count,
-    pub cause: OsFailure,
-}
-record!(DescriptorSweepFailureCloseRange {
-    first: "first",
-    last: "last",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorSweepFailureSetReportCloexec {
-    pub fd: i32,
-    pub cause: OsFailure,
-}
-record!(DescriptorSweepFailureSetReportCloexec {
-    fd: "fd",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorSweepFailureBufferTooLarge {
-    pub bytes: Count,
-}
-record!(DescriptorSweepFailureBufferTooLarge { bytes: "bytes" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorSweepFailurePartialDescriptorRecord {
-    pub bytes: Count,
-    pub width: Count,
-}
-record!(DescriptorSweepFailurePartialDescriptorRecord {
-    bytes: "bytes",
-    width: "width"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorSweepFailureCloseDescriptor {
-    pub fd: i32,
-    pub cause: OsFailure,
-}
-record!(DescriptorSweepFailureCloseDescriptor {
-    fd: "fd",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeatbeltFailureAlreadyConfined {
-    pub detail: Option<String>,
-}
-record!(SeatbeltFailureAlreadyConfined { detail: "detail" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeatbeltFailureEntry {
-    pub cause: OsFailure,
-    pub detail: Option<String>,
-}
-record!(SeatbeltFailureEntry {
-    cause: "cause",
-    detail: "detail"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureRedirected {
-    pub granted: String,
-    pub at: String,
-    pub target_kind: RedirectedTargetKind,
-}
-record!(DaclFailureRedirected {
-    granted: "granted",
-    at: "at",
-    target_kind: "target-kind"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureWriteDacDenied {
-    pub path: String,
-    pub operation: DaclOperation,
-    pub cause: OsFailure,
-}
-record!(DaclFailureWriteDacDenied {
-    path: "path",
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureReachable {
-    pub denied: String,
-    pub at: String,
-}
-record!(DaclFailureReachable {
-    denied: "denied",
-    at: "at"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureAccessCheck {
-    pub operation: AccessCheckOperation,
-    pub cause: OsFailure,
-}
-record!(DaclFailureAccessCheck {
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureWin32 {
-    pub path: Option<String>,
-    pub operation: DaclOperation,
-    pub cause: DaclWin32Cause,
-}
-record!(DaclFailureWin32 {
-    path: "path",
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureLedgerParse {
-    pub path: String,
-    pub cause: JsonInputFailure,
-}
-record!(DaclFailureLedgerParse {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaclFailureMutexTimeout {
-    pub path: String,
-    pub timeout_ms: Count,
-}
-record!(DaclFailureMutexTimeout {
-    path: "path",
-    timeout_ms: "timeout-ms"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerIoFailureRetryExhausted {
-    pub attempts: Count,
-}
-record!(LedgerIoFailureRetryExhausted {
-    attempts: "attempts"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SidFailureTooLong {
-    pub bytes: Count,
-    pub limit: Count,
-}
-record!(SidFailureTooLong {
-    bytes: "bytes",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SidFailureParse {
-    pub text: String,
-    pub cause: OsFailure,
-}
-record!(SidFailureParse {
-    text: "text",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetFailureSetBudget {
-    pub subject: BudgetSubject,
-    pub limit: Count,
-    pub cause: BudgetSetFailure,
-}
-record!(BudgetFailureSetBudget {
-    subject: "subject",
-    limit: "limit",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetCountFailureKernel {
-    pub operation: BudgetProbeOperation,
-    pub cause: OsFailure,
-}
-record!(BudgetCountFailureKernel {
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JailFailureLimit {
-    pub cgroup: String,
-    pub file: CgroupLimitFile,
-    pub cause: Box<IoCause>,
-}
-record!(JailFailureLimit {
-    cgroup: "cgroup",
-    file: "file",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JailFailureMembership {
-    pub cgroup: String,
-    pub step: MembershipStep,
-    pub cause: OsFailure,
-}
-record!(JailFailureMembership {
-    cgroup: "cgroup",
-    step: "step",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DomainFailureOs {
-    pub domain: String,
-    pub step: DomainStep,
-    pub cause: OsFailure,
-}
-record!(DomainFailureOs {
-    domain: "domain",
-    step: "step",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DomainFailureOutlived {
-    pub domain: String,
-    pub grace_ms: Count,
-    pub pids: Vec<u32>,
-}
-record!(DomainFailureOutlived {
-    domain: "domain",
-    grace_ms: "grace-ms",
-    pids: "pids"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureExec {
-    pub launcher: LauncherRole,
-    pub cause: OsFailure,
-}
-record!(LauncherFailureExec {
-    launcher: "launcher",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureDiedBeforeReport {
-    pub launcher: LauncherRole,
-    pub stderr: Option<String>,
-}
-record!(LauncherFailureDiedBeforeReport {
-    launcher: "launcher",
-    stderr: "stderr"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureReportEncodingTooLarge {
-    pub actual: Count,
-    pub limit: Count,
-}
-record!(LauncherFailureReportEncodingTooLarge {
-    actual: "actual",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureChildPipe {
-    pub subject: LaunchImageSubject,
-    pub cause: OsFailure,
-}
-record!(LauncherFailureChildPipe {
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureChildFork {
-    pub subject: LaunchImageSubject,
-    pub cause: OsFailure,
-}
-record!(LauncherFailureChildFork {
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureChildSetup {
-    pub subject: LaunchImageSubject,
-    pub cause: OsFailure,
-}
-record!(LauncherFailureChildSetup {
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureSpawnBeforeSetup {
-    pub subject: LaunchImageSubject,
-    pub cause: OsFailure,
-}
-record!(LauncherFailureSpawnBeforeSetup {
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherFailureNonNativeExecError {
-    pub subject: LaunchImageSubject,
-    pub cause: Box<IoCause>,
-}
-record!(LauncherFailureNonNativeExecError {
-    subject: "subject",
-    cause: "cause"
-});
+const PIN_UNAVAILABLE: &str = "ral could not pin its own program at startup, so it cannot vouch that the sandboxed copy is itself; refusing to launch it";
 
 impl LaunchFailure {
     pub fn describe(&self) -> String {
@@ -1179,7 +1011,7 @@ impl LaunchFailure {
             Self::Filter(cause) => cause.describe(),
             Self::Warrant(cause) => cause.describe(),
             Self::Seatbelt(cause) => cause.describe(),
-            Self::Dacl(cause @ DaclFailure::Reachable(_)) => cause.describe(),
+            Self::Dacl(cause @ DaclFailure::Reachable { .. }) => cause.describe(),
             Self::Dacl(cause) => format!("AppContainer confinement failed: {}", cause.describe()),
             Self::Budget(cause) => cause.describe(),
             Self::Jail(cause) => format!("guest jail: {}", cause.describe()),
@@ -1190,63 +1022,88 @@ impl LaunchFailure {
             ),
             Self::Launcher(cause) => cause.describe(),
             Self::BatchImage(program) => format!("refused Windows batch program {program:?}"),
-            Self::DetachedPid(cause) => cause.describe(),
+            Self::DetachedPid { program, cause } => format!(
+                "program {program:?} started, but its survivor PID is unavailable: {}",
+                cause.describe()
+            ),
         }
     }
 }
 
 impl BinaryRole {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl NativeStatus {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Exited(value) => format!("exited: {value}"),
-            Self::Signaled(value) => format!("signaled: {value}"),
-        }
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl UnavailableFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::MissingBootPin(BinaryRole::Bwrap) => "ral could not find and pin bwrap at startup; a grant confines every external command under bubblewrap, so nothing can start under this grant without it".into(),
-            Self::MissingBootPin(BinaryRole::Ral) => PinCause::Unavailable.describe(),
+            Self::MissingBootPin(BinaryRole::Ral) => PIN_UNAVAILABLE.into(),
             Self::Unsupported(value) => value.describe(),
-            Self::BwrapProbe(value) => value.describe(),
+            Self::BwrapProbe { binary, cause } => format!(
+                "bwrap at '{binary}' cannot build an envelope on this host: {}",
+                cause.describe()
+            ),
             Self::Kernel(value) => value.describe(),
         }
     }
 }
 
 impl UnsupportedConfinement {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::WindowsEveryPath(value) => value.describe(),
-            Self::WindowsAllowanceExclusion(value) => value.describe(),
+            Self::WindowsEveryPath(excluding) => format!(
+                "{}, which Windows cannot enforce: a sandboxed program reaches only folders stamped for it, and ral will not stamp every drive",
+                if *excluding {
+                    "every path except some exclusions"
+                } else {
+                    "every path"
+                }
+            ),
+            Self::WindowsAllowanceExclusion { granted, denied } => format!(
+                "this command is allowed '{granted}' and '{denied}' is excluded, which Windows cannot enforce together: a sandbox can be kept out of what lies beneath an allowance, but not out of the allowance itself or what holds it"
+            ),
         }
     }
 }
 
 impl BwrapProbeFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Prepare(failure) => format!("ral could not prepare the bwrap probe: {}", failure.describe()),
+            Self::Prepare(failure) => {
+                format!("ral could not prepare the bwrap probe: {}", failure.describe())
+            }
             Self::Spawn(value) => format!("it did not start: {}", value.describe()),
-            Self::Exited(value) => value.describe(),
-            Self::RootOpen(value) => format!("ral cannot open / to lend bwrap a descriptor: {}", value.describe()),
-            Self::RootAbsent => "ral cannot open / to lend bwrap a descriptor: no root object was found".into(),
+            Self::Exited { status, stderr } => {
+                let status = match status {
+                    NativeStatus::Exited(code) => format!("it exited with status {code}"),
+                    NativeStatus::Signaled(signal) => {
+                        format!("it was terminated by signal {signal}")
+                    }
+                };
+                match stderr {
+                    Some(stderr) => format!("{status}: {stderr}"),
+                    None => status,
+                }
+            }
+            Self::RootOpen(value) => {
+                format!("ral cannot open / to lend bwrap a descriptor: {}", value.describe())
+            }
+            Self::RootAbsent => {
+                "ral cannot open / to lend bwrap a descriptor: no root object was found".into()
+            }
             Self::Lend(value) => value.describe(),
-            Self::RedirectedDestinationAccepted => "it mounts a lent descriptor wherever a symlink at its destination points, rather than refusing it".into(),
+            Self::RedirectedDestinationAccepted => {
+                "it mounts a lent descriptor wherever a symlink at its destination points, rather than refusing it".into()
+            }
         }
     }
 }
 
 impl KernelFeatureFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::LandlockAbsent => "Landlock is unavailable, so this kernel cannot enforce the grant's limits on which programs may run; ral refuses rather than run them unchecked".into(),
             Self::LandlockProbe(value) => format!("the Landlock version probe failed: {}; this does not establish that Landlock is absent, so ral refuses to launch confined", value.describe()),
@@ -1257,7 +1114,7 @@ impl KernelFeatureFailure {
 }
 
 impl PrepareFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         let operation = match self.step {
             PrepareStep::Stdio => match &self.subject {
                 PrepareSubject::Program(program) => {
@@ -1350,14 +1207,8 @@ impl PrepareFailure {
     }
 }
 
-impl PrepareStep {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl PrepareSubject {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Program(value) => format!("program '{value}'"),
             Self::Stream(value) => value.describe(),
@@ -1374,28 +1225,26 @@ impl PrepareSubject {
 }
 
 impl SessionLimit {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::OpenFiles => "open-file",
             Self::CoreBytes => "core-file byte",
             Self::StackBytes => "stack-byte",
         }
-        .into()
     }
 }
 
 impl GrantLimit {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::CoreBytes => "core-file byte",
             Self::Processes => "process",
         }
-        .into()
     }
 }
 
 impl PrepareCause {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
             Self::Invalid(value) => value.describe(),
@@ -1407,7 +1256,7 @@ impl PrepareCause {
 }
 
 impl PrepareInvalid {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Nul => {
                 "it contains a NUL byte, which cannot cross the process-launch boundary".into()
@@ -1420,7 +1269,7 @@ impl PrepareInvalid {
 }
 
 impl PinFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         let binary = format!(
             "{} binary{}",
             self.role.describe(),
@@ -1429,7 +1278,7 @@ impl PinFailure {
                 .map_or_else(String::new, |spelling| format!(" at '{spelling}'"))
         );
         match &self.cause {
-            PinCause::Unavailable => self.cause.describe(),
+            PinCause::Unavailable => PIN_UNAVAILABLE.into(),
             PinCause::VerificationWalk(cause) => {
                 format!("cannot verify the pinned {binary}: {}", cause.describe())
             }
@@ -1458,63 +1307,58 @@ impl PinFailure {
     }
 }
 
-impl PinCause {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Unavailable => "ral could not pin its own program at startup, so it cannot vouch that the sandboxed copy is itself; refusing to launch it".into(),
-            Self::VerificationWalk(value) => {
-                format!("verification walk: {}", value.as_ref().describe())
-            }
-            Self::ChangedIdentity => "changed identity".to_owned(),
-            Self::CurrentNameRead(value) => {
-                format!("current name read: {}", value.as_ref().describe())
-            }
-            Self::CurrentExecutableRead(value) => {
-                format!("current executable read: {}", value.as_ref().describe())
-            }
-            Self::RelativePath => "relative path".to_owned(),
-        }
-    }
-}
-
 impl ProjectionFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::UnrenderablePath(path) => format!(
                 "sandbox grant path {path} is not valid Unicode; refusing to render a sandbox rule that could name the wrong path"
             ),
-            Self::PinnedDirectoryRedirected(value) => value.describe(),
+            Self::PinnedDirectoryRedirected { granted, reached } => format!(
+                "the directory '{granted}' is pinned for this launch, but now reaches '{reached}' through a symbolic link, which would be shown at its name"
+            ),
             Self::Open(value) => value.describe(),
-            Self::Resolve(value) => value.describe(),
-            Self::Carve(value) => value.describe(),
-            Self::CopyHandle(value) => value.describe(),
-            Self::HiddenWorkingDirectory(value) => value.describe(),
-            Self::ProcExcluded(value) => value.describe(),
+            Self::Resolve { path, cause } => {
+                format!("cannot resolve '{path}': {}", cause.describe())
+            }
+            Self::Carve { path, step, cause } => format!(
+                "cannot {} '{path}' to grant around an exclusion: {}",
+                step.describe(),
+                cause.describe()
+            ),
+            Self::CopyHandle { path, cause } => {
+                format!("cannot copy the handle on '{path}': {}", cause.describe())
+            }
+            Self::HiddenWorkingDirectory { cwd, exclusion } => format!(
+                "the working directory '{cwd}' is excluded by '{exclusion}', and no confined command can start inside an exclusion"
+            ),
+            Self::ProcExcluded(exclusion) => format!(
+                "the grant denies '{exclusion}', which hides /proc; the envelope needs /proc to start its program"
+            ),
         }
     }
 }
 
 impl ProjectionOpenFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Linked(granted) => format!(
                 "'{granted}' was granted by its real path, but it now goes through a symbolic link"
             ),
-            Self::Failed(value) => value.describe(),
+            Self::Failed { path, cause } => format!("cannot open '{path}': {}", cause.describe()),
         }
     }
 }
 
 impl CarveStep {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl ParcelFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match &self.cause {
-            ParcelCause::ChangedBytes | ParcelCause::SocketTooSmall(_) => self.cause.describe(),
+            ParcelCause::ChangedBytes | ParcelCause::SocketTooSmall { .. } => self.cause.describe(),
             ParcelCause::Io(cause) => {
                 let operation = match self.step {
                     ParcelStep::Lend | ParcelStep::Keep => format!(
@@ -1543,7 +1387,7 @@ impl ParcelFailure {
 }
 
 impl ParcelRole {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Warrant => "the warrant parcel".into(),
             Self::Seccomp => "the seccomp filter parcel".into(),
@@ -1560,82 +1404,130 @@ impl ParcelRole {
 }
 
 impl ParcelStep {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl ParcelCause {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
             Self::ChangedBytes => "the parcel changed before it was sealed".into(),
-            Self::SocketTooSmall(value) => value.describe(),
+            Self::SocketTooSmall { bytes, cause } => {
+                format!(
+                    "a {bytes}-byte parcel does not fit a socket: {}",
+                    cause.describe()
+                )
+            }
         }
     }
 }
 
 impl RulesetFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Create(cause) => format!("this kernel refused the Landlock ruleset: {}", cause.describe()),
-            Self::Admit(value) => value.describe(),
+            Self::Create(cause) => {
+                format!("this kernel refused the Landlock ruleset: {}", cause.describe())
+            }
+            Self::Admit { name, cause } => {
+                format!("cannot admit '{name}' to the Landlock ruleset: {}", cause.describe())
+            }
             Self::Open(value) => value.describe(),
-            Self::Restrict(cause) => format!("cannot enter the Landlock ruleset: {}; refusing to run unconfined", cause.describe()),
-            Self::MissingFd(fd) => format!("the launch promised a Landlock ruleset at fd {fd} and none arrived; refusing to run unconfined"),
-            Self::MissingRoot => "the envelope has no root to admit to the Landlock ruleset; refusing to run unconfined".into(),
+            Self::Restrict(cause) => format!(
+                "cannot enter the Landlock ruleset: {}; refusing to run unconfined",
+                cause.describe()
+            ),
+            Self::MissingFd(fd) => format!(
+                "the launch promised a Landlock ruleset at fd {fd} and none arrived; refusing to run unconfined"
+            ),
+            Self::MissingRoot => {
+                "the envelope has no root to admit to the Landlock ruleset; refusing to run unconfined"
+                    .into()
+            }
         }
     }
 }
 
 impl FilterFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Arch(value) => value.describe(),
-            Self::Compile(value) => value.describe(),
+            Self::Arch {
+                architecture,
+                detail,
+            } => format!("seccomp does not support architecture '{architecture}': {detail}"),
+            Self::Compile(detail) => format!("the seccomp deny-set failed to compile: {detail}"),
         }
     }
 }
 
 impl WarrantFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::MissingTerminator => "the warrant does not end in NUL: it was cut short".into(),
             Self::Magic => "not a ral-warrant/6 warrant".into(),
             Self::MissingField(field) => {
                 format!("the warrant ends before its {}", field.describe())
             }
-            Self::Utf8(value) => value.describe(),
+            Self::Utf8 {
+                field,
+                valid_up_to,
+                error_len,
+            } => {
+                let sequence = match error_len {
+                    Some(length) => format!("invalid {length}-byte sequence"),
+                    None => "the sequence is incomplete".into(),
+                };
+                format!(
+                    "the warrant's {} is not UTF-8 at byte {valid_up_to}: {sequence}",
+                    field.describe()
+                )
+            }
             Self::Confinement(spelling) => format!(
                 "the warrant's confinement {spelling:?} is not unconfined, landlock@<fd>, or landlock+refer@<fd>"
             ),
             Self::Ownership(spelling) => {
                 format!("the warrant's ownership {spelling:?} is not kept or surrendered")
             }
-            Self::Slot(value) => value.describe(),
-            Self::SlotCount(value) => value.describe(),
+            Self::Slot { field, spelling } => format!(
+                "{spelling:?} names no {} handoff descriptor; expected plain digits naming fd 98 or above",
+                field.describe()
+            ),
+            Self::SlotCount(actual) => format!(
+                "--warrant descriptor-argument count is {actual}; expected 2 (warrant and report), or 5 under a Linux envelope"
+            ),
             Self::DuplicateSlot(fd) => {
                 format!("two handoff owners name fd {fd}; one would be closed twice")
             }
-            Self::MissingDescriptor(value) => value.describe(),
+            Self::MissingDescriptor { field, fd } => {
+                format!("no {} descriptor at fd {fd}", field.describe())
+            }
             Self::NotReportSocket(fd) => format!("fd {fd} is not ral's report socket"),
             Self::UnknownImageKind(kind) => {
                 format!("the warrant names an unknown kind of program, {kind:?}")
             }
-            Self::InvalidProgram(value) => value.describe(),
+            Self::InvalidProgram { shown, cause } => format!(
+                "the warrant's file program '{shown}' is not a canonical absolute real path: {}; refusing PATH lookup",
+                cause.describe()
+            ),
             Self::UnknownBundledTool(tool) => {
                 format!("the warrant names an unknown bundled tool, {tool:?}")
             }
             Self::ArgumentCountSyntax(text) => format!(
                 "the warrant's argument count {text:?} is not an addressable unsigned integer"
             ),
-            Self::ArgumentCount(value) => value.describe(),
+            Self::ArgumentCount { declared, actual } => format!(
+                "the warrant declares {} but carries {actual}",
+                crate::text::plural(declared.to_u64(), "argument")
+            ),
             Self::Nul(field) => format!(
                 "the warrant's {} holds a NUL byte, which would end it early",
                 field.describe()
             ),
             Self::Noncanonical => "the warrant is not in canonical form".into(),
-            Self::Size(value) => value.describe(),
+            Self::Size { actual, limit } => {
+                format!("the warrant is {actual} bytes, over its {limit}-byte cap")
+            }
             Self::Read(cause) => format!("cannot read the warrant: {}", cause.describe()),
             Self::SealProbe(cause) => {
                 format!(
@@ -1647,14 +1539,22 @@ impl WarrantFailure {
             Self::Rewind(cause) => format!("cannot rewind the warrant: {}", cause.describe()),
             Self::NotSocket => "the warrant is not a socket; refusing it".into(),
             Self::SocketStat(cause) => format!("cannot stat the warrant: {}", cause.describe()),
-            Self::StreamInstall(value) => value.describe(),
+            Self::StreamInstall {
+                stream,
+                source,
+                cause,
+            } => format!(
+                "cannot install payload {} from fd {source}: {}",
+                stream.describe(),
+                cause.describe()
+            ),
             Self::DescriptorSweep(value) => value.describe(),
         }
     }
 }
 
 impl WarrantField {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Confinement => "confinement".to_owned(),
             Self::Ownership => "ownership".to_owned(),
@@ -1669,7 +1569,7 @@ impl WarrantField {
 }
 
 impl HandoffField {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Warrant => "warrant".to_owned(),
             Self::Report => "report".to_owned(),
@@ -1680,38 +1580,70 @@ impl HandoffField {
 }
 
 impl DescriptorSweepFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::CloseRange(value) => format!("{}; refusing to run", value.describe()),
-            Self::SetReportCloexec(value) => format!("{}; refusing to run", value.describe()),
-            Self::BufferTooLarge(value) => format!("{}; refusing to run", value.describe()),
+            Self::CloseRange { first, last, cause } => format!(
+                "cannot close inherited descriptors {first} through {last} with close_range(2): {}; refusing to run",
+                cause.describe()
+            ),
+            Self::SetReportCloexec { fd, cause } => format!(
+                "cannot set the report socket at fd {fd} close-on-exec: {}; refusing to run",
+                cause.describe()
+            ),
+            Self::BufferTooLarge(bytes) => {
+                let unit = if bytes.to_u64() == 1 {
+                    "byte is"
+                } else {
+                    "bytes are"
+                };
+                format!(
+                    "cannot size the proc_pidinfo(PROC_PIDLISTFDS) buffer: {bytes} {unit} not addressable by that API; refusing to run"
+                )
+            }
             Self::ListDescriptors(cause) => format!(
                 "proc_pidinfo(PROC_PIDLISTFDS) failed: {}; refusing to run",
                 cause.describe()
             ),
-            Self::PartialDescriptorRecord(value) => {
-                format!("{}; refusing to run", value.describe())
-            }
-            Self::CloseDescriptor(value) => format!("{}; refusing to run", value.describe()),
+            Self::PartialDescriptorRecord { bytes, width } => format!(
+                "proc_pidinfo(PROC_PIDLISTFDS) returned {}, not a whole number of {width}-byte descriptor records; refusing to run",
+                crate::text::plural(bytes.to_u64(), "byte")
+            ),
+            Self::CloseDescriptor { fd, cause } => format!(
+                "cannot close inherited fd {fd}: {}; refusing to run",
+                cause.describe()
+            ),
         }
     }
 }
 
 impl SeatbeltFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::AlreadyConfined(value) => value.describe(),
+            Self::AlreadyConfined(detail) => {
+                let explanation = "this process is already inside a macOS sandbox profile and macOS will not let it enter a second, so the launch is refused rather than run under that wider profile";
+                match detail {
+                    Some(detail) => format!("{explanation}: {detail}"),
+                    None => explanation.into(),
+                }
+            }
             Self::Profile(value) => {
                 format!("cannot build the Seatbelt profile: {}", value.describe())
             }
             Self::Nul => "the Seatbelt profile contains a NUL byte".into(),
-            Self::Entry(value) => value.describe(),
+            Self::Entry { cause, detail } => {
+                let explanation =
+                    format!("cannot enter the Seatbelt sandbox: {}", cause.describe());
+                match detail {
+                    Some(detail) => format!("{explanation}: {detail}"),
+                    None => explanation,
+                }
+            }
         }
     }
 }
 
 impl DaclFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::NotLocal(path) => format!(
                 "'{path}' is not on a local fixed volume; network shares, removable drives, and unnamed volumes cannot be granted"
@@ -1719,27 +1651,74 @@ impl DaclFailure {
             Self::NotUnicode(path) => format!(
                 "Windows grants name their objects by text, but {path} is not valid Unicode; refusing an unfaithful spelling rather than approximating it"
             ),
-            Self::Redirected(value) => value.describe(),
-            Self::WriteDacDenied(value) => value.describe(),
-            Self::Reachable(value) => value.describe(),
-            Self::AccessCheck(value) => value.describe(),
-            Self::Win32(value) => value.describe(),
+            Self::Redirected {
+                granted,
+                at,
+                target_kind,
+            } => {
+                let opening = format!("'{granted}' was granted by its real path, but '{at}'");
+                match target_kind {
+                    RedirectedTargetKind::MountedVolume => format!(
+                        "{opening} is where a volume is mounted; a volume mounted in a folder cannot be granted on Windows because it cannot be told from a junction"
+                    ),
+                    RedirectedTargetKind::JunctionOrLink => {
+                        format!("{opening} is now a junction or symbolic link")
+                    }
+                    RedirectedTargetKind::ReparsePoint => {
+                        format!("{opening} is now a reparse point")
+                    }
+                }
+            }
+            Self::WriteDacDenied {
+                path,
+                operation,
+                cause,
+            } => format!(
+                "WRITE_DAC denied on '{path}' during {}: {}",
+                operation.describe(),
+                cause.describe()
+            ),
+            Self::Reachable { denied, at } => {
+                let inside = if at == denied {
+                    String::new()
+                } else {
+                    format!(" (it lies inside the excluded '{denied}')")
+                };
+                format!(
+                    "sandbox confinement unavailable: '{at}' is excluded{inside}, but a sandboxed program could still open it: its permissions may admit every Windows sandbox (as ALL APPLICATION PACKAGES does), or it may retain access inherited from an allowed folder (for example, through a hard-linked file), and Windows cannot take such access away"
+                )
+            }
+            Self::AccessCheck { operation, cause } => {
+                format!("cannot {}: {}", operation.describe(), cause.describe())
+            }
+            Self::Win32 {
+                path,
+                operation,
+                cause,
+            } => {
+                let path = path
+                    .as_ref()
+                    .map_or_else(String::new, |path| format!(" on '{path}'"));
+                format!(
+                    "{} failed{path}: {}",
+                    operation.describe(),
+                    cause.describe()
+                )
+            }
             Self::LedgerIo(value) => format!("DACL ledger I/O failed: {}", value.describe()),
-            Self::LedgerParse(value) => value.describe(),
+            Self::LedgerParse { path, cause } => {
+                format!("cannot decode DACL ledger '{path}': {}", cause.describe())
+            }
             Self::InvalidSid(value) => value.describe(),
-            Self::MutexTimeout(value) => value.describe(),
+            Self::MutexTimeout { path, timeout_ms } => {
+                format!("timed out acquiring DACL mutex on '{path}' after {timeout_ms} ms")
+            }
         }
     }
 }
 
-impl RedirectedTargetKind {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl AccessCheckOperation {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::InitializeResourceManager => {
                 "initialize the Authz resource manager with AuthzInitializeResourceManager"
@@ -1755,18 +1734,17 @@ impl AccessCheckOperation {
             }
             Self::Check => "verify the sandbox exclusion with AuthzAccessCheck",
         }
-        .into()
     }
 }
 
 impl DaclOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl DaclWin32Cause {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
             Self::UnexpectedWaitResult(value) => {
@@ -1777,20 +1755,24 @@ impl DaclWin32Cause {
 }
 
 impl LedgerIoFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
-            Self::RetryExhausted(value) => value.describe(),
+            Self::RetryExhausted(attempts) => format!("retry exhausted after {attempts} attempts"),
         }
     }
 }
 
 impl SidFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Empty => "the DACL SID is empty".into(),
-            Self::TooLong(value) => value.describe(),
-            Self::Parse(value) => value.describe(),
+            Self::TooLong { bytes, limit } => {
+                format!("the DACL SID is {bytes} bytes, over its {limit}-byte limit")
+            }
+            Self::Parse { text, cause } => {
+                format!("cannot parse Windows SID {text:?}: {}", cause.describe())
+            }
             Self::Invalid(text) => {
                 format!("the Windows SID parser returned an invalid SID for {text:?}")
             }
@@ -1799,31 +1781,40 @@ impl SidFailure {
 }
 
 impl BudgetFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::CountProcesses(cause) => format!(
                 "cannot count your processes: {}; refusing to start the command without a process budget",
                 cause.describe()
             ),
-            Self::SetBudget(value) => value.describe(),
+            Self::SetBudget {
+                subject,
+                limit,
+                cause,
+            } => format!(
+                "cannot set the {} budget to {limit}: {}; refusing to start the command without that budget",
+                subject.describe(),
+                cause.describe()
+            ),
         }
     }
 }
 
 impl BudgetSubject {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::ChildProcesses => "child process",
             Self::ChildJob => "child's Windows Job Object",
         }
-        .into()
     }
 }
 
 impl BudgetCountFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Kernel(value) => value.describe(),
+            Self::Kernel { operation, cause } => {
+                format!("cannot {}: {}", operation.describe(), cause.describe())
+            }
             Self::InvalidCeiling(value) => {
                 format!("kern.maxprocperuid returned invalid process ceiling {value}")
             }
@@ -1838,17 +1829,16 @@ impl BudgetCountFailure {
 }
 
 impl BudgetProbeOperation {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::PerUserCeiling => "read kern.maxprocperuid",
             Self::LiveProcesses => "list the current user's processes",
         }
-        .into()
     }
 }
 
 impl BudgetSetFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::CreateJob(cause) => format!(
                 "cannot create the budget's Windows Job Object: {}",
@@ -1863,25 +1853,68 @@ impl BudgetSetFailure {
 }
 
 impl JailFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Limit(value) => value.describe(),
-            Self::Membership(value) => value.describe(),
+            Self::Limit {
+                cgroup,
+                file,
+                cause,
+            } => format!(
+                "cannot write {} in cgroup '{cgroup}': {}; refusing to run the command without this limit",
+                file.describe(),
+                cause.describe()
+            ),
+            Self::Membership {
+                cgroup,
+                step,
+                cause,
+            } => format!(
+                "cannot {} for guest cgroup '{cgroup}': {}",
+                step.describe(),
+                cause.describe()
+            ),
         }
     }
 }
 
 impl DomainFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::Os(value) => value.describe(),
-            Self::Outlived(value) => value.describe(),
+            Self::Os {
+                domain,
+                step,
+                cause,
+            } => format!(
+                "could not {} guest command domain `{domain}`: {}",
+                step.describe(),
+                cause.describe()
+            ),
+            Self::Outlived {
+                domain,
+                grace_ms,
+                pids,
+            } => {
+                let held = match pids.as_slice() {
+                    [] => "was still populated".to_owned(),
+                    pids => format!(
+                        "still held processes {}",
+                        pids.iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                format!(
+                    "guest command domain `{domain}` {held} {} ms after ral killed it",
+                    grace_ms.to_u64()
+                )
+            }
         }
     }
 }
 
 impl DomainStep {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::Create => "create",
             Self::Open => "open",
@@ -1889,23 +1922,21 @@ impl DomainStep {
             Self::Observe => "read whether processes remain in",
             Self::Remove => "remove",
         }
-        .into()
     }
 }
 
 impl CgroupLimitFile {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::MemoryMax => "memory.max",
             Self::PidsMax => "pids.max",
             Self::CpuMax => "cpu.max",
         }
-        .into()
     }
 }
 
 impl MembershipStep {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::OpenProcs => "open cgroup.procs",
             Self::WritePid => "write the child PID to cgroup.procs",
@@ -1919,15 +1950,27 @@ impl MembershipStep {
             Self::MarkDescriptors => "mark inherited descriptors close-on-exec",
             Self::InstallFilter => "install the seccomp filter",
         }
-        .into()
     }
 }
 
 impl LauncherFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Exec(value) => value.describe(),
-            Self::DiedBeforeReport(value) => value.describe(),
+            Self::Exec { launcher, cause } => format!(
+                "cannot start {}: {}; the command never ran",
+                launcher.describe(),
+                cause.describe()
+            ),
+            Self::DiedBeforeReport { launcher, stderr } => {
+                let message = format!(
+                    "{} ended before reporting whether the program started",
+                    launcher.describe()
+                );
+                match stderr {
+                    Some(stderr) => format!("{message}: {stderr}"),
+                    None => format!("{message}; no startup diagnostic was captured"),
+                }
+            }
             Self::ReportRead(cause) => format!(
                 "cannot read the trampoline's launch report: {}",
                 cause.describe()
@@ -1942,16 +1985,36 @@ impl LauncherFailure {
                 "cannot decode the trampoline's launch refusal: {}",
                 cause.describe()
             ),
-            Self::ReportEncodingTooLarge(value) => value.describe(),
-            Self::ChildPipe(value) => value.describe(),
-            Self::ChildFork(value) => value.describe(),
-            Self::ChildSetup(value) => value.describe(),
+            Self::ReportEncodingTooLarge { actual, limit } => format!(
+                "the encoded launch refusal is {actual} bytes, exceeding the report's {limit}-byte limit; the original refusal could not be transmitted"
+            ),
+            Self::ChildPipe { subject, cause } => format!(
+                "cannot create the child-setup channel for {}: {}",
+                subject.describe(),
+                cause.describe()
+            ),
+            Self::ChildFork { subject, cause } => {
+                format!("cannot fork {}: {}", subject.describe(), cause.describe())
+            }
+            Self::ChildSetup { subject, cause } => format!(
+                "ral's child setup failed before starting {}: {}",
+                subject.describe(),
+                cause.describe()
+            ),
             Self::ChildDiedBeforeSetup(image) => format!(
                 "the child for {} died without reporting completion of its setup",
                 image.describe()
             ),
-            Self::SpawnBeforeSetup(value) => value.describe(),
-            Self::NonNativeExecError(value) => value.describe(),
+            Self::SpawnBeforeSetup { subject, cause } => format!(
+                "ral could not spawn {} before setup completion was established: {}",
+                subject.describe(),
+                cause.describe()
+            ),
+            Self::NonNativeExecError { subject, cause } => format!(
+                "ral could not construct the execution request for {}: {}",
+                subject.describe(),
+                cause.describe()
+            ),
             Self::AnchorReadiness(value) => value.describe(),
             Self::GroupHandshake(value) => value.describe(),
         }
@@ -1959,17 +2022,16 @@ impl LauncherFailure {
 }
 
 impl LauncherRole {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::Bwrap => "bwrap",
             Self::RalTrampoline => "ral's sandbox trampoline",
         }
-        .into()
     }
 }
 
 impl LaunchImageSubject {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::File(path) => format!("program '{path}'"),
             Self::Bundled(name) => format!("bundled tool '{name}'"),
@@ -1978,7 +2040,7 @@ impl LaunchImageSubject {
 }
 
 impl AnchorReadinessFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Read(cause) => format!(
                 "cannot read the pipeline anchor's readiness report: {}",
@@ -1992,7 +2054,7 @@ impl AnchorReadinessFailure {
 }
 
 impl GroupHandshakeFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         let cause = match self {
             Self::StartedBeforeGroup => {
                 "the trampoline reported the program's start before handing over the payload's process group".into()
@@ -2045,18 +2107,8 @@ impl GroupHandshakeFailure {
     }
 }
 
-impl DetachedPidFailure {
-    pub fn describe(&self) -> String {
-        format!(
-            "program {:?} started, but its survivor PID is unavailable: {}",
-            self.program,
-            self.cause.describe()
-        )
-    }
-}
-
 impl DetachedPidCause {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::ReaperSilent => {
                 "the reaper never reported the intermediate process's exit".into()
@@ -2079,570 +2131,6 @@ impl DetachedPidCause {
                 format!("the receipt contained {pid}, which is not a process ID")
             }
         }
-    }
-}
-
-impl UnavailableFailureBwrapProbe {
-    pub fn describe(&self) -> String {
-        format!(
-            "bwrap at '{}' cannot build an envelope on this host: {}",
-            self.binary,
-            self.cause.describe()
-        )
-    }
-}
-
-impl UnsupportedConfinementWindowsEveryPath {
-    pub fn describe(&self) -> String {
-        format!(
-            "{}, which Windows cannot enforce: a sandboxed program reaches only folders stamped for it, and ral will not stamp every drive",
-            if self.excluding {
-                "every path except some exclusions"
-            } else {
-                "every path"
-            }
-        )
-    }
-}
-
-impl UnsupportedConfinementWindowsAllowanceExclusion {
-    pub fn describe(&self) -> String {
-        format!(
-            "this command is allowed '{}' and '{}' is excluded, which Windows cannot enforce together: a sandbox can be kept out of what lies beneath an allowance, but not out of the allowance itself or what holds it",
-            self.granted, self.denied
-        )
-    }
-}
-
-impl BwrapProbeFailureExited {
-    pub fn describe(&self) -> String {
-        let status = match self.status {
-            NativeStatus::Exited(code) => format!("it exited with status {code}"),
-            NativeStatus::Signaled(signal) => format!("it was terminated by signal {signal}"),
-        };
-        match &self.stderr {
-            Some(stderr) => format!("{status}: {stderr}"),
-            None => status,
-        }
-    }
-}
-
-impl ProjectionFailurePinnedDirectoryRedirected {
-    pub fn describe(&self) -> String {
-        format!(
-            "the directory '{}' is pinned for this launch, but now reaches '{}' through a symbolic link, which would be shown at its name",
-            self.granted, self.reached
-        )
-    }
-}
-
-impl ProjectionFailureResolve {
-    pub fn describe(&self) -> String {
-        format!("cannot resolve '{}': {}", self.path, self.cause.describe())
-    }
-}
-
-impl ProjectionFailureCarve {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot {} '{}' to grant around an exclusion: {}",
-            self.step.describe(),
-            self.path,
-            self.cause.describe()
-        )
-    }
-}
-
-impl ProjectionFailureCopyHandle {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot copy the handle on '{}': {}",
-            self.path,
-            self.cause.describe()
-        )
-    }
-}
-
-impl ProjectionFailureHiddenWorkingDirectory {
-    pub fn describe(&self) -> String {
-        format!(
-            "the working directory '{}' is excluded by '{}', and no confined command can start inside an exclusion",
-            self.cwd, self.exclusion
-        )
-    }
-}
-
-impl ProjectionFailureProcExcluded {
-    pub fn describe(&self) -> String {
-        format!(
-            "the grant denies '{}', which hides /proc; the envelope needs /proc to start its program",
-            self.exclusion
-        )
-    }
-}
-
-impl ProjectionOpenFailureFailed {
-    pub fn describe(&self) -> String {
-        format!("cannot open '{}': {}", self.path, self.cause.describe())
-    }
-}
-
-impl ParcelCauseSocketTooSmall {
-    pub fn describe(&self) -> String {
-        format!(
-            "a {}-byte parcel does not fit a socket: {}",
-            self.bytes,
-            self.cause.describe()
-        )
-    }
-}
-
-impl RulesetFailureAdmit {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot admit '{}' to the Landlock ruleset: {}",
-            self.name,
-            self.cause.describe()
-        )
-    }
-}
-
-impl FilterFailureArch {
-    pub fn describe(&self) -> String {
-        format!(
-            "seccomp does not support architecture '{}': {}",
-            self.architecture, self.detail
-        )
-    }
-}
-
-impl FilterFailureCompile {
-    pub fn describe(&self) -> String {
-        format!("the seccomp deny-set failed to compile: {}", self.detail)
-    }
-}
-
-impl WarrantFailureUtf8 {
-    pub fn describe(&self) -> String {
-        let sequence = match self.error_len {
-            Some(length) => format!("invalid {length}-byte sequence"),
-            None => "the sequence is incomplete".into(),
-        };
-        format!(
-            "the warrant's {} is not UTF-8 at byte {}: {sequence}",
-            self.field.describe(),
-            self.valid_up_to
-        )
-    }
-}
-
-impl WarrantFailureSlot {
-    pub fn describe(&self) -> String {
-        format!(
-            "{:?} names no {} handoff descriptor; expected plain digits naming fd 98 or above",
-            self.spelling,
-            self.field.describe()
-        )
-    }
-}
-
-impl WarrantFailureSlotCount {
-    pub fn describe(&self) -> String {
-        format!(
-            "--warrant descriptor-argument count is {}; expected 2 (warrant and report), or 5 under a Linux envelope",
-            self.actual
-        )
-    }
-}
-
-impl WarrantFailureMissingDescriptor {
-    pub fn describe(&self) -> String {
-        format!("no {} descriptor at fd {}", self.field.describe(), self.fd)
-    }
-}
-
-impl WarrantFailureInvalidProgram {
-    pub fn describe(&self) -> String {
-        format!(
-            "the warrant's file program '{}' is not a canonical absolute real path: {}; refusing PATH lookup",
-            self.shown,
-            self.cause.describe()
-        )
-    }
-}
-
-impl WarrantFailureArgumentCount {
-    pub fn describe(&self) -> String {
-        format!(
-            "the warrant declares {} but carries {}",
-            crate::text::plural(self.declared.to_u64(), "argument"),
-            self.actual
-        )
-    }
-}
-
-impl WarrantFailureSize {
-    pub fn describe(&self) -> String {
-        format!(
-            "the warrant is {} bytes, over its {}-byte cap",
-            self.actual, self.limit
-        )
-    }
-}
-
-impl WarrantFailureStreamInstall {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot install payload {} from fd {}: {}",
-            self.stream.describe(),
-            self.source,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DescriptorSweepFailureCloseRange {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot close inherited descriptors {} through {} with close_range(2): {}",
-            self.first,
-            self.last,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DescriptorSweepFailureSetReportCloexec {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot set the report socket at fd {} close-on-exec: {}",
-            self.fd,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DescriptorSweepFailureBufferTooLarge {
-    pub fn describe(&self) -> String {
-        let bytes = if self.bytes.to_u64() == 1 {
-            "byte is"
-        } else {
-            "bytes are"
-        };
-        format!(
-            "cannot size the proc_pidinfo(PROC_PIDLISTFDS) buffer: {} {bytes} not addressable by that API",
-            self.bytes
-        )
-    }
-}
-
-impl DescriptorSweepFailurePartialDescriptorRecord {
-    pub fn describe(&self) -> String {
-        format!(
-            "proc_pidinfo(PROC_PIDLISTFDS) returned {}, not a whole number of {}-byte descriptor records",
-            crate::text::plural(self.bytes.to_u64(), "byte"),
-            self.width
-        )
-    }
-}
-
-impl DescriptorSweepFailureCloseDescriptor {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot close inherited fd {}: {}",
-            self.fd,
-            self.cause.describe()
-        )
-    }
-}
-
-impl SeatbeltFailureAlreadyConfined {
-    pub fn describe(&self) -> String {
-        let explanation = "this process is already inside a macOS sandbox profile and macOS will not let it enter a second, so the launch is refused rather than run under that wider profile";
-        match &self.detail {
-            Some(detail) => format!("{explanation}: {detail}"),
-            None => explanation.into(),
-        }
-    }
-}
-
-impl SeatbeltFailureEntry {
-    pub fn describe(&self) -> String {
-        let explanation = format!(
-            "cannot enter the Seatbelt sandbox: {}",
-            self.cause.describe()
-        );
-        match &self.detail {
-            Some(detail) => format!("{explanation}: {detail}"),
-            None => explanation,
-        }
-    }
-}
-
-impl DaclFailureRedirected {
-    pub fn describe(&self) -> String {
-        let opening = format!(
-            "'{}' was granted by its real path, but '{}'",
-            self.granted, self.at
-        );
-        match self.target_kind {
-            RedirectedTargetKind::MountedVolume => format!(
-                "{opening} is where a volume is mounted; a volume mounted in a folder cannot be granted on Windows because it cannot be told from a junction"
-            ),
-            RedirectedTargetKind::JunctionOrLink => {
-                format!("{opening} is now a junction or symbolic link")
-            }
-            RedirectedTargetKind::ReparsePoint => format!("{opening} is now a reparse point"),
-        }
-    }
-}
-
-impl DaclFailureWriteDacDenied {
-    pub fn describe(&self) -> String {
-        format!(
-            "WRITE_DAC denied on '{}' during {}: {}",
-            self.path,
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl DaclFailureReachable {
-    pub fn describe(&self) -> String {
-        let inside = if self.at == self.denied {
-            String::new()
-        } else {
-            format!(" (it lies inside the excluded '{}')", self.denied)
-        };
-        format!(
-            "sandbox confinement unavailable: '{}' is excluded{inside}, but a sandboxed program could still open it: its permissions may admit every Windows sandbox (as ALL APPLICATION PACKAGES does), or it may retain access inherited from an allowed folder (for example, through a hard-linked file), and Windows cannot take such access away",
-            self.at
-        )
-    }
-}
-
-impl DaclFailureAccessCheck {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot {}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl DaclFailureWin32 {
-    pub fn describe(&self) -> String {
-        let path = self
-            .path
-            .as_ref()
-            .map_or_else(String::new, |path| format!(" on '{path}'"));
-        format!(
-            "{} failed{path}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl DaclFailureLedgerParse {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot decode DACL ledger '{}': {}",
-            self.path,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DaclFailureMutexTimeout {
-    pub fn describe(&self) -> String {
-        format!(
-            "timed out acquiring DACL mutex on '{}' after {} ms",
-            self.path, self.timeout_ms
-        )
-    }
-}
-
-impl LedgerIoFailureRetryExhausted {
-    pub fn describe(&self) -> String {
-        format!("retry exhausted after {} attempts", self.attempts)
-    }
-}
-
-impl SidFailureTooLong {
-    pub fn describe(&self) -> String {
-        format!(
-            "the DACL SID is {} bytes, over its {}-byte limit",
-            self.bytes, self.limit
-        )
-    }
-}
-
-impl SidFailureParse {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot parse Windows SID {:?}: {}",
-            self.text,
-            self.cause.describe()
-        )
-    }
-}
-
-impl BudgetFailureSetBudget {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot set the {} budget to {}: {}; refusing to start the command without that budget",
-            self.subject.describe(),
-            self.limit,
-            self.cause.describe()
-        )
-    }
-}
-
-impl BudgetCountFailureKernel {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot {}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl JailFailureLimit {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot write {} in cgroup '{}': {}; refusing to run the command without this limit",
-            self.file.describe(),
-            self.cgroup,
-            self.cause.describe()
-        )
-    }
-}
-
-impl JailFailureMembership {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot {} for guest cgroup '{}': {}",
-            self.step.describe(),
-            self.cgroup,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DomainFailureOs {
-    pub fn describe(&self) -> String {
-        format!(
-            "could not {} guest command domain `{}`: {}",
-            self.step.describe(),
-            self.domain,
-            self.cause.describe()
-        )
-    }
-}
-
-impl DomainFailureOutlived {
-    pub fn describe(&self) -> String {
-        let held = match self.pids.as_slice() {
-            [] => "was still populated".to_owned(),
-            pids => format!(
-                "still held processes {}",
-                pids.iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
-        format!(
-            "guest command domain `{}` {held} {} ms after ral killed it",
-            self.domain,
-            self.grace_ms.to_u64()
-        )
-    }
-}
-
-impl LauncherFailureExec {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot start {}: {}; the command never ran",
-            self.launcher.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl LauncherFailureDiedBeforeReport {
-    pub fn describe(&self) -> String {
-        let message = format!(
-            "{} ended before reporting whether the program started",
-            self.launcher.describe()
-        );
-        match &self.stderr {
-            Some(stderr) => format!("{message}: {stderr}"),
-            None => format!("{message}; no startup diagnostic was captured"),
-        }
-    }
-}
-
-impl LauncherFailureReportEncodingTooLarge {
-    pub fn describe(&self) -> String {
-        format!(
-            "the encoded launch refusal is {} bytes, exceeding the report's {}-byte limit; the original refusal could not be transmitted",
-            self.actual, self.limit
-        )
-    }
-}
-
-impl LauncherFailureChildPipe {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot create the child-setup channel for {}: {}",
-            self.subject.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl LauncherFailureChildFork {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot fork {}: {}",
-            self.subject.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl LauncherFailureChildSetup {
-    pub fn describe(&self) -> String {
-        format!(
-            "ral's child setup failed before starting {}: {}",
-            self.subject.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl LauncherFailureSpawnBeforeSetup {
-    pub fn describe(&self) -> String {
-        format!(
-            "ral could not spawn {} before setup completion was established: {}",
-            self.subject.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl LauncherFailureNonNativeExecError {
-    pub fn describe(&self) -> String {
-        format!(
-            "ral could not construct the execution request for {}: {}",
-            self.subject.describe(),
-            self.cause.describe()
-        )
     }
 }
 
@@ -2670,7 +2158,7 @@ impl LaunchFailure {
 }
 
 impl PrepareFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self.step {
             PrepareStep::AssignJob => {
                 vec!["Is ral already running in a restrictive Windows Job Object?".into()]
@@ -2682,58 +2170,61 @@ impl PrepareFailure {
 }
 
 impl DomainFailure {
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         match self {
-            Self::Os(DomainFailureOs {
+            Self::Os {
                 step: DomainStep::Create | DomainStep::Open,
                 ..
-            }) => vec!["The command did not run.".into()],
-            Self::Os(DomainFailureOs {
+            } => vec!["The command did not run.".into()],
+            Self::Os {
                 step: DomainStep::Kill | DomainStep::Observe,
                 ..
-            }) => vec!["Its processes may still be running; the session kills them when it ends.".into()],
-            Self::Os(DomainFailureOs {
+            } => vec![
+                "Its processes may still be running; the session kills them when it ends.".into(),
+            ],
+            Self::Os {
                 step: DomainStep::Remove,
                 ..
-            }) => vec!["Nothing runs in it; the empty directory goes when the session ends.".into()],
-            Self::Outlived(_) => vec!["The session keeps it, listed as unkilled among its remnants, and kills it again when the session ends.".into()],
+            } => vec!["Nothing runs in it; the empty directory goes when the session ends.".into()],
+            Self::Outlived { .. } => vec![
+                "The session keeps it, listed as unkilled among its remnants, and kills it again when the session ends.".into(),
+            ],
         }
     }
 }
 
 impl UnavailableFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::MissingBootPin(BinaryRole::Bwrap) => vec![
                 "Is bubblewrap installed on this host and on the PATH ral was started with?".into(),
             ],
             Self::MissingBootPin(BinaryRole::Ral) => PinCause::Unavailable.advice(),
             Self::Unsupported(cause) => cause.advice(),
-            Self::BwrapProbe(probe) => probe.cause.advice(),
+            Self::BwrapProbe { cause, .. } => cause.advice(),
             Self::Kernel(cause) => cause.advice(),
         }
     }
 }
 
 impl UnsupportedConfinement {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::WindowsEveryPath(_) => {
                 vec!["Grant the folders the program needs instead.".into()]
             }
-            Self::WindowsAllowanceExclusion(value) => vec![format!(
-                "Allow paths outside '{}', run a program outside it, or drop the exclusion.",
-                value.denied
+            Self::WindowsAllowanceExclusion { denied, .. } => vec![format!(
+                "Allow paths outside '{denied}', run a program outside it, or drop the exclusion."
             )],
         }
     }
 }
 
 impl BwrapProbeFailure {
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         match self {
-            Self::Exited(exit)
-                if exit.stderr.as_ref().is_some_and(|stderr| {
+            Self::Exited { stderr, .. }
+                if stderr.as_ref().is_some_and(|stderr| {
                     stderr.contains("--ro-bind-fd")
                         && ["Unknown option", "unknown option", "unrecognized option"]
                             .iter()
@@ -2751,7 +2242,7 @@ impl BwrapProbeFailure {
 }
 
 impl KernelFeatureFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::LandlockAbsent => {
                 vec!["Is the kernel older than 5.13, or does it have Landlock disabled?".into()]
@@ -2763,7 +2254,7 @@ impl KernelFeatureFailure {
 }
 
 impl LauncherFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::GroupHandshake(cause) => cause.advice(),
             _ => Vec::new(),
@@ -2772,7 +2263,7 @@ impl LauncherFailure {
 }
 
 impl GroupHandshakeFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::MissingDescriptor
             | Self::ExcessDescriptors
@@ -2786,13 +2277,13 @@ impl GroupHandshakeFailure {
 }
 
 impl PinFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         self.cause.advice()
     }
 }
 
 impl PinCause {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::Unavailable => vec!["Is its executable missing or unreadable?".into()],
             Self::ChangedIdentity => vec!["Restart to pick up the new build.".into()],
@@ -2802,13 +2293,13 @@ impl PinCause {
 }
 
 impl ProjectionFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
-            Self::PinnedDirectoryRedirected(_) => {
+            Self::PinnedDirectoryRedirected { .. } => {
                 vec!["Make it a directory again, or retry once nothing is relinking it.".into()]
             }
             Self::Open(cause) => cause.advice(),
-            Self::HiddenWorkingDirectory(_) => {
+            Self::HiddenWorkingDirectory { .. } => {
                 vec!["Run it from another directory (`cd` or `within [dir: …]`).".into()]
             }
             Self::ProcExcluded(_) => vec!["Did you mean a path inside /proc?".into()],
@@ -2818,16 +2309,16 @@ impl ProjectionFailure {
 }
 
 impl ProjectionOpenFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::Linked(_) => vec![FROZEN_ALLOWANCE_ADVICE.into()],
-            Self::Failed(_) => Vec::new(),
+            Self::Failed { .. } => Vec::new(),
         }
     }
 }
 
 impl ParcelFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match (&self.step, &self.cause) {
             (ParcelStep::Lend | ParcelStep::Keep, ParcelCause::Io(_)) => {
                 vec!["If descriptor allocation failed, check the open-file limit with `sh -c 'ulimit -n'`, and raise it for the session with the rc's `limits: [open-files: N]`".into()]
@@ -2844,7 +2335,7 @@ impl ParcelFailure {
 }
 
 impl RulesetFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::Open(cause) => cause.advice(),
             _ => Vec::new(),
@@ -2853,17 +2344,21 @@ impl RulesetFailure {
 }
 
 impl WarrantFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
-            Self::Size(_) => vec!["Is the command line that long?".into()],
-            Self::Slot(_) | Self::SlotCount(_) | Self::DuplicateSlot(_) | Self::MissingDescriptor(_) | Self::NotReportSocket(_) => vec!["--warrant is how ral starts its own confined children, never a command to run by hand.".into()],
+            Self::Size { .. } => vec!["Is the command line that long?".into()],
+            Self::Slot { .. }
+            | Self::SlotCount(_)
+            | Self::DuplicateSlot(_)
+            | Self::MissingDescriptor { .. }
+            | Self::NotReportSocket(_) => vec!["--warrant is how ral starts its own confined children, never a command to run by hand.".into()],
             _ => Vec::new(),
         }
     }
 }
 
 impl SeatbeltFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::AlreadyConfined(_) => vec!["Is ral itself running confined?".into()],
             Self::Profile(cause) => cause.advice(),
@@ -2873,10 +2368,10 @@ impl SeatbeltFailure {
 }
 
 impl DaclFailure {
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::NotLocal(_) => vec!["Grant a folder on a local disk.".into()],
-            Self::Redirected(value) => match value.target_kind {
+            Self::Redirected { target_kind, .. } => match target_kind {
                 RedirectedTargetKind::MountedVolume => {
                     vec!["Would giving the volume a drive letter and granting that do?".into()]
                 }
@@ -2884,7 +2379,9 @@ impl DaclFailure {
                     vec![FROZEN_ALLOWANCE_ADVICE.into()]
                 }
             },
-            Self::Reachable(_) => vec!["Remove that access from it, or drop the exclusion.".into()],
+            Self::Reachable { .. } => {
+                vec!["Remove that access from it, or drop the exclusion.".into()]
+            }
             _ => Vec::new(),
         }
     }
@@ -3016,12 +2513,10 @@ mod tests {
             probe
         );
         observers(
-            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe(
-                UnavailableFailureBwrapProbe {
-                    binary: "/bwrap".into(),
-                    cause: probe,
-                },
-            )),
+            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
+                binary: "/bwrap".into(),
+                cause: probe,
+            }),
             "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral could not prepare the bwrap probe: ral could not establish the child's exec-readiness evidence: permission denied",
             &[],
         );
@@ -3043,10 +2538,10 @@ mod tests {
                 NativeStatus::Exited(1),
                 NativeStatus::Signaled(9),
             ] {
-                let cause = BwrapProbeFailure::Exited(BwrapProbeFailureExited {
+                let cause = BwrapProbeFailure::Exited {
                     status,
                     stderr: stderr.map(str::to_owned),
-                });
+                };
                 let expected = if outdated {
                     vec!["Is bubblewrap older than 0.8.0?".to_owned()]
                 } else {
@@ -3056,15 +2551,13 @@ mod tests {
             }
         }
         observers(
-            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe(
-                UnavailableFailureBwrapProbe {
-                    binary: "/bwrap".into(),
-                    cause: BwrapProbeFailure::Exited(BwrapProbeFailureExited {
-                        status: NativeStatus::Exited(1),
-                        stderr: Some("Unknown option --ro-bind-fd".into()),
-                    }),
+            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
+                binary: "/bwrap".into(),
+                cause: BwrapProbeFailure::Exited {
+                    status: NativeStatus::Exited(1),
+                    stderr: Some("Unknown option --ro-bind-fd".into()),
                 },
-            )),
+            }),
             "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: it exited with status 1: Unknown option --ro-bind-fd",
             &["Is bubblewrap older than 0.8.0?"],
         );
@@ -3079,12 +2572,10 @@ mod tests {
         };
         for cause in [
             BwrapProbeFailure::Spawn(detail),
-            BwrapProbeFailure::RootOpen(ProjectionOpenFailure::Failed(
-                ProjectionOpenFailureFailed {
-                    path: "/".into(),
-                    cause: Box::new(local.clone()),
-                },
-            )),
+            BwrapProbeFailure::RootOpen(ProjectionOpenFailure::Failed {
+                path: "/".into(),
+                cause: Box::new(local.clone()),
+            }),
             BwrapProbeFailure::Lend(ParcelFailure {
                 role: ParcelRole::Trampoline,
                 step: ParcelStep::Lend,
@@ -3120,12 +2611,10 @@ mod tests {
                 format!("cannot build the Seatbelt profile: {description}"),
             ),
             (
-                LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe(
-                    UnavailableFailureBwrapProbe {
-                        binary: "/bwrap".into(),
-                        cause: BwrapProbeFailure::RootOpen(open()),
-                    },
-                )),
+                LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
+                    binary: "/bwrap".into(),
+                    cause: BwrapProbeFailure::RootOpen(open()),
+                }),
                 format!(
                     "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral cannot open / to lend bwrap a descriptor: {description}"
                 ),
@@ -3134,12 +2623,10 @@ mod tests {
             observers(&failure, &description, &[FROZEN_ALLOWANCE_ADVICE]);
         }
         observers(
-            &LaunchFailure::Projection(ProjectionFailure::PinnedDirectoryRedirected(
-                ProjectionFailurePinnedDirectoryRedirected {
-                    granted: "/grant".into(),
-                    reached: "/new".into(),
-                },
-            )),
+            &LaunchFailure::Projection(ProjectionFailure::PinnedDirectoryRedirected {
+                granted: "/grant".into(),
+                reached: "/new".into(),
+            }),
             "the directory '/grant' is pinned for this launch, but now reaches '/new' through a symbolic link, which would be shown at its name",
             &["Make it a directory again, or retry once nothing is relinking it."],
         );

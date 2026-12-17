@@ -9,9 +9,7 @@
 
 use super::{DaclError, stamp::STAMP_STORE_FILE_NAME};
 use crate::data::json::{self, JsonDecode, JsonEncode, JsonFormat, JsonRef};
-use crate::fact::{
-    DaclOperation, DecodeFailure, JsonEncodeFailure, LedgerIoFailure, LedgerIoFailureRetryExhausted,
-};
+use crate::fact::{DaclOperation, DecodeFailure, JsonEncodeFailure, LedgerIoFailure};
 use crate::own::{OwnDir, OwnError};
 use crate::path::RawOsString;
 use crate::path::{Visibility, XdgKind, extension, shown};
@@ -270,13 +268,7 @@ fn read_ledger(dir: &OwnDir, name: &str) -> Result<Ledger, DaclError> {
         }
     }
     Err(last_err.map_or_else(
-        || {
-            DaclError::LedgerIo(LedgerIoFailure::RetryExhausted(
-                LedgerIoFailureRetryExhausted {
-                    attempts: u64::from(ATTEMPTS).into(),
-                },
-            ))
-        },
+        || DaclError::LedgerIo(LedgerIoFailure::RetryExhausted(u64::from(ATTEMPTS).into())),
         DaclError::from,
     ))
 }

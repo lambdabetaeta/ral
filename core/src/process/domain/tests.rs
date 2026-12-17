@@ -7,10 +7,7 @@
 //! `RAL_TEST_CGROUP_ROOT`, an empty delegated cgroup2 directory.
 
 use super::{Adoption, News, Session};
-use crate::fact::{
-    DomainFailure, DomainFailureOs, DomainFailureOutlived, DomainStep, LaunchFailure,
-    StandardStream,
-};
+use crate::fact::{DomainFailure, DomainStep, LaunchFailure, StandardStream};
 use crate::protocol::probe::RemnantRow;
 use guest_abi::layout::EXEC_CONTROLLERS;
 use std::io::{self, Read};
@@ -59,7 +56,7 @@ fn populate(leaf: &Path, pids: &[u32]) {
 
 fn failed_at(failure: &DomainFailure, at: DomainStep) {
     assert!(
-        matches!(failure, DomainFailure::Os(DomainFailureOs { step, .. }) if *step == at),
+        matches!(failure, DomainFailure::Os { step, .. } if *step == at),
         "expected a failure to {at:?}: {failure:?}"
     );
 }
@@ -88,8 +85,8 @@ fn failures(news: &[News]) -> Vec<(&str, Option<DomainStep>)> {
             News::Failed { command, failure } => Some((
                 command.as_str(),
                 match failure {
-                    DomainFailure::Os(DomainFailureOs { step, .. }) => Some(*step),
-                    DomainFailure::Outlived(_) => None,
+                    DomainFailure::Os { step, .. } => Some(*step),
+                    DomainFailure::Outlived { .. } => None,
                 },
             )),
             News::Adopted(_) => None,
@@ -258,11 +255,11 @@ fn a_leaf_populated_past_the_grace_has_outlived_it() {
     let failure = domain
         .finish(Duration::from_millis(20))
         .expect_err("cgroup.events never says populated 0");
-    let DomainFailure::Outlived(DomainFailureOutlived {
+    let DomainFailure::Outlived {
         domain,
         grace_ms,
         pids,
-    }) = failure
+    } = failure
     else {
         panic!("a populated leaf outlives the grace: {failure:?}");
     };
@@ -480,12 +477,10 @@ fn the_remnant_list_reads_and_never_prunes() {
 #[test]
 fn queued_failures_are_taken_in_order() {
     let (_dir, session) = stand_in();
-    let failure = |step| {
-        DomainFailure::Os(DomainFailureOs {
-            domain: "d".into(),
-            step,
-            cause: (&io::Error::from(io::ErrorKind::PermissionDenied)).into(),
-        })
+    let failure = |step| DomainFailure::Os {
+        domain: "d".into(),
+        step,
+        cause: (&io::Error::from(io::ErrorKind::PermissionDenied)).into(),
     };
     session.queue_failure("a".into(), failure(DomainStep::Kill));
     session.queue_failure("b".into(), failure(DomainStep::Remove));

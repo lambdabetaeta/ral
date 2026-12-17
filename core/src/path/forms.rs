@@ -88,10 +88,10 @@ impl std::error::Error for NotACwd {}
 
 impl From<&NotACwd> for crate::fact::PathFailure {
     fn from(error: &NotACwd) -> Self {
-        Self::NotWorkingDirectory(crate::fact::PathFailureNotWorkingDirectory {
+        Self::NotWorkingDirectory {
             path: crate::text::quote_native(error.0.as_os_str()),
             rules: PathRules::HOST,
-        })
+        }
     }
 }
 

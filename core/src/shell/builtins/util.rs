@@ -2,9 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, NumberRange,
-    OperationState, Reason, RegexCause, RegexFailure, ShapeFailure, StandardStream, StateFailure,
-    ValueShape,
+    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, OperationState, Reason,
+    RegexCause, RegexFailure, ShapeFailure, StandardStream, StateFailure, ValueShape,
 };
 use crate::io::Source;
 use crate::process::Scope;
@@ -21,11 +20,11 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
             let cause = match item.view() {
                 View::Int(n) => match u8::try_from(n) {
                     Ok(byte) => return Ok(byte),
-                    Err(_) => InvalidCause::Range(NumberRange {
+                    Err(_) => InvalidCause::Range {
                         value: Number::Int(n),
                         minimum: Number::Int(0),
                         maximum: Number::Int(255),
-                    }),
+                    },
                 },
                 _ => InvalidCause::Shape(ShapeFailure {
                     expected: Expected::Shape(ValueShape::Int),

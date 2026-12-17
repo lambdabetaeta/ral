@@ -60,10 +60,10 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
     assert_eq!(mismatch.failure.pointer, "/0/payload");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses(AdmissionUses {
+        AdmissionCause::Uses {
             found: Value::withheld("child job").found(),
             expected: Expected::Kind(Kind::Data.into()),
-        })
+        }
     );
 
     std::thread::Builder::new()
@@ -88,10 +88,10 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
             );
             assert_eq!(
                 mismatch.failure.cause,
-                AdmissionCause::Uses(AdmissionUses {
+                AdmissionCause::Uses {
                     found: Value::withheld("first job").found(),
                     expected: Expected::Kind(Kind::Data.into()),
-                })
+                }
             );
         })
         .unwrap()
@@ -155,10 +155,10 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
                             assert_eq!(mismatch.witness(), Some(at));
                             assert_eq!(
                                 mismatch.failure.cause,
-                                AdmissionCause::Uses(AdmissionUses {
+                                AdmissionCause::Uses {
                                     found: Value::withheld("hidden job").found(),
                                     expected: Expected::Kind(Kind::Data.into()),
-                                })
+                                }
                             );
                         } else {
                             result.unwrap();
@@ -194,10 +194,10 @@ fn a_kinded_variable_admits_only_its_heads() {
     assert_eq!(mismatch.failure.pointer, "/0");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses(AdmissionUses {
+        AdmissionCause::Uses {
             found: Value::string("x").found(),
-            expected: Expected::Kind(Kind::Number.into())
-        })
+            expected: Expected::Kind(Kind::Number.into()),
+        }
     );
 }
 
@@ -241,11 +241,11 @@ fn a_comparable_variable_is_fixed_to_numbers_or_to_text() {
     assert_eq!(mismatch.failure.pointer, "/c");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Shares(AdmissionShares {
+        AdmissionCause::Shares {
             other: "/a".into(),
             other_side: crate::fact::NumberOrText::Number,
             side: crate::fact::NumberOrText::Text,
-        })
+        }
     );
 }
 
@@ -287,10 +287,10 @@ fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
     assert_eq!(mismatch.failure.pointer, "/a/b");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses(AdmissionUses {
+        AdmissionCause::Uses {
             found: Found::Int(1),
-            expected: Expected::Shape(ValueShape::Map)
-        })
+            expected: Expected::Shape(ValueShape::Map),
+        }
     );
 }
 
@@ -320,17 +320,17 @@ fn a_variant_site_needs_a_tag_of_its_row() {
     assert!(s.admit(&none, &Fixings::default()).is_ok());
     let other = Value::variant("other", None);
     assert!(
-        matches!(s.admit(&other, &Fixings::default()).unwrap_err().failure.cause, AdmissionCause::Uses(AdmissionUses { expected: Expected::Tags(tags), found: Found::Variant(label) }) if tags == ["none", "some"] && label == "other")
+        matches!(s.admit(&other, &Fixings::default()).unwrap_err().failure.cause, AdmissionCause::Uses { expected: Expected::Tags(tags), found: Found::Variant(label) } if tags == ["none", "some"] && label == "other")
     );
     assert_eq!(
         s.admit(&map(&[]), &Fixings::default())
             .unwrap_err()
             .failure
             .cause,
-        AdmissionCause::Uses(AdmissionUses {
+        AdmissionCause::Uses {
             found: Found::Map,
             expected: Expected::Shape(ValueShape::Variant),
-        })
+        }
     );
     assert!(refusal(&s, &map(&[])).contains("uses it as a tag"));
 
@@ -379,7 +379,7 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                     assert_eq!(mismatch.witness(), Some(at));
                     assert_eq!(
                         mismatch.failure.cause,
-                        AdmissionCause::Uses(AdmissionUses { found, expected })
+                        AdmissionCause::Uses { found, expected }
                     );
                 } else {
                     result.unwrap();
@@ -414,10 +414,10 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 assert_eq!(mismatch.witness(), Some(payload_at));
                 assert_eq!(
                     mismatch.failure.cause,
-                    AdmissionCause::Uses(AdmissionUses {
+                    AdmissionCause::Uses {
                         found,
                         expected: Expected::Kind(kind.into()),
-                    })
+                    }
                 );
             }
 
@@ -440,11 +440,11 @@ fn a_variant_site_needs_a_tag_of_its_row() {
             assert_eq!(mismatch.failure.pointer, format!("/1{payload_path}"));
             assert_eq!(
                 mismatch.failure.cause,
-                AdmissionCause::Shares(AdmissionShares {
+                AdmissionCause::Shares {
                     other: format!("/0{payload_path}"),
                     other_side: crate::fact::NumberOrText::Number,
                     side: crate::fact::NumberOrText::Text,
-                })
+                }
             );
         })
         .unwrap()
@@ -530,10 +530,10 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         assert_eq!(failure.pointer, "/0/size");
         assert_eq!(
             failure.cause,
-            AdmissionCause::Uses(AdmissionUses {
+            AdmissionCause::Uses {
                 found: Value::string("wrong").found(),
                 expected: Expected::Shape(ValueShape::Int),
-            })
+            }
         );
         let Break::Error(error) = mismatch.refusal("from-json") else {
             panic!("refusal")
@@ -561,10 +561,10 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         .unwrap_err();
     assert_eq!(
         extra.failure.cause,
-        AdmissionCause::ExtraField(AdmissionExtraField {
+        AdmissionCause::ExtraField {
             field: "a".into(),
-            fields: vec![]
-        })
+            fields: vec![],
+        }
     );
     assert_eq!(extra.failure.pointer, "");
 }
@@ -597,10 +597,10 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
             assert_eq!(mismatch.failure.pointer, "/0".repeat(depth));
             assert_eq!(
                 mismatch.failure.cause,
-                AdmissionCause::Uses(AdmissionUses {
+                AdmissionCause::Uses {
                     found: Found::Block,
                     expected: Expected::Kind(Kind::Data.into()),
-                })
+                }
             );
         })
         .unwrap()
@@ -625,10 +625,10 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
     assert_eq!(mismatch.failure.pointer, "/a/2/payload");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses(AdmissionUses {
+        AdmissionCause::Uses {
             found: Found::Block,
             expected: Expected::Kind(Kind::Data.into()),
-        })
+        }
     );
 
     let escaped = map(&[(

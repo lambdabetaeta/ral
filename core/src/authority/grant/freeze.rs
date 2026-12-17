@@ -49,11 +49,8 @@ use crate::authority::policy::{GrantPath, Ungoverned};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    DataStep, GitPointerFailure, GrantFailure, GrantFailureAbsolutePath, GrantFailureGitPointer,
-    GrantFailureOutsideHome, GrantFailureRelativeAnchor, GrantFailureSubpath,
-    GrantFailureUnwalkable, GrantFailureWorldSelector, HomeClassification, InvalidCause,
-    InvalidFailure, MissingGrantAnchor, PathFailure, Reason, RuntimeSigilFailure,
-    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, WorldRelation,
+    DataStep, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause, InvalidFailure,
+    MissingGrantAnchor, PathFailure, Reason, RuntimeSigilFailure, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
 use crate::path::{
@@ -208,10 +205,10 @@ impl FromStr for Selector {
 /// A spelling whose walk failed for a reason that is no absent or
 /// unenterable tail.
 pub(crate) fn unwalkable(written: &FrozenPath, error: &std::io::Error) -> Error {
-    grant_error(GrantFailure::Unwalkable(GrantFailureUnwalkable {
+    grant_error(GrantFailure::Unwalkable {
         place: written.into(),
         cause: Box::new(crate::io::failure(error)),
-    }))
+    })
 }
 
 /// An exclusion of the filesystem root.
@@ -234,10 +231,10 @@ fn bad_pointer(BadPointer { dot_git, why }: BadPointer) -> Error {
             GitPointerFailure::Unreadable(Box::new(crate::io::failure(&error)))
         }
     };
-    grant_error(GrantFailure::GitPointer(GrantFailureGitPointer {
+    grant_error(GrantFailure::GitPointer {
         path: shown(dot_git),
         cause,
-    }))
+    })
 }
 
 /// The file at `path`, read under no grant: what git discovery reads at
@@ -465,7 +462,7 @@ impl FreezeCtx {
 
     /// The refusal of an `xdg-*` place whose walk lands outside `home`.
     fn outside_home<W: Polar>(&self, kind: XdgKind, home: &Home, resolved: &GrantPath<W>) -> Error {
-        grant_error(GrantFailure::OutsideHome(GrantFailureOutsideHome {
+        grant_error(GrantFailure::OutsideHome {
             anchor: Anchor::Xdg(kind),
             written: resolved.written.shown(),
             resolved: resolved.real.followed().real().to_string(),
@@ -476,7 +473,7 @@ impl FreezeCtx {
             } else {
                 HomeClassification::Relative
             },
-        }))
+        })
     }
 }
 
@@ -515,12 +512,10 @@ fn anchored(tag: &str, frozen: FrozenPath) -> Result<FrozenPath, Error> {
     if frozen.is_absolute() {
         return Ok(frozen);
     }
-    Err(grant_error(GrantFailure::RelativeAnchor(
-        GrantFailureRelativeAnchor {
-            anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
-            path: frozen.shown(),
-        },
-    )))
+    Err(grant_error(GrantFailure::RelativeAnchor {
+        anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
+        path: frozen.shown(),
+    }))
 }
 
 /// Whether the raw `absolute` payload is a live path under `rules`, judged
@@ -585,10 +580,10 @@ pub fn host_absolute(path: &Path) -> Result<FrozenPath, Error> {
 /// What is wrong with `raw` as an absolute path, by its [`AbsolutePathRefusal`]: a
 /// malformed or mixed head, or one absolute under neither platform's rules.
 fn not_absolute(raw: &str, cause: AbsolutePathRefusal) -> Error {
-    grant_error(GrantFailure::AbsolutePath(GrantFailureAbsolutePath {
+    grant_error(GrantFailure::AbsolutePath {
         raw: raw.into(),
         cause,
-    }))
+    })
 }
 
 /// A relative subpath, judged lexically so that a profile fails alike on
@@ -599,24 +594,22 @@ fn subpath<'a>(tag: &str, s: &'a str) -> Result<&'a str, Error> {
         return Err(err);
     }
     classify_subpath(s).map(|()| s).map_err(|cause| {
-        grant_error(GrantFailure::Subpath(GrantFailureSubpath {
+        grant_error(GrantFailure::Subpath {
             anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
             raw: s.into(),
             cause,
-        }))
+        })
     })
 }
 
 fn runtime_prefix(s: &str) -> Option<Error> {
     let head = SigilHead::of_for(s, PathRules::Windows)?;
     Some(grant_error(GrantFailure::RuntimeSigil(match head {
-        SigilHead::Tilde(tilde) => RuntimeSigilFailure::Tilde(RuntimeSigilFailureTilde {
-            suffix: tilde.suffix.unwrap_or_default(),
-        }),
-        SigilHead::Xdg(kind, suffix) => RuntimeSigilFailure::Xdg(RuntimeSigilFailureXdg {
+        SigilHead::Tilde(tilde) => RuntimeSigilFailure::Tilde(tilde.suffix.unwrap_or_default()),
+        SigilHead::Xdg(kind, suffix) => RuntimeSigilFailure::Xdg {
             kind,
             suffix: suffix.unwrap_or_default().into(),
-        }),
+        },
         SigilHead::UnknownXdg => RuntimeSigilFailure::UnknownXdg(s.into()),
     })))
 }
@@ -670,15 +663,13 @@ pub(super) fn refuse_the_world(
     let Some(what) = the_world(dir.real(), home.and_then(|h| h.real.as_ref())) else {
         return Ok(());
     };
-    Err(
-        grant_error(GrantFailure::WorldSelector(GrantFailureWorldSelector {
-            selector,
-            requested: requested.shown(),
-            relation: what,
-        }))
-        .with_context(subject())
-        .with_hint(advice()),
-    )
+    Err(grant_error(GrantFailure::WorldSelector {
+        selector,
+        requested: requested.shown(),
+        relation: what,
+    })
+    .with_context(subject())
+    .with_hint(advice()))
 }
 
 /// The absolute entries of `path` as written, each classified on its raw
@@ -812,7 +803,7 @@ mod tests {
             assert_eq!(err.reason.advice(), [] as [String; 0]);
             assert_eq!(
                 err.reason,
-                grant_error(GrantFailure::WorldSelector(GrantFailureWorldSelector {
+                grant_error(GrantFailure::WorldSelector {
                     selector: Selector::Path,
                     requested: entry.into(),
                     relation: match what {
@@ -820,7 +811,7 @@ mod tests {
                         "the home directory itself" => WorldRelation::Home,
                         _ => WorldRelation::AncestorOfHome,
                     },
-                }))
+                })
                 .reason
             );
             assert!(err.plain().contains("hint: Is PATH set correctly?"));

@@ -9,7 +9,7 @@
 
 use crate::error::Error;
 use crate::fact::{DirEntry, FileInfo};
-use crate::fact::{InvalidCause, IoOperation, IoSubject, PathFailure, PathFailureGlob};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, PathFailure};
 use crate::path::tree::Glob;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, Located, Reading, Visibility, Writing, file_name, shown,
@@ -154,11 +154,13 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
 pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("glob")?;
     let glob = Glob::parse(raw).map_err(|cause| {
-        let failure = PathFailureGlob {
-            pattern: raw.into(),
-            cause,
-        };
-        invalid("glob", InvalidCause::Path(PathFailure::Glob(failure)))
+        invalid(
+            "glob",
+            InvalidCause::Path(PathFailure::Glob {
+                pattern: raw.into(),
+                cause,
+            }),
+        )
     })?;
     let mut hits = Vec::new();
     if let Some(mut walk) = shell.admitted_walk(glob.prefix(), "glob", |root| glob.walk(root))? {
@@ -560,7 +562,7 @@ mod typed_failure_tests {
             panic!("invalid glob")
         };
         assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.cause, InvalidCause::Path(PathFailure::Glob(PathFailureGlob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard })) if pattern == "*/.."))
+            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
         );
     }
 }

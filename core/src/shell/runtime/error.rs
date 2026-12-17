@@ -453,18 +453,18 @@ mod tests {
     fn witness_line_is_resolved_only_for_source_aware_reports_before_context() {
         use crate::data::datum::Datum as _;
         use crate::fact::{
-            AdmissionCause, AdmissionFailure, AdmissionUses, Expected, Found, InvalidCause,
-            InvalidFailure, ValueShape,
+            AdmissionCause, AdmissionFailure, Expected, Found, InvalidCause, InvalidFailure,
+            ValueShape,
         };
         let (db, file) = db_with("admission.ral", "bind\nuse\n");
         let reason = Reason::Invalid(Box::new(InvalidFailure::new(
             "ask".into(),
             InvalidCause::Admission(AdmissionFailure {
                 pointer: String::new(),
-                cause: AdmissionCause::Uses(AdmissionUses {
+                cause: AdmissionCause::Uses {
                     found: Found::Map,
                     expected: Expected::Shape(ValueShape::Variant),
-                }),
+                },
             }),
         )));
         let intrinsic = reason.describe().into_owned();

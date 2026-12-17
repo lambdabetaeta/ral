@@ -43,8 +43,7 @@ use crate::authority::sandbox::launch::refused;
 use crate::error::Error;
 use crate::fact::{
     LaunchFailure, PrepareFailure, PrepareStep, PrepareSubject, UnavailableFailure,
-    UnsupportedConfinement, UnsupportedConfinementWindowsAllowanceExclusion,
-    UnsupportedConfinementWindowsEveryPath,
+    UnsupportedConfinement,
 };
 use crate::path::{Installing, Located, RealPath, Walked, shown};
 use crate::process::Unstarted;
@@ -410,9 +409,7 @@ fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Erro
     let positions: Option<Vec<_>> = region.iter().map(FsAllow::real).collect();
     positions.ok_or_else(|| {
         refused(LaunchFailure::Unavailable(UnavailableFailure::Unsupported(
-            UnsupportedConfinement::WindowsEveryPath(UnsupportedConfinementWindowsEveryPath {
-                excluding,
-            }),
+            UnsupportedConfinement::WindowsEveryPath(excluding),
         )))
     })
 }
@@ -434,12 +431,10 @@ fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &[RealPath]) -> Resu
                 let (d, g) = (shown(d.as_path()), shown(g.as_path()));
                 return Err(refused(LaunchFailure::Unavailable(
                     UnavailableFailure::Unsupported(
-                        UnsupportedConfinement::WindowsAllowanceExclusion(
-                            UnsupportedConfinementWindowsAllowanceExclusion {
-                                granted: g,
-                                denied: d,
-                            },
-                        ),
+                        UnsupportedConfinement::WindowsAllowanceExclusion {
+                            granted: g,
+                            denied: d,
+                        },
                     ),
                 )));
             }

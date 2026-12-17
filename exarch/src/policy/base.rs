@@ -15,7 +15,7 @@ use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::GrantLayer;
 use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
+use ral_core::fact::{InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
@@ -153,7 +153,7 @@ pub fn base_value(base: Base) -> Result<FOValue, Error> {
     FOValue::try_from(&val).map_err(|e| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             what,
-            InvalidCause::NonData(e.into()),
+            e.into(),
         ))))
     })
 }

@@ -11,9 +11,7 @@
 use super::launch::{Unstarted, refused};
 use crate::data::json::{from_datum_slice, to_datum_vec};
 use crate::error::Error;
-use crate::fact::{
-    GroupHandshakeFailure, LaunchFailure, LauncherFailure, LauncherFailureReportEncodingTooLarge,
-};
+use crate::fact::{GroupHandshakeFailure, LaunchFailure, LauncherFailure};
 use crate::process::Scope;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -54,12 +52,10 @@ impl Record {
                 let mut bytes = to_datum_vec(why);
                 if bytes.len() > usize::from(u16::MAX) {
                     bytes = to_datum_vec(&LaunchFailure::Launcher(
-                        LauncherFailure::ReportEncodingTooLarge(
-                            LauncherFailureReportEncodingTooLarge {
-                                actual: bytes.len().into(),
-                                limit: usize::from(u16::MAX).into(),
-                            },
-                        ),
+                        LauncherFailure::ReportEncodingTooLarge {
+                            actual: bytes.len().into(),
+                            limit: usize::from(u16::MAX).into(),
+                        },
                     ));
                 }
                 let len =
@@ -369,12 +365,10 @@ impl Witness {
         self.say(&e.raw_os_error().map_or_else(
             || {
                 Record::Refused(LaunchFailure::Launcher(
-                    LauncherFailure::NonNativeExecError(
-                        crate::fact::LauncherFailureNonNativeExecError {
-                            subject,
-                            cause: Box::new(crate::io::failure(e)),
-                        },
-                    ),
+                    LauncherFailure::NonNativeExecError {
+                        subject,
+                        cause: Box::new(crate::io::failure(e)),
+                    },
                 ))
             },
             Record::Unstarted,
@@ -675,10 +669,10 @@ mod tests {
         assert_eq!(
             round_trip(&Record::Refused(failure)),
             Some(Record::Refused(LaunchFailure::Launcher(
-                LauncherFailure::ReportEncodingTooLarge(LauncherFailureReportEncodingTooLarge {
+                LauncherFailure::ReportEncodingTooLarge {
                     actual: actual.into(),
                     limit: usize::from(u16::MAX).into(),
-                })
+                }
             )))
         );
     }

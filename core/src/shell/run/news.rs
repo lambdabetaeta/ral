@@ -154,12 +154,12 @@ mod tests {
 
     #[test]
     fn an_outranked_cleanup_failure_names_its_command_and_advice() {
-        use crate::fact::{Count, DomainFailureOutlived};
-        let failure = DomainFailure::Outlived(DomainFailureOutlived {
+        use crate::fact::Count;
+        let failure = DomainFailure::Outlived {
             domain: "ral-exec/session-3/exec-17".into(),
             grace_ms: Count::from_u64(500),
             pids: vec![5120, 5122],
-        });
+        };
         assert_eq!(
             lines(&[News::Failed {
                 command: "make -j8".into(),

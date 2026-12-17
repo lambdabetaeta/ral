@@ -79,7 +79,7 @@ fn an_envelopes_failed_exec_is_refused_kept_and_detached() {
             panic!("the envelope's exec failure must be a refusal: {why:?}");
         };
         assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec(_)))));
+            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. }))));
     }
 }
 
@@ -457,9 +457,10 @@ fn a_nonexistent_cwd_is_spawn_before_setup_not_stdio_or_program_failure() {
     assert_eq!(error.failure_code().get(), 1);
     assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
         if matches!(&**failure, crate::fact::LaunchFailure::Launcher(
-            crate::fact::LauncherFailure::SpawnBeforeSetup(crate::fact::LauncherFailureSpawnBeforeSetup {
-                subject: crate::fact::LaunchImageSubject::File(image), cause,
-            })
+            crate::fact::LauncherFailure::SpawnBeforeSetup {
+                subject: crate::fact::LaunchImageSubject::File(image),
+                cause,
+            }
         ) if image == "/bin/true" && cause.raw == Some(libc::ENOENT))));
 }
 
@@ -480,9 +481,10 @@ fn an_unmarked_non_native_failure_keeps_its_io_cause() {
     assert_eq!(error.failure_code().get(), 1);
     assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
         if matches!(&**failure, crate::fact::LaunchFailure::Launcher(
-            crate::fact::LauncherFailure::NonNativeExecError(crate::fact::LauncherFailureNonNativeExecError {
-                subject: crate::fact::LaunchImageSubject::File(image), cause: actual,
-            })
+            crate::fact::LauncherFailure::NonNativeExecError {
+                subject: crate::fact::LaunchImageSubject::File(image),
+                cause: actual,
+            }
         ) if image == "/bin/true" && **actual == cause)));
 }
 

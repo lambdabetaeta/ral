@@ -3,9 +3,8 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, CodecFailureMatchCount, Expected, IntOrFloat, InvalidCause, InvalidFailure,
-    LiteralOrRegex, Number, NumberFailure, NumberFault, NumberRange, Reason, ShapeFailure,
-    ValueShape,
+    CodecFailure, Expected, IntOrFloat, InvalidCause, InvalidFailure, LiteralOrRegex, Number,
+    NumberFault, Reason, ShapeFailure, ValueShape,
 };
 use crate::shell::runtime::{Settled, Value, View, invalid};
 use std::borrow::Cow;
@@ -17,11 +16,11 @@ pub(super) fn as_index(v: &Value, operation: &str, argument: usize) -> Settled<u
     let cause = match v.view() {
         View::Int(n) => match usize::try_from(n) {
             Ok(index) => return Ok(index),
-            Err(_) => InvalidCause::Range(NumberRange {
+            Err(_) => InvalidCause::Range {
                 value: Number::Int(n),
                 minimum: Number::Int(0),
                 maximum: Number::Int(i64::MAX),
-            }),
+            },
         },
         _ => InvalidCause::Shape(ShapeFailure {
             expected: Expected::Shape(ValueShape::Int),
@@ -289,22 +288,22 @@ fn dedent(s: &str) -> String {
 fn match_count(operation: &str, kind: LiteralOrRegex, pattern: &str, matches: usize) -> Error {
     invalid(
         operation,
-        InvalidCause::Codec(CodecFailure::MatchCount(CodecFailureMatchCount {
+        InvalidCause::Codec(CodecFailure::MatchCount {
             kind,
             pattern: pattern.into(),
             matches: matches.into(),
-        })),
+        }),
     )
 }
 
 fn number_failure(operation: &str, text: &str, target: IntOrFloat, why: NumberFault) -> Error {
     invalid(
         operation,
-        InvalidCause::Number(NumberFailure {
+        InvalidCause::Number {
             text: text.into(),
             target,
             why,
-        }),
+        },
     )
 }
 
@@ -399,7 +398,7 @@ mod tests {
             Value::int(-1),
         ]));
         assert_eq!(negative.path, vec![DataStep::Index(2usize.into())]);
-        assert!(matches!(negative.cause, InvalidCause::Range(_)));
+        assert!(matches!(negative.cause, InvalidCause::Range { .. }));
     }
 
     #[test]
@@ -426,11 +425,11 @@ mod tests {
             };
             assert_eq!(
                 refusal(result).cause,
-                InvalidCause::Number(NumberFailure {
+                InvalidCause::Number {
                     text: text.into(),
                     target,
-                    why: fault
-                })
+                    why: fault,
+                }
             );
         }
         let f = Finite::new(3.7).unwrap();
@@ -463,11 +462,11 @@ mod tests {
         );
         assert_eq!(
             refusal(builtin_to_float(&[Value::string("  bad\n")])).cause,
-            InvalidCause::Number(NumberFailure {
+            InvalidCause::Number {
                 text: "  bad\n".into(),
                 target: IntOrFloat::Float,
                 why: NumberFault::Syntax,
-            })
+            }
         );
     }
 
@@ -493,11 +492,11 @@ mod tests {
                     Value::string(input)
                 ]))
                 .cause,
-                InvalidCause::Codec(CodecFailure::MatchCount(CodecFailureMatchCount {
+                InvalidCause::Codec(CodecFailure::MatchCount {
                     kind: LiteralOrRegex::Literal,
                     pattern: from.into(),
-                    matches: matches.into()
-                }))
+                    matches: matches.into(),
+                })
             );
         }
         assert_eq!(
@@ -512,12 +511,12 @@ mod tests {
         for (input, matches) in [("x", 0usize), ("aa", 2usize)] {
             assert!(
                 matches!(refusal(builtin_replace(&[Value::string("a"), Value::string("x"), Value::string(input)])).cause,
-                InvalidCause::Codec(CodecFailure::MatchCount(f)) if f.kind == LiteralOrRegex::Regex && f.matches == matches.into())
+                InvalidCause::Codec(CodecFailure::MatchCount { kind: LiteralOrRegex::Regex, matches: got, .. }) if got == matches.into())
             );
         }
         assert!(
             matches!(refusal(builtin_find_match(&[Value::string("a"), Value::string("x")])).cause,
-            InvalidCause::Codec(CodecFailure::MatchCount(f)) if f.matches == 0usize.into())
+            InvalidCause::Codec(CodecFailure::MatchCount { matches, .. }) if matches == 0usize.into())
         );
     }
 }

@@ -42,24 +42,10 @@ pub use evaluation::{
     IndexBounds, IntegerBinaryOverflow, IntegerOverflow, KeyOrField, MissingEntry, PatternLength,
     RoundUnrepresentable, Unreadable,
 };
-#[cfg(test)]
-pub(crate) use host::TestCause;
 pub use host::{HostCause, HostFailure};
 pub use invalid::{
-    AbsolutePathRefusal, AddressableRange, AdmissionAdvice, AdmissionCause, AdmissionExtraField,
-    AdmissionFailure, AdmissionShares, AdmissionUses, ArityFailure, CodecFailure,
-    CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine, CodecFailureJsonPointer,
-    CodecFailureMatchCount, CodecFailureNotJson, CodecFailureUtf8, CodecJsonNumberFailure,
-    CsvPosition, CsvReadFailure, CsvReadFailureUnequalLengths, CsvReadFailureUtf8,
-    GitPointerFailure, GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax, GrantFailure,
-    GrantFailureAbsolutePath, GrantFailureGitPointer, GrantFailureOutsideHome,
-    GrantFailureRelativeAnchor, GrantFailureSubpath, GrantFailureUnknownVocabulary,
-    GrantFailureUnwalkable, GrantFailureWorldSelector, HalfOpenRange, HomeClassification,
-    InvalidCause, InvalidFailure, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
-    LiteralOrRegex, MissingGrantAnchor, Multiline, NonData, NumberFailure, NumberRange,
-    PathFailure, PathFailureGlob, PathFailureNoProcessCwd, PathFailureNotUnicode,
-    PathFailureNotWorkingDirectory, RelativeSubpathRefusal, RuntimeSigilFailure,
-    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, Utf8Subject, Vocabulary, WorldRelation,
+    AdmissionCause, AdmissionFailure, CodecFailure, GrantFailure, InvalidCause, InvalidFailure,
+    PathFailure, Utf8Subject,
 };
 pub use invariant::InvariantFailure;
 pub use io::{
@@ -71,38 +57,36 @@ pub use io::{
     PathIoLeafVolumeAttributesUnsupported, StandardStream, WindowsInformationClass,
     WindowsPathOperation,
 };
-pub use launch::{
-    AccessCheckOperation, AnchorReadinessFailure, BinaryRole, BudgetCountFailure,
-    BudgetCountFailureKernel, BudgetFailure, BudgetFailureSetBudget, BudgetProbeOperation,
-    BudgetSetFailure, BudgetSubject, BwrapProbeFailure, BwrapProbeFailureExited, CarveStep,
-    CgroupLimitFile, DaclFailure, DaclFailureAccessCheck, DaclFailureLedgerParse,
-    DaclFailureMutexTimeout, DaclFailureReachable, DaclFailureRedirected, DaclFailureWin32,
-    DaclFailureWriteDacDenied, DaclOperation, DaclWin32Cause, DescriptorSweepFailure,
-    DescriptorSweepFailureBufferTooLarge, DescriptorSweepFailureCloseDescriptor,
-    DescriptorSweepFailureCloseRange, DescriptorSweepFailurePartialDescriptorRecord,
-    DescriptorSweepFailureSetReportCloexec, DetachedPidCause, DetachedPidFailure, DomainFailure,
-    DomainFailureOs, DomainFailureOutlived, DomainStep, FilterFailure, FilterFailureArch,
-    FilterFailureCompile, GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure,
-    JailFailureLimit, JailFailureMembership, KernelFeatureFailure, LaunchFailure,
-    LaunchImageSubject, LauncherFailure, LauncherFailureChildFork, LauncherFailureChildPipe,
-    LauncherFailureChildSetup, LauncherFailureDiedBeforeReport, LauncherFailureExec,
-    LauncherFailureNonNativeExecError, LauncherFailureReportEncodingTooLarge,
-    LauncherFailureSpawnBeforeSetup, LauncherRole, LedgerIoFailure, LedgerIoFailureRetryExhausted,
-    MembershipStep, NativeStatus, ParcelCause, ParcelCauseSocketTooSmall, ParcelFailure,
-    ParcelRole, ParcelStep, PinCause, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid,
-    PrepareStep, PrepareSubject, ProjectionFailure, ProjectionFailureCarve,
-    ProjectionFailureCopyHandle, ProjectionFailureHiddenWorkingDirectory,
-    ProjectionFailurePinnedDirectoryRedirected, ProjectionFailureProcExcluded,
-    ProjectionFailureResolve, ProjectionOpenFailure, ProjectionOpenFailureFailed,
-    RedirectedTargetKind, RulesetFailure, RulesetFailureAdmit, SeatbeltFailure,
-    SeatbeltFailureAlreadyConfined, SeatbeltFailureEntry, SessionLimit, SidFailure,
-    SidFailureParse, SidFailureTooLong, UnavailableFailure, UnavailableFailureBwrapProbe,
-    UnsupportedConfinement, UnsupportedConfinementWindowsAllowanceExclusion,
-    UnsupportedConfinementWindowsEveryPath, WarrantFailure, WarrantFailureArgumentCount,
-    WarrantFailureInvalidProgram, WarrantFailureMissingDescriptor, WarrantFailureSize,
-    WarrantFailureSlot, WarrantFailureSlotCount, WarrantFailureStreamInstall, WarrantFailureUtf8,
-    WarrantField,
-};
+pub use launch::LaunchFailure;
+
+/// Failure types named inside `ral-core` only; kept apart from `error`'s
+/// `pub` exports so `fact.rs` can re-export both globs without overlap.
+pub(crate) mod internal {
+    #[cfg(test)]
+    pub(crate) use super::host::TestCause;
+    pub(crate) use super::invalid::{
+        AdmissionAdvice, CodecJsonNumberFailure, CsvPosition, CsvReadFailure, GitPointerFailure,
+        GlobFailure, HomeClassification, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
+        LiteralOrRegex, MissingGrantAnchor, RuntimeSigilFailure, Vocabulary, WorldRelation,
+    };
+    #[allow(
+        unused_imports,
+        reason = "launch facts are cross-platform on the wire, while their constructors are OS-gated"
+    )]
+    pub(crate) use super::launch::{
+        AccessCheckOperation, AnchorReadinessFailure, BinaryRole, BudgetCountFailure,
+        BudgetFailure, BudgetProbeOperation, BudgetSetFailure, BudgetSubject, BwrapProbeFailure,
+        CarveStep, CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause,
+        DescriptorSweepFailure, DetachedPidCause, DomainFailure, DomainStep, FilterFailure,
+        GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure,
+        LaunchImageSubject, LauncherFailure, LauncherRole, LedgerIoFailure, MembershipStep,
+        NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinCause, PinFailure,
+        PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject,
+        ProjectionFailure, ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure,
+        SeatbeltFailure, SessionLimit, SidFailure, UnavailableFailure, UnsupportedConfinement,
+        WarrantFailure, WarrantField,
+    };
+}
 pub use protocol::{
     ConnectionClosed, ConnectionClosedIo, ConnectionFailure, ConnectionFault,
     ConnectionFaultProbeAnswer, ConnectionFaultProbeRejected, ConnectionFaultUnencodable,
@@ -519,6 +503,7 @@ impl ErrorRecord {
 
 #[cfg(test)]
 mod tests {
+    use super::internal::TestCause;
     use super::*;
     use crate::data::datum::Datum;
     use crate::fact::FailureCode;

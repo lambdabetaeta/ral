@@ -445,7 +445,7 @@ pub fn builtin_ed_state(
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
     let data = FOValue::try_from(&new_val).map_err(|e| {
-        invalid("_ed-state", vec![], InvalidCause::NonData(e.into()))
+        invalid("_ed-state", vec![], e.into())
             .with_hint("the plugin's persistent state cell holds only data")
     })?;
     ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(failure.operation, "_ed-state");
         assert_eq!(failure.path, Vec::<ral_core::fact::DataStep>::new());
         assert!(
-            matches!(&failure.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Uses(ral_core::fact::AdmissionUses { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview == "stale" && !preview.truncated)
+            matches!(&failure.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Uses { found: ral_core::fact::Found::Text(preview), .. } }) if pointer.is_empty() && preview.preview == "stale" && !preview.truncated)
         );
         assert!(e.witness().is_some());
         assert_eq!(asked, 1, "the updater must not have run");
@@ -795,10 +795,10 @@ mod tests {
             error.reason,
             Reason::Invalid(Box::new(InvalidFailure::new(
                 "_ed-state".into(),
-                InvalidCause::NonData(ral_core::fact::NonData {
+                InvalidCause::NonData {
                     leaf: ral_core::fact::OpaqueKind::Block,
                     nested: false,
-                }),
+                },
             )))
         );
         assert_eq!(

@@ -175,10 +175,13 @@ fn the_redirect_refusal_keeps_its_target_private_and_derives_its_advice() {
         target: Some(PathBuf::from(r"\\?\D:\x")),
     };
     let failure = e.failure().unwrap();
-    assert!(
-        matches!(failure, crate::fact::DaclFailure::Redirected(ref redirected)
-        if redirected.target_kind == crate::fact::RedirectedTargetKind::JunctionOrLink)
-    );
+    assert!(matches!(
+        failure,
+        crate::fact::DaclFailure::Redirected {
+            target_kind: crate::fact::RedirectedTargetKind::JunctionOrLink,
+            ..
+        }
+    ));
     assert!(!failure.describe().contains(r"D:\x"));
     let advice = crate::fact::LaunchFailure::Dacl(failure).advice();
     assert!(
@@ -213,9 +216,12 @@ fn a_volume_mount_refusal_asks_for_a_drive_letter() {
         assert_eq!(error.hints(), []);
     }
     for t in [r"\\?\D:\x", r"\\?\VolumeX", r"D:\Volume{1}"] {
-        assert!(
-            matches!(e(t).failure(), Ok(crate::fact::DaclFailure::Redirected(redirected))
-            if redirected.target_kind == crate::fact::RedirectedTargetKind::JunctionOrLink)
-        );
+        assert!(matches!(
+            e(t).failure(),
+            Ok(crate::fact::DaclFailure::Redirected {
+                target_kind: crate::fact::RedirectedTargetKind::JunctionOrLink,
+                ..
+            })
+        ));
     }
 }

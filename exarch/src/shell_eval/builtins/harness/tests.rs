@@ -583,7 +583,8 @@ fn index_and_grep_answer_their_own_shapes() {
 mod typed_boundaries {
     use super::super::*;
     use ral_core::fact::{
-        DataStep, DecodeCause, Found, NonData, OpaqueKind, ShapeFailure, StateFailure, ValueShape,
+        DataStep, DecodeCause, Found, InvalidCause, OpaqueKind, ShapeFailure, StateFailure,
+        ValueShape,
     };
     use ral_core::process::CancelCause;
     use ral_core::protocol::Run;
@@ -630,10 +631,10 @@ mod typed_boundaries {
                 error.reason,
                 Reason::Invalid(Box::new(InvalidFailure::new(
                     "exarch-agents".into(),
-                    InvalidCause::NonData(NonData {
+                    InvalidCause::NonData {
                         leaf: OpaqueKind::Block,
-                        nested
-                    }),
+                        nested,
+                    },
                 )))
             );
             assert_eq!(

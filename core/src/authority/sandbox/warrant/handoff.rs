@@ -7,20 +7,11 @@ use crate::Role;
 #[cfg(target_os = "linux")]
 use crate::fact::Count;
 use crate::fact::{
-    DescriptorSweepFailure, DescriptorSweepFailureSetReportCloexec, HandoffField, LaunchFailure,
-    OsFailure, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, WarrantFailure,
-    WarrantFailureSlot, WarrantFailureSlotCount,
-};
-#[cfg(target_os = "macos")]
-use crate::fact::{
-    DescriptorSweepFailureBufferTooLarge, DescriptorSweepFailureCloseDescriptor,
-    DescriptorSweepFailurePartialDescriptorRecord, ParcelCauseSocketTooSmall,
+    DescriptorSweepFailure, HandoffField, LaunchFailure, OsFailure, ParcelCause, ParcelFailure,
+    ParcelRole, ParcelStep, WarrantFailure,
 };
 #[cfg(target_os = "linux")]
-use crate::fact::{
-    DescriptorSweepFailureCloseRange, KernelFeatureFailure, StandardStream, UnavailableFailure,
-    WarrantFailureStreamInstall,
-};
+use crate::fact::{KernelFeatureFailure, StandardStream, UnavailableFailure};
 use crate::path::shown;
 #[cfg(target_os = "linux")]
 use crate::site::{Silent, site};
@@ -55,11 +46,9 @@ impl Slot {
         (field.parse::<c_int>().ok())
             .filter(|&at| at >= Self::FIRST && at.to_string() == field)
             .map(Self)
-            .ok_or_else(|| {
-                WarrantFailure::Slot(WarrantFailureSlot {
-                    field: kind,
-                    spelling: field.to_owned(),
-                })
+            .ok_or_else(|| WarrantFailure::Slot {
+                field: kind,
+                spelling: field.to_owned(),
             })
     }
 
@@ -123,9 +112,7 @@ impl Slots {
             args => (args, None),
         };
         let [warrant, report] = args else {
-            return Err(WarrantFailure::SlotCount(WarrantFailureSlotCount {
-                actual: args.len().into(),
-            }));
+            return Err(WarrantFailure::SlotCount(args.len().into()));
         };
         let (warrant, report) = (
             slot(warrant, HandoffField::Warrant)?,
@@ -159,7 +146,7 @@ impl Slots {
         for (target, source) in [0, 1, 2].into_iter().zip(streams) {
             // SAFETY: distinct high handoff slots, never the destinations.
             if unsafe { libc::dup2(source.fd(), target) } < 0 {
-                return Err(WarrantFailure::StreamInstall(WarrantFailureStreamInstall {
+                return Err(WarrantFailure::StreamInstall {
                     stream: match target {
                         0 => StandardStream::Stdin,
                         1 => StandardStream::Stdout,
@@ -167,7 +154,7 @@ impl Slots {
                     },
                     source: source.fd(),
                     cause: OsFailure::from(&io::Error::last_os_error()),
-                }));
+                });
             }
         }
         Ok(())
@@ -232,10 +219,10 @@ pub(in crate::authority::sandbox) fn parcel(
     let unfit = |step, e: io::Error| ParcelFailure {
         role: role.clone(),
         step,
-        cause: ParcelCause::SocketTooSmall(ParcelCauseSocketTooSmall {
+        cause: ParcelCause::SocketTooSmall {
             bytes: bytes.len().into(),
             cause: Box::new(crate::io::failure(&e)),
-        }),
+        },
     };
     let room = bytes.len() + SLACK;
     set_socket_send_buffer_size(&writer, room)
@@ -460,13 +447,11 @@ fn close_range(first: libc::c_uint, last: libc::c_uint) -> Result<(), LaunchFail
             KernelFeatureFailure::CloseRangeAbsent,
         ))
     } else {
-        sweep(DescriptorSweepFailure::CloseRange(
-            DescriptorSweepFailureCloseRange {
-                first: Count::from_u64(u64::from(first)),
-                last: Count::from_u64(u64::from(last)),
-                cause: OsFailure::from(&e),
-            },
-        ))
+        sweep(DescriptorSweepFailure::CloseRange {
+            first: Count::from_u64(u64::from(first)),
+            last: Count::from_u64(u64::from(last)),
+            cause: OsFailure::from(&e),
+        })
     })
 }
 
@@ -474,12 +459,10 @@ fn close_range(first: libc::c_uint, last: libc::c_uint) -> Result<(), LaunchFail
 fn cloexec(keep: Slot) -> Result<(), LaunchFailure> {
     // SAFETY: `F_SETFD` only sets the slot's close-on-exec flag.
     if unsafe { libc::fcntl(keep.fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(sweep(DescriptorSweepFailure::SetReportCloexec(
-            DescriptorSweepFailureSetReportCloexec {
-                fd: keep.fd(),
-                cause: OsFailure::from(&io::Error::last_os_error()),
-            },
-        )));
+        return Err(sweep(DescriptorSweepFailure::SetReportCloexec {
+            fd: keep.fd(),
+            cause: OsFailure::from(&io::Error::last_os_error()),
+        }));
     }
     Ok(())
 }
@@ -498,9 +481,7 @@ pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
     let count = loop {
         let size = c_int::try_from(std::mem::size_of_val(entries.as_slice())).map_err(|_| {
             sweep(DescriptorSweepFailure::BufferTooLarge(
-                DescriptorSweepFailureBufferTooLarge {
-                    bytes: std::mem::size_of_val(entries.as_slice()).into(),
-                },
+                std::mem::size_of_val(entries.as_slice()).into(),
             ))
         })?;
         // SAFETY: entries is writable for size bytes; this only lists our descriptors.
@@ -521,12 +502,10 @@ pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
         let listed = usize::try_from(listed).expect("a positive descriptor-list size fits usize");
         let width = std::mem::size_of::<libc::proc_fdinfo>();
         if !listed.is_multiple_of(width) {
-            return Err(sweep(DescriptorSweepFailure::PartialDescriptorRecord(
-                DescriptorSweepFailurePartialDescriptorRecord {
-                    bytes: listed.into(),
-                    width: width.into(),
-                },
-            )));
+            return Err(sweep(DescriptorSweepFailure::PartialDescriptorRecord {
+                bytes: listed.into(),
+                width: width.into(),
+            }));
         }
         if listed < std::mem::size_of_val(entries.as_slice()) {
             break listed / width;
@@ -547,12 +526,10 @@ pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
         if unsafe { libc::close(entry.proc_fd) } < 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::EBADF) {
-                return Err(sweep(DescriptorSweepFailure::CloseDescriptor(
-                    DescriptorSweepFailureCloseDescriptor {
-                        fd: entry.proc_fd,
-                        cause: OsFailure::from(&error),
-                    },
-                )));
+                return Err(sweep(DescriptorSweepFailure::CloseDescriptor {
+                    fd: entry.proc_fd,
+                    cause: OsFailure::from(&error),
+                }));
             }
         }
     }

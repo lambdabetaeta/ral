@@ -3,8 +3,8 @@
 use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, CodecFailureUtf8, Expected, Found, InvalidCause, InvalidFailure, Reason,
-    ShapeFailure, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, Expected, Found, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Failure,
+    Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 
@@ -133,13 +133,13 @@ pub(crate) fn decode_utf8_strict(
         let cause = error.utf8_error();
         invalid(
             operation,
-            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+            InvalidCause::Codec(CodecFailure::Utf8 {
                 subject,
                 cause: Utf8Failure {
                     valid_up_to: cause.valid_up_to().into(),
                     error_len: cause.error_len().map(Into::into),
                 },
-            })),
+            }),
         )
         .into()
     })
@@ -193,13 +193,13 @@ mod tests {
             };
             assert_eq!(
                 failure.cause,
-                InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                InvalidCause::Codec(CodecFailure::Utf8 {
                     subject,
                     cause: Utf8Failure {
                         valid_up_to: Count::from(1usize),
-                        error_len: length
+                        error_len: length,
                     },
-                }))
+                })
             );
         }
     }

@@ -10,11 +10,9 @@
 
 use crate::error::Error;
 use crate::fact::{
-    ArityFailure, CodecFailure, CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine,
-    CodecFailureJsonPointer, CodecFailureNotJson, CodecFailureUtf8, CountRule, CsvPosition,
-    CsvReadFailure, CsvReadFailureUnequalLengths, CsvReadFailureUtf8, Expected, InvalidCause,
-    InvalidFailure, IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason,
-    ShapeFailure, StandardStream, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, CountRule, CsvPosition, CsvReadFailure, Expected, InvalidCause, InvalidFailure,
+    IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason, ShapeFailure,
+    StandardStream, Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
     Mooring, Settled, Shell, Value, View, decode_utf8_strict, invalid, pointer_token,
@@ -60,10 +58,10 @@ fn no_arguments(args: &[Value], name: &str) -> Settled<()> {
     }
     Err(invalid(
         name,
-        InvalidCause::Arity(ArityFailure {
+        InvalidCause::Arity {
             expected: CountRule::Exactly(0usize.into()),
             got: args.len().into(),
-        }),
+        },
     )
     .into())
 }
@@ -104,13 +102,13 @@ pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
     let text = std::str::from_utf8(bytes).map_err(|cause| {
         codec(
             "bytes-to-string",
-            CodecFailure::Utf8(CodecFailureUtf8 {
+            CodecFailure::Utf8 {
                 subject: Utf8Subject::Input,
                 cause: Utf8Failure {
                     valid_up_to: cause.valid_up_to().into(),
                     error_len: cause.error_len().map(Into::into),
                 },
-            }),
+            },
         )
     })?;
     Ok(Value::string(text))
@@ -137,7 +135,7 @@ fn step<'d, 'a>(
     json: JsonRef<'d, 'a>,
     token: &str,
     at: &str,
-) -> Result<JsonRef<'d, 'a>, CodecFailureJsonPointer> {
+) -> Result<JsonRef<'d, 'a>, CodecFailure> {
     let cause = if let Some(members) = json.members() {
         let mut keys = std::collections::BTreeSet::new();
         let mut member = None;
@@ -165,7 +163,7 @@ fn step<'d, 'a>(
     } else {
         JsonPointerCause::Scalar(json.shape())
     };
-    Err(CodecFailureJsonPointer {
+    Err(CodecFailure::JsonPointer {
         at: at.into(),
         token: token.into(),
         cause,
@@ -207,7 +205,7 @@ pub(crate) fn builtin_from_json_at(
     let mut leaf = document.root();
     let mut at = String::new();
     for token in &tokens {
-        leaf = step(leaf, token, &at).map_err(|why| codec(NAME, CodecFailure::JsonPointer(why)))?;
+        leaf = step(leaf, token, &at).map_err(|why| codec(NAME, why))?;
         at.push('/');
         at.push_str(&pointer_token(token));
     }
@@ -236,10 +234,10 @@ pub(crate) fn builtin_from_jsonl(
         let failure = |cause| {
             codec(
                 "from-jsonl",
-                CodecFailure::JsonLine(CodecFailureJsonLine {
+                CodecFailure::JsonLine {
                     line: n.into(),
                     cause,
-                }),
+                },
             )
         };
         let document =
@@ -301,20 +299,20 @@ fn csv_position(position: &csv::Position) -> CsvPosition {
 fn csv_failure(error: &csv::Error) -> CsvReadFailure {
     match error.kind() {
         csv::ErrorKind::Io(error) => CsvReadFailure::Io(crate::io::failure(error)),
-        csv::ErrorKind::Utf8 { pos, err } => CsvReadFailure::Utf8(CsvReadFailureUtf8 {
+        csv::ErrorKind::Utf8 { pos, err } => CsvReadFailure::Utf8 {
             position: pos.as_ref().map(csv_position),
             field: err.field().into(),
             valid_up_to: err.valid_up_to().into(),
-        }),
+        },
         csv::ErrorKind::UnequalLengths {
             pos,
             expected_len,
             len,
-        } => CsvReadFailure::UnequalLengths(CsvReadFailureUnequalLengths {
+        } => CsvReadFailure::UnequalLengths {
             position: pos.as_ref().map(csv_position),
             expected: (*expected_len).into(),
             got: (*len).into(),
-        }),
+        },
         _ => CsvReadFailure::Unclassified(error.to_string()),
     }
 }
@@ -344,11 +342,11 @@ pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value
                 };
                 return Err(codec(
                     "to-csv",
-                    CodecFailure::CsvKeys(CodecFailureCsvKeys {
+                    CodecFailure::CsvKeys {
                         has_row: has.into(),
                         lacks_row: lacks.into(),
                         key: key.into(),
-                    }),
+                    },
                 )
                 .into());
             }
@@ -375,11 +373,11 @@ fn csv_cell(value: &Value, row: usize, key: &str) -> Settled<String> {
     }
     Err(codec(
         "to-csv",
-        CodecFailure::CsvCell(CodecFailureCsvCell {
+        CodecFailure::CsvCell {
             row: row.into(),
             key: key.into(),
             found: value.shape(),
-        }),
+        },
     )
     .into())
 }
@@ -443,17 +441,17 @@ pub(super) fn builtin_to_lines(args: &[Value], shell: &mut Shell) -> Settled<Val
 ///
 /// # Errors
 /// If `v` or anything nested within it is a block or handle.
-fn value_to_json(v: &Value) -> Result<String, CodecFailureNotJson> {
+fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
     FOValue::try_from(v)
         .map(|fo| json::write(&fo, CompactFormatter, Spelling::Codec))
-        .map_err(|e| CodecFailureNotJson {
+        .map_err(|e| CodecFailure::NotJson {
             leaf: e.leaf.into(),
             nested: e.nested,
         })
 }
 
 pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let json = value_to_json(&args[0]).map_err(|e| codec("to-json", CodecFailure::NotJson(e)))?;
+    let json = value_to_json(&args[0]).map_err(|e| codec("to-json", e))?;
     write_encoded(json.as_bytes(), shell)
 }
 
@@ -464,11 +462,7 @@ pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Val
     for (i, item) in args[0].as_list("to-jsonl")?.iter().enumerate() {
         let json = value_to_json(item).map_err(|e| {
             Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new(
-                    "to-jsonl".into(),
-                    InvalidCause::Codec(CodecFailure::NotJson(e)),
-                )
-                .index(i.into()),
+                InvalidFailure::new("to-jsonl".into(), InvalidCause::Codec(e)).index(i.into()),
             )))
         })?;
         text.push_str(&json);
@@ -544,27 +538,35 @@ mod tests {
         );
         let document = JsonDocument::parse(br#"{"a": [1], "b": true, "a": [1, 2]}"#).unwrap();
         let doc = document.root();
-        let missing = step(doc, "z", "").unwrap_err();
-        assert_eq!(missing.at, "");
-        assert_eq!(missing.token, "z");
+        let CodecFailure::JsonPointer { at, token, cause } = step(doc, "z", "").unwrap_err() else {
+            panic!("json pointer")
+        };
+        assert_eq!(at, "");
+        assert_eq!(token, "z");
         assert_eq!(
-            missing.cause,
+            cause,
             JsonPointerCause::MissingMember(vec!["a".into(), "b".into()])
         );
         let a = step(doc, "a", "").unwrap();
         assert_eq!(a.source(), b"[1, 2]");
         for token in ["2", "01", "-1", "-"] {
             assert_eq!(
-                step(a, token, "/a").unwrap_err().cause,
-                JsonPointerCause::NoElement(2usize.into())
+                step(a, token, "/a").unwrap_err(),
+                CodecFailure::JsonPointer {
+                    at: "/a".into(),
+                    token: token.into(),
+                    cause: JsonPointerCause::NoElement(2usize.into()),
+                }
             );
         }
         assert_eq!(step(a, "1", "/a").unwrap().source(), b"2");
         assert_eq!(
-            step(step(doc, "b", "").unwrap(), "a", "/b")
-                .unwrap_err()
-                .cause,
-            JsonPointerCause::Scalar(JsonShape::Bool)
+            step(step(doc, "b", "").unwrap(), "a", "/b").unwrap_err(),
+            CodecFailure::JsonPointer {
+                at: "/b".into(),
+                token: "a".into(),
+                cause: JsonPointerCause::Scalar(JsonShape::Bool),
+            }
         );
         let mut shell = input(b"{}");
         let failure = failure(builtin_from_json_at(
@@ -626,11 +628,11 @@ mod tests {
             ));
             assert!(failure.describe().starts_with("from-jsonl: input line 3: "));
             assert_eq!(failure.advice(), [] as [String; 0]);
-            let InvalidCause::Codec(CodecFailure::JsonLine(line)) = failure.cause else {
+            let InvalidCause::Codec(CodecFailure::JsonLine { line, cause }) = failure.cause else {
                 panic!("input line")
             };
-            assert_eq!(line.line, 3usize.into());
-            assert_eq!(matches!(line.cause, JsonValueFailure::Number(_)), numeric);
+            assert_eq!(line, 3usize.into());
+            assert_eq!(matches!(cause, JsonValueFailure::Number(_)), numeric);
         }
         let block = block_over(&Env::EMPTY);
         for (value, nested) in [
@@ -640,7 +642,7 @@ mod tests {
             let cause = value_to_json(&value).unwrap_err();
             assert_eq!(
                 cause,
-                CodecFailureNotJson {
+                CodecFailure::NotJson {
                     leaf: crate::fact::OpaqueKind::Block,
                     nested
                 }
@@ -654,10 +656,7 @@ mod tests {
         assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
         assert!(matches!(
             failure.cause,
-            InvalidCause::Codec(CodecFailure::NotJson(CodecFailureNotJson {
-                nested: false,
-                ..
-            }))
+            InvalidCause::Codec(CodecFailure::NotJson { nested: false, .. })
         ));
     }
 
@@ -666,17 +665,22 @@ mod tests {
         let mut reader = csv::Reader::from_reader(&b"a,b\n1\n"[..]);
         reader.headers().unwrap();
         let error = reader.records().next().unwrap().unwrap_err();
-        let CsvReadFailure::UnequalLengths(width) = csv_failure(&error) else {
+        let CsvReadFailure::UnequalLengths {
+            position,
+            expected,
+            got,
+        } = csv_failure(&error)
+        else {
             panic!("unequal widths")
         };
-        assert_eq!(width.expected, 2usize.into());
-        assert_eq!(width.got, 1usize.into());
-        assert!(width.position.is_some());
+        assert_eq!(expected, 2usize.into());
+        assert_eq!(got, 1usize.into());
+        assert!(position.is_some());
         let mut reader = csv::Reader::from_reader(&b"a\n\xff\n"[..]);
         reader.headers().unwrap();
         let error = reader.records().next().unwrap().unwrap_err();
         assert!(
-            matches!(csv_failure(&error), CsvReadFailure::Utf8(CsvReadFailureUtf8 { field, valid_up_to, position: Some(_) }) if field == 0usize.into() && valid_up_to == 0usize.into())
+            matches!(csv_failure(&error), CsvReadFailure::Utf8 { field, valid_up_to, position: Some(_) } if field == 0usize.into() && valid_up_to == 0usize.into())
         );
     }
 
@@ -701,19 +705,19 @@ mod tests {
         ]);
         assert_eq!(
             failure(builtin_to_csv(&[rows], &mut shell)).cause,
-            InvalidCause::Codec(CodecFailure::CsvKeys(CodecFailureCsvKeys {
+            InvalidCause::Codec(CodecFailure::CsvKeys {
                 has_row: 0usize.into(),
                 lacks_row: 1usize.into(),
                 key: "a".into(),
-            }))
+            })
         );
         assert_eq!(
             failure(csv_cell(&Value::UNIT, 4, "a").map(Value::string)).cause,
-            InvalidCause::Codec(CodecFailure::CsvCell(CodecFailureCsvCell {
+            InvalidCause::Codec(CodecFailure::CsvCell {
                 row: 4usize.into(),
                 key: "a".into(),
                 found: ValueShape::Unit,
-            }))
+            })
         );
     }
 
@@ -722,10 +726,10 @@ mod tests {
         let failure = failure(no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT));
         assert_eq!(
             failure.cause,
-            InvalidCause::Arity(ArityFailure {
+            InvalidCause::Arity {
                 expected: CountRule::Exactly(0usize.into()),
                 got: 1usize.into()
-            })
+            }
         );
         assert_eq!(
             failure.advice(),
@@ -758,13 +762,13 @@ mod tests {
         assert_eq!(failure.operation, "bytes-to-string");
         assert_eq!(
             failure.cause,
-            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+            InvalidCause::Codec(CodecFailure::Utf8 {
                 subject: Utf8Subject::Input,
                 cause: Utf8Failure {
                     valid_up_to: 0usize.into(),
                     error_len: Some(1usize.into()),
                 },
-            }))
+            })
         );
         assert_eq!(
             failure.advice(),

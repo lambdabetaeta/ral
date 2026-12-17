@@ -14,8 +14,7 @@ use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::InvalidFailure;
 use ral_core::fact::{
-    ArityFailure, CountRule, InvalidCause, ProtocolData, ProtocolFailure, ProtocolFailureDecode,
-    Reason,
+    CountRule, InvalidCause, ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason,
 };
 use ral_core::path::is_absolute;
 use ral_core::shell::load::LoadError;
@@ -67,13 +66,12 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
 fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.unregister_hook(&hook());
     let argument = args.first().ok_or_else(|| {
-        invalid(InvalidCause::Arity(ArityFailure {
+        invalid(InvalidCause::Arity {
             expected: CountRule::Exactly(1_usize.into()),
             got: args.len().into(),
-        }))
+        })
     })?;
-    let record = FOValue::try_from(argument)
-        .map_err(|cause| invalid(InvalidCause::NonData(cause.into())))?;
+    let record = FOValue::try_from(argument).map_err(|cause| invalid(cause.into()))?;
     let boot = Boot::decode(&record).map_err(|cause| {
         Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
             ProtocolFailureDecode {
@@ -181,19 +179,19 @@ mod tests {
         }
         assert_eq!(
             refused(&[]).reason,
-            invalid(InvalidCause::Arity(ArityFailure {
+            invalid(InvalidCause::Arity {
                 expected: CountRule::Exactly(1_usize.into()),
                 got: 0_usize.into()
-            }))
+            })
             .reason
         );
         let block = crate::testkit::eval(&mut shell(), "{ return () }");
         assert_eq!(
             refused(&[Value::list(vec![block])]).reason,
-            invalid(InvalidCause::NonData(ral_core::fact::NonData {
+            invalid(InvalidCause::NonData {
                 leaf: ral_core::fact::OpaqueKind::Block,
                 nested: true
-            }))
+            })
             .reason
         );
         let malformed = FOValue::Int { value: 4 };

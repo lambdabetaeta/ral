@@ -235,7 +235,7 @@ fn a_cwd_within_a_deny_is_refused_naming_both() {
             );
         };
         assert!(
-            matches!(why, crate::fact::ProjectionFailure::HiddenWorkingDirectory(ref failure) if failure.exclusion == denied.to_string_lossy() && failure.cwd == cwd.to_string_lossy()),
+            matches!(why, crate::fact::ProjectionFailure::HiddenWorkingDirectory { cwd: ref actual_cwd, ref exclusion } if exclusion == &denied.to_string_lossy() && actual_cwd == &cwd.to_string_lossy()),
             "{why:?}"
         );
     }
@@ -566,8 +566,8 @@ fn an_unreachable_object_is_absent_only_where_no_grant_names_it() {
         eprintln!("skipping: this user reaches through a mode-0 directory");
     } else {
         assert!(opened.is_err_and(|why| matches!(why,
-            crate::fact::ProjectionFailure::Open(crate::fact::ProjectionOpenFailure::Failed(failure))
-            if matches!(failure.cause.leaf.as_ref(), crate::fact::IoLeaf::Os(cause) if cause.kind == crate::fact::IoKind::PermissionDenied))));
+            crate::fact::ProjectionFailure::Open(crate::fact::ProjectionOpenFailure::Failed { cause, .. })
+            if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Os(cause) if cause.kind == crate::fact::IoKind::PermissionDenied))));
         assert!(matches!(open_object(&inner, true), Ok(None)));
     }
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -801,12 +801,10 @@ fn a_pinned_directory_turned_link_refuses_the_launch() {
     };
     assert_eq!(
         why,
-        crate::fact::ProjectionFailure::PinnedDirectoryRedirected(
-            crate::fact::ProjectionFailurePinnedDirectoryRedirected {
-                granted: crate::path::shown(&p),
-                reached: crate::path::shown(&elsewhere),
-            }
-        )
+        crate::fact::ProjectionFailure::PinnedDirectoryRedirected {
+            granted: crate::path::shown(&p),
+            reached: crate::path::shown(&elsewhere),
+        }
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -836,12 +834,10 @@ fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
             .expect("a launch it cannot mount must be refused")
             .to_string()
     };
-    let why = refusal(Builds::Nothing(crate::fact::BwrapProbeFailure::Exited(
-        crate::fact::BwrapProbeFailureExited {
-            status: crate::fact::NativeStatus::Exited(1),
-            stderr: Some("No permissions to create a new namespace".into()),
-        },
-    )));
+    let why = refusal(Builds::Nothing(crate::fact::BwrapProbeFailure::Exited {
+        status: crate::fact::NativeStatus::Exited(1),
+        stderr: Some("No permissions to create a new namespace".into()),
+    }));
     assert!(why.contains(&path), "{why}");
     assert!(
         why.contains("No permissions") && !why.contains("0.8.0"),
@@ -1363,6 +1359,8 @@ fn projection_open_errors_keep_custom_io_causes_before_os_fallback() {
         &crate::test_helper::place("/fixture"),
         &std::io::Error::other(cause.clone()),
     );
-    assert!(matches!(failure, ProjectionOpenFailure::Failed(failure)
-        if failure.path == "/fixture" && *failure.cause == cause));
+    assert!(
+        matches!(failure, ProjectionOpenFailure::Failed { path, cause: actual }
+        if path == "/fixture" && *actual == cause)
+    );
 }

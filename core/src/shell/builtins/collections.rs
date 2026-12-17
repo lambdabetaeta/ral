@@ -2,8 +2,7 @@
 
 use crate::error::Error;
 use crate::fact::{
-    AddressableRange, Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Subject,
-    ValueShape,
+    Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Subject, ValueShape,
 };
 use crate::shell::evaluator::{apply, expr};
 use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View, invalid};
@@ -70,12 +69,7 @@ pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
     let count = if end > start {
         end.checked_sub(start)
             .and_then(|span| usize::try_from(span).ok())
-            .ok_or_else(|| {
-                invalid(
-                    "range",
-                    InvalidCause::AddressableRange(AddressableRange { start, end }),
-                )
-            })?
+            .ok_or_else(|| invalid("range", InvalidCause::AddressableRange { start, end }))?
     } else {
         0
     };

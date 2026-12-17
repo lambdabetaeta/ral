@@ -27,7 +27,7 @@ pub(crate) use handle::idle_handle;
 #[cfg(test)]
 pub(crate) use join::first_ready;
 
-use crate::fact::{InvalidCause, Multiline};
+use crate::fact::InvalidCause;
 use crate::shell::runtime::{Settled, Value, invalid};
 
 /// A worker's title or a detached process's description: non-empty and one
@@ -38,13 +38,7 @@ pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
         return Err(invalid(verb, InvalidCause::Empty).into());
     }
     if title.contains('\n') {
-        return Err(invalid(
-            verb,
-            InvalidCause::Multiline(Multiline {
-                lines: title.lines().count().into(),
-            }),
-        )
-        .into());
+        return Err(invalid(verb, InvalidCause::Multiline(title.lines().count().into())).into());
     }
     Ok(title.to_string())
 }

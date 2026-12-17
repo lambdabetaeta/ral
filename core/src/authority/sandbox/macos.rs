@@ -12,10 +12,7 @@
 
 use super::{ExecProjection, FsProjection, RenderedLists, SandboxProjection};
 use crate::authority::policy::{ExecDeny, Gpu, KernelAllow, Net};
-use crate::fact::{
-    LaunchFailure, OsFailure, ProjectionFailure, SeatbeltFailure, SeatbeltFailureAlreadyConfined,
-    SeatbeltFailureEntry,
-};
+use crate::fact::{LaunchFailure, OsFailure, ProjectionFailure, SeatbeltFailure};
 use crate::path::{
     Excluded, LeafMode, LexicalPath, Object, Rendered, join_slash, render_excluded, render_real,
     rendered_ancestors, walk_lenient,
@@ -52,12 +49,12 @@ pub(super) fn apply_profile(profile: &str) -> Result<(), SeatbeltFailure> {
             })
         };
         return Err(if error.raw_os_error() == Some(libc::EPERM) {
-            SeatbeltFailure::AlreadyConfined(SeatbeltFailureAlreadyConfined { detail })
+            SeatbeltFailure::AlreadyConfined(detail)
         } else {
-            SeatbeltFailure::Entry(SeatbeltFailureEntry {
+            SeatbeltFailure::Entry {
                 cause: OsFailure::from(&error),
                 detail,
-            })
+            }
         });
     }
     Ok(())

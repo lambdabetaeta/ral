@@ -1,7 +1,7 @@
 //! Parent-owned context; a failed hook writes only an index and errno.
 
 #[cfg(target_os = "linux")]
-use crate::fact::{JailFailure, JailFailureMembership, MembershipStep, OsFailure};
+use crate::fact::{JailFailure, MembershipStep, OsFailure};
 use crate::fact::{
     LaunchFailure, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PrepareCause,
     PrepareFailure, PrepareStep, PrepareSubject,
@@ -32,13 +32,11 @@ impl Context {
                 cause: ParcelCause::Io(Box::new(crate::io::failure(error))),
             }),
             #[cfg(target_os = "linux")]
-            Self::Jail(cgroup, step) => {
-                LaunchFailure::Jail(JailFailure::Membership(JailFailureMembership {
-                    cgroup,
-                    step,
-                    cause: OsFailure::from(error),
-                }))
-            }
+            Self::Jail(cgroup, step) => LaunchFailure::Jail(JailFailure::Membership {
+                cgroup,
+                step,
+                cause: OsFailure::from(error),
+            }),
         }
     }
 }

@@ -1,10 +1,7 @@
 //! The jail's Linux edge: budgets, network isolation, identity and seccomp.
 
 use super::{GuestJail, JailLimits, Network};
-use crate::fact::{
-    CgroupLimitFile, JailFailure, JailFailureLimit, JailFailureMembership, LaunchFailure,
-    MembershipStep, OsFailure,
-};
+use crate::fact::{CgroupLimitFile, JailFailure, LaunchFailure, MembershipStep, OsFailure};
 use crate::process::Ownership;
 use crate::process::domain::{Admission, Domain, cgroup_dir, cgroup_name, write_control};
 use crate::process::launch::refused;
@@ -49,12 +46,10 @@ fn budget(dir: BorrowedFd<'_>, cgroup: &str, limits: JailLimits) -> Result<(), J
     ]
     .into_iter()
     .try_for_each(|(file, name, value)| {
-        write_control(dir, name, &value).map_err(|e| {
-            JailFailure::Limit(JailFailureLimit {
-                cgroup: cgroup.to_owned(),
-                file,
-                cause: Box::new(crate::io::failure(&e)),
-            })
+        write_control(dir, name, &value).map_err(|e| JailFailure::Limit {
+            cgroup: cgroup.to_owned(),
+            file,
+            cause: Box::new(crate::io::failure(&e)),
         })
     })
 }
@@ -82,11 +77,11 @@ fn admit(
         Ownership::Surrendered => {
             let cgroup = cgroup_name(jail.detached);
             let membership = |e: io::Error| {
-                LaunchFailure::Jail(JailFailure::Membership(JailFailureMembership {
+                LaunchFailure::Jail(JailFailure::Membership {
                     cgroup: cgroup.clone(),
                     step: MembershipStep::OpenProcs,
                     cause: OsFailure::from(&e),
-                }))
+                })
             };
             let dir = cgroup_dir(jail.detached).map_err(membership)?;
             budget(dir.as_fd(), &cgroup, jail.limits).map_err(LaunchFailure::Jail)?;
@@ -423,13 +418,13 @@ mod tests {
             let detached = tree.detached();
             let mut jail = tree.jail(JailLimits::default());
             let zero_cpu = |cgroup: String| {
-                LaunchFailure::Jail(JailFailure::Limit(JailFailureLimit {
+                LaunchFailure::Jail(JailFailure::Limit {
                     cgroup,
                     file: CgroupLimitFile::CpuMax,
                     cause: Box::new(crate::io::failure(&io::Error::from_raw_os_error(
                         libc::EINVAL,
                     ))),
-                }))
+                })
             };
 
             struct Member(std::process::Child);
@@ -589,10 +584,10 @@ mod tests {
             assert!(
                 matches!(
                     crate::test_helper::refusal(why),
-                    LaunchFailure::Jail(JailFailure::Membership(JailFailureMembership {
+                    LaunchFailure::Jail(JailFailure::Membership {
                         step: MembershipStep::WritePid,
                         ..
-                    }))
+                    })
                 ),
                 "the refusal names the failed join"
             );

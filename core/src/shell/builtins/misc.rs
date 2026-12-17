@@ -7,8 +7,8 @@ use crate::data::{
 };
 use crate::error::{Error, Prov};
 use crate::fact::{
-    ArityFailure, CountRule, Expected, InvalidCause, IoOperation, IoSubject, Number, NumberRange,
-    Reason, StateFailure, ValueShape,
+    CountRule, Expected, InvalidCause, IoOperation, IoSubject, Number, Reason, StateFailure,
+    ValueShape,
 };
 use crate::fact::{ErrorFact, ErrorRecord};
 use crate::io::SourceReader;
@@ -36,11 +36,11 @@ fn exit_status(n: i64) -> Result<u8, Error> {
     u8::try_from(n).map_err(|_| {
         invalid(
             "exit",
-            InvalidCause::Range(NumberRange {
+            InvalidCause::Range {
                 value: Number::Int(n),
                 minimum: Number::Int(0),
                 maximum: Number::Int(255),
-            }),
+            },
         )
     })
 }
@@ -49,10 +49,10 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
     let value = args.first().ok_or_else(|| {
         invalid(
             "raise",
-            InvalidCause::Arity(ArityFailure {
+            InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
                 got: args.len().into(),
-            }),
+            },
         )
     })?;
     let ErrorFact {
@@ -67,8 +67,7 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
 /// A record is plain data: whatever its origin, raising it is the program's
 /// own claim.
 fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
-    let data = FOValue::try_from(value)
-        .map_err(|error| invalid("raise", InvalidCause::NonData(error.into())))?;
+    let data = FOValue::try_from(value).map_err(|error| invalid("raise", error.into()))?;
     if matches!(datum::field::<i64>(&data, "status"), Ok(0)) {
         return Err(invalid("raise", InvalidCause::ZeroStatus));
     }
@@ -87,10 +86,10 @@ pub(super) fn builtin_fail(args: &[Value]) -> Break {
         },
         None => invalid(
             "fail",
-            InvalidCause::Arity(ArityFailure {
+            InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
                 got: 0usize.into(),
-            }),
+            },
         )
         .into(),
     }
@@ -147,10 +146,10 @@ pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
     let prompt = args.first().ok_or_else(|| {
         invalid(
             "ask",
-            InvalidCause::Arity(ArityFailure {
+            InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
                 got: args.len().into(),
-            }),
+            },
         )
     })?;
     #[cfg(unix)]
@@ -280,9 +279,9 @@ mod tests {
                 panic!("exit {status} must refuse");
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(failure) if failure.cause == InvalidCause::Range(NumberRange {
+                matches!(error.reason, Reason::Invalid(failure) if failure.cause == InvalidCause::Range {
                     value: Number::Int(status), minimum: Number::Int(0), maximum: Number::Int(255),
-                }))
+                })
             );
         }
         for status in [0, 255] {
@@ -326,11 +325,11 @@ mod tests {
             })),
             Reason::Invalid(Box::new(crate::fact::InvalidFailure::new(
                 "int".into(),
-                InvalidCause::Number(crate::fact::NumberFailure {
+                InvalidCause::Number {
                     text: "x".into(),
                     target: crate::fact::IntOrFloat::Int,
                     why: crate::fact::NumberFault::Syntax,
-                }),
+                },
             ))),
             Reason::Evaluation(Box::new(crate::fact::EvalFailure::MissingBinding(
                 "x".into(),
@@ -417,11 +416,11 @@ mod tests {
 
     #[test]
     fn raise_decode_and_nondata_failures_do_not_become_raised_text() {
-        assert!(matches!(refusal(&[]), InvalidCause::Arity(_)));
+        assert!(matches!(refusal(&[]), InvalidCause::Arity { .. }));
         let block = crate::shell::runtime::block_over(&crate::shell::runtime::Env::EMPTY);
         assert!(matches!(
             refusal(&[Value::list(vec![block])]),
-            InvalidCause::NonData(crate::fact::NonData { nested: true, .. })
+            InvalidCause::NonData { nested: true, .. }
         ));
         assert!(matches!(refusal(&[Value::UNIT]), InvalidCause::Decode(_)));
         assert!(matches!(
@@ -442,8 +441,7 @@ mod tests {
     #[test]
     fn raised_admission_record_carries_no_report_only_witness() {
         use crate::fact::{
-            AdmissionCause, AdmissionFailure, AdmissionUses, Expected, Found, InvalidFailure,
-            ValueShape,
+            AdmissionCause, AdmissionFailure, Expected, Found, InvalidFailure, ValueShape,
         };
         use crate::source::{Source, SourceDb, SourceFile, SourceOrigin, Span};
         let shell = crate::test_helper::core_shell();
@@ -456,10 +454,10 @@ mod tests {
             "ask".into(),
             InvalidCause::Admission(AdmissionFailure {
                 pointer: String::new(),
-                cause: AdmissionCause::Uses(AdmissionUses {
+                cause: AdmissionCause::Uses {
                     found: Found::Map,
                     expected: Expected::Shape(ValueShape::Variant),
-                }),
+                },
             }),
         )));
         let error = Error::new(reason).with_witness(Some(Span::new(file, 5, 8)));

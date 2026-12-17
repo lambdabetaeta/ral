@@ -15,9 +15,7 @@ use crate::environ::EnvVars;
 /// The typed path refusal when the process has no working directory.
 pub fn spelled(path: &Path) -> Result<LexicalPath, crate::fact::PathFailure> {
     let cwd = crate::host::cwd().ok_or_else(|| {
-        crate::fact::PathFailure::NoProcessCwd(crate::fact::PathFailureNoProcessCwd {
-            path: crate::text::quote_native(path.as_os_str()),
-        })
+        crate::fact::PathFailure::NoProcessCwd(crate::text::quote_native(path.as_os_str()))
     })?;
     Ok(Resolver::at(&EnvVars::new(), &cwd).anchor(path))
 }

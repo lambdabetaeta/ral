@@ -10,8 +10,8 @@ use crate::Role;
 use crate::authority::sandbox::reexec::Pinned;
 use crate::authority::sandbox::warrant::Handoff;
 use crate::fact::{
-    BwrapProbeFailure, BwrapProbeFailureExited, LaunchFailure, NativeStatus, OsFailure, ParcelRole,
-    PrepareCause, PrepareFailure, PrepareStep, PrepareSubject,
+    BwrapProbeFailure, LaunchFailure, NativeStatus, OsFailure, ParcelRole, PrepareCause,
+    PrepareFailure, PrepareStep, PrepareSubject,
 };
 use crate::path::RealPath;
 use crate::site::{Silent, site};
@@ -111,10 +111,10 @@ impl Builds {
         result: Result<Result<(), BwrapProbeFailure>, BwrapProbeFailure>,
     ) -> Self {
         match result {
-            Ok(Err(BwrapProbeFailure::Exited(BwrapProbeFailureExited {
+            Ok(Err(BwrapProbeFailure::Exited {
                 status: NativeStatus::Exited(code),
                 ..
-            }))) if code != 0 => Self::ByFd,
+            })) if code != 0 => Self::ByFd,
             Ok(Ok(())) => Self::Nothing(BwrapProbeFailure::RedirectedDestinationAccepted),
             Ok(Err(why)) | Err(why) => Self::Nothing(why),
         }
@@ -153,7 +153,7 @@ fn bwrap_builds(
     }
     use std::os::unix::process::ExitStatusExt;
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    Err(BwrapProbeFailure::Exited(BwrapProbeFailureExited {
+    Err(BwrapProbeFailure::Exited {
         status: match out.status.code() {
             Some(code) => NativeStatus::Exited(code),
             None => {
@@ -161,7 +161,7 @@ fn bwrap_builds(
             }
         },
         stderr: (!stderr.is_empty()).then_some(stderr),
-    }))
+    })
 }
 
 fn probe_preparation(error: &std::io::Error) -> BwrapProbeFailure {
@@ -287,7 +287,7 @@ mod tests {
                 panic!("a failed descriptor mount must refuse the envelope");
             };
             assert!(
-                matches!(&why, BwrapProbeFailure::Exited(exit) if exit.stderr.as_deref() == Some(reason))
+                matches!(&why, BwrapProbeFailure::Exited { stderr, .. } if stderr.as_deref() == Some(reason))
             );
             assert_eq!(
                 why.advice()

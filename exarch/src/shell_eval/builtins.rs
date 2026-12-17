@@ -15,9 +15,8 @@ use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, CodecFailureUtf8, Count, Expected, Grep, HalfOpenRange, InvalidCause,
-    InvalidFailure, IoOperation, IoSubject, Number, NumberRange, Read, Reason, RegexCause,
-    RegexFailure, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, Count, Expected, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject,
+    Number, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
@@ -227,11 +226,11 @@ fn view_bound(arg: &Value, which: &str, tool: &str) -> Settled<usize> {
         Some(n) => Err(invalid(
             InvalidFailure::new(
                 tool.into(),
-                InvalidCause::Range(NumberRange {
+                InvalidCause::Range {
                     value: Number::Int(n),
                     minimum: Number::Int(1),
                     maximum: Number::Int(i64::MAX),
-                }),
+                },
             )
             .field(which.into()),
         )
@@ -265,10 +264,10 @@ fn view_range(
     if end <= start {
         return Err(invalid(InvalidFailure::new(
             tool.into(),
-            InvalidCause::HalfOpenRange(HalfOpenRange {
+            InvalidCause::HalfOpenRange {
                 start: start.into(),
                 end: end.into(),
-            }),
+            },
         ))
         .into());
     }
@@ -804,13 +803,13 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
         let cause = error.utf8_error();
         invalid(InvalidFailure::new(
             tool.into(),
-            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+            InvalidCause::Codec(CodecFailure::Utf8 {
                 subject: Utf8Subject::Path(path.into()),
                 cause: Utf8Failure {
                     valid_up_to: cause.valid_up_to().into(),
                     error_len: cause.error_len().map(Count::from),
                 },
-            })),
+            }),
         ))
         .with_hint("these tools read and edit text only")
     })?;
@@ -916,11 +915,11 @@ fn builtin_explore_dir(args: &[Value], _mooring: &Mooring, shell: &mut Shell) ->
             return Err(invalid(
                 InvalidFailure::new(
                     "explore-dir".into(),
-                    InvalidCause::Range(NumberRange {
+                    InvalidCause::Range {
                         value: Number::Int(n),
                         minimum: Number::Int(0),
                         maximum: Number::Int(i64::MAX),
-                    }),
+                    },
                 )
                 .field("depth".into()),
             )

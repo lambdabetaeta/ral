@@ -119,9 +119,7 @@ impl std::error::Error for NotUtf8 {}
 
 impl From<&NotUtf8> for crate::fact::PathFailure {
     fn from(error: &NotUtf8) -> Self {
-        Self::NotUnicode(crate::fact::PathFailureNotUnicode {
-            shown: crate::text::quote_native(error.0.as_os_str()),
-        })
+        Self::NotUnicode(crate::text::quote_native(error.0.as_os_str()))
     }
 }
 

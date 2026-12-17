@@ -10,9 +10,9 @@ use super::shared::{
 use crate::authority::grant::freeze::{Anchor, Place, Selector};
 use crate::authority::grant::value::Target;
 use crate::data::Finite;
-use crate::path::XdgKind;
-pub use crate::path::{AbsolutePathRefusal, RelativeSubpathRefusal};
-use crate::path::{PathRules, relative_suffix};
+use crate::path::{
+    AbsolutePathRefusal, PathRules, RelativeSubpathRefusal, XdgKind, relative_suffix,
+};
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
 use crate::ty::{RefusedArg, TAG_PREFIX};
@@ -32,93 +32,43 @@ record!(InvalidFailure {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArityFailure {
-    pub expected: CountRule,
-    pub got: Count,
-}
-record!(ArityFailure {
-    expected: "expected",
-    got: "got"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NumberRange {
-    pub value: Number,
-    pub minimum: Number,
-    pub maximum: Number,
-}
-record!(NumberRange {
-    value: "value",
-    minimum: "minimum",
-    maximum: "maximum"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressableRange {
-    pub start: i64,
-    pub end: i64,
-}
-record!(AddressableRange {
-    start: "start",
-    end: "end"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HalfOpenRange {
-    pub start: Count,
-    pub end: Count,
-}
-record!(HalfOpenRange {
-    start: "start",
-    end: "end"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NonData {
-    pub leaf: OpaqueKind,
-    pub nested: bool,
-}
-record!(NonData {
-    leaf: "leaf",
-    nested: "nested"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Multiline {
-    pub lines: Count,
-}
-record!(Multiline { lines: "lines" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NumberFailure {
-    pub text: String,
-    pub target: IntOrFloat,
-    pub why: NumberFault,
-}
-record!(NumberFailure {
-    text: "text",
-    target: "target",
-    why: "why"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidCause {
     Shape(ShapeFailure),
-    Arity(ArityFailure),
+    Arity {
+        expected: CountRule,
+        got: Count,
+    },
     MissingField(String),
     UnknownField(UnknownField),
     DuplicateField(String),
     UnknownTag(UnknownTag),
     MissingPayload(String),
     UnexpectedPayload(UnexpectedPayload),
-    Range(NumberRange),
-    AddressableRange(AddressableRange),
-    HalfOpenRange(HalfOpenRange),
-    NonData(NonData),
+    Range {
+        value: Number,
+        minimum: Number,
+        maximum: Number,
+    },
+    AddressableRange {
+        start: i64,
+        end: i64,
+    },
+    HalfOpenRange {
+        start: Count,
+        end: Count,
+    },
+    NonData {
+        leaf: OpaqueKind,
+        nested: bool,
+    },
     TitleRequired,
     Empty,
-    Multiline(Multiline),
-    Number(NumberFailure),
+    Multiline(Count),
+    Number {
+        text: String,
+        target: IntOrFloat,
+        why: NumberFault,
+    },
     NonIntegral(Finite),
     IntegerRange(Finite),
     EmptyPath,
@@ -138,7 +88,37 @@ pub enum InvalidCause {
     Codec(CodecFailure),
 }
 label!(RefusedArg);
-variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", SharedOutput(String): "shared-output", EchoUnit: "echo-unit", Argv { found: "found", refused: "refused" }: "argv", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
+variant!(InvalidCause {
+    Shape(ShapeFailure): "shape",
+    Arity { expected: "expected", got: "got" }: "arity",
+    MissingField(String): "missing-field",
+    UnknownField(UnknownField): "unknown-field",
+    DuplicateField(String): "duplicate-field",
+    UnknownTag(UnknownTag): "unknown-tag",
+    MissingPayload(String): "missing-payload",
+    UnexpectedPayload(UnexpectedPayload): "unexpected-payload",
+    Range { value: "value", minimum: "minimum", maximum: "maximum" }: "range",
+    AddressableRange { start: "start", end: "end" }: "addressable-range",
+    HalfOpenRange { start: "start", end: "end" }: "half-open-range",
+    NonData { leaf: "leaf", nested: "nested" }: "non-data",
+    TitleRequired: "title-required",
+    Empty: "empty",
+    Multiline(Count): "multiline",
+    Number { text: "text", target: "target", why: "why" }: "number",
+    NonIntegral(Finite): "non-integral",
+    IntegerRange(Finite): "integer-range",
+    EmptyPath: "empty-path",
+    ReservedEnvironment(ReservedVar): "reserved-environment",
+    ZeroStatus: "zero-status",
+    SharedOutput(String): "shared-output",
+    EchoUnit: "echo-unit",
+    Argv { found: "found", refused: "refused" }: "argv",
+    Admission(AdmissionFailure): "admission",
+    Decode(DecodeFailure): "decode",
+    Path(PathFailure): "path",
+    Grant(GrantFailure): "grant",
+    Codec(CodecFailure): "codec",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionFailure {
@@ -151,45 +131,28 @@ record!(AdmissionFailure {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmissionUses {
-    pub found: Found,
-    pub expected: Expected,
-}
-record!(AdmissionUses {
-    found: "found",
-    expected: "expected"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmissionExtraField {
-    pub field: String,
-    pub fields: Vec<String>,
-}
-record!(AdmissionExtraField {
-    field: "field",
-    fields: "fields"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmissionShares {
-    pub other: String,
-    pub other_side: NumberOrText,
-    pub side: NumberOrText,
-}
-record!(AdmissionShares {
-    other: "other",
-    other_side: "other-side",
-    side: "side"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionCause {
-    Uses(AdmissionUses),
+    Uses {
+        found: Found,
+        expected: Expected,
+    },
     NoField(String),
-    ExtraField(AdmissionExtraField),
-    Shares(AdmissionShares),
+    ExtraField {
+        field: String,
+        fields: Vec<String>,
+    },
+    Shares {
+        other: String,
+        other_side: NumberOrText,
+        side: NumberOrText,
+    },
 }
-variant!(AdmissionCause { Uses(AdmissionUses): "uses", NoField(String): "no-field", ExtraField(AdmissionExtraField): "extra-field", Shares(AdmissionShares): "shares" });
+variant!(AdmissionCause {
+    Uses { found: "found", expected: "expected" }: "uses",
+    NoField(String): "no-field",
+    ExtraField { field: "field", fields: "fields" }: "extra-field",
+    Shares { other: "other", other_side: "other-side", side: "side" }: "shares",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -244,11 +207,15 @@ label!(WorldRelation);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeSigilFailure {
-    Tilde(RuntimeSigilFailureTilde),
-    Xdg(RuntimeSigilFailureXdg),
+    Tilde(String),
+    Xdg { kind: XdgKind, suffix: String },
     UnknownXdg(String),
 }
-variant!(RuntimeSigilFailure { Tilde(RuntimeSigilFailureTilde): "tilde", Xdg(RuntimeSigilFailureXdg): "xdg", UnknownXdg(String): "unknown-xdg" });
+variant!(RuntimeSigilFailure {
+    Tilde(String): "tilde",
+    Xdg { kind: "kind", suffix: "suffix" }: "xdg",
+    UnknownXdg(String): "unknown-xdg",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitPointerFailure {
@@ -256,43 +223,110 @@ pub enum GitPointerFailure {
     Unclaimed(String),
     Unreadable(Box<IoCause>),
 }
-variant!(GitPointerFailure { NoGitdirLine: "no-gitdir-line", Unclaimed(String): "unclaimed", Unreadable(Box<IoCause>): "unreadable" });
+variant!(GitPointerFailure {
+    NoGitdirLine: "no-gitdir-line",
+    Unclaimed(String): "unclaimed",
+    Unreadable(Box<IoCause>): "unreadable",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathFailure {
-    NotUnicode(PathFailureNotUnicode),
-    NotWorkingDirectory(PathFailureNotWorkingDirectory),
-    NoProcessCwd(PathFailureNoProcessCwd),
-    Glob(PathFailureGlob),
+    NotUnicode(String),
+    NotWorkingDirectory {
+        /// Escaped native spelling, including quotes.
+        path: String,
+        rules: PathRules,
+    },
+    /// Escaped native spelling, including quotes.
+    NoProcessCwd(String),
+    Glob {
+        pattern: String,
+        cause: GlobFailure,
+    },
 }
-variant!(PathFailure { NotUnicode(PathFailureNotUnicode): "not-unicode", NotWorkingDirectory(PathFailureNotWorkingDirectory): "not-working-directory", NoProcessCwd(PathFailureNoProcessCwd): "no-process-cwd", Glob(PathFailureGlob): "glob" });
+variant!(PathFailure {
+    NotUnicode(String): "not-unicode",
+    NotWorkingDirectory { path: "path", rules: "rules" }: "not-working-directory",
+    NoProcessCwd(String): "no-process-cwd",
+    Glob { pattern: "pattern", cause: "cause" }: "glob",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlobFailure {
     ParentAfterWildcard,
-    HiddenOnly(GlobFailureHiddenOnly),
-    Syntax(GlobFailureSyntax),
+    HiddenOnly(String),
+    Syntax { component: String, detail: String },
 }
-variant!(GlobFailure { ParentAfterWildcard: "parent-after-wildcard", HiddenOnly(GlobFailureHiddenOnly): "hidden-only", Syntax(GlobFailureSyntax): "syntax" });
+variant!(GlobFailure {
+    ParentAfterWildcard: "parent-after-wildcard",
+    HiddenOnly(String): "hidden-only",
+    Syntax { component: "component", detail: "detail" }: "syntax",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantFailure {
-    UnknownVocabulary(GrantFailureUnknownVocabulary),
+    UnknownVocabulary {
+        vocabulary: Vocabulary,
+        tag: String,
+        offered: Vec<String>,
+    },
     BareNameRequired(String),
     ProgramIsDirectory(Target),
     RootExclusion(Place),
-    Unwalkable(GrantFailureUnwalkable),
-    GitPointer(GrantFailureGitPointer),
-    OutsideHome(GrantFailureOutsideHome),
-    RelativeAnchor(GrantFailureRelativeAnchor),
-    AbsolutePath(GrantFailureAbsolutePath),
-    Subpath(GrantFailureSubpath),
+    Unwalkable {
+        place: Place,
+        cause: Box<IoCause>,
+    },
+    GitPointer {
+        path: String,
+        cause: GitPointerFailure,
+    },
+    OutsideHome {
+        anchor: Anchor,
+        written: String,
+        resolved: String,
+        home: String,
+        xdg: Option<String>,
+        classification: HomeClassification,
+    },
+    RelativeAnchor {
+        anchor: Anchor,
+        path: String,
+    },
+    AbsolutePath {
+        raw: String,
+        cause: AbsolutePathRefusal,
+    },
+    Subpath {
+        anchor: Anchor,
+        raw: String,
+        cause: RelativeSubpathRefusal,
+    },
     RuntimeSigil(RuntimeSigilFailure),
     MissingAnchor(MissingGrantAnchor),
-    WorldSelector(GrantFailureWorldSelector),
+    WorldSelector {
+        selector: Selector,
+        requested: String,
+        relation: WorldRelation,
+    },
     EmptyPathSelector,
 }
-variant!(GrantFailure { UnknownVocabulary(GrantFailureUnknownVocabulary): "unknown-vocabulary", BareNameRequired(String): "bare-name-required", ProgramIsDirectory(Target): "program-is-directory", RootExclusion(Place): "root-exclusion", Unwalkable(GrantFailureUnwalkable): "unwalkable", GitPointer(GrantFailureGitPointer): "git-pointer", OutsideHome(GrantFailureOutsideHome): "outside-home", RelativeAnchor(GrantFailureRelativeAnchor): "relative-anchor", AbsolutePath(GrantFailureAbsolutePath): "absolute-path", Subpath(GrantFailureSubpath): "subpath", RuntimeSigil(RuntimeSigilFailure): "runtime-sigil", MissingAnchor(MissingGrantAnchor): "missing-anchor", WorldSelector(GrantFailureWorldSelector): "world-selector", EmptyPathSelector: "empty-path-selector" });
+variant!(GrantFailure {
+    UnknownVocabulary { vocabulary: "vocabulary", tag: "tag", offered: "offered" }: "unknown-vocabulary",
+    BareNameRequired(String): "bare-name-required",
+    ProgramIsDirectory(Target): "program-is-directory",
+    RootExclusion(Place): "root-exclusion",
+    Unwalkable { place: "place", cause: "cause" }: "unwalkable",
+    GitPointer { path: "path", cause: "cause" }: "git-pointer",
+    OutsideHome { anchor: "anchor", written: "written", resolved: "resolved", home: "home", xdg: "xdg", classification: "classification" }: "outside-home",
+    RelativeAnchor { anchor: "anchor", path: "path" }: "relative-anchor",
+    AbsolutePath { raw: "raw", cause: "cause" }: "absolute-path",
+    Subpath { anchor: "anchor", raw: "raw", cause: "cause" }: "subpath",
+    RuntimeSigil(RuntimeSigilFailure): "runtime-sigil",
+    MissingAnchor(MissingGrantAnchor): "missing-anchor",
+    WorldSelector { selector: "selector", requested: "requested", relation: "relation" }: "world-selector",
+    EmptyPathSelector: "empty-path-selector",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Utf8Subject {
@@ -300,7 +334,11 @@ pub enum Utf8Subject {
     CapturedOutput,
     Path(String),
 }
-variant!(Utf8Subject { Input: "input", CapturedOutput: "captured-output", Path(String): "path" });
+variant!(Utf8Subject {
+    Input: "input",
+    CapturedOutput: "captured-output",
+    Path(String): "path",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecJsonNumberFailure {
@@ -325,7 +363,10 @@ pub enum JsonValueFailure {
     Syntax(JsonSyntaxFailure),
     Number(CodecJsonNumberFailure),
 }
-variant!(JsonValueFailure { Syntax(JsonSyntaxFailure): "syntax", Number(CodecJsonNumberFailure): "number" });
+variant!(JsonValueFailure {
+    Syntax(JsonSyntaxFailure): "syntax",
+    Number(CodecJsonNumberFailure): "number",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonPointerCause {
@@ -333,7 +374,11 @@ pub enum JsonPointerCause {
     NoElement(Count),
     Scalar(JsonShape),
 }
-variant!(JsonPointerCause { MissingMember(Vec<String>): "missing-member", NoElement(Count): "no-element", Scalar(JsonShape): "scalar" });
+variant!(JsonPointerCause {
+    MissingMember(Vec<String>): "missing-member",
+    NoElement(Count): "no-element",
+    Scalar(JsonShape): "scalar",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -345,26 +390,70 @@ label!(LiteralOrRegex);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecFailure {
-    Utf8(CodecFailureUtf8),
+    Utf8 {
+        subject: Utf8Subject,
+        cause: Utf8Failure,
+    },
     JsonSyntax(JsonSyntaxFailure),
     JsonNumber(CodecJsonNumberFailure),
-    JsonPointer(CodecFailureJsonPointer),
-    JsonLine(CodecFailureJsonLine),
+    JsonPointer {
+        at: String,
+        token: String,
+        cause: JsonPointerCause,
+    },
+    JsonLine {
+        line: Count,
+        cause: JsonValueFailure,
+    },
     CsvDuplicateHeader(String),
     CsvNoColumns,
-    CsvKeys(CodecFailureCsvKeys),
-    CsvCell(CodecFailureCsvCell),
+    CsvKeys {
+        has_row: Count,
+        lacks_row: Count,
+        key: String,
+    },
+    CsvCell {
+        row: Count,
+        key: String,
+        found: ValueShape,
+    },
     CsvRead(CsvReadFailure),
     CsvFinalize(IoCause),
-    NotJson(CodecFailureNotJson),
+    NotJson {
+        leaf: OpaqueKind,
+        nested: bool,
+    },
     PosixSplit,
     PosixQuoteNul,
     PosixQuoteUnclassified(String),
     Regex(RegexFailure),
-    MatchCount(CodecFailureMatchCount),
+    MatchCount {
+        kind: LiteralOrRegex,
+        pattern: String,
+        matches: Count,
+    },
     EmptyReplacementPattern,
 }
-variant!(CodecFailure { Utf8(CodecFailureUtf8): "utf8", JsonSyntax(JsonSyntaxFailure): "json-syntax", JsonNumber(CodecJsonNumberFailure): "json-number", JsonPointer(CodecFailureJsonPointer): "json-pointer", JsonLine(CodecFailureJsonLine): "json-line", CsvDuplicateHeader(String): "csv-duplicate-header", CsvNoColumns: "csv-no-columns", CsvKeys(CodecFailureCsvKeys): "csv-keys", CsvCell(CodecFailureCsvCell): "csv-cell", CsvRead(CsvReadFailure): "csv-read", CsvFinalize(IoCause): "csv-finalize", NotJson(CodecFailureNotJson): "not-json", PosixSplit: "posix-split", PosixQuoteNul: "posix-quote-nul", PosixQuoteUnclassified(String): "posix-quote-unclassified", Regex(RegexFailure): "regex", MatchCount(CodecFailureMatchCount): "match-count", EmptyReplacementPattern: "empty-replacement-pattern" });
+variant!(CodecFailure {
+    Utf8 { subject: "subject", cause: "cause" }: "utf8",
+    JsonSyntax(JsonSyntaxFailure): "json-syntax",
+    JsonNumber(CodecJsonNumberFailure): "json-number",
+    JsonPointer { at: "at", token: "token", cause: "cause" }: "json-pointer",
+    JsonLine { line: "line", cause: "cause" }: "json-line",
+    CsvDuplicateHeader(String): "csv-duplicate-header",
+    CsvNoColumns: "csv-no-columns",
+    CsvKeys { has_row: "has-row", lacks_row: "lacks-row", key: "key" }: "csv-keys",
+    CsvCell { row: "row", key: "key", found: "found" }: "csv-cell",
+    CsvRead(CsvReadFailure): "csv-read",
+    CsvFinalize(IoCause): "csv-finalize",
+    NotJson { leaf: "leaf", nested: "nested" }: "not-json",
+    PosixSplit: "posix-split",
+    PosixQuoteNul: "posix-quote-nul",
+    PosixQuoteUnclassified(String): "posix-quote-unclassified",
+    Regex(RegexFailure): "regex",
+    MatchCount { kind: "kind", pattern: "pattern", matches: "matches" }: "match-count",
+    EmptyReplacementPattern: "empty-replacement-pattern",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsvPosition {
@@ -381,264 +470,23 @@ record!(CsvPosition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CsvReadFailure {
     Io(IoCause),
-    Utf8(CsvReadFailureUtf8),
-    UnequalLengths(CsvReadFailureUnequalLengths),
+    Utf8 {
+        position: Option<CsvPosition>,
+        field: Count,
+        valid_up_to: Count,
+    },
+    UnequalLengths {
+        position: Option<CsvPosition>,
+        expected: Count,
+        got: Count,
+    },
     Unclassified(String),
 }
-variant!(CsvReadFailure { Io(IoCause): "io", Utf8(CsvReadFailureUtf8): "utf8", UnequalLengths(CsvReadFailureUnequalLengths): "unequal-lengths", Unclassified(String): "unclassified" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeSigilFailureTilde {
-    pub suffix: String,
-}
-record!(RuntimeSigilFailureTilde { suffix: "suffix" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeSigilFailureXdg {
-    pub kind: XdgKind,
-    pub suffix: String,
-}
-record!(RuntimeSigilFailureXdg {
-    kind: "kind",
-    suffix: "suffix"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathFailureNotUnicode {
-    pub shown: String,
-}
-record!(PathFailureNotUnicode { shown: "shown" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathFailureNotWorkingDirectory {
-    /// Escaped native spelling, including quotes.
-    pub path: String,
-    pub rules: PathRules,
-}
-record!(PathFailureNotWorkingDirectory {
-    path: "path",
-    rules: "rules"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathFailureNoProcessCwd {
-    /// Escaped native spelling, including quotes.
-    pub path: String,
-}
-record!(PathFailureNoProcessCwd { path: "path" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathFailureGlob {
-    pub pattern: String,
-    pub cause: GlobFailure,
-}
-record!(PathFailureGlob {
-    pattern: "pattern",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GlobFailureHiddenOnly {
-    pub component: String,
-}
-record!(GlobFailureHiddenOnly {
-    component: "component"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GlobFailureSyntax {
-    pub component: String,
-    pub detail: String,
-}
-record!(GlobFailureSyntax {
-    component: "component",
-    detail: "detail"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureUnknownVocabulary {
-    pub vocabulary: Vocabulary,
-    pub tag: String,
-    pub offered: Vec<String>,
-}
-record!(GrantFailureUnknownVocabulary {
-    vocabulary: "vocabulary",
-    tag: "tag",
-    offered: "offered"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureUnwalkable {
-    pub place: Place,
-    pub cause: Box<IoCause>,
-}
-record!(GrantFailureUnwalkable {
-    place: "place",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureGitPointer {
-    pub path: String,
-    pub cause: GitPointerFailure,
-}
-record!(GrantFailureGitPointer {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureOutsideHome {
-    pub anchor: Anchor,
-    pub written: String,
-    pub resolved: String,
-    pub home: String,
-    pub xdg: Option<String>,
-    pub classification: HomeClassification,
-}
-record!(GrantFailureOutsideHome {
-    anchor: "anchor",
-    written: "written",
-    resolved: "resolved",
-    home: "home",
-    xdg: "xdg",
-    classification: "classification"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureRelativeAnchor {
-    pub anchor: Anchor,
-    pub path: String,
-}
-record!(GrantFailureRelativeAnchor {
-    anchor: "anchor",
-    path: "path"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureAbsolutePath {
-    pub raw: String,
-    pub cause: AbsolutePathRefusal,
-}
-record!(GrantFailureAbsolutePath {
-    raw: "raw",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureSubpath {
-    pub anchor: Anchor,
-    pub raw: String,
-    pub cause: RelativeSubpathRefusal,
-}
-record!(GrantFailureSubpath {
-    anchor: "anchor",
-    raw: "raw",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantFailureWorldSelector {
-    pub selector: Selector,
-    pub requested: String,
-    pub relation: WorldRelation,
-}
-record!(GrantFailureWorldSelector {
-    selector: "selector",
-    requested: "requested",
-    relation: "relation"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureUtf8 {
-    pub subject: Utf8Subject,
-    pub cause: Utf8Failure,
-}
-record!(CodecFailureUtf8 {
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureJsonPointer {
-    pub at: String,
-    pub token: String,
-    pub cause: JsonPointerCause,
-}
-record!(CodecFailureJsonPointer {
-    at: "at",
-    token: "token",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureJsonLine {
-    pub line: Count,
-    pub cause: JsonValueFailure,
-}
-record!(CodecFailureJsonLine {
-    line: "line",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureCsvKeys {
-    pub has_row: Count,
-    pub lacks_row: Count,
-    pub key: String,
-}
-record!(CodecFailureCsvKeys {
-    has_row: "has-row",
-    lacks_row: "lacks-row",
-    key: "key"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureCsvCell {
-    pub row: Count,
-    pub key: String,
-    pub found: ValueShape,
-}
-record!(CodecFailureCsvCell {
-    row: "row",
-    key: "key",
-    found: "found"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureMatchCount {
-    pub kind: LiteralOrRegex,
-    pub pattern: String,
-    pub matches: Count,
-}
-record!(CodecFailureMatchCount {
-    kind: "kind",
-    pattern: "pattern",
-    matches: "matches"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CsvReadFailureUtf8 {
-    pub position: Option<CsvPosition>,
-    pub field: Count,
-    pub valid_up_to: Count,
-}
-record!(CsvReadFailureUtf8 {
-    position: "position",
-    field: "field",
-    valid_up_to: "valid-up-to"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CsvReadFailureUnequalLengths {
-    pub position: Option<CsvPosition>,
-    pub expected: Count,
-    pub got: Count,
-}
-record!(CsvReadFailureUnequalLengths {
-    position: "position",
-    expected: "expected",
-    got: "got"
+variant!(CsvReadFailure {
+    Io(IoCause): "io",
+    Utf8 { position: "position", field: "field", valid_up_to: "valid-up-to" }: "utf8",
+    UnequalLengths { position: "position", expected: "expected", got: "got" }: "unequal-lengths",
+    Unclassified(String): "unclassified",
 });
 
 impl InvalidFailure {
@@ -659,108 +507,20 @@ impl InvalidFailure {
     }
 }
 
-impl ArityFailure {
-    pub fn describe(&self) -> String {
-        let (rule, count) = match self.expected {
-            CountRule::Exactly(count) => ("exactly", count),
-            CountRule::AtLeast(count) => ("at least", count),
-        };
-        format!(
-            "expected {rule} {}, got {}",
-            plural(count.to_u64(), "argument"),
-            self.got
-        )
-    }
-}
-
-impl NumberRange {
-    pub fn describe(&self) -> String {
-        match (self.minimum, self.maximum) {
-            (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
-                format!(
-                    "must be at least {min}, got {}",
-                    number_description(self.value)
-                )
-            }
-            (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
-                format!(
-                    "must be at most {max}, got {}",
-                    number_description(self.value)
-                )
-            }
-            _ => format!(
-                "{} is outside {}..={}",
-                number_description(self.value),
-                number_description(self.minimum),
-                number_description(self.maximum)
-            ),
-        }
-    }
-}
-
-impl AddressableRange {
-    pub fn describe(&self) -> String {
-        format!("range {}..{} cannot be addressed", self.start, self.end)
-    }
-}
-
-impl HalfOpenRange {
-    pub fn describe(&self) -> String {
-        format!(
-            "end must be greater than start (the range [start, end) is half-open), got start={}, end={}",
-            self.start, self.end
-        )
-    }
-}
-
-impl NonData {
-    pub fn describe(&self) -> String {
-        if self.nested {
-            format!(
-                "expected plain data, but the value contains {}",
-                indefinite(<&str>::from(self.leaf))
-            )
-        } else {
-            format!(
-                "expected plain data, found {}",
-                indefinite(<&str>::from(self.leaf))
-            )
-        }
-    }
-}
-
-impl Multiline {
-    pub fn describe(&self) -> String {
-        format!("lines: {}", self.lines)
-    }
-}
-
-impl NumberFailure {
-    pub fn describe(&self) -> String {
-        let text = self.text.escape_debug();
-        match (self.target, self.why) {
-            (IntOrFloat::Int, NumberFault::Syntax) => {
-                format!("'{text}' is not a valid integer")
-            }
-            (IntOrFloat::Int, NumberFault::OutOfRange) => {
-                format!("integer '{text}' is outside the integer range")
-            }
-            (IntOrFloat::Float, NumberFault::Syntax) => {
-                format!("'{text}' is not a valid number")
-            }
-            (_, NumberFault::NonFinite) => format!("'{text}' is not a finite number"),
-            (IntOrFloat::Float, NumberFault::OutOfRange) => {
-                format!("number '{text}' is outside the Float range")
-            }
-        }
-    }
-}
-
 impl InvalidCause {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Shape(shape) => shape.describe(),
-            Self::Arity(cause) => cause.describe(),
+            Self::Arity { expected, got } => {
+                let (rule, count) = match *expected {
+                    CountRule::Exactly(count) => ("exactly", count),
+                    CountRule::AtLeast(count) => ("at least", count),
+                };
+                format!(
+                    "expected {rule} {}, got {got}",
+                    plural(count.to_u64(), "argument")
+                )
+            }
             Self::MissingField(name) => format!("missing required field {name:?}"),
             Self::UnknownField(field) => {
                 let near = near_names(&field.field, field.offered.iter().map(String::as_str), 2);
@@ -794,14 +554,64 @@ impl InvalidCause {
                 payload.tag,
                 payload.found.describe()
             ),
-            Self::Range(cause) => cause.describe(),
-            Self::AddressableRange(cause) => cause.describe(),
-            Self::HalfOpenRange(cause) => cause.describe(),
-            Self::NonData(cause) => cause.describe(),
+            Self::Range {
+                value,
+                minimum,
+                maximum,
+            } => match (*minimum, *maximum) {
+                (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
+                    format!("must be at least {min}, got {}", number_description(*value))
+                }
+                (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
+                    format!("must be at most {max}, got {}", number_description(*value))
+                }
+                _ => format!(
+                    "{} is outside {}..={}",
+                    number_description(*value),
+                    number_description(*minimum),
+                    number_description(*maximum)
+                ),
+            },
+            Self::AddressableRange { start, end } => {
+                format!("range {start}..{end} cannot be addressed")
+            }
+            Self::HalfOpenRange { start, end } => format!(
+                "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
+            ),
+            Self::NonData { leaf, nested } => {
+                if *nested {
+                    format!(
+                        "expected plain data, but the value contains {}",
+                        indefinite(<&str>::from(*leaf))
+                    )
+                } else {
+                    format!(
+                        "expected plain data, found {}",
+                        indefinite(<&str>::from(*leaf))
+                    )
+                }
+            }
             Self::TitleRequired => "a title is required".into(),
             Self::Empty => "must not be empty".into(),
-            Self::Multiline(lines) => format!("expected one line, got {} lines", lines.lines),
-            Self::Number(cause) => cause.describe(),
+            Self::Multiline(lines) => format!("expected one line, got {lines} lines"),
+            Self::Number { text, target, why } => {
+                let text = text.escape_debug();
+                match (*target, *why) {
+                    (IntOrFloat::Int, NumberFault::Syntax) => {
+                        format!("'{text}' is not a valid integer")
+                    }
+                    (IntOrFloat::Int, NumberFault::OutOfRange) => {
+                        format!("integer '{text}' is outside the integer range")
+                    }
+                    (IntOrFloat::Float, NumberFault::Syntax) => {
+                        format!("'{text}' is not a valid number")
+                    }
+                    (_, NumberFault::NonFinite) => format!("'{text}' is not a finite number"),
+                    (IntOrFloat::Float, NumberFault::OutOfRange) => {
+                        format!("number '{text}' is outside the Float range")
+                    }
+                }
+            }
             Self::NonIntegral(number) => format!("{number} is not integral"),
             Self::IntegerRange(number) => format!("{number} is outside the integer range"),
             Self::EmptyPath => "a path must not be empty".into(),
@@ -828,29 +638,28 @@ impl InvalidCause {
 }
 
 impl AdmissionFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let place = if self.pointer.is_empty() {
             "the value".to_owned()
         } else {
             format!("the value at `{}`", self.pointer)
         };
         match &self.cause {
-            AdmissionCause::Uses(uses) => format!(
+            AdmissionCause::Uses { found, expected } => format!(
                 "{place} is {}, but this script uses it as {}",
-                uses.found.describe(),
-                uses.expected.describe()
+                found.describe(),
+                expected.describe()
             ),
             AdmissionCause::NoField(name) => {
                 format!("{place} has no field {name:?}, which this script reads")
             }
-            AdmissionCause::ExtraField(extra) => {
-                let fields = if extra.fields.is_empty() {
+            AdmissionCause::ExtraField { field, fields } => {
+                let fields = if fields.is_empty() {
                     "no fields".into()
                 } else {
                     format!(
                         "exactly the fields {}",
-                        extra
-                            .fields
+                        fields
                             .iter()
                             .map(|field| format!("{field:?}"))
                             .collect::<Vec<_>>()
@@ -858,11 +667,14 @@ impl AdmissionFailure {
                     )
                 };
                 format!(
-                    "{place} has a field {:?}, but this script uses it as a record with {fields}",
-                    extra.field
+                    "{place} has a field {field:?}, but this script uses it as a record with {fields}"
                 )
             }
-            AdmissionCause::Shares(shares) => {
+            AdmissionCause::Shares {
+                other,
+                other_side,
+                side,
+            } => {
                 let at = |pointer: &str| {
                     if pointer.is_empty() {
                         "the whole value".to_owned()
@@ -870,68 +682,24 @@ impl AdmissionFailure {
                         code(pointer)
                     }
                 };
-                let side = |side| match side {
+                let label = |side| match side {
                     NumberOrText::Number => "a number",
                     NumberOrText::Text => "text",
                 };
                 format!(
                     "{} is {} and {} is {}, and this script compares them",
-                    at(&shares.other),
-                    side(shares.other_side),
+                    at(other),
+                    label(*other_side),
                     at(&self.pointer),
-                    side(shares.side)
+                    label(*side)
                 )
             }
         }
     }
 }
 
-impl AdmissionUses {
-    pub fn describe(&self) -> String {
-        format!(
-            "found: {}, expected: {}",
-            self.found.describe(),
-            self.expected.describe()
-        )
-    }
-}
-
-impl AdmissionExtraField {
-    pub fn describe(&self) -> String {
-        format!("field: {}, fields: {}", self.field, self.fields.join(", "))
-    }
-}
-
-impl AdmissionShares {
-    pub fn describe(&self) -> String {
-        format!(
-            "other: {}, other side: {}, side: {}",
-            self.other,
-            <&str>::from(self.other_side),
-            <&str>::from(self.side)
-        )
-    }
-}
-
-impl AdmissionCause {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Uses(value) => format!("uses: {}", value.describe()),
-            Self::NoField(value) => format!("no field: {value}"),
-            Self::ExtraField(value) => format!("extra field: {}", value.describe()),
-            Self::Shares(value) => format!("shares: {}", value.describe()),
-        }
-    }
-}
-
-impl AdmissionAdvice {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl Vocabulary {
-    pub fn noun(&self) -> &'static str {
+    pub(crate) fn noun(self) -> &'static str {
         match self {
             Self::Place => "place",
             Self::ExecTarget => "exec target",
@@ -944,7 +712,7 @@ impl Vocabulary {
         }
     }
 
-    pub fn miss(&self, tag: &str) -> Option<String> {
+    pub(crate) fn miss(self, tag: &str) -> Option<String> {
         const FS_TAKES: &str = "fs lists take places such as `` `absolute `` or `` `cwd ``";
         match self {
             Self::Place => match tag {
@@ -976,32 +744,10 @@ impl Vocabulary {
             | Self::HookEvent => None,
         }
     }
-
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl AbsolutePathRefusal {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl RelativeSubpathRefusal {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl HomeClassification {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
 }
 
 impl MissingGrantAnchor {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> String {
         match self {
             Self::Home => format!(
                 "HOME is unset, so {} and {} places in the policy can't be resolved.  Set HOME in the environment, or replace the home-relative places in the policy with {} paths.",
@@ -1019,21 +765,43 @@ impl MissingGrantAnchor {
 }
 
 impl WorldRelation {
-    pub fn describe(&self) -> String {
+    fn describe(self) -> &'static str {
         match self {
             Self::Root => "the filesystem root",
             Self::Home => "the home directory itself",
             Self::AncestorOfHome => "an ancestor of the home directory",
         }
-        .into()
     }
 }
 
 impl RuntimeSigilFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Tilde(value) => value.describe(),
-            Self::Xdg(value) => value.describe(),
+            Self::Tilde(suffix) => {
+                let suffix = relative_suffix(suffix, PathRules::Windows);
+                let rest = if suffix.is_empty() {
+                    ".".into()
+                } else {
+                    quote_word(suffix)
+                };
+                format!(
+                    "'~' is not expanded in a grant; for a path under the home directory write {}",
+                    code(&format!("`home {rest}"))
+                )
+            }
+            Self::Xdg { kind, suffix } => {
+                let suffix = relative_suffix(suffix, PathRules::Windows);
+                let rest = if suffix.is_empty() {
+                    ".".into()
+                } else {
+                    quote_word(suffix)
+                };
+                format!(
+                    "{} is not expanded in a grant; write {}",
+                    code(&format!("`xdg:{}", <&str>::from(*kind))),
+                    code(&format!("`{} {rest}", Anchor::Xdg(*kind).tag()))
+                )
+            }
             Self::UnknownXdg(token) => format!(
                 "unknown xdg token '{token}'; the places are {}. Did you mean one of those?",
                 XdgKind::VARIANTS
@@ -1046,43 +814,87 @@ impl RuntimeSigilFailure {
     }
 }
 
-impl GitPointerFailure {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::NoGitdirLine => "no gitdir line".to_owned(),
-            Self::Unclaimed(value) => format!("unclaimed: {value}"),
-            Self::Unreadable(value) => format!("unreadable: {}", value.as_ref().describe()),
-        }
-    }
-}
-
 impl PathFailure {
     pub fn describe(&self) -> String {
         match self {
-            Self::NotUnicode(value) => value.describe(),
-            Self::NotWorkingDirectory(value) => value.describe(),
-            Self::NoProcessCwd(value) => value.describe(),
-            Self::Glob(value) => value.describe(),
+            Self::NotUnicode(shown) => format!("{shown} is not UTF-8"),
+            Self::NotWorkingDirectory { path, rules } => format!(
+                "{path} cannot be a working directory: it is not an absolute path{}",
+                match rules {
+                    PathRules::Posix => "",
+                    PathRules::Windows => " on a drive or a share",
+                }
+            ),
+            Self::NoProcessCwd(path) => {
+                format!("cannot resolve {path}: the process has no working directory")
+            }
+            Self::Glob { pattern, cause } => {
+                format!("{}: {}", code(&quote_word(pattern)), cause.describe())
+            }
         }
     }
 }
 
 impl GlobFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::ParentAfterWildcard => "'..' climbs only before the first wildcard".to_owned(),
-            Self::HiddenOnly(value) => value.describe(),
-            Self::Syntax(value) => value.describe(),
+            Self::HiddenOnly(component) => format!(
+                "a wildcard never matches a name starting with '.', and {} matches nothing else",
+                code(&quote_word(component))
+            ),
+            Self::Syntax { component, detail } => {
+                format!(
+                    "{} is not a valid pattern: {detail}",
+                    code(&quote_word(component))
+                )
+            }
         }
     }
 }
 
 impl GrantFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::UnknownVocabulary(value) => value.describe(),
+            Self::UnknownVocabulary {
+                vocabulary,
+                tag,
+                offered,
+            } => {
+                let known = offered
+                    .iter()
+                    .map(|tag| format!("{TAG_PREFIX}{tag}"))
+                    .collect::<Vec<_>>();
+                let nearest = near_names(
+                    tag,
+                    known.iter().map(|tag| tag.trim_start_matches(TAG_PREFIX)),
+                    1,
+                );
+                let near = known
+                    .iter()
+                    .filter(|tag| nearest.contains(&tag.trim_start_matches(TAG_PREFIX)))
+                    .collect::<Vec<_>>();
+                let suggestion = match near[..] {
+                    [near] if vocabulary.miss(tag).is_none() => {
+                        format!(" (did you mean {}?)", code(near))
+                    }
+                    _ => String::new(),
+                };
+                let noun = indefinite(vocabulary.noun());
+                format!(
+                    "{} is not {noun}; {noun} is one of {}{suggestion}",
+                    code(&format!("{TAG_PREFIX}{tag}")),
+                    known
+                        .iter()
+                        .map(|tag| code(tag))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
             Self::BareNameRequired(name) => format!(
-                "{} takes a bare command name, not {}", code("`name"), quote_word(name)
+                "{} takes a bare command name, not {}",
+                code("`name"),
+                quote_word(name)
             ),
             Self::ProgramIsDirectory(Target::File(place))
                 if place.anchor == Anchor::Absolute && place.payload == "/" =>
@@ -1097,15 +909,122 @@ impl GrantFailure {
                 "'{}' is the filesystem root, and excluding the root excludes every path",
                 place.payload
             ),
-            Self::Unwalkable(value) => value.describe(),
-            Self::GitPointer(value) => value.describe(),
-            Self::OutsideHome(value) => value.describe(),
-            Self::RelativeAnchor(value) => value.describe(),
-            Self::AbsolutePath(value) => value.describe(),
-            Self::Subpath(value) => value.describe(),
+            Self::Unwalkable { place, cause } => format!(
+                "ral cannot resolve '{}', which the grant names: {}",
+                place.payload,
+                cause.describe()
+            ),
+            Self::GitPointer { path, cause } => {
+                let gitdir = code("`gitdir");
+                match cause {
+                    GitPointerFailure::Unclaimed(target) => format!(
+                        "the .git file at '{path}' points at '{target}', but that directory does not name this working tree back, so {gitdir} will not grant it; a pointer written inside the tree would otherwise choose the grant."
+                    ),
+                    GitPointerFailure::NoGitdirLine => format!(
+                        "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for {gitdir} to name."
+                    ),
+                    GitPointerFailure::Unreadable(cause) => format!(
+                        "the .git file at '{path}' cannot be read ({}), so {gitdir} cannot say which git directory the grant covers.",
+                        cause.describe()
+                    ),
+                }
+            }
+            Self::OutsideHome {
+                anchor,
+                written,
+                resolved,
+                home,
+                xdg,
+                classification,
+            } => {
+                let anchor_code = code(&format!("`{}", anchor.tag()));
+                let var = match anchor {
+                    Anchor::Xdg(kind) => kind.env_var().into(),
+                    _ => anchor.tag(),
+                };
+                let clause = match xdg {
+                    None => format!(
+                        "{var} is unset, so the default base was used. Is HOME ({home:?}) set correctly?"
+                    ),
+                    Some(value) => format!(
+                        "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {anchor_code} in the policy with an {} path.",
+                        code("`absolute")
+                    ),
+                };
+                let via = if written == resolved {
+                    String::new()
+                } else {
+                    format!(" (written {written:?})")
+                };
+                match classification {
+                    HomeClassification::Absolute => format!(
+                        "{anchor_code} resolves to {resolved:?}{via}, outside HOME ({home:?}); refusing to widen the grant.  {clause}"
+                    ),
+                    HomeClassification::Relative => format!(
+                        "{anchor_code} resolves to {resolved:?}{via}, but HOME ({home:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}"
+                    ),
+                }
+            }
+            Self::RelativeAnchor { anchor, path } => format!(
+                "{} freezes to the relative path '{path}'; an anchor must be absolute. Is HOME or TMPDIR relative?",
+                code(&format!("`{}", anchor.tag()))
+            ),
+            Self::AbsolutePath { raw, cause } => {
+                let word = quote_word(raw);
+                match cause {
+                    AbsolutePathRefusal::Malformed => format!(
+                        "{word} is no well-formed UNC or verbatim path; a UNC path needs a server and a share, as in '\\\\server\\share\\x'; a verbatim path is '\\\\?\\C:\\x' or '\\\\?\\UNC\\server\\share\\x'.  A '?' is no server name, '.' and '..' are neither a server nor a share name, and device paths are not accepted"
+                    ),
+                    AbsolutePathRefusal::MixedHead => format!(
+                        "{word} opens with two different separators, which Windows reads as a UNC or device path and POSIX does not"
+                    ),
+                    AbsolutePathRefusal::NtObject => format!("{word} is an NT object-manager path"),
+                    AbsolutePathRefusal::Driveless => format!("{word} names no drive"),
+                    AbsolutePathRefusal::DriveRelative => format!("{word} is drive-relative"),
+                    AbsolutePathRefusal::ForeignOrRelative => {
+                        format!("{word} is not an absolute path")
+                    }
+                }
+            }
+            Self::Subpath { anchor, raw, cause } => {
+                let tag = anchor.tag();
+                let this = code(&format!("`{tag}"));
+                let word = quote_word(raw);
+                let drive = code("`absolute 'C:\\…'");
+                match cause {
+                    RelativeSubpathRefusal::Empty => format!(
+                        "{this} needs a path; write {} for the anchor itself",
+                        code(&format!("`{tag} ."))
+                    ),
+                    RelativeSubpathRefusal::Drive => {
+                        format!("{this} takes a relative path, not {word}; a drive belongs in {drive}")
+                    }
+                    RelativeSubpathRefusal::MixedHead => format!(
+                        "{this} takes a relative path, not {word}, which opens with two different separators"
+                    ),
+                    RelativeSubpathRefusal::Rooted => format!(
+                        "{this} takes a relative path, not {word}; for {word} write {}",
+                        code(&format!("`absolute {word}"))
+                    ),
+                    RelativeSubpathRefusal::NtObject => format!(
+                        "{this} takes a relative path, not {word}, an NT object-manager path, which no grant can name"
+                    ),
+                    RelativeSubpathRefusal::Driveless => format!(
+                        "{this} takes a relative path, not {word}, which names no drive; a drive belongs in {drive}"
+                    ),
+                }
+            }
             Self::RuntimeSigil(value) => value.describe(),
             Self::MissingAnchor(value) => value.describe(),
-            Self::WorldSelector(value) => value.describe(),
+            Self::WorldSelector {
+                selector,
+                requested,
+                relation,
+            } => format!(
+                "{requested} resolves to {}, so {} would run and read all of it.",
+                relation.describe(),
+                code(&format!("`dir `{selector}", selector = selector.name()))
+            ),
             Self::EmptyPathSelector => format!(
                 "{} expands to zero absolute directories; PATH is empty, unset, or contains only relative entries",
                 code("`path")
@@ -1114,18 +1033,8 @@ impl GrantFailure {
     }
 }
 
-impl Utf8Subject {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Input => "input".to_owned(),
-            Self::CapturedOutput => "captured output".to_owned(),
-            Self::Path(value) => format!("path: {value}"),
-        }
-    }
-}
-
 impl CodecJsonNumberFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self.cause {
             JsonValueNumberCause::OutOfI64 => format!(
                 "integer {} is outside the supported integer range",
@@ -1139,14 +1048,8 @@ impl CodecJsonNumberFailure {
     }
 }
 
-impl JsonValueNumberCause {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl JsonValueFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Syntax(value) => value.describe(),
             Self::Number(value) => value.describe(),
@@ -1154,40 +1057,91 @@ impl JsonValueFailure {
     }
 }
 
-impl JsonPointerCause {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::MissingMember(value) => format!("missing member: {}", value.join(", ")),
-            Self::NoElement(value) => format!("no element: {value}"),
-            Self::Scalar(value) => format!("scalar: {}", <&str>::from(*value).to_owned()),
-        }
-    }
-}
-
 impl LiteralOrRegex {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl CodecFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::Utf8(value) => value.describe(),
+            Self::Utf8 { subject, cause } => match subject {
+                Utf8Subject::Input => format!("input is not valid UTF-8: {}", cause.describe()),
+                Utf8Subject::CapturedOutput => format!(
+                    "captured output is not valid UTF-8 text: {}",
+                    cause.describe()
+                ),
+                Utf8Subject::Path(path) => {
+                    format!("'{path}' is not valid UTF-8: {}", cause.describe())
+                }
+            },
             Self::JsonSyntax(value) => value.describe(),
             Self::JsonNumber(value) => value.describe(),
-            Self::JsonPointer(value) => value.describe(),
-            Self::JsonLine(value) => value.describe(),
+            Self::JsonPointer { at, token, cause } => {
+                let here = if at.is_empty() {
+                    "the document".into()
+                } else {
+                    format!("`{at}`")
+                };
+                match cause {
+                    JsonPointerCause::MissingMember(keys) => format!(
+                        "{here} has no member `{token}`; its keys are {}",
+                        if keys.is_empty() {
+                            "none".into()
+                        } else {
+                            keys.iter()
+                                .map(|key| format!("`{key}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        }
+                    ),
+                    JsonPointerCause::NoElement(count) => format!(
+                        "{here} has {}, none numbered `{token}`",
+                        plural(count.to_u64(), "element")
+                    ),
+                    JsonPointerCause::Scalar(shape) => format!(
+                        "{here} is {}, which has nothing at `{token}`",
+                        match shape {
+                            JsonShape::Null => "null",
+                            JsonShape::Bool => "a boolean",
+                            JsonShape::Number => "a number",
+                            JsonShape::String => "text",
+                            JsonShape::Array => "an array",
+                            JsonShape::Object => "an object",
+                        }
+                    ),
+                }
+            }
+            Self::JsonLine { line, cause } => format!("input line {line}: {}", cause.describe()),
             Self::CsvDuplicateHeader(value) => format!("duplicate header column {value:?}"),
             Self::CsvNoColumns => {
                 "the row at index 0 has no keys, and CSV cannot write a row of no columns"
                     .to_owned()
             }
-            Self::CsvKeys(value) => value.describe(),
-            Self::CsvCell(value) => value.describe(),
+            Self::CsvKeys {
+                has_row,
+                lacks_row,
+                key,
+            } => format!(
+                "the row at index {has_row} has the key {key:?}, but the row at index {lacks_row} does not"
+            ),
+            Self::CsvCell { row, key, found } => format!(
+                "the cell `{key}` of the row at index {row} is {}; a CSV cell is text, a number or a boolean",
+                found.describe()
+            ),
             Self::CsvRead(value) => value.describe(),
             Self::CsvFinalize(value) => format!("CSV finalization failed: {}", value.describe()),
-            Self::NotJson(value) => value.describe(),
+            Self::NotJson { leaf, nested } => {
+                if *nested {
+                    format!(
+                        "cannot encode a value containing {} as JSON",
+                        indefinite(<&str>::from(*leaf))
+                    )
+                } else {
+                    format!("cannot encode {} as JSON", indefinite(<&str>::from(*leaf)))
+                }
+            }
             Self::PosixSplit => "unclosed quote or trailing escape".to_owned(),
             Self::PosixQuoteNul => {
                 "cannot quote a string containing NUL for a POSIX shell".to_owned()
@@ -1196,14 +1150,22 @@ impl CodecFailure {
                 format!("posix quote unclassified: {value}")
             }
             Self::Regex(value) => value.describe(),
-            Self::MatchCount(value) => value.describe(),
+            Self::MatchCount {
+                kind,
+                pattern,
+                matches,
+            } => format!(
+                "{} pattern {pattern:?} matches {}",
+                kind.describe(),
+                plural(matches.to_u64(), "time")
+            ),
             Self::EmptyReplacementPattern => "'from' must be non-empty".to_owned(),
         }
     }
 }
 
 impl CsvPosition {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         format!(
             "byte: {}, line: {}, record: {}",
             self.byte, self.line, self.record
@@ -1212,427 +1174,46 @@ impl CsvPosition {
 }
 
 impl CsvReadFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Io(value) => format!("CSV reading failed: {}", value.describe()),
-            Self::Utf8(value) => value.describe(),
-            Self::UnequalLengths(value) => value.describe(),
+            Self::Utf8 {
+                position,
+                field,
+                valid_up_to,
+            } => {
+                let position = position.as_ref().map_or_else(String::new, |position| {
+                    format!(" ({})", position.describe())
+                });
+                format!(
+                    "CSV field {field} is not valid UTF-8 at byte offset {valid_up_to}{position}"
+                )
+            }
+            Self::UnequalLengths {
+                position,
+                expected,
+                got,
+            } => {
+                let subject = position.as_ref().map_or_else(
+                    || "a CSV record".into(),
+                    |position| format!("line {}", position.line),
+                );
+                let position = position.as_ref().map_or_else(String::new, |position| {
+                    format!(" (byte {}, record {})", position.byte, position.record)
+                });
+                format!(
+                    "{subject} has {}, but the header has {}{position}",
+                    plural(got.to_u64(), "field"),
+                    plural(expected.to_u64(), "field")
+                )
+            }
             Self::Unclassified(value) => format!("CSV reading failed: {value}"),
         }
     }
 }
 
-impl RuntimeSigilFailureTilde {
-    pub fn describe(&self) -> String {
-        let suffix = relative_suffix(&self.suffix, PathRules::Windows);
-        let rest = if suffix.is_empty() {
-            ".".into()
-        } else {
-            quote_word(suffix)
-        };
-        format!(
-            "'~' is not expanded in a grant; for a path under the home directory write {}",
-            code(&format!("`home {rest}"))
-        )
-    }
-}
-
-impl RuntimeSigilFailureXdg {
-    pub fn describe(&self) -> String {
-        let suffix = relative_suffix(&self.suffix, PathRules::Windows);
-        let rest = if suffix.is_empty() {
-            ".".into()
-        } else {
-            quote_word(suffix)
-        };
-        format!(
-            "{} is not expanded in a grant; write {}",
-            code(&format!("`xdg:{}", <&str>::from(self.kind))),
-            code(&format!("`{} {rest}", Anchor::Xdg(self.kind).tag()))
-        )
-    }
-}
-
-impl PathFailureNotUnicode {
-    pub fn describe(&self) -> String {
-        format!("{} is not UTF-8", self.shown)
-    }
-}
-
-impl PathFailureNotWorkingDirectory {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} cannot be a working directory: it is not an absolute path{}",
-            self.path,
-            match self.rules {
-                PathRules::Posix => "",
-                PathRules::Windows => " on a drive or a share",
-            }
-        )
-    }
-}
-
-impl PathFailureNoProcessCwd {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot resolve {}: the process has no working directory",
-            self.path
-        )
-    }
-}
-
-impl PathFailureGlob {
-    pub fn describe(&self) -> String {
-        format!(
-            "{}: {}",
-            code(&quote_word(&self.pattern)),
-            self.cause.describe()
-        )
-    }
-}
-
-impl GlobFailureHiddenOnly {
-    pub fn describe(&self) -> String {
-        format!(
-            "a wildcard never matches a name starting with '.', and {} matches nothing else",
-            code(&quote_word(&self.component))
-        )
-    }
-}
-
-impl GlobFailureSyntax {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} is not a valid pattern: {}",
-            code(&quote_word(&self.component)),
-            self.detail
-        )
-    }
-}
-
-impl GrantFailureUnknownVocabulary {
-    pub fn describe(&self) -> String {
-        let known = self
-            .offered
-            .iter()
-            .map(|tag| format!("{TAG_PREFIX}{tag}"))
-            .collect::<Vec<_>>();
-        let nearest = near_names(
-            &self.tag,
-            known.iter().map(|tag| tag.trim_start_matches(TAG_PREFIX)),
-            1,
-        );
-        let near = known
-            .iter()
-            .filter(|tag| nearest.contains(&tag.trim_start_matches(TAG_PREFIX)))
-            .collect::<Vec<_>>();
-        let suggestion = match near[..] {
-            [near] if self.vocabulary.miss(&self.tag).is_none() => {
-                format!(" (did you mean {}?)", code(near))
-            }
-            _ => String::new(),
-        };
-        let noun = indefinite(self.vocabulary.noun());
-        format!(
-            "{} is not {noun}; {noun} is one of {}{suggestion}",
-            code(&format!("{TAG_PREFIX}{}", self.tag)),
-            known
-                .iter()
-                .map(|tag| code(tag))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    }
-}
-
-impl GrantFailureUnwalkable {
-    pub fn describe(&self) -> String {
-        format!(
-            "ral cannot resolve '{}', which the grant names: {}",
-            self.place.payload,
-            self.cause.describe()
-        )
-    }
-}
-
-impl GrantFailureGitPointer {
-    pub fn describe(&self) -> String {
-        let path = &self.path;
-        let gitdir = code("`gitdir");
-        match &self.cause {
-            GitPointerFailure::Unclaimed(target) => format!(
-                "the .git file at '{path}' points at '{target}', but that directory does not name this working tree back, so {gitdir} will not grant it; a pointer written inside the tree would otherwise choose the grant."
-            ),
-            GitPointerFailure::NoGitdirLine => format!(
-                "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for {gitdir} to name."
-            ),
-            GitPointerFailure::Unreadable(cause) => format!(
-                "the .git file at '{path}' cannot be read ({}), so {gitdir} cannot say which git directory the grant covers.",
-                cause.describe()
-            ),
-        }
-    }
-}
-
-impl GrantFailureOutsideHome {
-    pub fn describe(&self) -> String {
-        let anchor = code(&format!("`{}", self.anchor.tag()));
-        let var = match self.anchor {
-            Anchor::Xdg(kind) => kind.env_var().into(),
-            _ => self.anchor.tag(),
-        };
-        let clause = match &self.xdg {
-            None => format!(
-                "{var} is unset, so the default base was used. Is HOME ({:?}) set correctly?",
-                self.home
-            ),
-            Some(value) => format!(
-                "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {anchor} in the policy with an {} path.",
-                code("`absolute")
-            ),
-        };
-        let via = if self.written == self.resolved {
-            String::new()
-        } else {
-            format!(" (written {:?})", self.written)
-        };
-        match self.classification {
-            HomeClassification::Absolute => format!(
-                "{anchor} resolves to {:?}{via}, outside HOME ({:?}); refusing to widen the grant.  {clause}",
-                self.resolved, self.home
-            ),
-            HomeClassification::Relative => format!(
-                "{anchor} resolves to {:?}{via}, but HOME ({:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}",
-                self.resolved, self.home
-            ),
-        }
-    }
-}
-
-impl GrantFailureRelativeAnchor {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} freezes to the relative path '{}'; an anchor must be absolute. Is HOME or TMPDIR relative?",
-            code(&format!("`{}", self.anchor.tag())),
-            self.path
-        )
-    }
-}
-
-impl GrantFailureAbsolutePath {
-    pub fn describe(&self) -> String {
-        let word = quote_word(&self.raw);
-        match self.cause {
-            AbsolutePathRefusal::Malformed => format!(
-                "{word} is no well-formed UNC or verbatim path; a UNC path needs a server and a share, as in '\\\\server\\share\\x'; a verbatim path is '\\\\?\\C:\\x' or '\\\\?\\UNC\\server\\share\\x'.  A '?' is no server name, '.' and '..' are neither a server nor a share name, and device paths are not accepted"
-            ),
-            AbsolutePathRefusal::MixedHead => format!(
-                "{word} opens with two different separators, which Windows reads as a UNC or device path and POSIX does not"
-            ),
-            AbsolutePathRefusal::NtObject => format!("{word} is an NT object-manager path"),
-            AbsolutePathRefusal::Driveless => format!("{word} names no drive"),
-            AbsolutePathRefusal::DriveRelative => format!("{word} is drive-relative"),
-            AbsolutePathRefusal::ForeignOrRelative => format!("{word} is not an absolute path"),
-        }
-    }
-
-    pub fn advice(&self) -> Option<String> {
-        let abs = |rest: &str| code(&format!("`absolute {rest}"));
-        Some(match self.cause {
-            AbsolutePathRefusal::Malformed => return None,
-            AbsolutePathRefusal::MixedHead => {
-                format!("write {} or {}", abs("'\\\\server\\share\\x'"), abs("/x"))
-            }
-            AbsolutePathRefusal::NtObject => {
-                format!("no grant can name one; write {}", abs("'C:\\x'"))
-            }
-            AbsolutePathRefusal::Driveless => format!("write {}", abs("'C:\\x'")),
-            AbsolutePathRefusal::DriveRelative => format!("write {}", abs("'C:\\…'")),
-            AbsolutePathRefusal::ForeignOrRelative => format!(
-                "{} needs an absolute path; for a path under the working directory write {}",
-                code("`absolute"),
-                code(&format!("`cwd {}", quote_word(&self.raw)))
-            ),
-        })
-    }
-}
-
-impl GrantFailureSubpath {
-    pub fn describe(&self) -> String {
-        let tag = self.anchor.tag();
-        let this = code(&format!("`{tag}"));
-        let word = quote_word(&self.raw);
-        let drive = code("`absolute 'C:\\…'");
-        match self.cause {
-            RelativeSubpathRefusal::Empty => format!(
-                "{this} needs a path; write {} for the anchor itself",
-                code(&format!("`{tag} ."))
-            ),
-            RelativeSubpathRefusal::Drive => {
-                format!("{this} takes a relative path, not {word}; a drive belongs in {drive}")
-            }
-            RelativeSubpathRefusal::MixedHead => format!(
-                "{this} takes a relative path, not {word}, which opens with two different separators"
-            ),
-            RelativeSubpathRefusal::Rooted => format!(
-                "{this} takes a relative path, not {word}; for {word} write {}",
-                code(&format!("`absolute {word}"))
-            ),
-            RelativeSubpathRefusal::NtObject => format!(
-                "{this} takes a relative path, not {word}, an NT object-manager path, which no grant can name"
-            ),
-            RelativeSubpathRefusal::Driveless => format!(
-                "{this} takes a relative path, not {word}, which names no drive; a drive belongs in {drive}"
-            ),
-        }
-    }
-}
-
-impl GrantFailureWorldSelector {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} resolves to {}, so {} would run and read all of it.",
-            self.requested,
-            self.relation.describe(),
-            code(&format!(
-                "`dir `{selector}",
-                selector = self.selector.name()
-            ))
-        )
-    }
-}
-
-impl CodecFailureUtf8 {
-    pub fn describe(&self) -> String {
-        match &self.subject {
-            Utf8Subject::Input => format!("input is not valid UTF-8: {}", self.cause.describe()),
-            Utf8Subject::CapturedOutput => format!(
-                "captured output is not valid UTF-8 text: {}",
-                self.cause.describe()
-            ),
-            Utf8Subject::Path(path) => {
-                format!("'{path}' is not valid UTF-8: {}", self.cause.describe())
-            }
-        }
-    }
-}
-
-impl CodecFailureJsonPointer {
-    pub fn describe(&self) -> String {
-        let here = if self.at.is_empty() {
-            "the document".into()
-        } else {
-            format!("`{}`", self.at)
-        };
-        let token = &self.token;
-        match &self.cause {
-            JsonPointerCause::MissingMember(keys) => format!(
-                "{here} has no member `{token}`; its keys are {}",
-                if keys.is_empty() {
-                    "none".into()
-                } else {
-                    keys.iter()
-                        .map(|key| format!("`{key}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }
-            ),
-            JsonPointerCause::NoElement(count) => {
-                format!(
-                    "{here} has {}, none numbered `{token}`",
-                    plural(count.to_u64(), "element")
-                )
-            }
-            JsonPointerCause::Scalar(shape) => format!(
-                "{here} is {}, which has nothing at `{token}`",
-                match shape {
-                    JsonShape::Null => "null",
-                    JsonShape::Bool => "a boolean",
-                    JsonShape::Number => "a number",
-                    JsonShape::String => "text",
-                    JsonShape::Array => "an array",
-                    JsonShape::Object => "an object",
-                }
-            ),
-        }
-    }
-}
-
-impl CodecFailureJsonLine {
-    pub fn describe(&self) -> String {
-        format!("input line {}: {}", self.line, self.cause.describe())
-    }
-}
-
-impl CodecFailureCsvKeys {
-    pub fn describe(&self) -> String {
-        format!(
-            "the row at index {} has the key {:?}, but the row at index {} does not",
-            self.has_row, self.key, self.lacks_row
-        )
-    }
-}
-
-impl CodecFailureCsvCell {
-    pub fn describe(&self) -> String {
-        format!(
-            "the cell `{}` of the row at index {} is {}; a CSV cell is text, a number or a boolean",
-            self.key,
-            self.row,
-            self.found.describe()
-        )
-    }
-}
-
-impl CodecFailureMatchCount {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} pattern {:?} matches {}",
-            self.kind.describe(),
-            self.pattern,
-            plural(self.matches.to_u64(), "time")
-        )
-    }
-}
-
-impl CsvReadFailureUtf8 {
-    pub fn describe(&self) -> String {
-        let position = self.position.as_ref().map_or_else(String::new, |position| {
-            format!(" ({})", position.describe())
-        });
-        format!(
-            "CSV field {} is not valid UTF-8 at byte offset {}{position}",
-            self.field, self.valid_up_to
-        )
-    }
-}
-
-impl CsvReadFailureUnequalLengths {
-    pub fn describe(&self) -> String {
-        let subject = self.position.as_ref().map_or_else(
-            || "a CSV record".into(),
-            |position| format!("line {}", position.line),
-        );
-        let position = self.position.as_ref().map_or_else(String::new, |position| {
-            format!(" (byte {}, record {})", position.byte, position.record)
-        });
-        format!(
-            "{subject} has {}, but the header has {}{position}",
-            plural(self.got.to_u64(), "field"),
-            plural(self.expected.to_u64(), "field")
-        )
-    }
-}
-
-fn nonnegative_index_range(range: &NumberRange) -> bool {
-    matches!(
-        range,
-        NumberRange {
-            minimum: Number::Int(0),
-            maximum: Number::Int(i64::MAX),
-            ..
-        }
-    )
+fn nonnegative_index_range(minimum: Number, maximum: Number) -> bool {
+    matches!((minimum, maximum), (Number::Int(0), Number::Int(i64::MAX)))
 }
 
 /// Whether `name`, one name of a glob, leaves a `{…}` or `[…]` group open:
@@ -1650,32 +1231,32 @@ fn number_description(number: Number) -> String {
 }
 
 impl AdmissionFailure {
-    pub fn advice(&self) -> Option<AdmissionAdvice> {
+    pub(crate) fn advice(&self) -> Option<AdmissionAdvice> {
         match &self.cause {
-            AdmissionCause::Uses(uses) => {
-                let numeric = match &uses.expected {
-                    Expected::Shape(ValueShape::Int) => matches!(uses.found, Found::Float(_)),
-                    Expected::Shape(ValueShape::Float) => matches!(uses.found, Found::Int(_)),
+            AdmissionCause::Uses { found, expected } => {
+                let numeric = match expected {
+                    Expected::Shape(ValueShape::Int) => matches!(found, Found::Float(_)),
+                    Expected::Shape(ValueShape::Float) => matches!(found, Found::Int(_)),
                     _ => false,
                 };
                 if numeric {
                     return Some(AdmissionAdvice::NumericConversion);
                 }
                 (matches!(
-                    &uses.expected,
+                    expected,
                     Expected::Shape(ValueShape::Variant) | Expected::Tags(_)
-                ) && !matches!(uses.found, Found::Variant(_)))
+                ) && !matches!(found, Found::Variant(_)))
                 .then_some(AdmissionAdvice::DecoderHasNoVariants)
             }
             AdmissionCause::NoField(_)
-            | AdmissionCause::ExtraField(_)
-            | AdmissionCause::Shares(_) => None,
+            | AdmissionCause::ExtraField { .. }
+            | AdmissionCause::Shares { .. } => None,
         }
     }
 }
 
 impl AdmissionAdvice {
-    pub fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             Self::NumericConversion => {
                 "JSON has one number type, and ral reads a whole number as an Int and a number with a fraction as a Float; `float` or `int` at the use accepts the other"
@@ -1724,7 +1305,7 @@ impl InvalidFailure {
                 | "from-jsonl"
                 | "from-csv"
         ) && self.path.is_empty()
-            && matches!(&self.cause, InvalidCause::Arity(ArityFailure { expected: CountRule::Exactly(n), got }) if n.to_u64() == 0 && got.to_u64() > 0)
+            && matches!(&self.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
     }
 
     fn intrinsic_description(&self) -> String {
@@ -1778,12 +1359,18 @@ impl InvalidFailure {
                 "list index must be a non-negative Int, got {}",
                 found.describe()
             ),
-            ("nth", [DataStep::Index(index)], InvalidCause::Range(range))
-                if index.to_u64() == 0 && nonnegative_index_range(range) =>
-            {
+            (
+                "nth",
+                [DataStep::Index(index)],
+                InvalidCause::Range {
+                    value,
+                    minimum,
+                    maximum,
+                },
+            ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
                 format!(
                     "list index must be a non-negative Int, got {}",
-                    number_description(range.value)
+                    number_description(*value)
                 )
             }
             (
@@ -1797,41 +1384,45 @@ impl InvalidFailure {
             (
                 "round",
                 [DataStep::Index(index)],
-                InvalidCause::Range(NumberRange {
+                InvalidCause::Range {
                     minimum: Number::Int(0),
                     maximum: Number::Int(maximum),
                     value: Number::Int(value),
-                }),
+                },
             ) if index.to_u64() == 1 => {
                 format!("places must be between 0 and {maximum}, got {value}")
             }
-            ("run", [], InvalidCause::NonData(cause)) => {
-                format!("a run can return only data: {}", cause.describe())
+            ("run", [], InvalidCause::NonData { .. }) => {
+                format!("a run can return only data: {}", self.cause.describe())
             }
-            (_, [], InvalidCause::Codec(CodecFailure::MatchCount(cause))) => {
-                match (self.operation.as_str(), cause.kind, cause.matches.to_u64()) {
-                    ("re-replace", LiteralOrRegex::Regex, 0) => {
-                        format!("pattern {:?} not found in input", cause.pattern)
-                    }
-                    ("re-replace", LiteralOrRegex::Regex, n) if n > 1 => format!(
-                        "pattern {:?} matches {}; must match exactly once",
-                        cause.pattern,
-                        plural(n, "time")
-                    ),
-                    ("string-replace", LiteralOrRegex::Literal, 0) => {
-                        format!("'from' {:?} not found in input", cause.pattern)
-                    }
-                    ("string-replace", LiteralOrRegex::Literal, n) if n > 1 => format!(
-                        "'from' {:?} matches {}; must match exactly once",
-                        cause.pattern,
-                        plural(n, "time")
-                    ),
-                    ("re-find-match", LiteralOrRegex::Regex, 0) => {
-                        format!("no match for pattern {:?}", cause.pattern)
-                    }
-                    _ => cause.describe(),
+            (
+                _,
+                [],
+                InvalidCause::Codec(CodecFailure::MatchCount {
+                    kind,
+                    pattern,
+                    matches,
+                }),
+            ) => match (self.operation.as_str(), *kind, matches.to_u64()) {
+                ("re-replace", LiteralOrRegex::Regex, 0) => {
+                    format!("pattern {pattern:?} not found in input")
                 }
-            }
+                ("re-replace", LiteralOrRegex::Regex, n) if n > 1 => format!(
+                    "pattern {pattern:?} matches {}; must match exactly once",
+                    plural(n, "time")
+                ),
+                ("string-replace", LiteralOrRegex::Literal, 0) => {
+                    format!("'from' {pattern:?} not found in input")
+                }
+                ("string-replace", LiteralOrRegex::Literal, n) if n > 1 => format!(
+                    "'from' {pattern:?} matches {}; must match exactly once",
+                    plural(n, "time")
+                ),
+                ("re-find-match", LiteralOrRegex::Regex, 0) => {
+                    format!("no match for pattern {pattern:?}")
+                }
+                _ => self.cause.describe(),
+            },
             _ => self.cause.describe(),
         }
     }
@@ -1900,8 +1491,8 @@ impl InvalidFailure {
         Some(advice.into())
     }
 
-    fn match_count_advice(&self, cause: &CodecFailureMatchCount) -> Option<String> {
-        let advice = match (self.operation.as_str(), cause.kind, cause.matches.to_u64()) {
+    fn match_count_advice(&self, kind: LiteralOrRegex, matches: Count) -> Option<String> {
+        let advice = match (self.operation.as_str(), kind, matches.to_u64()) {
             ("re-replace", LiteralOrRegex::Regex, 0) => {
                 "is the file already updated, or did the pattern get whitespace-mangled?"
             }
@@ -1935,32 +1526,115 @@ impl InvalidFailure {
             )];
         }
         let advice = match (&*self.operation, self.path.as_slice(), &self.cause) {
-            ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::HiddenOnly(_), .. }))) => Some("name each file literally, or filter `list-dir`".into()),
-            ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::Syntax(syntax), .. }))) if opens_a_group(&syntax.component) => Some("a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`".into()),
+            (
+                "glob",
+                [],
+                InvalidCause::Path(PathFailure::Glob {
+                    cause: GlobFailure::HiddenOnly(_),
+                    ..
+                }),
+            ) => Some("name each file literally, or filter `list-dir`".into()),
+            (
+                "glob",
+                [],
+                InvalidCause::Path(PathFailure::Glob {
+                    cause: GlobFailure::Syntax { component, .. },
+                    ..
+                }),
+            ) if opens_a_group(component) => Some(
+                "a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`"
+                    .into(),
+            ),
             ("spawn", [], InvalidCause::TitleRequired) => Some("spawn \"what it does\" { … }".into()),
-            ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => Some("say what the work is in a few words, on one line: \"build the docs\"".into()),
-            ("run", [], InvalidCause::NonData(cause)) => Some(match (cause.leaf, cause.nested) {
-                (OpaqueKind::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
-                (OpaqueKind::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
-                (OpaqueKind::Handle, true) => "bind the handle with `let h = …`, and return only data",
-                (OpaqueKind::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
-            }.into()),
+            ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => {
+                Some("say what the work is in a few words, on one line: \"build the docs\"".into())
+            }
+            ("run", [], InvalidCause::NonData { leaf, nested }) => Some(
+                match (*leaf, *nested) {
+                    (OpaqueKind::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
+                    (OpaqueKind::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
+                    (OpaqueKind::Handle, true) => "bind the handle with `let h = …`, and return only data",
+                    (OpaqueKind::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
+                }
+                .into(),
+            ),
             (_, _, InvalidCause::Shape(shape)) => self.shape_advice(shape),
-            ("nth", [DataStep::Index(index)], InvalidCause::Range(range)) if index.to_u64() == 0 && nonnegative_index_range(range) => Some("list indices are zero-based integers".into()),
-            ("ints-to-bytes", [DataStep::Index(_)], InvalidCause::Range(NumberRange { minimum: Number::Int(0), maximum: Number::Int(255), .. })) => Some("bytes must be Int values in range 0..255".into()),
-            ("round", [DataStep::Index(index)], InvalidCause::Range(NumberRange { minimum: Number::Int(0), maximum: Number::Int(308), .. })) if index.to_u64() == 1 => Some("0 rounds to a whole number, 2 to hundredths".into()),
-            ("int", [], InvalidCause::NonIntegral(_)) => Some("convert with floor, ceil or trunc, which return an Int".into()),
-            ("int", [], InvalidCause::Number(NumberFailure { target: IntOrFloat::Int, why: NumberFault::Syntax | NumberFault::OutOfRange, .. })) => Some("expected a whole-number string, e.g. int '42'".into()),
-            ("float", [], InvalidCause::Number(NumberFailure { target: IntOrFloat::Float, why: NumberFault::Syntax, .. })) => Some("expected a numeric string, e.g. float '3.14'".into()),
-            ("fail", [], InvalidCause::Arity(ArityFailure { expected: CountRule::Exactly(n), got })) if n.to_u64() == 1 && got.to_u64() == 0 => Some("use `raise $e` to re-raise an error record".into()),
-            (_, _, InvalidCause::Codec(CodecFailure::Utf8(cause))) => match &cause.subject {
-                Utf8Subject::CapturedOutput => Some("to keep it as bytes, pipe it: `… | from-bytes`".into()),
-                Utf8Subject::Input if self.operation == "fold-lines" => Some("from-lines decodes lossily".into()),
-                Utf8Subject::Input if self.operation == "bytes-to-string" => Some("`str $bytes` replaces invalid UTF-8 with \u{fffd}".into()),
+            (
+                "nth",
+                [DataStep::Index(index)],
+                InvalidCause::Range {
+                    minimum, maximum, ..
+                },
+            ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
+                Some("list indices are zero-based integers".into())
+            }
+            (
+                "ints-to-bytes",
+                [DataStep::Index(_)],
+                InvalidCause::Range {
+                    minimum: Number::Int(0),
+                    maximum: Number::Int(255),
+                    ..
+                },
+            ) => Some("bytes must be Int values in range 0..255".into()),
+            (
+                "round",
+                [DataStep::Index(index)],
+                InvalidCause::Range {
+                    minimum: Number::Int(0),
+                    maximum: Number::Int(308),
+                    ..
+                },
+            ) if index.to_u64() == 1 => {
+                Some("0 rounds to a whole number, 2 to hundredths".into())
+            }
+            ("int", [], InvalidCause::NonIntegral(_)) => {
+                Some("convert with floor, ceil or trunc, which return an Int".into())
+            }
+            (
+                "int",
+                [],
+                InvalidCause::Number {
+                    target: IntOrFloat::Int,
+                    why: NumberFault::Syntax | NumberFault::OutOfRange,
+                    ..
+                },
+            ) => Some("expected a whole-number string, e.g. int '42'".into()),
+            (
+                "float",
+                [],
+                InvalidCause::Number {
+                    target: IntOrFloat::Float,
+                    why: NumberFault::Syntax,
+                    ..
+                },
+            ) => Some("expected a numeric string, e.g. float '3.14'".into()),
+            (
+                "fail",
+                [],
+                InvalidCause::Arity {
+                    expected: CountRule::Exactly(n),
+                    got,
+                },
+            ) if n.to_u64() == 1 && got.to_u64() == 0 => {
+                Some("use `raise $e` to re-raise an error record".into())
+            }
+            (_, _, InvalidCause::Codec(CodecFailure::Utf8 { subject, .. })) => match subject {
+                Utf8Subject::CapturedOutput => {
+                    Some("to keep it as bytes, pipe it: `… | from-bytes`".into())
+                }
+                Utf8Subject::Input if self.operation == "fold-lines" => {
+                    Some("from-lines decodes lossily".into())
+                }
+                Utf8Subject::Input if self.operation == "bytes-to-string" => {
+                    Some("`str $bytes` replaces invalid UTF-8 with \u{fffd}".into())
+                }
                 Utf8Subject::Input => Some("use from-bytes to keep raw bytes".into()),
                 Utf8Subject::Path(_) => None,
             },
-            (_, [], InvalidCause::Codec(CodecFailure::MatchCount(cause))) => self.match_count_advice(cause),
+            (_, [], InvalidCause::Codec(CodecFailure::MatchCount { kind, matches, .. })) => {
+                self.match_count_advice(*kind, *matches)
+            }
             _ => None,
         };
         advice.map_or_else(|| self.cause.advice(), |advice| vec![advice])
@@ -1968,7 +1642,7 @@ impl InvalidFailure {
 }
 
 impl InvalidCause {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
             Self::Admission(cause) => cause
                 .advice()
@@ -1989,11 +1663,11 @@ impl InvalidCause {
 }
 
 impl GrantFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
-            Self::UnknownVocabulary(value) => {
-                value.vocabulary.miss(&value.tag).into_iter().collect()
-            }
+            Self::UnknownVocabulary {
+                vocabulary, tag, ..
+            } => vocabulary.miss(tag).into_iter().collect(),
             Self::BareNameRequired(_) => vec!["for a path write `` `absolute /path `` or `` `cwd relative/path ``; for a directory of programs, `` `dir `absolute /path ``".into()],
             Self::ProgramIsDirectory(Target::File(place)) if place.anchor == Anchor::Absolute && place.payload == "/" => vec![
                 "To run every program leave `exec` out; for every program beneath a directory write `dir` before the place.".into()
@@ -2001,10 +1675,10 @@ impl GrantFailure {
             Self::ProgramIsDirectory(Target::File(place)) => vec![format!(
                 "did you mean {}?", code(&Target::Dir(place.clone()).to_string())
             )],
-            Self::Unwalkable(_) => vec![
+            Self::Unwalkable { .. } => vec![
                 "A grant is resolved when it loads, so every name it passes through must be one ral can follow: is a link in a loop, or a path component not a directory?".into()
             ],
-            Self::GitPointer(pointer) => vec![match &pointer.cause {
+            Self::GitPointer { cause, .. } => vec![match cause {
                 GitPointerFailure::Unclaimed(_) => format!(
                     "A linked worktree's git directory holds a `gitdir` file naming this very .git file, and a repository split off with `--separate-git-dir` holds `core.worktree` in its config; neither names this tree.  Was the worktree moved?  `git worktree repair` rewrites both ends.  If the pointer is hand-written, name the git directory explicitly in the policy instead of {}.", code("`gitdir")
                 ),
@@ -2013,7 +1687,26 @@ impl GrantFailure {
                 ),
                 GitPointerFailure::Unreadable(_) => format!("The freeze reads the pointer as the user launching the session.  Check the file's permissions, or replace {} in the policy with an explicit path.", code("`gitdir")),
             }],
-            Self::AbsolutePath(value) => value.advice().into_iter().collect(),
+            Self::AbsolutePath { raw, cause } => {
+                let abs = |rest: &str| code(&format!("`absolute {rest}"));
+                let hint = match cause {
+                    AbsolutePathRefusal::Malformed => return Vec::new(),
+                    AbsolutePathRefusal::MixedHead => {
+                        format!("write {} or {}", abs("'\\\\server\\share\\x'"), abs("/x"))
+                    }
+                    AbsolutePathRefusal::NtObject => {
+                        format!("no grant can name one; write {}", abs("'C:\\x'"))
+                    }
+                    AbsolutePathRefusal::Driveless => format!("write {}", abs("'C:\\x'")),
+                    AbsolutePathRefusal::DriveRelative => format!("write {}", abs("'C:\\…'")),
+                    AbsolutePathRefusal::ForeignOrRelative => format!(
+                        "{} needs an absolute path; for a path under the working directory write {}",
+                        code("`absolute"),
+                        code(&format!("`cwd {}", quote_word(raw)))
+                    ),
+                };
+                vec![hint]
+            }
             Self::RootExclusion(_) => vec![
                 "To withhold every path, grant none: leave the fs `read` and `write` lists empty."
                     .into(),
@@ -2024,9 +1717,9 @@ impl GrantFailure {
 }
 
 impl CodecFailure {
-    pub fn advice(&self) -> Vec<String> {
+    fn advice(&self) -> Vec<String> {
         match self {
-            Self::CsvKeys(_) => vec!["CSV cannot leave a field out: give every row every key, as `union $blank $row` does where `$blank` maps each column to ''".into()],
+            Self::CsvKeys { .. } => vec!["CSV cannot leave a field out: give every row every key, as `union $blank $row` does where `$blank` maps each column to ''".into()],
             _ => Vec::new(),
         }
     }
@@ -2169,31 +1862,6 @@ impl crate::data::datum::Datum for Selector {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureNotJson {
-    pub leaf: OpaqueKind,
-    pub nested: bool,
-}
-record!(CodecFailureNotJson {
-    leaf: "leaf",
-    nested: "nested"
-});
-impl CodecFailureNotJson {
-    pub fn describe(&self) -> String {
-        if self.nested {
-            format!(
-                "cannot encode a value containing {} as JSON",
-                indefinite(<&str>::from(self.leaf))
-            )
-        } else {
-            format!(
-                "cannot encode {} as JSON",
-                indefinite(<&str>::from(self.leaf))
-            )
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2214,19 +1882,17 @@ mod tests {
     fn grant_runtime_sigils_strip_windows_separators_on_every_host() {
         for (suffix, rest) in [("", "."), (r"\x", "x"), ("/x", "x")] {
             assert_grant_projection(
-                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Tilde(RuntimeSigilFailureTilde {
-                    suffix: suffix.into(),
-                })),
+                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Tilde(suffix.into())),
                 &format!(
                     "'~' is not expanded in a grant; for a path under the home directory write `` `home {rest} ``"
                 ),
                 &[],
             );
             assert_grant_projection(
-                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Xdg(RuntimeSigilFailureXdg {
+                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Xdg {
                     kind: XdgKind::Config,
                     suffix: suffix.into(),
-                })),
+                }),
                 &format!(
                     "`` `xdg:config `` is not expanded in a grant; write `` `xdg-config {rest} ``"
                 ),
@@ -2320,7 +1986,7 @@ mod tests {
     fn generic_range_and_half_open_range_descriptions_cover_one_sided_bounds() {
         for (range, expected) in [
             (
-                NumberRange {
+                InvalidCause::Range {
                     value: Number::Int(0),
                     minimum: Number::Int(1),
                     maximum: Number::Int(i64::MAX),
@@ -2328,7 +1994,7 @@ mod tests {
                 "must be at least 1, got 0",
             ),
             (
-                NumberRange {
+                InvalidCause::Range {
                     value: Number::Int(-1),
                     minimum: Number::Int(0),
                     maximum: Number::Int(i64::MAX),
@@ -2336,7 +2002,7 @@ mod tests {
                 "must be at least 0, got -1",
             ),
             (
-                NumberRange {
+                InvalidCause::Range {
                     value: Number::Int(11),
                     minimum: Number::Int(i64::MIN),
                     maximum: Number::Int(10),
@@ -2344,7 +2010,7 @@ mod tests {
                 "must be at most 10, got 11",
             ),
             (
-                NumberRange {
+                InvalidCause::Range {
                     value: Number::Int(256),
                     minimum: Number::Int(0),
                     maximum: Number::Int(255),
@@ -2355,7 +2021,7 @@ mod tests {
             assert_eq!(range.describe(), expected);
         }
         for (start, end) in [(2u64, 1u64), (5u64, 5u64)] {
-            let range = HalfOpenRange {
+            let range = InvalidCause::HalfOpenRange {
                 start: start.into(),
                 end: end.into(),
             };
@@ -2485,11 +2151,11 @@ mod presentation_tests {
         ] {
             let failure = InvalidFailure::new(
                 operation.into(),
-                InvalidCause::Range(NumberRange {
+                InvalidCause::Range {
                     minimum: Number::Int(0),
                     maximum: Number::Int(maximum),
                     value: Number::Int(value),
-                }),
+                },
             )
             .index(Count::from_u64(index));
             projection(&failure, description, &[advice]);
@@ -2502,11 +2168,11 @@ mod presentation_tests {
         }
         let custom = InvalidFailure::new(
             "round".into(),
-            InvalidCause::Range(NumberRange {
+            InvalidCause::Range {
                 minimum: Number::Int(0),
                 maximum: Number::Int(17),
                 value: Number::Int(18),
-            }),
+            },
         )
         .index(Count::from_u64(1));
         projection(
@@ -2531,13 +2197,13 @@ mod presentation_tests {
         ] {
             let failure = InvalidFailure::new(
                 "other".into(),
-                InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                InvalidCause::Codec(CodecFailure::Utf8 {
                     subject,
                     cause: Utf8Failure {
                         valid_up_to: 0usize.into(),
                         error_len: None,
                     },
-                })),
+                }),
             );
             projection(&failure, &failure.describe(), expected);
         }

@@ -306,13 +306,10 @@ mod tests {
     #[test]
     fn already_confined_is_a_seatbelt_fact_not_diagnostic_wording() {
         use crate::error::Error;
-        use crate::fact::{
-            LaunchFailure, OsFailure, Reason, SeatbeltFailure, SeatbeltFailureAlreadyConfined,
-            SeatbeltFailureEntry,
-        };
+        use crate::fact::{LaunchFailure, OsFailure, Reason, SeatbeltFailure};
         for detail in [None, Some("an unrelated external diagnostic".into())] {
             let reason = Reason::Launch(Box::new(LaunchFailure::Seatbelt(
-                SeatbeltFailure::AlreadyConfined(SeatbeltFailureAlreadyConfined { detail }),
+                SeatbeltFailure::AlreadyConfined(detail),
             )));
             assert!(already_confined(&End::Err(Error::new(reason))));
         }
@@ -320,12 +317,10 @@ mod tests {
         assert!(!already_confined(&End::Err(Error::new(Reason::raised(
             wording
         )))));
-        let reason = Reason::Launch(Box::new(LaunchFailure::Seatbelt(SeatbeltFailure::Entry(
-            SeatbeltFailureEntry {
-                cause: OsFailure::from(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-                detail: Some(wording.into()),
-            },
-        ))));
+        let reason = Reason::Launch(Box::new(LaunchFailure::Seatbelt(SeatbeltFailure::Entry {
+            cause: OsFailure::from(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            detail: Some(wording.into()),
+        })));
         assert!(!already_confined(&End::Err(Error::new(reason))));
     }
 

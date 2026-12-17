@@ -34,7 +34,7 @@ fn a_clean_cleanup_leaves_every_ending_unchanged() {
 mod failed {
     use super::super::super::super::record::CommandRecord;
     use super::*;
-    use crate::fact::{DomainFailure, DomainFailureOs, DomainStep, LaunchFailure};
+    use crate::fact::{DomainFailure, DomainStep, LaunchFailure};
     use crate::process::domain::{News, Session};
     use crate::shell::runtime::Prov;
     use crate::source::{FileId, Span};
@@ -53,11 +53,11 @@ mod failed {
     }
 
     fn cleanup_failure() -> DomainFailure {
-        DomainFailure::Os(DomainFailureOs {
+        DomainFailure::Os {
             domain: "ral-exec/session-0/exec-0".into(),
             step: DomainStep::Kill,
             cause: (&std::io::Error::from(std::io::ErrorKind::PermissionDenied)).into(),
-        })
+        }
     }
 
     /// A failed cleanup over a stand-in session, whose notices it may reach.
@@ -147,10 +147,10 @@ mod failed {
                         &error.reason,
                         Reason::Launch(failure) if matches!(
                             &**failure,
-                            LaunchFailure::Domain(DomainFailure::Os(DomainFailureOs {
+                            LaunchFailure::Domain(DomainFailure::Os {
                                 step: DomainStep::Kill,
                                 ..
-                            }))
+                            })
                         )
                     ),
                     "{error:?}"
@@ -180,10 +180,10 @@ mod failed {
                     matches!(
                         news.as_slice(),
                         [News::Failed {
-                            failure: DomainFailure::Os(DomainFailureOs {
+                            failure: DomainFailure::Os {
                                 step: DomainStep::Kill,
                                 ..
-                            }),
+                            },
                             ..
                         }]
                     ),
@@ -204,7 +204,7 @@ mod failed {
 mod disposition {
     use super::super::super::stage::{ExternalEnd, LiveExternal, StageKind};
     use super::*;
-    use crate::fact::{DomainFailure, DomainFailureOs, DomainStep};
+    use crate::fact::{DomainFailure, DomainStep};
     use crate::process::domain::{News, Session};
     use std::path::{Path, PathBuf};
 
@@ -218,7 +218,7 @@ mod disposition {
 
     fn failed_at(cleanup: Cleanup, at: DomainStep) {
         match cleanup {
-            Err((DomainFailure::Os(DomainFailureOs { step, .. }), ..)) if step == at => {}
+            Err((DomainFailure::Os { step, .. }, ..)) if step == at => {}
             Err((failure, ..)) => panic!("expected a failure to {at:?}: {failure:?}"),
             Ok(()) => panic!("expected a failure to {at:?}"),
         }

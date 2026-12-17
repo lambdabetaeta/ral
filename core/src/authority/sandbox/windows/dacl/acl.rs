@@ -9,9 +9,7 @@
 
 use super::super::local::Local;
 use super::DaclError;
-use crate::fact::{
-    DaclOperation, DaclWin32Cause, OsFailure, SidFailure, SidFailureParse, SidFailureTooLong,
-};
+use crate::fact::{DaclOperation, DaclWin32Cause, OsFailure, SidFailure};
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -139,12 +137,10 @@ impl OwnedSid {
             return Err(DaclError::InvalidSid(SidFailure::Empty));
         }
         if s.len() > MAX_SID_STRING_LEN {
-            return Err(DaclError::InvalidSid(SidFailure::TooLong(
-                SidFailureTooLong {
-                    bytes: s.len().into(),
-                    limit: MAX_SID_STRING_LEN.into(),
-                },
-            )));
+            return Err(DaclError::InvalidSid(SidFailure::TooLong {
+                bytes: s.len().into(),
+                limit: MAX_SID_STRING_LEN.into(),
+            }));
         }
         let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
         let mut psid: PSID = std::ptr::null_mut();
@@ -152,10 +148,10 @@ impl OwnedSid {
         // out-param the callee fills on success.
         let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut psid) };
         if ok == 0 {
-            return Err(DaclError::InvalidSid(SidFailure::Parse(SidFailureParse {
+            return Err(DaclError::InvalidSid(SidFailure::Parse {
                 text: s.to_owned(),
                 cause: OsFailure::from(&io::Error::last_os_error()),
-            })));
+            }));
         }
         // SAFETY: ConvertStringSidToSidW transferred this allocation.
         let sid = Self(unsafe { Local::from_raw(psid) });

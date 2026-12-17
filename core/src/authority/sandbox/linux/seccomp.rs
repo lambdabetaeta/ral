@@ -33,7 +33,7 @@
 //! so x32 alone needs the guard.
 
 #[cfg(seccomp)]
-use crate::fact::{FilterFailure, FilterFailureArch, FilterFailureCompile};
+use crate::fact::FilterFailure;
 #[cfg(seccomp)]
 use crate::process::seccomp::Programs;
 use std::fmt;
@@ -427,9 +427,7 @@ mod probe {
 
 #[cfg(seccomp)]
 fn compile_failure(e: &seccompiler::BackendError) -> FilterFailure {
-    FilterFailure::Compile(FilterFailureCompile {
-        detail: e.to_string(),
-    })
+    FilterFailure::Compile(e.to_string())
 }
 
 #[cfg(seccomp)]
@@ -512,10 +510,10 @@ impl Filter {
 
     fn compile(&self) -> Result<Programs, FilterFailure> {
         let arch = seccompiler::TargetArch::try_from(std::env::consts::ARCH).map_err(|e| {
-            FilterFailure::Arch(FilterFailureArch {
+            FilterFailure::Arch {
                 architecture: std::env::consts::ARCH.into(),
                 detail: e.to_string(),
-            })
+            }
         })?;
 
         // Grouped by verdict, in order of first appearance, each carrying the

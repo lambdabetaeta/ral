@@ -70,10 +70,8 @@
 //! boot, deleting its registered profiles.
 
 use crate::fact::{
-    AccessCheckOperation, DaclFailure, DaclFailureAccessCheck, DaclFailureLedgerParse,
-    DaclFailureMutexTimeout, DaclFailureReachable, DaclFailureRedirected, DaclFailureWin32,
-    DaclFailureWriteDacDenied, DaclOperation, DaclWin32Cause, JsonInputFailure, LedgerIoFailure,
-    OsFailure, OwnJsonCause, RedirectedTargetKind, SidFailure,
+    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, JsonInputFailure,
+    LedgerIoFailure, OsFailure, OwnJsonCause, RedirectedTargetKind, SidFailure,
 };
 use crate::own::OwnError;
 use crate::path::is_volume_guid;
@@ -231,7 +229,7 @@ impl DaclError {
                 granted,
                 at,
                 target,
-            } => DaclFailure::Redirected(DaclFailureRedirected {
+            } => DaclFailure::Redirected {
                 granted: shown(granted),
                 at: shown(at),
                 target_kind: match target {
@@ -239,45 +237,43 @@ impl DaclError {
                     Some(_) => RedirectedTargetKind::JunctionOrLink,
                     None => RedirectedTargetKind::ReparsePoint,
                 },
-            }),
+            },
             Self::WriteDacDenied {
                 path,
                 operation,
                 error,
-            } => DaclFailure::WriteDacDenied(DaclFailureWriteDacDenied {
+            } => DaclFailure::WriteDacDenied {
                 path: shown(path),
                 operation: *operation,
                 cause: OsFailure::from(error),
-            }),
-            Self::Reachable { denied, at } => DaclFailure::Reachable(DaclFailureReachable {
+            },
+            Self::Reachable { denied, at } => DaclFailure::Reachable {
                 denied: shown(denied),
                 at: shown(at),
-            }),
-            Self::AccessCheck { op, error } => DaclFailure::AccessCheck(DaclFailureAccessCheck {
+            },
+            Self::AccessCheck { op, error } => DaclFailure::AccessCheck {
                 operation: *op,
                 cause: OsFailure::from(error),
-            }),
+            },
             Self::Win32 {
                 path,
                 operation,
                 cause,
-            } => DaclFailure::Win32(DaclFailureWin32 {
+            } => DaclFailure::Win32 {
                 path: path.as_deref().map(shown),
                 operation: *operation,
                 cause: cause.clone(),
-            }),
+            },
             Self::LedgerIo(cause) => DaclFailure::LedgerIo(cause.clone()),
-            Self::LedgerParse { path, cause } => DaclFailure::LedgerParse(DaclFailureLedgerParse {
+            Self::LedgerParse { path, cause } => DaclFailure::LedgerParse {
                 path: shown(path),
                 cause: cause.clone(),
-            }),
+            },
             Self::InvalidSid(cause) => DaclFailure::InvalidSid(cause.clone()),
-            Self::MutexTimeout { path, timeout_ms } => {
-                DaclFailure::MutexTimeout(DaclFailureMutexTimeout {
-                    path: shown(path),
-                    timeout_ms: u64::from(*timeout_ms).into(),
-                })
-            }
+            Self::MutexTimeout { path, timeout_ms } => DaclFailure::MutexTimeout {
+                path: shown(path),
+                timeout_ms: u64::from(*timeout_ms).into(),
+            },
             Self::Cancelled(stop) => return Err(stop),
         })
     }

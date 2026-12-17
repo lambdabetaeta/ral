@@ -32,7 +32,7 @@
 //! each opened entry is judged by position and identity.
 
 use crate::authority::sandbox::TOKEN;
-use crate::fact::{CarveStep, ProjectionFailure, ProjectionFailureCarve};
+use crate::fact::{CarveStep, ProjectionFailure};
 use crate::path::{
     Depth, Dir, Excluded, Installing, Kind, LeafMode, Located, RealPath, Subject, Walked, shown,
 };
@@ -41,11 +41,11 @@ use std::io;
 /// A directory on the way to an exclusion that could not be held or listed:
 /// what cannot be listed cannot be carved, and is not granted whole instead.
 fn unlisted(at: &RealPath, step: CarveStep, e: &io::Error) -> ProjectionFailure {
-    ProjectionFailure::Carve(ProjectionFailureCarve {
+    ProjectionFailure::Carve {
         path: shown(at.as_path()),
         step,
         cause: Box::new(crate::io::failure(e)),
-    })
+    }
 }
 
 fn entries(dir: &Dir<Installing>) -> Result<Vec<Located<Installing>>, ProjectionFailure> {

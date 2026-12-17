@@ -13,7 +13,7 @@
 //! link; a literal name, or a link another step takes, does.
 
 use super::{Filter, Walk, WalkEntry, hidden};
-use crate::fact::{GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax};
+use crate::fact::GlobFailure;
 use crate::path::lex::{names_a_dir, parse_bytes};
 use crate::path::{EntryName, Kind, LexicalPath, PathRules, Stat};
 use globset::{GlobBuilder, GlobMatcher};
@@ -198,15 +198,13 @@ fn compile(name: &str) -> Result<Step, GlobFailure> {
         return Ok(Step::Any);
     }
     let glob = (GlobBuilder::new(name).backslash_escape(false).build()).map_err(|error| {
-        GlobFailure::Syntax(GlobFailureSyntax {
+        GlobFailure::Syntax {
             component: name.into(),
             detail: error.kind().to_string(),
-        })
+        }
     })?;
     if hidden_only(&glob) {
-        return Err(GlobFailure::HiddenOnly(GlobFailureHiddenOnly {
-            component: name.into(),
-        }));
+        return Err(GlobFailure::HiddenOnly(name.into()));
     }
     Ok(Step::Wild(glob.compile_matcher()))
 }

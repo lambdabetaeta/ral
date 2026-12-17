@@ -23,8 +23,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, ProtocolData,
-    ProtocolFailure, ProtocolFailureDecode, Reason, ShapeFailure, UnknownTag, ValueShape,
+    DataStep, DecodeCause, DecodeFailure, Expected, InvalidFailure, ProtocolData, ProtocolFailure,
+    ProtocolFailureDecode, Reason, ShapeFailure, UnknownTag, ValueShape,
 };
 use ral_core::shell::runtime::{Mooring, Settled, no_desk};
 use ral_core::ty::Site;
@@ -41,7 +41,7 @@ fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
     Ok(FOValue::try_from(arg).map_err(|cause| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             verb.into(),
-            InvalidCause::NonData(cause.into()),
+            cause.into(),
         ))))
         .with_hint(
             "the argument crosses to the host as plain data; pass no closures, handles, or environments",

@@ -8,7 +8,7 @@
 use crate::data::datum::Datum;
 use crate::data::{FOValue, NotData};
 use crate::fact::Ending;
-use crate::fact::{InvalidCause, Reason};
+use crate::fact::Reason;
 use crate::protocol::{Ran, Report};
 use crate::shell::run::{RunReport, spanless};
 use crate::shell::runtime::invalid;
@@ -16,7 +16,7 @@ use crate::shell::runtime::{End, Error, Shell};
 use std::convert::identity;
 
 fn not_data(error: NotData) -> Error {
-    invalid("run", InvalidCause::NonData(error.into()))
+    invalid("run", error.into())
 }
 
 /// A report lost after evaluation may already have started.

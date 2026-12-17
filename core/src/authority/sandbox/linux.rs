@@ -45,9 +45,8 @@ use super::warrant::{Handoff, Slot, Slots, nul_terminated, parcel};
 use super::{FsProjection, RenderedProjection};
 use crate::error::Error;
 use crate::fact::{
-    BinaryRole, FilterFailure, LaunchFailure, ParcelRole, ProjectionFailure,
-    ProjectionFailureHiddenWorkingDirectory, ProjectionFailureProcExcluded, UnavailableFailure,
-    UnavailableFailureBwrapProbe, WarrantField,
+    BinaryRole, FilterFailure, LaunchFailure, ParcelRole, ProjectionFailure, UnavailableFailure,
+    WarrantField,
 };
 use crate::path::{CwdPath, LexicalPath, RealPath};
 use crate::process::Ownership;
@@ -162,10 +161,10 @@ pub(crate) fn bwrap_command(
 > {
     if let Builds::Nothing(why) = &env.host.builds {
         return Err(refused(LaunchFailure::Unavailable(
-            UnavailableFailure::BwrapProbe(UnavailableFailureBwrapProbe {
+            UnavailableFailure::BwrapProbe {
                 binary: crate::path::shown(env.bwrap.arg0()),
                 cause: why.clone(),
-            }),
+            },
         )));
     }
     let (stdio, streams) = handoff
@@ -324,20 +323,14 @@ pub(crate) fn bwrap_argv(
             if let Some((dir, at)) = &cwd
                 && deny.name.holds_position(at)
             {
-                return Err(ProjectionFailure::HiddenWorkingDirectory(
-                    ProjectionFailureHiddenWorkingDirectory {
-                        cwd: crate::path::shown(dir.as_path()),
-                        exclusion: deny.name.as_str().to_owned(),
-                    },
-                ));
+                return Err(ProjectionFailure::HiddenWorkingDirectory {
+                    cwd: crate::path::shown(dir.as_path()),
+                    exclusion: deny.name.as_str().to_owned(),
+                });
             }
             for name in binds.names(&deny.name) {
                 if name.holds_spelled("/proc") {
-                    return Err(ProjectionFailure::ProcExcluded(
-                        ProjectionFailureProcExcluded {
-                            exclusion: name.as_str().to_owned(),
-                        },
-                    ));
+                    return Err(ProjectionFailure::ProcExcluded(name.as_str().to_owned()));
                 }
                 deny.mask.render(&mut c, name.as_str());
             }

@@ -262,7 +262,7 @@ mod tests {
         };
         assert!(
             matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.cause,
-            InvalidCause::Path(crate::fact::PathFailure::NotUnicode(crate::fact::PathFailureNotUnicode { shown })) if shown == &crate::text::quote_native(entry.shown.as_path().as_os_str())))
+            InvalidCause::Path(crate::fact::PathFailure::NotUnicode(shown)) if shown == &crate::text::quote_native(entry.shown.as_path().as_os_str())))
         );
     }
 }
