@@ -16,9 +16,11 @@
 //! static gate and its runtime backstop cannot disagree about one argument.
 
 use super::Head;
+use strum::{IntoStaticStr, VariantArray};
 
 /// A shape the exec boundary refuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum RefusedArg {
     /// Nothing: there is no word to pass, and no text to print.
     Unit,

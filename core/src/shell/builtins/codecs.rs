@@ -419,25 +419,7 @@ pub(super) fn builtin_echo(
 ) -> Settled<Value> {
     if let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) {
         return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "echo".into(),
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::AnyOf(vec![
-                        ValueShape::Bool,
-                        ValueShape::Int,
-                        ValueShape::Float,
-                        ValueShape::String,
-                        ValueShape::Bytes,
-                        ValueShape::List,
-                        ValueShape::Map,
-                        ValueShape::Variant,
-                        ValueShape::Block,
-                        ValueShape::Handle,
-                    ]),
-                    found: crate::fact::Found::Unit,
-                }),
-            )
-            .index(index.into()),
+            InvalidFailure::new("echo".into(), InvalidCause::EchoUnit).index(index.into()),
         )))
         .into());
     }
@@ -762,13 +744,8 @@ mod tests {
             failure.advice(),
             [crate::ty::RefusedArg::Unit.remedy("echo")]
         );
-        assert!(matches!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
-                found: Found::Unit,
-                ..
-            })
-        ));
+        assert_eq!(failure.cause, InvalidCause::EchoUnit);
+        assert_eq!(failure.describe(), "echo: element 1: cannot print Unit");
     }
 
     #[test]

@@ -19,8 +19,8 @@ use ral_core::fact::{
     InvalidFailure, IoOperation, IoSubject, Number, NumberRange, Read, Reason, RegexCause,
     RegexFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
-use ral_core::path::Reading;
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
+use ral_core::path::{LexicalPath, Reading};
 use ral_core::shell::runtime::{AdmittedWalk, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, closed_record};
@@ -458,6 +458,26 @@ const fn grep_name(hidden: bool) -> &'static str {
     if hidden { "grep-hidden" } else { "grep-files" }
 }
 
+/// [`Shell::admitted_walk`], refusing an absent root with the walker hint.
+fn walk_beneath<F: Filter>(
+    shell: &mut Shell,
+    named: &str,
+    who: &'static str,
+    walk: impl FnOnce(&LexicalPath) -> Walk<F>,
+) -> Settled<AdmittedWalk<F>> {
+    shell.admitted_walk(named, who, walk)?.ok_or_else(|| {
+        let shown = quote_native(OsStr::new(named));
+        let hint = format!(
+            "{shown} does not exist; the path is a file or directory, relative to the cwd or absolute"
+        );
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        Error::io(IoOperation::Walk, IoSubject::Path(shown), &absent)
+            .with_context(who)
+            .with_hint(hint)
+            .into()
+    })
+}
+
 /// The next entry a search reads.  An entry the walk could not read is
 /// reported on stderr and skipped.
 fn next_read<F: Filter>(
@@ -500,7 +520,7 @@ fn search_tree(
                 })),
             ))
         })?;
-    let mut walk = shell.walk_beneath(path, name, |root| Walk::search(root, hidden))?;
+    let mut walk = walk_beneath(shell, path, name, |root| Walk::search(root, hidden))?;
     let mut searcher = SearcherBuilder::new()
         .line_terminator(LineTerminator::crlf())
         .line_number(true)
@@ -650,10 +670,10 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
             }))
             .into());
         };
-        let text = |field: &str| {
+        let text = |field: &str, hint: &'static str| {
             let value = m
                 .get(field)
-                .ok_or_else(|| at_edit(InvalidCause::MissingField(field.into())))?;
+                .ok_or_else(|| at_edit(InvalidCause::MissingField(field.into())).with_hint(hint))?;
             match value.view() {
                 View::String(text) => Ok(text.as_str().to_owned()),
                 _ => Err(invalid(
@@ -669,8 +689,11 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
                 )),
             }
         };
-        let want = text("hash")?;
-        let new = text("line")?;
+        let want = text(
+            "hash",
+            "set hash to a witness from view-hash/view-hash-around",
+        )?;
+        let new = text("line", "set line to the replacement text")?;
         let idxs: Vec<usize> = (0..n).filter(|&i| hashes[i] == want).collect();
         match idxs.len() {
             0 => {
@@ -754,12 +777,18 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
     let rp = shell.resolve(path);
     let located = shell.locate::<Reading>(&rp)?;
     let mut file = located.read().map_err(|error| {
-        Error::io(
-            IoOperation::Open,
-            IoSubject::Path(quote_native(OsStr::new(path))),
-            &error,
-        )
-        .with_context(tool)
+        let shown = quote_native(OsStr::new(path));
+        let hint = (error.kind() == std::io::ErrorKind::NotFound && error.get_ref().is_none())
+            .then(|| {
+                format!(
+                    "{shown} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
+                )
+            });
+        let err = Error::io(IoOperation::Open, IoSubject::Path(shown), &error).with_context(tool);
+        match hint {
+            Some(hint) => err.with_hint(hint),
+            None => err,
+        }
     })?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|error| {
@@ -783,6 +812,7 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
                 },
             })),
         ))
+        .with_hint("these tools read and edit text only")
     })?;
     Ok((eol, eol.decode(body)))
 }
@@ -911,7 +941,7 @@ fn builtin_explore_dir(args: &[Value], _mooring: &Mooring, shell: &mut Shell) ->
         }
     };
     let path = args[1].as_str("explore-dir")?;
-    let mut walk = shell.walk_beneath(path, "explore-dir", |root| {
+    let mut walk = walk_beneath(shell, path, "explore-dir", |root| {
         Walk::search(root, false).max_depth(Some(depth))
     })?;
     let mut entries = Vec::new();
@@ -937,7 +967,7 @@ const FIND_LIMIT: usize = find_limit!();
 fn builtin_find_files(args: &[Value], _mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let query = args[0].as_str("find-files")?;
     let path = args[1].as_str("find-files")?;
-    let mut walk = shell.walk_beneath(path, "find-files", |root| Walk::search(root, false))?;
+    let mut walk = walk_beneath(shell, path, "find-files", |root| Walk::search(root, false))?;
     let mut files = Vec::new();
     while let Some(entry) = next_read(&mut walk, shell)? {
         if entry.is_file() {

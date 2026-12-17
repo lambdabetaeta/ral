@@ -21,7 +21,8 @@ pub(in crate::path) use anchoring::{anchor, anchor_on};
 #[cfg(any(windows, test))]
 pub(crate) use command::is_batch_image;
 pub(crate) use command::{WINDOWS_EXEC_EXTENSIONS, names_a_path, names_a_path_for};
-pub(crate) use eligibility::{GrantRefusal, SubpathRefusal, classify_subpath, grant_eligibility};
+pub use eligibility::{AbsolutePathRefusal, RelativeSubpathRefusal};
+pub(crate) use eligibility::{classify_subpath, grant_eligibility};
 pub(crate) use fold::fold_dots;
 pub(in crate::path) use fold::{fold_dots_under, verbatim_joined};
 pub use head::is_absolute;

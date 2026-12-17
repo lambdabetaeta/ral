@@ -1,12 +1,8 @@
 //! Portable protocol failure facts.
 
-use super::decode::{
-    DecodeCause, DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure,
-};
+use super::decode::{DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure};
 use super::io::IoCause;
-use super::shared::{
-    Count, DataStep, DurationFact, Expected, ShapeFailure, UnknownTag, ValueShape,
-};
+use super::shared::{Count, DataStep, DurationFact};
 use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -369,10 +365,22 @@ impl ProtocolFailure {
             Self::Decode(value) => value.describe(),
             Self::Unencodable(value) => value.describe(),
             Self::Marshal(value) => match &value.cause {
-                JsonEncodeCause::NonUnicodePath(path) => format!(
-                    "cannot start a child: a child receives its parent shell as text, so every path in it must be valid Unicode, and {} is not; `cd` to a directory whose path is Unicode, then spawn again",
-                    path.shown
-                ),
+                JsonEncodeCause::NonUnicodePath(bad) => {
+                    let mut at = String::new();
+                    let _ = super::decode::write_path(&value.path, &mut at);
+                    let remedy = match value.path.as_slice() {
+                        [DataStep::Field(outer), DataStep::Field(inner)]
+                            if outer == "context" && inner == "cwd" =>
+                        {
+                            "; `cd` to a directory whose path is Unicode, then spawn again"
+                        }
+                        _ => "",
+                    };
+                    format!(
+                        "cannot start a child: {at}a child receives its parent shell as text, so every path in it must be valid Unicode, and {} is not{remedy}",
+                        bad.shown
+                    )
+                }
             },
             Self::ConnectionLostDuringEnquiry => "connection lost during enquiry".to_owned(),
             Self::Busy(value) => format!("busy: {}", value.describe()),
@@ -618,62 +626,13 @@ impl ConnectionFaultUnencodable {
     }
 }
 
-impl ProtocolFailure {
-    pub fn advice(&self) -> Vec<String> {
-        match self {
-            Self::Decode(value) => value.advice(),
-            _ => Vec::new(),
-        }
-    }
-}
-
-impl ProtocolFailureDecode {
-    pub fn advice(&self) -> Vec<String> {
-        if self.kind != ProtocolData::Request || self.operation != "exarch-agents" {
-            return Vec::new();
-        }
-        let advice = match (self.cause.path.as_slice(), self.cause.cause.as_ref()) {
-            (
-                [DataStep::Payload(start), DataStep::Field(grant)],
-                DecodeCause::UnknownTag(UnknownTag { tag, .. }),
-            ) if start == "start"
-                && grant == "grant"
-                && matches!(tag.as_str(), "dangerous" | "minimal") =>
-            {
-                "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant"
-            }
-            (
-                [DataStep::Payload(start), DataStep::Field(grant)],
-                DecodeCause::MissingPayload(tag),
-            ) if start == "start" && grant == "grant" && tag == "restrict" => {
-                "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional"
-            }
-            (
-                [
-                    DataStep::Payload(start),
-                    DataStep::Field(grant),
-                    DataStep::Payload(restrict),
-                ],
-                DecodeCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Map),
-                    ..
-                }),
-            ) if start == "start" && grant == "grant" && restrict == "restrict" => {
-                "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional"
-            }
-            _ => return Vec::new(),
-        };
-        vec![advice.into()]
-    }
-}
-
 #[cfg(test)]
 mod payload_presentation_tests {
+    use super::super::decode::DecodeCause;
     use super::*;
     use crate::data::datum::Datum;
     use crate::error::Error;
-    use crate::fact::JsonEncodeCauseNonUnicodePath;
-    use crate::fact::{Found, Reason};
+    use crate::fact::{JsonEncodeCauseNonUnicodePath, Reason};
     use std::fmt::Write as _;
 
     fn check(value: &ProtocolFailure, description: &str, advice: &[&str]) {
@@ -735,7 +694,7 @@ mod payload_presentation_tests {
 
     #[test]
     fn marshal_refusal_names_the_path_and_the_remedy() {
-        let value = ProtocolFailure::Marshal(
+        let cwd = ProtocolFailure::Marshal(
             JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
                 JsonEncodeCauseNonUnicodePath {
                     shown: "\"/invalid-\\xff\"".into(),
@@ -745,139 +704,23 @@ mod payload_presentation_tests {
             .field("context"),
         );
         check(
-            &value,
-            "cannot start a child: a child receives its parent shell as text, so every path in it must be valid Unicode, and \"/invalid-\\xff\" is not; `cd` to a directory whose path is Unicode, then spawn again",
+            &cwd,
+            "cannot start a child: field \"context\": field \"cwd\": a child receives its parent shell as text, so every path in it must be valid Unicode, and \"/invalid-\\xff\" is not; `cd` to a directory whose path is Unicode, then spawn again",
             &[],
         );
-    }
-
-    #[test]
-    fn spawn_grant_advice_requires_request_operation_path_and_exact_cause() {
-        let path = vec![
-            DataStep::Payload("start".into()),
-            DataStep::Field("grant".into()),
-        ];
-        let restrict_path = vec![
-            DataStep::Payload("start".into()),
-            DataStep::Field("grant".into()),
-            DataStep::Payload("restrict".into()),
-        ];
-        let inherit =
-            "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
-        let restrict = "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional";
-        let cases = [
-            (
-                path.clone(),
-                DecodeCause::UnknownTag(UnknownTag {
-                    tag: "dangerous".into(),
-                    offered: vec!["inherit".into(), "restrict".into()],
-                }),
-                inherit,
-            ),
-            (
-                path.clone(),
-                DecodeCause::UnknownTag(UnknownTag {
-                    tag: "minimal".into(),
-                    offered: vec![],
-                }),
-                inherit,
-            ),
-            (
-                path.clone(),
-                DecodeCause::MissingPayload("restrict".into()),
-                restrict,
-            ),
-            (
-                restrict_path.clone(),
-                DecodeCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Map),
-                    found: Found::Unit,
-                }),
-                restrict,
-            ),
-        ];
-        for (positive_path, cause, hint) in &cases {
-            let value = decode(ProtocolData::Request, "exarch-agents", positive_path, cause);
-            check(
-                &ProtocolFailure::Decode(value.clone()),
-                &value.describe(),
-                &[*hint],
-            );
-            for kind in [ProtocolData::Answer, ProtocolData::RootConfig] {
-                let value = decode(kind, "exarch-agents", positive_path, cause);
-                check(
-                    &ProtocolFailure::Decode(value.clone()),
-                    &value.describe(),
-                    &[],
-                );
-            }
-            for operation in ["exarch-agents-other", "exarch-schedules", "other"] {
-                let value = decode(ProtocolData::Request, operation, positive_path, cause);
-                check(
-                    &ProtocolFailure::Decode(value.clone()),
-                    &value.describe(),
-                    &[],
-                );
-            }
-            for negative_path in [
-                vec![],
-                vec![
-                    DataStep::Payload("start".into()),
-                    DataStep::Field("model".into()),
-                ],
-                vec![
-                    DataStep::Payload("other".into()),
-                    DataStep::Field("grant".into()),
-                ],
-                {
-                    let mut p = positive_path.clone();
-                    p.push(DataStep::Field("exec".into()));
-                    p
+        let grant = ProtocolFailure::Marshal(
+            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
+                JsonEncodeCauseNonUnicodePath {
+                    shown: "\"/invalid-\\xff\"".into(),
                 },
-            ] {
-                let value = decode(
-                    ProtocolData::Request,
-                    "exarch-agents",
-                    &negative_path,
-                    cause,
-                );
-                check(
-                    &ProtocolFailure::Decode(value.clone()),
-                    &value.describe(),
-                    &[],
-                );
-            }
-        }
-        for (path, cause) in [
-            (
-                path.clone(),
-                DecodeCause::UnknownTag(UnknownTag {
-                    tag: "other".into(),
-                    offered: vec!["inherit".into()],
-                }),
-            ),
-            (path.clone(), DecodeCause::MissingPayload("other".into())),
-            (
-                path,
-                DecodeCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Map),
-                    found: Found::Unit,
-                }),
-            ),
-            (
-                restrict_path,
-                DecodeCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::List),
-                    found: Found::Unit,
-                }),
-            ),
-        ] {
-            let value = decode(ProtocolData::Request, "exarch-agents", &path, &cause);
-            check(
-                &ProtocolFailure::Decode(value.clone()),
-                &value.describe(),
-                &[],
-            );
-        }
+            ))
+            .index(Count::from_u64(0))
+            .field("grants"),
+        );
+        check(
+            &grant,
+            "cannot start a child: field \"grants\": element 0: a child receives its parent shell as text, so every path in it must be valid Unicode, and \"/invalid-\\xff\" is not",
+            &[],
+        );
     }
 }

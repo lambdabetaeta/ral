@@ -636,7 +636,20 @@ mod typed_boundaries {
                     }),
                 )))
             );
-            assert_eq!(error.hints(), []);
+            assert_eq!(
+                error.hints(),
+                [Box::<str>::from(
+                    "the argument crosses to the host as plain data; pass no closures, handles, or environments"
+                )]
+            );
+            assert_eq!(error.reason.advice(), Vec::<String>::new());
+            let plain = error.plain();
+            assert!(
+                plain.contains(
+                    "\nhint: the argument crosses to the host as plain data; pass no closures, handles, or environments"
+                ),
+                "{plain}"
+            );
         }
     }
 
@@ -816,5 +829,99 @@ mod typed_boundaries {
         let error = error(agents(&[word], &Mooring::adrift(), &shell));
         assert_eq!(error.reason, no_desk().reason);
         assert_eq!(error.hints(), no_desk().hints());
+    }
+
+    #[test]
+    fn spawn_grant_decode_errors_attach_verbatim_hints_only_for_agents_requests() {
+        use ral_core::data::datum::tag;
+
+        let shell = shell();
+        let inherit_hint =
+            "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
+        let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional";
+
+        let start_with_grant = |grant: FOValue| {
+            Value::from(tag(
+                "start",
+                Some(FOValue::Map {
+                    entries: vec![
+                        ("prompt".into(), "hi".to_string().encode()),
+                        ("name".into(), "helper".to_string().encode()),
+                        ("type".into(), tag("amnemon", None)),
+                        ("grant".into(), grant),
+                        ("model".into(), tag("inherit", None)),
+                    ]
+                    .into(),
+                }),
+            ))
+        };
+
+        for (grant, expected_hint) in [
+            (tag("dangerous", None), Some(inherit_hint)),
+            (tag("minimal", None), Some(inherit_hint)),
+            (tag("other", None), None),
+            (tag("restrict", None), Some(restrict_hint)),
+            (
+                tag("restrict", Some(FOValue::Int { value: 7 })),
+                Some(restrict_hint),
+            ),
+        ] {
+            let error = error(agents(
+                &[start_with_grant(grant)],
+                &Mooring::adrift(),
+                &shell,
+            ));
+            let want: Vec<Box<str>> = expected_hint.into_iter().map(Box::<str>::from).collect();
+            assert_eq!(error.hints(), want.as_slice());
+            assert_eq!(error.reason.advice(), Vec::<String>::new());
+            if let Some(hint) = expected_hint {
+                let plain = error.plain();
+                assert!(plain.contains(&format!("\nhint: {hint}")), "{plain}");
+            }
+        }
+
+        let dangerous = DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+            tag: "dangerous".into(),
+            offered: vec!["inherit".into(), "restrict".into()],
+        }))
+        .field("grant")
+        .payload("start");
+        let non_map_restrict = DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            expected: Expected::Shape(ValueShape::Map),
+            found: Found::Unit,
+        }))
+        .payload("restrict")
+        .field("grant")
+        .payload("start");
+        assert_eq!(
+            decode_error(AGENTS, ProtocolData::Request, non_map_restrict).hints(),
+            [Box::<str>::from(restrict_hint)]
+        );
+
+        for (op, kind, cause) in [
+            (AGENTS, ProtocolData::Answer, dangerous.clone()),
+            (AGENTS, ProtocolData::RootConfig, dangerous.clone()),
+            ("exarch-schedules", ProtocolData::Request, dangerous),
+            (
+                AGENTS,
+                ProtocolData::Request,
+                DecodeFailure::new(DecodeCause::MissingPayload("other".into()))
+                    .field("grant")
+                    .payload("start"),
+            ),
+            (
+                AGENTS,
+                ProtocolData::Request,
+                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                    expected: Expected::Shape(ValueShape::List),
+                    found: Found::Unit,
+                }))
+                .payload("restrict")
+                .field("grant")
+                .payload("start"),
+            ),
+        ] {
+            assert_eq!(decode_error(op, kind, cause).hints(), []);
+        }
     }
 }

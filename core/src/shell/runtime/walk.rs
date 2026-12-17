@@ -47,28 +47,6 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// [`Self::admitted_walk`], where nothing at `named` is an error rather
-    /// than no walk.
-    ///
-    /// # Errors
-    /// [`Self::admitted_walk`]'s, and `NotFound` naming `named`.
-    pub fn walk_beneath<F: Filter>(
-        &mut self,
-        named: &str,
-        who: &'static str,
-        walk: impl FnOnce(&LexicalPath) -> Walk<F>,
-    ) -> Settled<AdmittedWalk<F>> {
-        self.admitted_walk(named, who, walk)?.ok_or_else(|| {
-            let subject = IoSubject::Path(quote_native(OsStr::new(named)));
-            let absent = io::ErrorKind::NotFound.into();
-            Error::io(IoOperation::Walk, subject, &absent)
-                .with_context(who)
-                .into()
-        })
-    }
-}
-
 impl<F: Filter> AdmittedWalk<F> {
     /// The next entry, or an error for one the walk could not read.  The walk
     /// continues past it; the caller decides whether to fail.  An entry

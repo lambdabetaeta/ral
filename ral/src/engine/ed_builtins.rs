@@ -444,8 +444,10 @@ pub fn builtin_ed_state(
         None => args[0].clone(),
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
-    let data = FOValue::try_from(&new_val)
-        .map_err(|e| invalid("_ed-state", vec![], InvalidCause::NonData(e.into())))?;
+    let data = FOValue::try_from(&new_val).map_err(|e| {
+        invalid("_ed-state", vec![], InvalidCause::NonData(e.into()))
+            .with_hint("the plugin's persistent state cell holds only data")
+    })?;
     ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
     Ok(new_val)
 }
@@ -741,6 +743,70 @@ mod tests {
             e.describe()
         );
         assert_eq!(asked, 0, "the host must not have been asked");
+    }
+
+    #[test]
+    fn ed_state_non_data_refusal_attaches_hint() {
+        struct EmptyCell;
+        impl ral_core::shell::runtime::EnquiryDesk for EmptyCell {
+            fn enquire(
+                &self,
+                req: FOValue,
+                _scope: &ral_core::process::Scope,
+            ) -> ral_core::shell::runtime::Settled<FOValue> {
+                use crate::protocol::enquiry::Enquiry;
+                match Enquiry::decode(&req) {
+                    Ok(Enquiry::Editor(EditorOp::StateGet)) => Ok(None::<FOValue>.encode()),
+                    other => {
+                        panic!("expected only StateGet before non-data refusal, got {other:?}")
+                    }
+                }
+            }
+        }
+        fn block_state(_: &mut Binders) -> Ty {
+            let block = thunk(pure(Ty::int()));
+            thunk(fun(
+                block.clone(),
+                fun(thunk(fun(block.clone(), pure(block.clone()))), pure(block)),
+            ))
+        }
+        static ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::boundary(
+            Cow::Borrowed("_ed-state-test"),
+            block_state,
+            "test-only unchecked _ed-state",
+            builtin_ed_state,
+        )];
+        let mut runtime = ral_core::test_helper::core_runtime();
+        runtime.install_builtins(&ENTRIES);
+        let mut shell = Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
+        let report = shell.run(ral_core::shell::run::RunRequest {
+            desk: Some(Arc::new(EmptyCell)),
+            ..ral_core::shell::run::RunRequest::from(line_run(
+                "_ed-state-test { return 1 } { |f| return $f }",
+            ))
+        });
+        let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
+            panic!("the line must check and run");
+        };
+        let Err(Break::Error(error)) = ending.into_settled() else {
+            panic!("expected non-data refusal");
+        };
+        assert_eq!(
+            error.reason,
+            Reason::Invalid(Box::new(InvalidFailure::new(
+                "_ed-state".into(),
+                InvalidCause::NonData(ral_core::fact::NonData {
+                    leaf: ral_core::fact::OpaqueKind::Block,
+                    nested: false,
+                }),
+            )))
+        );
+        assert_eq!(
+            error.hints(),
+            [Box::<str>::from(
+                "the plugin's persistent state cell holds only data"
+            )]
+        );
     }
 
     /// A run holding no terminal has none to lend: `_ed-tui` reports status 1

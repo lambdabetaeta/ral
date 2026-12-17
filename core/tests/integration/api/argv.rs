@@ -161,32 +161,37 @@ fn a_grant_refusal_outranks_the_shape_of_an_argument() {
 #[test]
 fn every_refused_argv_shape_derives_its_unchanged_remedy_after_transport() {
     use ral_core::data::datum::Datum;
-    use ral_core::fact::{
-        DataStep, Expected, Found, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape,
-    };
-    for (found, remedy) in [
+    use ral_core::fact::{DataStep, Found, InvalidCause, InvalidFailure, Reason};
+    use ral_core::ty::RefusedArg;
+    for (found, refused, remedy) in [
         (
             Found::Unit,
+            RefusedArg::Unit,
             "`()` is nothing, not a word: if the text is meant, write `'()'`",
         ),
         (
             Found::List,
+            RefusedArg::List,
             "use '...' to spread a list into arguments: tool ...$xs",
         ),
         (
             Found::Map,
+            RefusedArg::Map,
             "a map is fields rather than one word: pass a field, as in `tool $m[name]`, or render the whole of it with `tool !{to-json $m}`",
         ),
         (
             Found::Block,
+            RefusedArg::Block,
             "a block is a computation, not a word: run it and pass what it gives, as in `tool !{!$b}`",
         ),
         (
             Found::Handle,
+            RefusedArg::Handle,
             "await the concurrent block first (`let r = await $h`), then pass what it returned, as in `tool $r`",
         ),
         (
             Found::Bytes,
+            RefusedArg::Bytes,
             "pipe binary data via stdin with to-bytes, or decode to string first",
         ),
     ] {
@@ -197,16 +202,7 @@ fn every_refused_argv_shape_derives_its_unchanged_remedy_after_transport() {
         let reason = Reason::Invalid(Box::new(InvalidFailure {
             operation: "tool".into(),
             path: vec![DataStep::Index(0usize.into())],
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected: Expected::AnyOf(vec![
-                    ValueShape::Bool,
-                    ValueShape::Int,
-                    ValueShape::Float,
-                    ValueShape::String,
-                    ValueShape::Variant,
-                ]),
-                found,
-            }),
+            cause: InvalidCause::Argv { found, refused },
         }));
         let decoded = Reason::decode(&reason.clone().encode()).unwrap();
         assert_eq!(decoded, reason);

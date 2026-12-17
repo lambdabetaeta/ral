@@ -492,28 +492,16 @@ fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Err
     args.iter()
         .enumerate()
         .map(|(index, arg)| {
-            if arg
-                .heads()
-                .first()
-                .copied()
-                .and_then(RefusedArg::of_head)
-                .is_some()
-            {
+            if let Some(refused) = arg.heads().first().copied().and_then(RefusedArg::of_head) {
                 return Err(Error::new(Reason::Invalid(Box::new(
-                    crate::fact::InvalidFailure {
-                        operation: cmd.into(),
-                        path: vec![crate::fact::DataStep::Index(index.into())],
-                        cause: crate::fact::InvalidCause::Shape(crate::fact::ShapeFailure {
-                            expected: crate::fact::Expected::AnyOf(vec![
-                                crate::fact::ValueShape::Bool,
-                                crate::fact::ValueShape::Int,
-                                crate::fact::ValueShape::Float,
-                                crate::fact::ValueShape::String,
-                                crate::fact::ValueShape::Variant,
-                            ]),
+                    crate::fact::InvalidFailure::new(
+                        cmd.into(),
+                        crate::fact::InvalidCause::Argv {
                             found: arg.found(),
-                        }),
-                    },
+                            refused,
+                        },
+                    )
+                    .index(index.into()),
                 ))));
             }
             let text = match arg.view() {

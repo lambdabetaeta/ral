@@ -351,6 +351,7 @@ fn read_skill_file(found: &Found) -> Result<String, Error> {
                 },
             })),
         ))))
+        .with_hint("skills are loaded as UTF-8 text only")
     })
 }
 

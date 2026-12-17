@@ -36,16 +36,6 @@ pub enum BinaryRole {
 }
 label!(BinaryRole);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum SandboxBackend {
-    Bubblewrap,
-    Landlock,
-    Seatbelt,
-    AppContainer,
-}
-label!(SandboxBackend);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeStatus {
     Exited(i32),
@@ -211,17 +201,15 @@ variant!(PinCause { Unavailable: "unavailable", VerificationWalk(Box<IoCause>): 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionFailure {
     UnrenderablePath(String),
-    ChangedSymlink(ProjectionFailureChangedSymlink),
     PinnedDirectoryRedirected(ProjectionFailurePinnedDirectoryRedirected),
     Open(ProjectionOpenFailure),
     Resolve(ProjectionFailureResolve),
-    List(ProjectionFailureList),
     Carve(ProjectionFailureCarve),
     CopyHandle(ProjectionFailureCopyHandle),
     HiddenWorkingDirectory(ProjectionFailureHiddenWorkingDirectory),
     ProcExcluded(ProjectionFailureProcExcluded),
 }
-variant!(ProjectionFailure { UnrenderablePath(String): "unrenderable-path", ChangedSymlink(ProjectionFailureChangedSymlink): "changed-symlink", PinnedDirectoryRedirected(ProjectionFailurePinnedDirectoryRedirected): "pinned-directory-redirected", Open(ProjectionOpenFailure): "open", Resolve(ProjectionFailureResolve): "resolve", List(ProjectionFailureList): "list", Carve(ProjectionFailureCarve): "carve", CopyHandle(ProjectionFailureCopyHandle): "copy-handle", HiddenWorkingDirectory(ProjectionFailureHiddenWorkingDirectory): "hidden-working-directory", ProcExcluded(ProjectionFailureProcExcluded): "proc-excluded" });
+variant!(ProjectionFailure { UnrenderablePath(String): "unrenderable-path", PinnedDirectoryRedirected(ProjectionFailurePinnedDirectoryRedirected): "pinned-directory-redirected", Open(ProjectionOpenFailure): "open", Resolve(ProjectionFailureResolve): "resolve", Carve(ProjectionFailureCarve): "carve", CopyHandle(ProjectionFailureCopyHandle): "copy-handle", HiddenWorkingDirectory(ProjectionFailureHiddenWorkingDirectory): "hidden-working-directory", ProcExcluded(ProjectionFailureProcExcluded): "proc-excluded" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionOpenFailure {
@@ -500,9 +488,8 @@ label!(BudgetProbeOperation);
 pub enum BudgetSetFailure {
     CreateJob(OsFailure),
     SetJobLimit(OsFailure),
-    SetProcessLimit(OsFailure),
 }
-variant!(BudgetSetFailure { CreateJob(OsFailure): "create-job", SetJobLimit(OsFailure): "set-job-limit", SetProcessLimit(OsFailure): "set-process-limit" });
+variant!(BudgetSetFailure { CreateJob(OsFailure): "create-job", SetJobLimit(OsFailure): "set-job-limit" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JailFailure {
@@ -675,12 +662,6 @@ record!(BwrapProbeFailureExited {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureChangedSymlink {
-    pub granted: String,
-}
-record!(ProjectionFailureChangedSymlink { granted: "granted" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectionFailurePinnedDirectoryRedirected {
     pub granted: String,
     pub reached: String,
@@ -696,16 +677,6 @@ pub struct ProjectionFailureResolve {
     pub cause: Box<IoCause>,
 }
 record!(ProjectionFailureResolve {
-    path: "path",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionFailureList {
-    pub path: String,
-    pub cause: Box<IoCause>,
-}
-record!(ProjectionFailureList {
     path: "path",
     cause: "cause"
 });
@@ -1230,12 +1201,6 @@ impl BinaryRole {
     }
 }
 
-impl SandboxBackend {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
 impl NativeStatus {
     pub fn describe(&self) -> String {
         match self {
@@ -1518,11 +1483,9 @@ impl ProjectionFailure {
             Self::UnrenderablePath(path) => format!(
                 "sandbox grant path {path} is not valid Unicode; refusing to render a sandbox rule that could name the wrong path"
             ),
-            Self::ChangedSymlink(value) => value.describe(),
             Self::PinnedDirectoryRedirected(value) => value.describe(),
             Self::Open(value) => value.describe(),
             Self::Resolve(value) => value.describe(),
-            Self::List(value) => value.describe(),
             Self::Carve(value) => value.describe(),
             Self::CopyHandle(value) => value.describe(),
             Self::HiddenWorkingDirectory(value) => value.describe(),
@@ -1895,9 +1858,6 @@ impl BudgetSetFailure {
                 "cannot set the Windows Job Object's active-process limit: {}",
                 cause.describe()
             ),
-            Self::SetProcessLimit(cause) => {
-                format!("cannot set the child's process limit: {}", cause.describe())
-            }
         }
     }
 }
@@ -2167,15 +2127,6 @@ impl BwrapProbeFailureExited {
     }
 }
 
-impl ProjectionFailureChangedSymlink {
-    pub fn describe(&self) -> String {
-        format!(
-            "'{}' was granted by its real path, but it now goes through a symbolic link",
-            self.granted
-        )
-    }
-}
-
 impl ProjectionFailurePinnedDirectoryRedirected {
     pub fn describe(&self) -> String {
         format!(
@@ -2188,12 +2139,6 @@ impl ProjectionFailurePinnedDirectoryRedirected {
 impl ProjectionFailureResolve {
     pub fn describe(&self) -> String {
         format!("cannot resolve '{}': {}", self.path, self.cause.describe())
-    }
-}
-
-impl ProjectionFailureList {
-    pub fn describe(&self) -> String {
-        format!("cannot list '{}': {}", self.path, self.cause.describe())
     }
 }
 
@@ -2859,7 +2804,6 @@ impl PinCause {
 impl ProjectionFailure {
     pub fn advice(&self) -> Vec<String> {
         match self {
-            Self::ChangedSymlink(_) => vec![FROZEN_ALLOWANCE_ADVICE.into()],
             Self::PinnedDirectoryRedirected(_) => {
                 vec!["Make it a directory again, or retry once nothing is relinking it.".into()]
             }
@@ -3163,14 +3107,6 @@ mod tests {
         let description =
             "'/grant' was granted by its real path, but it now goes through a symbolic link";
         for (failure, description) in [
-            (
-                LaunchFailure::Projection(ProjectionFailure::ChangedSymlink(
-                    ProjectionFailureChangedSymlink {
-                        granted: "/grant".into(),
-                    },
-                )),
-                description.to_owned(),
-            ),
             (
                 LaunchFailure::Projection(ProjectionFailure::Open(open())),
                 description.to_owned(),

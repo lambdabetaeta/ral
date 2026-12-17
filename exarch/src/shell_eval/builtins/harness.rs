@@ -23,8 +23,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DecodeFailure, InvalidCause, InvalidFailure, ProtocolData, ProtocolFailure,
-    ProtocolFailureDecode, Reason,
+    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, ProtocolData,
+    ProtocolFailure, ProtocolFailureDecode, Reason, ShapeFailure, UnknownTag, ValueShape,
 };
 use ral_core::shell::runtime::{Mooring, Settled, no_desk};
 use ral_core::ty::Site;
@@ -43,17 +43,57 @@ fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
             verb.into(),
             InvalidCause::NonData(cause.into()),
         ))))
+        .with_hint(
+            "the argument crosses to the host as plain data; pass no closures, handles, or environments",
+        )
     })?)
 }
 
+fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Option<&'static str> {
+    const INHERIT_HINT: &str =
+        "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
+    const RESTRICT_HINT: &str = "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional";
+    if kind != ProtocolData::Request || operation != AGENTS {
+        return None;
+    }
+    let [DataStep::Payload(start), DataStep::Field(grant), rest @ ..] = cause.path.as_slice()
+    else {
+        return None;
+    };
+    if start != "start" || grant != "grant" {
+        return None;
+    }
+    match (rest, cause.cause.as_ref()) {
+        ([], DecodeCause::UnknownTag(UnknownTag { tag, .. }))
+            if matches!(tag.as_str(), "dangerous" | "minimal") =>
+        {
+            Some(INHERIT_HINT)
+        }
+        ([], DecodeCause::MissingPayload(tag)) if tag == "restrict" => Some(RESTRICT_HINT),
+        (
+            [DataStep::Payload(restrict)],
+            DecodeCause::Shape(ShapeFailure {
+                expected: Expected::Shape(ValueShape::Map),
+                ..
+            }),
+        ) if restrict == "restrict" => Some(RESTRICT_HINT),
+        _ => None,
+    }
+}
+
 fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
-    Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
+    let hint = decode_hint(operation, kind, &cause);
+    let error = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
         ProtocolFailureDecode {
             kind,
             operation: operation.into(),
             cause,
         },
-    ))))
+    ))));
+    match hint {
+        Some(hint) => error.with_hint(hint),
+        None => error,
+    }
 }
 
 /// Enquire `request`, admitting the host's answer only in the shape owed.

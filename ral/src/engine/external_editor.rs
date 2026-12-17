@@ -69,6 +69,8 @@ fn path_failure(source: &ral_core::path::NotUtf8) -> Break {
         NAME.into(),
         InvalidCause::Path(PathFailure::from(source)),
     ))))
+    .with_hint("use a temporary directory whose path is valid UTF-8")
+    .with_hint("the input buffer was not changed")
     .into()
 }
 
@@ -770,5 +772,37 @@ mod tests {
             ),
             Break::Escape(ral_core::shell::runtime::Escape::Exit(9))
         ));
+    }
+
+    #[test]
+    fn non_utf8_workspace_path_attaches_hints() {
+        #[cfg(unix)]
+        let bad = {
+            use std::os::unix::ffi::OsStringExt;
+            std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]))
+        };
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]))
+        };
+        let source = ral_core::path::utf8(&bad).unwrap_err();
+        let Break::Error(error) = path_failure(&source) else {
+            panic!("expected invalid path failure");
+        };
+        assert_eq!(
+            error.reason,
+            Reason::Invalid(Box::new(InvalidFailure::new(
+                NAME.into(),
+                InvalidCause::Path(PathFailure::from(&source)),
+            )))
+        );
+        assert_eq!(
+            error.hints(),
+            [
+                Box::<str>::from("use a temporary directory whose path is valid UTF-8"),
+                Box::<str>::from("the input buffer was not changed"),
+            ]
+        );
     }
 }

@@ -5,6 +5,8 @@ use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
 pub use crate::authority::grant::value::Target as ExecExclusion;
+pub use crate::authority::policy::{EditorVerb, Flag, ShellVerb};
+pub use crate::path::MatchedBy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Denial {
@@ -56,7 +58,7 @@ record!(DenialFs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenialFlag {
     who: String,
-    flag: FlagId,
+    flag: Flag,
 }
 record!(DenialFlag {
     who: "who",
@@ -82,7 +84,7 @@ pub enum Withholding<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithholdingExcluded<T> {
     pub scope: T,
-    pub matched_by: ExclusionMatch,
+    pub matched_by: MatchedBy,
 }
 record!(WithholdingExcluded<ExecExclusion> { scope: "scope", matched_by: "matched-by" });
 record!(WithholdingExcluded<String> { scope: "scope", matched_by: "matched-by" });
@@ -103,14 +105,7 @@ pub enum SingleOrNested {
 }
 label!(SingleOrNested);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ExclusionMatch {
-    Name,
-    FoldedName,
-    Identity,
-}
-label!(ExclusionMatch);
+label!(MatchedBy);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -152,29 +147,9 @@ record!(ExecReadSubjectBundled {
     binary: "binary"
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlagId {
-    Editor(EditorFlag),
-    Shell(ShellFlag),
-}
-variant!(FlagId { Editor(EditorFlag): "editor", Shell(ShellFlag): "shell" });
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum EditorFlag {
-    Read,
-    Write,
-    Tui,
-}
-label!(EditorFlag);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ShellFlag {
-    Chdir,
-    Detach,
-}
-label!(ShellFlag);
+variant!(Flag { Editor(EditorVerb): "editor", Shell(ShellVerb): "shell" });
+label!(EditorVerb);
+label!(ShellVerb);
 
 impl Denial {
     pub(crate) fn exec_run(requested: String, cause: Withholding<ExecExclusion>) -> Self {
@@ -222,7 +197,7 @@ impl Denial {
         })
     }
 
-    pub(crate) fn flag(who: String, flag: FlagId) -> Self {
+    pub(crate) fn flag(who: String, flag: Flag) -> Self {
         Self::Flag(DenialFlag { who, flag })
     }
 
@@ -351,11 +326,11 @@ impl Denial {
                 }
             }
             Self::Flag(request) => match request.flag {
-                FlagId::Shell(ShellFlag::Detach) => format!(
+                Flag::Shell(ShellVerb::Detach) => format!(
                     "{}: an active grant withholds it, so nothing here may outlive this session",
                     request.who
                 ),
-                flag => format!("denied: {} requires {}", request.who, flag.describe()),
+                flag => format!("denied: {} requires {}", request.who, flag.key()),
             },
             Self::Device(request) => format!(
                 "path {:?} names the reserved DOS device {:?}, not a filesystem object",
@@ -398,10 +373,10 @@ impl Denial {
                 }
             },
             Self::Flag(request) => match request.flag {
-                FlagId::Shell(ShellFlag::Detach) => {
+                Flag::Shell(ShellVerb::Detach) => {
                     "Would `spawn` do, since it ends when the session does?"
                 }
-                FlagId::Shell(ShellFlag::Chdir) | FlagId::Editor(_) => return Vec::new(),
+                Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) => return Vec::new(),
             },
             Self::Device(request) if request.is_null_device() => {
                 r"use \\.\NUL to name the Windows null device explicitly"
@@ -415,24 +390,15 @@ impl Denial {
 impl<T> WithholdingExcluded<T> {
     fn describe(&self, subject: &str, scope: &str) -> String {
         match self.matched_by {
-            ExclusionMatch::Name => format!("{subject} is excluded by {scope}"),
-            ExclusionMatch::FoldedName => format!(
+            MatchedBy::Name => format!("{subject} is excluded by {scope}"),
+            MatchedBy::FoldedName => format!(
                 "{subject} is excluded by {scope} after case or Unicode folding; a deny holds under every spelling"
             ),
-            ExclusionMatch::Identity => {
+            MatchedBy::Identity => {
                 format!(
                     "{subject} is excluded by {scope} through a filesystem object reached under another name"
                 )
             }
-        }
-    }
-}
-
-impl FlagId {
-    pub fn describe(self) -> String {
-        match self {
-            Self::Editor(flag) => format!("editor: [`{}]", <&str>::from(flag)),
-            Self::Shell(flag) => format!("shell: [`{}]", <&str>::from(flag)),
         }
     }
 }

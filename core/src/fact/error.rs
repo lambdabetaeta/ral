@@ -29,9 +29,9 @@ pub use decode::{
     UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
 };
 pub use denial::{
-    Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorFlag,
-    ExclusionMatch, ExecExclusion, ExecReadSubject, ExecReadSubjectBundled, FlagId, FsRefusal,
-    PinnedBinary, ReadOrWrite, ShellFlag, SingleOrNested, Withholding, WithholdingExcluded,
+    Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorVerb,
+    ExecExclusion, ExecReadSubject, ExecReadSubjectBundled, Flag, FsRefusal, MatchedBy,
+    PinnedBinary, ReadOrWrite, ShellVerb, SingleOrNested, Withholding, WithholdingExcluded,
 };
 pub use editor::{
     DraftFailure, DraftOperation, EditorCommandCause, EditorCommandFailure, EditorVariable,
@@ -48,11 +48,11 @@ pub use host::{HostCause, HostFailure};
 pub use invalid::{
     AbsolutePathRefusal, AddressableRange, AdmissionAdvice, AdmissionCause, AdmissionExtraField,
     AdmissionFailure, AdmissionShares, AdmissionUses, ArityFailure, CodecFailure,
-    CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureCsvWidth, CodecFailureJsonLine,
-    CodecFailureJsonPointer, CodecFailureMatchCount, CodecFailureNotJson, CodecFailureUtf8,
-    CodecJsonNumberFailure, CsvPosition, CsvReadFailure, CsvReadFailureUnequalLengths,
-    CsvReadFailureUtf8, GitPointerFailure, GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax,
-    GrantFailure, GrantFailureAbsolutePath, GrantFailureGitPointer, GrantFailureOutsideHome,
+    CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine, CodecFailureJsonPointer,
+    CodecFailureMatchCount, CodecFailureNotJson, CodecFailureUtf8, CodecJsonNumberFailure,
+    CsvPosition, CsvReadFailure, CsvReadFailureUnequalLengths, CsvReadFailureUtf8,
+    GitPointerFailure, GlobFailure, GlobFailureHiddenOnly, GlobFailureSyntax, GrantFailure,
+    GrantFailureAbsolutePath, GrantFailureGitPointer, GrantFailureOutsideHome,
     GrantFailureRelativeAnchor, GrantFailureSubpath, GrantFailureUnknownVocabulary,
     GrantFailureUnwalkable, GrantFailureWorldSelector, HalfOpenRange, HomeClassification,
     InvalidCause, InvalidFailure, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
@@ -91,11 +91,10 @@ pub use launch::{
     MembershipStep, NativeStatus, ParcelCause, ParcelCauseSocketTooSmall, ParcelFailure,
     ParcelRole, ParcelStep, PinCause, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid,
     PrepareStep, PrepareSubject, ProjectionFailure, ProjectionFailureCarve,
-    ProjectionFailureChangedSymlink, ProjectionFailureCopyHandle,
-    ProjectionFailureHiddenWorkingDirectory, ProjectionFailureList,
+    ProjectionFailureCopyHandle, ProjectionFailureHiddenWorkingDirectory,
     ProjectionFailurePinnedDirectoryRedirected, ProjectionFailureProcExcluded,
     ProjectionFailureResolve, ProjectionOpenFailure, ProjectionOpenFailureFailed,
-    RedirectedTargetKind, RulesetFailure, RulesetFailureAdmit, SandboxBackend, SeatbeltFailure,
+    RedirectedTargetKind, RulesetFailure, RulesetFailureAdmit, SeatbeltFailure,
     SeatbeltFailureAlreadyConfined, SeatbeltFailureEntry, SessionLimit, SidFailure,
     SidFailureParse, SidFailureTooLong, UnavailableFailure, UnavailableFailureBwrapProbe,
     UnsupportedConfinement, UnsupportedConfinementWindowsAllowanceExclusion,
@@ -372,9 +371,12 @@ impl Reason {
             Self::State(cause) => cause.advice(),
             Self::Launch(cause) => cause.advice(),
             Self::Host(cause) => cause.advice().to_vec(),
-            Self::Protocol(cause) => cause.advice(),
             Self::Invariant(cause) => cause.advice(),
-            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Io(_) => Vec::new(),
+            Self::TimedOut
+            | Self::Cancelled
+            | Self::Raised(_)
+            | Self::Io(_)
+            | Self::Protocol(_) => Vec::new(),
         }
     }
 }

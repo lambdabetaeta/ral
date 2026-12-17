@@ -13,6 +13,7 @@ use std::path::{Component, Path};
 use icu_casemap::CaseMapper;
 use icu_locale_core::LanguageIdentifier;
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use strum::{IntoStaticStr, VariantArray};
 
 use super::PathRules;
 use super::canon::twins;
@@ -33,7 +34,8 @@ pub(super) enum Identity {
 }
 
 /// How an exclusion matched, in citation order: the least is cited.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum MatchedBy {
     Name,
     FoldedName,

@@ -292,3 +292,50 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
         assert!(parse_skill(&found).is_err());
     }
 }
+
+#[test]
+fn non_utf8_skill_file_carries_the_utf8_hint() {
+    let cwd = tempfile::tempdir().unwrap();
+    let dir = cwd.path().join(".exarch/skills/binary");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), [0xff, 0xfe]).unwrap();
+    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
+    let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
+    let mut reader = boot(&grants, &baseline, &env, &at);
+    let found = discover_all(&roots_in(cwd.path(), None, None), &mut reader)
+        .into_iter()
+        .find(|found| found.name == "binary")
+        .expect("binary skill directory is discovered");
+
+    for error in [
+        read_skill_body(&found).unwrap_err(),
+        parse_skill(&found).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                &error.reason,
+                Reason::Invalid(failure)
+                    if failure.operation == "skill"
+                        && matches!(
+                            &failure.cause,
+                            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                                subject: Utf8Subject::Path(_),
+                                ..
+                            }))
+                        )
+            ),
+            "unexpected reason: {:?}",
+            error.reason
+        );
+        assert_eq!(
+            error.hints(),
+            [Box::<str>::from("skills are loaded as UTF-8 text only")]
+        );
+        assert_eq!(error.reason.advice(), Vec::<String>::new());
+        let plain = error.plain();
+        assert!(
+            plain.contains("\nhint: skills are loaded as UTF-8 text only"),
+            "{plain}"
+        );
+    }
+}

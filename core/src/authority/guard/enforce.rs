@@ -10,33 +10,19 @@
 //! so the two cannot drift.
 
 use crate::authority::policy::{
-    Admitted, Baseline, ExecDenial, Flag, FsOp, GrantStack, LocateError, Program, Refused,
-    ShellVerb, Withheld,
+    Admitted, Baseline, ExecDenial, Flag, FsOp, GrantStack, LocateError, Program, Refused, Withheld,
 };
 use crate::path::{LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
 
 pub(crate) use crate::fact::Denial;
-use crate::fact::{
-    EditorFlag, ExclusionMatch, FlagId, ReadOrWrite, ShellFlag, SingleOrNested, Withholding,
-    WithholdingExcluded,
-};
+use crate::fact::{ReadOrWrite, SingleOrNested, Withholding, WithholdingExcluded};
 
 fn layers(layers: impl Iterator) -> SingleOrNested {
     if layers.count() > 1 {
         SingleOrNested::Nested
     } else {
         SingleOrNested::Single
-    }
-}
-
-impl From<MatchedBy> for ExclusionMatch {
-    fn from(value: MatchedBy) -> Self {
-        match value {
-            MatchedBy::Name => Self::Name,
-            MatchedBy::FoldedName => Self::FoldedName,
-            MatchedBy::Identity => Self::Identity,
-        }
     }
 }
 
@@ -52,7 +38,7 @@ fn withholding<T, U>(
             matched_by,
         } => Withholding::Excluded(WithholdingExcluded {
             scope: scope(*denied),
-            matched_by: matched_by.into(),
+            matched_by,
         }),
     }
 }
@@ -193,17 +179,6 @@ pub(crate) fn check_flag(grants: &GrantStack, flag: Flag, who: &str) -> Result<(
     if grants.permits(flag) {
         return Ok(());
     }
-    let flag = match flag {
-        Flag::Editor(verb) => FlagId::Editor(match verb {
-            crate::authority::policy::EditorVerb::Read => EditorFlag::Read,
-            crate::authority::policy::EditorVerb::Write => EditorFlag::Write,
-            crate::authority::policy::EditorVerb::Tui => EditorFlag::Tui,
-        }),
-        Flag::Shell(verb) => FlagId::Shell(match verb {
-            ShellVerb::Chdir => ShellFlag::Chdir,
-            ShellVerb::Detach => ShellFlag::Detach,
-        }),
-    };
     Err(Denial::flag(who.into(), flag))
 }
 

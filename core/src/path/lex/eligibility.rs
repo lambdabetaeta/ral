@@ -3,6 +3,7 @@
 
 use super::head::{HeadKind, parse_bytes};
 use crate::path::PathRules;
+use strum::{IntoStaticStr, VariantArray};
 
 /// Which platforms' rules admit a raw `absolute` payload as a live grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +23,9 @@ impl EligibleOn {
 }
 
 /// Why a raw `absolute` payload is refused on every platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GrantRefusal {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum AbsolutePathRefusal {
     Malformed,
     MixedHead,
     NtObject,
@@ -36,7 +38,7 @@ pub(crate) enum GrantRefusal {
 
 /// Classify a raw `absolute` payload from one [`parse_bytes`] call under
 /// Windows rules into the platforms it is live on or the refusal it raises.
-pub(crate) fn grant_eligibility(raw: &str) -> Result<EligibleOn, GrantRefusal> {
+pub(crate) fn grant_eligibility(raw: &str) -> Result<EligibleOn, AbsolutePathRefusal> {
     let parsed = parse_bytes(raw.as_bytes(), PathRules::Windows);
     match parsed.kind {
         HeadKind::Posix => Ok(EligibleOn::Posix),
@@ -46,18 +48,19 @@ pub(crate) fn grant_eligibility(raw: &str) -> Result<EligibleOn, GrantRefusal> {
             Ok(EligibleOn::Both)
         }
         HeadKind::Drive { .. } | HeadKind::Unc { .. } => Ok(EligibleOn::Windows),
-        _ if parsed.is_mixed_head() => Err(GrantRefusal::MixedHead),
-        HeadKind::Device | HeadKind::Malformed => Err(GrantRefusal::Malformed),
-        _ if parsed.is_nt_object() => Err(GrantRefusal::NtObject),
-        HeadKind::Driveless => Err(GrantRefusal::Driveless),
-        HeadKind::DriveRelative { .. } => Err(GrantRefusal::DriveRelative),
-        HeadKind::Relative => Err(GrantRefusal::ForeignOrRelative),
+        _ if parsed.is_mixed_head() => Err(AbsolutePathRefusal::MixedHead),
+        HeadKind::Device | HeadKind::Malformed => Err(AbsolutePathRefusal::Malformed),
+        _ if parsed.is_nt_object() => Err(AbsolutePathRefusal::NtObject),
+        HeadKind::Driveless => Err(AbsolutePathRefusal::Driveless),
+        HeadKind::DriveRelative { .. } => Err(AbsolutePathRefusal::DriveRelative),
+        HeadKind::Relative => Err(AbsolutePathRefusal::ForeignOrRelative),
     }
 }
 
 /// Why a relative `subpath` payload is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubpathRefusal {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum RelativeSubpathRefusal {
     Empty,
     Drive,
     MixedHead,
@@ -68,15 +71,15 @@ pub(crate) enum SubpathRefusal {
 
 /// Classify a relative `subpath` payload, judged under Windows rules so a
 /// profile fails alike on every platform.
-pub(crate) fn classify_subpath(s: &str) -> Result<(), SubpathRefusal> {
+pub(crate) fn classify_subpath(s: &str) -> Result<(), RelativeSubpathRefusal> {
     let parsed = parse_bytes(s.as_bytes(), PathRules::Windows);
     match parsed.kind {
-        HeadKind::Relative if s.is_empty() => Err(SubpathRefusal::Empty),
+        HeadKind::Relative if s.is_empty() => Err(RelativeSubpathRefusal::Empty),
         HeadKind::Relative => Ok(()),
-        _ if parsed.has_drive() => Err(SubpathRefusal::Drive),
-        _ if parsed.is_mixed_head() => Err(SubpathRefusal::MixedHead),
-        _ if parsed.spelling.opens_with_slash => Err(SubpathRefusal::Rooted),
-        _ if parsed.is_nt_object() => Err(SubpathRefusal::NtObject),
-        _ => Err(SubpathRefusal::Driveless),
+        _ if parsed.has_drive() => Err(RelativeSubpathRefusal::Drive),
+        _ if parsed.is_mixed_head() => Err(RelativeSubpathRefusal::MixedHead),
+        _ if parsed.spelling.opens_with_slash => Err(RelativeSubpathRefusal::Rooted),
+        _ if parsed.is_nt_object() => Err(RelativeSubpathRefusal::NtObject),
+        _ => Err(RelativeSubpathRefusal::Driveless),
     }
 }

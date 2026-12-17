@@ -11,13 +11,12 @@ use crate::authority::grant::freeze::{Anchor, Place, Selector};
 use crate::authority::grant::value::Target;
 use crate::data::Finite;
 use crate::path::XdgKind;
+pub use crate::path::{AbsolutePathRefusal, RelativeSubpathRefusal};
 use crate::path::{PathRules, relative_suffix};
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
 use crate::ty::{RefusedArg, TAG_PREFIX};
 use crate::{label, record, variant};
-#[cfg(test)]
-use std::fmt::Write as _;
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,13 +126,19 @@ pub enum InvalidCause {
     ZeroStatus,
     /// Standard error's target, the file standard output already writes.
     SharedOutput(String),
+    EchoUnit,
+    Argv {
+        found: Found,
+        refused: RefusedArg,
+    },
     Admission(AdmissionFailure),
     Decode(DecodeFailure),
     Path(PathFailure),
     Grant(GrantFailure),
     Codec(CodecFailure),
 }
-variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", SharedOutput(String): "shared-output", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
+label!(RefusedArg);
+variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", SharedOutput(String): "shared-output", EchoUnit: "echo-unit", Argv { found: "found", refused: "refused" }: "argv", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionFailure {
@@ -209,28 +214,7 @@ pub enum Vocabulary {
 }
 label!(Vocabulary);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum AbsolutePathRefusal {
-    Malformed,
-    MixedHead,
-    NtObject,
-    Driveless,
-    DriveRelative,
-    ForeignOrRelative,
-}
 label!(AbsolutePathRefusal);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum RelativeSubpathRefusal {
-    Empty,
-    Drive,
-    MixedHead,
-    Rooted,
-    NtObject,
-    Driveless,
-}
 label!(RelativeSubpathRefusal);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -367,7 +351,6 @@ pub enum CodecFailure {
     JsonPointer(CodecFailureJsonPointer),
     JsonLine(CodecFailureJsonLine),
     CsvDuplicateHeader(String),
-    CsvWidth(CodecFailureCsvWidth),
     CsvNoColumns,
     CsvKeys(CodecFailureCsvKeys),
     CsvCell(CodecFailureCsvCell),
@@ -381,7 +364,7 @@ pub enum CodecFailure {
     MatchCount(CodecFailureMatchCount),
     EmptyReplacementPattern,
 }
-variant!(CodecFailure { Utf8(CodecFailureUtf8): "utf8", JsonSyntax(JsonSyntaxFailure): "json-syntax", JsonNumber(CodecJsonNumberFailure): "json-number", JsonPointer(CodecFailureJsonPointer): "json-pointer", JsonLine(CodecFailureJsonLine): "json-line", CsvDuplicateHeader(String): "csv-duplicate-header", CsvWidth(CodecFailureCsvWidth): "csv-width", CsvNoColumns: "csv-no-columns", CsvKeys(CodecFailureCsvKeys): "csv-keys", CsvCell(CodecFailureCsvCell): "csv-cell", CsvRead(CsvReadFailure): "csv-read", CsvFinalize(IoCause): "csv-finalize", NotJson(CodecFailureNotJson): "not-json", PosixSplit: "posix-split", PosixQuoteNul: "posix-quote-nul", PosixQuoteUnclassified(String): "posix-quote-unclassified", Regex(RegexFailure): "regex", MatchCount(CodecFailureMatchCount): "match-count", EmptyReplacementPattern: "empty-replacement-pattern" });
+variant!(CodecFailure { Utf8(CodecFailureUtf8): "utf8", JsonSyntax(JsonSyntaxFailure): "json-syntax", JsonNumber(CodecJsonNumberFailure): "json-number", JsonPointer(CodecFailureJsonPointer): "json-pointer", JsonLine(CodecFailureJsonLine): "json-line", CsvDuplicateHeader(String): "csv-duplicate-header", CsvNoColumns: "csv-no-columns", CsvKeys(CodecFailureCsvKeys): "csv-keys", CsvCell(CodecFailureCsvCell): "csv-cell", CsvRead(CsvReadFailure): "csv-read", CsvFinalize(IoCause): "csv-finalize", NotJson(CodecFailureNotJson): "not-json", PosixSplit: "posix-split", PosixQuoteNul: "posix-quote-nul", PosixQuoteUnclassified(String): "posix-quote-unclassified", Regex(RegexFailure): "regex", MatchCount(CodecFailureMatchCount): "match-count", EmptyReplacementPattern: "empty-replacement-pattern" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsvPosition {
@@ -599,18 +582,6 @@ record!(CodecFailureJsonLine {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecFailureCsvWidth {
-    pub line: Option<Count>,
-    pub expected: Count,
-    pub got: Count,
-}
-record!(CodecFailureCsvWidth {
-    line: "line",
-    expected: "expected",
-    got: "got"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecFailureCsvKeys {
     pub has_row: Count,
     pub lacks_row: Count,
@@ -672,7 +643,9 @@ record!(CsvReadFailureUnequalLengths {
 
 impl InvalidFailure {
     pub fn describe(&self) -> String {
-        if let Some((index, found, _)) = self.argv_refusal() {
+        if let ([DataStep::Index(index)], InvalidCause::Argv { found, .. }) =
+            (self.path.as_slice(), &self.cause)
+        {
             return format!(
                 "cannot pass {} as argument at index {index} to `{}`",
                 found.describe(),
@@ -702,12 +675,26 @@ impl ArityFailure {
 
 impl NumberRange {
     pub fn describe(&self) -> String {
-        format!(
-            "{} is outside {}..={}",
-            number_description(self.value),
-            number_description(self.minimum),
-            number_description(self.maximum)
-        )
+        match (self.minimum, self.maximum) {
+            (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
+                format!(
+                    "must be at least {min}, got {}",
+                    number_description(self.value)
+                )
+            }
+            (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
+                format!(
+                    "must be at most {max}, got {}",
+                    number_description(self.value)
+                )
+            }
+            _ => format!(
+                "{} is outside {}..={}",
+                number_description(self.value),
+                number_description(self.minimum),
+                number_description(self.maximum)
+            ),
+        }
     }
 }
 
@@ -719,7 +706,10 @@ impl AddressableRange {
 
 impl HalfOpenRange {
     pub fn describe(&self) -> String {
-        format!("range {}..{} is inverted", self.start, self.end)
+        format!(
+            "end must be greater than start (the range [start, end) is half-open), got start={}, end={}",
+            self.start, self.end
+        )
     }
 }
 
@@ -826,6 +816,8 @@ impl InvalidCause {
             Self::SharedOutput(path) => {
                 format!("standard output is already redirected to the file {path:?}")
             }
+            Self::EchoUnit => "cannot print Unit".into(),
+            Self::Argv { found, .. } => format!("cannot pass {} as an argument", found.describe()),
             Self::Admission(cause) => cause.describe(),
             Self::Decode(cause) => cause.describe(),
             Self::Path(cause) => cause.describe(),
@@ -1187,7 +1179,6 @@ impl CodecFailure {
             Self::JsonPointer(value) => value.describe(),
             Self::JsonLine(value) => value.describe(),
             Self::CsvDuplicateHeader(value) => format!("duplicate header column {value:?}"),
-            Self::CsvWidth(value) => value.describe(),
             Self::CsvNoColumns => {
                 "the row at index 0 has no keys, and CSV cannot write a row of no columns"
                     .to_owned()
@@ -1573,19 +1564,6 @@ impl CodecFailureJsonLine {
     }
 }
 
-impl CodecFailureCsvWidth {
-    pub fn describe(&self) -> String {
-        let subject = self
-            .line
-            .map_or_else(|| "a CSV record".into(), |line| format!("line {line}"));
-        format!(
-            "{subject} has {}, but the header has {}",
-            plural(self.got.to_u64(), "field"),
-            plural(self.expected.to_u64(), "field")
-        )
-    }
-}
-
 impl CodecFailureCsvKeys {
     pub fn describe(&self) -> String {
         format!(
@@ -1749,115 +1727,11 @@ impl InvalidFailure {
             && matches!(&self.cause, InvalidCause::Arity(ArityFailure { expected: CountRule::Exactly(n), got }) if n.to_u64() == 0 && got.to_u64() > 0)
     }
 
-    fn echo_unit(&self) -> bool {
-        self.operation == "echo"
-            && matches!(self.path.as_slice(), [DataStep::Index(_)])
-            && matches!(&self.cause, InvalidCause::Shape(ShapeFailure {
-                expected: Expected::AnyOf(shapes), found: Found::Unit,
-            }) if shapes.as_slice() == [ValueShape::Bool, ValueShape::Int, ValueShape::Float, ValueShape::String, ValueShape::Bytes, ValueShape::List, ValueShape::Map, ValueShape::Variant, ValueShape::Block, ValueShape::Handle])
-    }
-
     fn intrinsic_description(&self) -> String {
         if self.byte_decoder_arity() {
             return "takes no arguments; it reads the byte channel".into();
         }
-        if self.echo_unit() {
-            return "cannot print Unit".into();
-        }
         match (self.operation.as_str(), self.path.as_slice(), &self.cause) {
-            (
-                "view-text" | "view-hash",
-                [DataStep::Field(field)],
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found,
-                }),
-            ) if matches!(field.as_str(), "start" | "end") => {
-                format!("{field} must be an Int >= 1, got {}", found.describe())
-            }
-            (
-                "view-text" | "view-hash",
-                [DataStep::Field(field)],
-                InvalidCause::Range(NumberRange {
-                    value: Number::Int(value),
-                    minimum: Number::Int(1),
-                    maximum: Number::Int(i64::MAX),
-                }),
-            ) if matches!(field.as_str(), "start" | "end") => {
-                format!("{field} must be an Int >= 1, got {value}")
-            }
-            ("view-text" | "view-hash", [], InvalidCause::HalfOpenRange(range))
-                if range.end.to_u64() <= range.start.to_u64() =>
-            {
-                format!(
-                    "end must be greater than start (the range [start, end) is half-open), got start={}, end={}",
-                    range.start, range.end
-                )
-            }
-            (
-                "edit-hash",
-                [],
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::List),
-                    found,
-                }),
-            ) => format!(
-                "expected a List of [hash: …, line: …] records, got {}",
-                found.describe()
-            ),
-            (
-                "edit-hash",
-                [DataStep::Index(_)],
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Record(fields),
-                    found,
-                }),
-            ) if fields.as_slice() == ["hash", "line"] => format!(
-                "each edit must be a [hash: …, line: …] record, got {}",
-                found.describe()
-            ),
-            (
-                "explore-dir",
-                [DataStep::Field(field)],
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found,
-                }),
-            ) if field == "depth" => {
-                format!("depth must be a non-negative Int, got {}", found.describe())
-            }
-            (
-                "explore-dir",
-                [DataStep::Field(field)],
-                InvalidCause::Range(NumberRange {
-                    value: Number::Int(value),
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(i64::MAX),
-                }),
-            ) if field == "depth" => format!("depth must be non-negative, got {value}"),
-            (
-                "load-plugin",
-                [DataStep::Field(_)],
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Map),
-                    found,
-                }),
-            ) => format!(
-                "the value under a plugin name is its options map; got {}",
-                found.describe()
-            ),
-            ("_ed-state", [], InvalidCause::NonData(cause)) => format!(
-                "the updater returned {}{}, but the plugin's persistent state cell holds only data",
-                if cause.nested {
-                    "a value containing "
-                } else {
-                    ""
-                },
-                indefinite(<&str>::from(cause.leaf)),
-            ),
-            ("_external-editor", [], InvalidCause::Path(PathFailure::NotUnicode(cause))) => {
-                format!("the editor workspace path {} is not UTF-8", cause.shown)
-            }
             (
                 "map" | "lookup",
                 _,
@@ -2045,50 +1919,9 @@ impl InvalidFailure {
         Some(advice.into())
     }
 
-    fn argv_refusal(&self) -> Option<(Count, &Found, RefusedArg)> {
-        let [DataStep::Index(index)] = self.path.as_slice() else {
-            return None;
-        };
-        let InvalidCause::Shape(ShapeFailure {
-            expected: Expected::AnyOf(shapes),
-            found,
-        }) = &self.cause
-        else {
-            return None;
-        };
-        if shapes.as_slice()
-            != [
-                ValueShape::Bool,
-                ValueShape::Int,
-                ValueShape::Float,
-                ValueShape::String,
-                ValueShape::Variant,
-            ]
-        {
-            return None;
-        }
-        let refused = match found {
-            Found::Unit => RefusedArg::Unit,
-            Found::List => RefusedArg::List,
-            Found::Map => RefusedArg::Map,
-            Found::Block => RefusedArg::Block,
-            Found::Handle => RefusedArg::Handle,
-            Found::Bytes => RefusedArg::Bytes,
-            Found::Bool(_)
-            | Found::Int(_)
-            | Found::Float(_)
-            | Found::Text(_)
-            | Found::Variant(_) => return None,
-        };
-        Some((*index, found, refused))
-    }
-
     pub fn advice(&self) -> Vec<String> {
-        if let Some((_, _, refused)) = self.argv_refusal() {
+        if let InvalidCause::Argv { refused, .. } = &self.cause {
             return vec![refused.remedy(&self.operation)];
-        }
-        if self.echo_unit() {
-            return vec![RefusedArg::Unit.remedy("echo")];
         }
         if self.byte_decoder_arity() {
             let encoder = if self.operation == "from-bytes" {
@@ -2101,26 +1934,7 @@ impl InvalidFailure {
                 self.operation
             )];
         }
-        if matches!(
-            (&*self.operation, self.path.as_slice(), &self.cause),
-            (
-                "_external-editor",
-                [],
-                InvalidCause::Path(PathFailure::NotUnicode(_))
-            )
-        ) {
-            return vec![
-                "use a temporary directory whose path is valid UTF-8".into(),
-                "the input buffer was not changed".into(),
-            ];
-        }
         let advice = match (&*self.operation, self.path.as_slice(), &self.cause) {
-            ("edit-hash", [DataStep::Index(_)], InvalidCause::MissingField(field)) if field == "hash" => Some("set hash to a witness from view-hash/view-hash-around".into()),
-            ("edit-hash", [DataStep::Index(_)], InvalidCause::MissingField(field)) if field == "line" => Some("set line to the replacement text".into()),
-            ("exarch-agents" | "exarch-schedules" | "exarch-pins" | "exarch-context" | "exarch-transcript", [], InvalidCause::NonData(_)) => Some("the argument crosses to the host as plain data; pass no closures, handles, or environments".into()),
-            ("view-text" | "view-hash" | "edit-hash" | "edit-replace", [], InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 { subject: Utf8Subject::Path(_), .. }))) => Some("these tools read and edit text only".into()),
-            ("skill", [], InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 { subject: Utf8Subject::Path(_), .. }))) => Some("skills are loaded as UTF-8 text only".into()),
-            ("load-plugin", [DataStep::Field(name)], InvalidCause::Shape(ShapeFailure { expected: Expected::Shape(ValueShape::Map), .. })) => Some(format!("Write `{name}: [:]` if it takes no options.")),
             ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::HiddenOnly(_), .. }))) => Some("name each file literally, or filter `list-dir`".into()),
             ("glob", [], InvalidCause::Path(PathFailure::Glob(PathFailureGlob { cause: GlobFailure::Syntax(syntax), .. }))) if opens_a_group(&syntax.component) => Some("a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`".into()),
             ("spawn", [], InvalidCause::TitleRequired) => Some("spawn \"what it does\" { … }".into()),
@@ -2166,6 +1980,7 @@ impl InvalidCause {
                 "to send standard error there too, write `2>&1` in place of its own redirect"
                     .into(),
             ],
+            Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
             Self::Grant(cause) => cause.advice(),
             Self::Codec(cause) => cause.advice(),
             _ => Vec::new(),
@@ -2458,21 +2273,15 @@ mod tests {
     }
 
     #[test]
-    fn argv_remedies_require_the_scalar_shape_contract_and_one_argument_index() {
-        let failure = InvalidFailure {
-            operation: "arbitrary-program".into(),
-            path: vec![DataStep::Index(3usize.into())],
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected: Expected::AnyOf(vec![
-                    ValueShape::Bool,
-                    ValueShape::Int,
-                    ValueShape::Float,
-                    ValueShape::String,
-                    ValueShape::Variant,
-                ]),
+    fn argv_and_echo_unit_causes_round_trip_with_their_wording_and_advice() {
+        let failure = InvalidFailure::new(
+            "arbitrary-program".into(),
+            InvalidCause::Argv {
                 found: Found::List,
-            }),
-        };
+                refused: RefusedArg::List,
+            },
+        )
+        .index(3usize.into());
         assert_eq!(
             failure.advice(),
             [RefusedArg::List.remedy("arbitrary-program")]
@@ -2482,32 +2291,81 @@ mod tests {
             "cannot pass a list as argument at index 3 to `arbitrary-program`"
         );
         let decoded = InvalidFailure::decode(&failure.clone().encode()).unwrap();
+        assert_eq!(decoded, failure);
         assert_eq!(decoded.describe(), failure.describe());
         assert_eq!(decoded.advice(), failure.advice());
-        for path in [
-            vec![],
-            vec![DataStep::Field("argv".into())],
-            vec![
-                DataStep::Index(3usize.into()),
-                DataStep::Index(0usize.into()),
-            ],
-        ] {
-            let other = InvalidFailure {
-                path,
-                ..failure.clone()
-            };
-            assert_eq!(other.advice(), [] as [String; 0]);
-            assert!(!other.describe().starts_with("cannot pass"));
-        }
-        let other = InvalidFailure {
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::String),
-                found: Found::List,
-            }),
+        let plain = InvalidFailure {
+            path: vec![],
             ..failure
         };
-        assert_eq!(other.advice(), [] as [String; 0]);
-        assert!(!other.describe().starts_with("cannot pass"));
+        assert_eq!(
+            plain.describe(),
+            "arbitrary-program: cannot pass a list as an argument"
+        );
+        assert_eq!(
+            plain.advice(),
+            [RefusedArg::List.remedy("arbitrary-program")]
+        );
+
+        let echo = InvalidFailure::new("echo".into(), InvalidCause::EchoUnit).index(1usize.into());
+        assert_eq!(echo.describe(), "echo: element 1: cannot print Unit");
+        assert_eq!(echo.advice(), [RefusedArg::Unit.remedy("echo")]);
+        let decoded = InvalidFailure::decode(&echo.clone().encode()).unwrap();
+        assert_eq!(decoded, echo);
+        assert_eq!(decoded.describe(), echo.describe());
+        assert_eq!(decoded.advice(), echo.advice());
+    }
+
+    #[test]
+    fn generic_range_and_half_open_range_descriptions_cover_one_sided_bounds() {
+        for (range, expected) in [
+            (
+                NumberRange {
+                    value: Number::Int(0),
+                    minimum: Number::Int(1),
+                    maximum: Number::Int(i64::MAX),
+                },
+                "must be at least 1, got 0",
+            ),
+            (
+                NumberRange {
+                    value: Number::Int(-1),
+                    minimum: Number::Int(0),
+                    maximum: Number::Int(i64::MAX),
+                },
+                "must be at least 0, got -1",
+            ),
+            (
+                NumberRange {
+                    value: Number::Int(11),
+                    minimum: Number::Int(i64::MIN),
+                    maximum: Number::Int(10),
+                },
+                "must be at most 10, got 11",
+            ),
+            (
+                NumberRange {
+                    value: Number::Int(256),
+                    minimum: Number::Int(0),
+                    maximum: Number::Int(255),
+                },
+                "256 is outside 0..=255",
+            ),
+        ] {
+            assert_eq!(range.describe(), expected);
+        }
+        for (start, end) in [(2u64, 1u64), (5u64, 5u64)] {
+            let range = HalfOpenRange {
+                start: start.into(),
+                end: end.into(),
+            };
+            assert_eq!(
+                range.describe(),
+                format!(
+                    "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
+                )
+            );
+        }
     }
 }
 
@@ -2523,73 +2381,6 @@ mod presentation_tests {
         assert_eq!(&decoded, failure);
         assert_eq!(decoded.describe(), description);
         assert_eq!(decoded.advice(), advice);
-    }
-
-    #[test]
-    fn ral_operation_projections_do_not_reclassify_neighboring_shapes_paths_or_operations() {
-        for (operation, path, expected) in [
-            ("other", vec![DataStep::Field("p".into())], ValueShape::Map),
-            ("load-plugin", vec![], ValueShape::Map),
-            (
-                "load-plugin",
-                vec![DataStep::Field("p".into()), DataStep::Field("x".into())],
-                ValueShape::Map,
-            ),
-            (
-                "load-plugin",
-                vec![DataStep::Index(Count::from_u64(0))],
-                ValueShape::Map,
-            ),
-            (
-                "load-plugin",
-                vec![DataStep::Field("p".into())],
-                ValueShape::String,
-            ),
-        ] {
-            let failure = shape(operation, Expected::Shape(expected), path);
-            assert_eq!(failure.intrinsic_description(), failure.cause.describe());
-            assert_eq!(failure.advice(), [] as [String; 0]);
-        }
-        for (operation, path, cause) in [
-            (
-                "other",
-                vec![],
-                InvalidCause::NonData(NonData {
-                    leaf: OpaqueKind::Handle,
-                    nested: true,
-                }),
-            ),
-            (
-                "_ed-state",
-                vec![DataStep::Field("p".into())],
-                InvalidCause::NonData(NonData {
-                    leaf: OpaqueKind::Block,
-                    nested: false,
-                }),
-            ),
-            (
-                "other",
-                vec![],
-                InvalidCause::Path(PathFailure::NotUnicode(PathFailureNotUnicode {
-                    shown: "\"shown\"".into(),
-                })),
-            ),
-            (
-                "_external-editor",
-                vec![DataStep::Field("p".into())],
-                InvalidCause::Path(PathFailure::NotUnicode(PathFailureNotUnicode {
-                    shown: "\"shown\"".into(),
-                })),
-            ),
-        ] {
-            let failure = InvalidFailure {
-                operation: operation.into(),
-                path,
-                cause,
-            };
-            assert_eq!(failure.intrinsic_description(), failure.cause.describe());
-            assert_eq!(failure.advice(), [] as [String; 0]);
-        }
     }
 
     fn shape(operation: &str, expected: Expected, path: Vec<DataStep>) -> InvalidFailure {
@@ -2724,319 +2515,31 @@ mod presentation_tests {
             &[],
         );
     }
-}
-
-#[cfg(test)]
-mod tool_presentation_tests {
-    use super::*;
-    use crate::data::datum::Datum;
-    use crate::error::Error;
-    use crate::fact::Reason;
-
-    fn failure(operation: &str, path: Vec<DataStep>, cause: InvalidCause) -> InvalidFailure {
-        InvalidFailure {
-            operation: operation.into(),
-            path,
-            cause,
-        }
-    }
-    fn shape(expected: Expected) -> InvalidCause {
-        InvalidCause::Shape(ShapeFailure {
-            expected,
-            found: Found::Unit,
-        })
-    }
-    fn check(value: &InvalidFailure, intrinsic: &str, advice: &[&str]) {
-        let back = InvalidFailure::decode(&value.clone().encode()).unwrap();
-        assert_eq!(&back, value);
-        for value in [value, &back] {
-            assert_eq!(value.intrinsic_description(), intrinsic);
-            assert_eq!(value.advice(), advice);
-            let reason = Reason::Invalid(Box::new(value.clone()));
-            assert_eq!(reason.advice(), advice);
-            let error = Error::new(reason);
-            assert_eq!(error.hints(), []);
-            let mut expected = value.describe();
-            for hint in advice {
-                let _ = write!(expected, "\nhint: {hint}");
-            }
-            assert_eq!(error.plain(), expected);
-        }
-    }
-    fn generic(value: &InvalidFailure) {
-        check(value, &value.cause.describe(), &[]);
-    }
 
     #[test]
-    fn text_bounds_and_depth_guards_match_only_exact_shapes_paths_and_ranges() {
-        for operation in ["view-text", "view-hash", "explore-dir"] {
-            let (fields, minimum) = if operation == "explore-dir" {
-                (vec!["depth"], 0)
-            } else {
-                (vec!["start", "end"], 1)
-            };
-            for field in fields {
-                for cause in [
-                    shape(Expected::Shape(ValueShape::Int)),
-                    InvalidCause::Range(NumberRange {
-                        value: Number::Int(-1),
-                        minimum: Number::Int(minimum),
-                        maximum: Number::Int(i64::MAX),
-                    }),
-                ] {
-                    let expected = match (&cause, operation) {
-                        (InvalidCause::Shape(_), "explore-dir") => {
-                            "depth must be a non-negative Int, got ()".into()
-                        }
-                        (InvalidCause::Range(_), "explore-dir") => {
-                            "depth must be non-negative, got -1".into()
-                        }
-                        (InvalidCause::Shape(_), _) => {
-                            format!("{field} must be an Int >= 1, got ()")
-                        }
-                        _ => format!("{field} must be an Int >= 1, got -1"),
-                    };
-                    let value = failure(operation, vec![DataStep::Field(field.into())], cause);
-                    check(&value, &expected, &[]);
-                    generic(&failure(
-                        &format!("{operation}-around"),
-                        value.path.clone(),
-                        value.cause.clone(),
-                    ));
-                    generic(&failure(
-                        operation,
-                        vec![DataStep::Field("other".into())],
-                        value.cause.clone(),
-                    ));
-                    generic(&failure(
-                        operation,
-                        vec![
-                            DataStep::Index(0usize.into()),
-                            DataStep::Field(field.into()),
-                        ],
-                        value.cause,
-                    ));
-                }
-                for cause in [
-                    shape(Expected::Shape(ValueShape::String)),
-                    InvalidCause::Range(NumberRange {
-                        value: Number::Int(-1),
-                        minimum: Number::Int(minimum),
-                        maximum: Number::Int(42),
-                    }),
-                    InvalidCause::Range(NumberRange {
-                        value: Number::Int(-1),
-                        minimum: Number::Int(minimum + 1),
-                        maximum: Number::Int(i64::MAX),
-                    }),
-                ] {
-                    generic(&failure(
-                        operation,
-                        vec![DataStep::Field(field.into())],
-                        cause,
-                    ));
-                }
-            }
-        }
-        for operation in ["view-text", "view-hash"] {
-            for (start, end) in [(2u64, 1u64), (u64::MAX, u64::MAX)] {
-                let value = failure(
-                    operation,
-                    vec![],
-                    InvalidCause::HalfOpenRange(HalfOpenRange {
-                        start: start.into(),
-                        end: end.into(),
-                    }),
-                );
-                check(
-                    &value,
-                    &format!(
-                        "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
-                    ),
-                    &[],
-                );
-                generic(&failure(
-                    operation,
-                    vec![DataStep::Field("end".into())],
-                    value.cause.clone(),
-                ));
-                generic(&failure("view", vec![], value.cause));
-            }
-            generic(&failure(
-                operation,
-                vec![],
-                InvalidCause::HalfOpenRange(HalfOpenRange {
-                    start: 1u64.into(),
-                    end: 2u64.into(),
-                }),
-            ));
-        }
-    }
-
-    #[test]
-    fn edit_records_and_missing_fields_keep_exact_index_paths() {
-        let root = failure(
-            "edit-hash",
-            vec![],
-            shape(Expected::Shape(ValueShape::List)),
-        );
-        check(
-            &root,
-            "expected a List of [hash: …, line: …] records, got ()",
-            &[],
-        );
-        generic(&failure("edit-replace", vec![], root.cause.clone()));
-        generic(&failure(
-            "edit-hash",
-            vec![DataStep::Index(0usize.into())],
-            root.cause,
-        ));
-        let item = failure(
-            "edit-hash",
-            vec![DataStep::Index(u64::MAX.into())],
-            shape(Expected::Record(vec!["hash".into(), "line".into()])),
-        );
-        check(
-            &item,
-            "each edit must be a [hash: …, line: …] record, got ()",
-            &[],
-        );
-        for fields in [
-            vec!["line".into(), "hash".into()],
-            vec!["hash".into()],
-            vec!["hash".into(), "line".into(), "other".into()],
-        ] {
-            generic(&failure(
-                "edit-hash",
-                item.path.clone(),
-                shape(Expected::Record(fields)),
-            ));
-        }
-        generic(&failure("edit-hash", vec![], item.cause.clone()));
-        generic(&failure("edit", item.path.clone(), item.cause.clone()));
-        for (field, advice) in [
+    fn utf8_subject_advice_covers_input_and_captured_output_without_path_assumptions() {
+        for (subject, expected) in [
             (
-                "hash",
-                "set hash to a witness from view-hash/view-hash-around",
+                Utf8Subject::Input,
+                &["use from-bytes to keep raw bytes"][..],
             ),
-            ("line", "set line to the replacement text"),
+            (
+                Utf8Subject::CapturedOutput,
+                &["to keep it as bytes, pipe it: `… | from-bytes`"][..],
+            ),
+            (Utf8Subject::Path("file.bin".into()), &[][..]),
         ] {
-            let value = failure(
-                "edit-hash",
-                item.path.clone(),
-                InvalidCause::MissingField(field.into()),
+            let failure = InvalidFailure::new(
+                "other".into(),
+                InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                    subject,
+                    cause: Utf8Failure {
+                        valid_up_to: 0usize.into(),
+                        error_len: None,
+                    },
+                })),
             );
-            check(&value, &value.cause.describe(), &[advice]);
-            generic(&failure("edit-hash", vec![], value.cause.clone()));
-            generic(&failure(
-                "edit-replace",
-                item.path.clone(),
-                value.cause.clone(),
-            ));
-            let nested = vec![
-                DataStep::Index(0usize.into()),
-                DataStep::Field(field.into()),
-            ];
-            generic(&failure("edit-hash", nested.clone(), value.cause));
-            generic(&failure(
-                "edit-hash",
-                nested,
-                shape(Expected::Shape(ValueShape::String)),
-            ));
-        }
-        generic(&failure(
-            "edit-hash",
-            item.path,
-            InvalidCause::MissingField("other".into()),
-        ));
-    }
-
-    #[test]
-    fn host_crossing_and_text_only_advice_preserve_negative_subjects_and_paths() {
-        for operation in [
-            "exarch-agents",
-            "exarch-schedules",
-            "exarch-pins",
-            "exarch-context",
-            "exarch-transcript",
-        ] {
-            for leaf in [OpaqueKind::Block, OpaqueKind::Handle] {
-                for nested in [false, true] {
-                    let value = failure(
-                        operation,
-                        vec![],
-                        InvalidCause::NonData(NonData { leaf, nested }),
-                    );
-                    check(
-                        &value,
-                        &value.cause.describe(),
-                        &[
-                            "the argument crosses to the host as plain data; pass no closures, handles, or environments",
-                        ],
-                    );
-                    generic(&failure(
-                        operation,
-                        vec![DataStep::Field("arg".into())],
-                        value.cause.clone(),
-                    ));
-                    generic(&failure("exarch-other", vec![], value.cause));
-                }
-            }
-        }
-        for operation in [
-            "view-text",
-            "view-hash",
-            "edit-hash",
-            "edit-replace",
-            "skill",
-        ] {
-            let cause = InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
-                subject: Utf8Subject::Path("dir/SKILL.md".into()),
-                cause: Utf8Failure {
-                    valid_up_to: u64::MAX.into(),
-                    error_len: Some(1u64.into()),
-                },
-            }));
-            let value = failure(operation, vec![], cause);
-            check(
-                &value,
-                &value.cause.describe(),
-                &[if operation == "skill" {
-                    "skills are loaded as UTF-8 text only"
-                } else {
-                    "these tools read and edit text only"
-                }],
-            );
-            generic(&failure(
-                &format!("{operation}-other"),
-                vec![],
-                value.cause.clone(),
-            ));
-            generic(&failure(
-                operation,
-                vec![DataStep::Index(0usize.into())],
-                value.cause,
-            ));
-            for (subject, advice) in [
-                (Utf8Subject::Input, "use from-bytes to keep raw bytes"),
-                (
-                    Utf8Subject::CapturedOutput,
-                    "to keep it as bytes, pipe it: `… | from-bytes`",
-                ),
-            ] {
-                let value = failure(
-                    operation,
-                    vec![],
-                    InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
-                        subject,
-                        cause: Utf8Failure {
-                            valid_up_to: 0usize.into(),
-                            error_len: None,
-                        },
-                    })),
-                );
-                check(&value, &value.cause.describe(), &[advice]);
-            }
+            projection(&failure, &failure.describe(), expected);
         }
     }
 }

@@ -49,17 +49,17 @@ use crate::authority::policy::{GrantPath, Ungoverned};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    AbsolutePathRefusal, DataStep, GitPointerFailure, GrantFailure, GrantFailureAbsolutePath,
-    GrantFailureGitPointer, GrantFailureOutsideHome, GrantFailureRelativeAnchor,
-    GrantFailureSubpath, GrantFailureUnwalkable, GrantFailureWorldSelector, HomeClassification,
-    InvalidCause, InvalidFailure, MissingGrantAnchor, PathFailure, Reason, RelativeSubpathRefusal,
-    RuntimeSigilFailure, RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, WorldRelation,
+    DataStep, GitPointerFailure, GrantFailure, GrantFailureAbsolutePath, GrantFailureGitPointer,
+    GrantFailureOutsideHome, GrantFailureRelativeAnchor, GrantFailureSubpath,
+    GrantFailureUnwalkable, GrantFailureWorldSelector, HomeClassification, InvalidCause,
+    InvalidFailure, MissingGrantAnchor, PathFailure, Reason, RuntimeSigilFailure,
+    RuntimeSigilFailureTilde, RuntimeSigilFailureXdg, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
 use crate::path::{
-    CwdPath, FrozenPath, GrantRefusal, LeafMode, LexicalPath, PathRules, RealPath, SigilHead,
-    SubpathRefusal, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown,
-    walk, walk_lenient, windows_components,
+    AbsolutePathRefusal, CwdPath, FrozenPath, LeafMode, LexicalPath, PathRules, RealPath,
+    SigilHead, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown, walk,
+    walk_lenient, windows_components,
 };
 use crate::site::{Silent, site};
 use crate::text::code;
@@ -546,7 +546,7 @@ pub(crate) fn live_absolute(raw: &str, rules: PathRules) -> Result<bool, Error> 
 
 /// Whether `raw` is live under `rules`, by [`grant_eligibility`]: the one
 /// classification of an absolute spelling, a grant's payload or a host's path.
-fn live_under(raw: &str, rules: PathRules) -> Result<bool, GrantRefusal> {
+fn live_under(raw: &str, rules: PathRules) -> Result<bool, AbsolutePathRefusal> {
     let live = grant_eligibility(raw)?.admits(rules);
     if live {
         debug_assert!(
@@ -577,22 +577,14 @@ pub fn host_absolute(path: &Path) -> Result<FrozenPath, Error> {
         .map_err(|e| invalid_error(InvalidCause::Path(PathFailure::from(&e))))?;
     match live_under(text, PathRules::HOST) {
         Ok(true) => freeze(path),
-        Ok(false) => Err(not_absolute(text, GrantRefusal::ForeignOrRelative)),
+        Ok(false) => Err(not_absolute(text, AbsolutePathRefusal::ForeignOrRelative)),
         Err(why) => Err(not_absolute(text, why)),
     }
 }
 
-/// What is wrong with `raw` as an absolute path, by its [`GrantRefusal`]: a
+/// What is wrong with `raw` as an absolute path, by its [`AbsolutePathRefusal`]: a
 /// malformed or mixed head, or one absolute under neither platform's rules.
-fn not_absolute(raw: &str, why: GrantRefusal) -> Error {
-    let cause = match why {
-        GrantRefusal::Malformed => AbsolutePathRefusal::Malformed,
-        GrantRefusal::MixedHead => AbsolutePathRefusal::MixedHead,
-        GrantRefusal::NtObject => AbsolutePathRefusal::NtObject,
-        GrantRefusal::Driveless => AbsolutePathRefusal::Driveless,
-        GrantRefusal::DriveRelative => AbsolutePathRefusal::DriveRelative,
-        GrantRefusal::ForeignOrRelative => AbsolutePathRefusal::ForeignOrRelative,
-    };
+fn not_absolute(raw: &str, cause: AbsolutePathRefusal) -> Error {
     grant_error(GrantFailure::AbsolutePath(GrantFailureAbsolutePath {
         raw: raw.into(),
         cause,
@@ -606,15 +598,7 @@ fn subpath<'a>(tag: &str, s: &'a str) -> Result<&'a str, Error> {
     if let Some(err) = runtime_prefix(s) {
         return Err(err);
     }
-    classify_subpath(s).map(|()| s).map_err(|why| {
-        let cause = match why {
-            SubpathRefusal::Empty => RelativeSubpathRefusal::Empty,
-            SubpathRefusal::Drive => RelativeSubpathRefusal::Drive,
-            SubpathRefusal::MixedHead => RelativeSubpathRefusal::MixedHead,
-            SubpathRefusal::Rooted => RelativeSubpathRefusal::Rooted,
-            SubpathRefusal::NtObject => RelativeSubpathRefusal::NtObject,
-            SubpathRefusal::Driveless => RelativeSubpathRefusal::Driveless,
-        };
+    classify_subpath(s).map(|()| s).map_err(|cause| {
         grant_error(GrantFailure::Subpath(GrantFailureSubpath {
             anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
             raw: s.into(),

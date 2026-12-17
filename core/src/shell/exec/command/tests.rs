@@ -1083,16 +1083,16 @@ mod vet {
     fn rejected_argv_keeps_the_argument_index_and_head() {
         let error = check_argv("tool", &[Value::string("okay"), Value::list(vec![])]).unwrap_err();
         let Reason::Invalid(failure) = &error.reason else {
-            panic!("typed argv shape");
+            panic!("typed argv refusal");
         };
         assert_eq!(failure.path, [crate::fact::DataStep::Index(1usize.into())]);
-        assert!(matches!(
-            &failure.cause,
-            crate::fact::InvalidCause::Shape(crate::fact::ShapeFailure {
+        assert_eq!(
+            failure.cause,
+            crate::fact::InvalidCause::Argv {
                 found: crate::fact::Found::List,
-                ..
-            })
-        ));
+                refused: RefusedArg::List,
+            }
+        );
         assert_eq!(error.hints(), []);
         assert_eq!(error.reason.advice(), [RefusedArg::List.remedy("tool")]);
         assert!(error.plain().contains(&RefusedArg::List.remedy("tool")));
