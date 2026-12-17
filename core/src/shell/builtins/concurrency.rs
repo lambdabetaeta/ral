@@ -9,7 +9,7 @@
 mod tests;
 
 use crate::error::Error;
-use crate::fact::{Io, OperationState, Reason, StateFailure};
+use crate::fact::{Io, Reason, StateFailure};
 use crate::shell::concurrency::{
     Birth, HandleInner, Sample, await_handle, first_settled, race, spawn_child,
 };
@@ -190,9 +190,7 @@ fn handles_of(list: &Value, verb: &str) -> Settled<Vec<HandleInner>> {
         .collect::<Result<Vec<_>, _>>()?;
     if handles.is_empty() {
         return Err(Error::new(Reason::State(Box::new(StateFailure::EmptyWait(
-            OperationState {
-                operation: verb.into(),
-            },
+            verb.into(),
         ))))
         .into());
     }

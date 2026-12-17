@@ -3,7 +3,7 @@
 use super::decode::{DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure};
 use super::io::IoCause;
 use super::shared::{Count, DataStep, DurationFact};
-use crate::{label, record, variant};
+use crate::{label, variant};
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -16,19 +16,34 @@ label!(FramePart);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameEncodeFailure {
-    TooLarge(FrameEncodeFailureTooLarge),
+    TooLarge { actual: Count, limit: Count },
     Json(JsonEncodeFailure),
 }
-variant!(FrameEncodeFailure { TooLarge(FrameEncodeFailureTooLarge): "too-large", Json(JsonEncodeFailure): "json" });
+variant!(FrameEncodeFailure {
+    TooLarge { actual: "actual", limit: "limit" }: "too-large",
+    Json(JsonEncodeFailure): "json",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameFailure {
-    TooLarge(FrameFailureTooLarge),
-    Partial(FrameFailurePartial),
+    TooLarge {
+        actual: Count,
+        limit: Count,
+    },
+    Partial {
+        part: FramePart,
+        got: Count,
+        expected: Count,
+    },
     Json(JsonInputFailure),
     Io(IoCause),
 }
-variant!(FrameFailure { TooLarge(FrameFailureTooLarge): "too-large", Partial(FrameFailurePartial): "partial", Json(JsonInputFailure): "json", Io(IoCause): "io" });
+variant!(FrameFailure {
+    TooLarge { actual: "actual", limit: "limit" }: "too-large",
+    Partial { part: "part", got: "got", expected: "expected" }: "partial",
+    Json(JsonInputFailure): "json",
+    Io(IoCause): "io",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -69,16 +84,34 @@ label!(ProtocolWork);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolFailure {
-    VersionMismatch(ProtocolFailureVersionMismatch),
+    VersionMismatch {
+        front: u32,
+        engine: u32,
+    },
     UnknownInstaller(String),
-    Decode(ProtocolFailureDecode),
-    Unencodable(ProtocolFailureUnencodable),
+    Decode {
+        kind: ProtocolData,
+        operation: String,
+        cause: DecodeFailure,
+    },
+    Unencodable {
+        operation: ProtocolOperation,
+        cause: FrameEncodeFailure,
+    },
     /// A shell's image cannot be written as the document its child reads.
     Marshal(JsonEncodeFailure),
     ConnectionLostDuringEnquiry,
     Busy(ProtocolWork),
 }
-variant!(ProtocolFailure { VersionMismatch(ProtocolFailureVersionMismatch): "version-mismatch", UnknownInstaller(String): "unknown-installer", Decode(ProtocolFailureDecode): "decode", Unencodable(ProtocolFailureUnencodable): "unencodable", Marshal(JsonEncodeFailure): "marshal", ConnectionLostDuringEnquiry: "connection-lost-during-enquiry", Busy(ProtocolWork): "busy" });
+variant!(ProtocolFailure {
+    VersionMismatch { front: "front", engine: "engine" }: "version-mismatch",
+    UnknownInstaller(String): "unknown-installer",
+    Decode { kind: "kind", operation: "operation", cause: "cause" }: "decode",
+    Unencodable { operation: "operation", cause: "cause" }: "unencodable",
+    Marshal(JsonEncodeFailure): "marshal",
+    ConnectionLostDuringEnquiry: "connection-lost-during-enquiry",
+    Busy(ProtocolWork): "busy",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -158,7 +191,25 @@ pub enum Probe {
     /// what a test reads to see a frame leak.
     GrantDepth,
 }
-variant!(Probe { BindingCount: "binding-count", LeasedBindingCount: "leased-binding-count", LargestBindingBytes: "largest-binding-bytes", EnvVar(String): "env-var", Cwd: "cwd", Home: "home", BuiltinNames: "builtin-names", PathBytes(String): "path-bytes", Workers: "workers", SessionEnded: "session-ended", CompletionNames: "completion-names", Bindings: "bindings", PathEntries(String): "path-entries", Grants: "grants", Remnants: "remnants", WorkerCount: "worker-count", GrantDepth: "grant-depth" });
+variant!(Probe {
+    BindingCount: "binding-count",
+    LeasedBindingCount: "leased-binding-count",
+    LargestBindingBytes: "largest-binding-bytes",
+    EnvVar(String): "env-var",
+    Cwd: "cwd",
+    Home: "home",
+    BuiltinNames: "builtin-names",
+    PathBytes(String): "path-bytes",
+    Workers: "workers",
+    SessionEnded: "session-ended",
+    CompletionNames: "completion-names",
+    Bindings: "bindings",
+    PathEntries(String): "path-entries",
+    Grants: "grants",
+    Remnants: "remnants",
+    WorkerCount: "worker-count",
+    GrantDepth: "grant-depth",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeFailure {
@@ -166,28 +217,65 @@ pub enum ProbeFailure {
     WorkerPanicked,
     Unencodable(FrameEncodeFailure),
 }
-variant!(ProbeFailure { Busy: "busy", WorkerPanicked: "worker-panicked", Unencodable(FrameEncodeFailure): "unencodable" });
+variant!(ProbeFailure {
+    Busy: "busy",
+    WorkerPanicked: "worker-panicked",
+    Unencodable(FrameEncodeFailure): "unencodable",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionClosed {
     Eof(ProtocolPeer),
     ReaderThreadEnded,
     TransportDropped,
-    Io(ConnectionClosedIo),
+    Io {
+        operation: ConnectionOperation,
+        cause: IoCause,
+    },
     Frame(FrameFailure),
 }
-variant!(ConnectionClosed { Eof(ProtocolPeer): "eof", ReaderThreadEnded: "reader-thread-ended", TransportDropped: "transport-dropped", Io(ConnectionClosedIo): "io", Frame(FrameFailure): "frame" });
+variant!(ConnectionClosed {
+    Eof(ProtocolPeer): "eof",
+    ReaderThreadEnded: "reader-thread-ended",
+    TransportDropped: "transport-dropped",
+    Io { operation: "operation", cause: "cause" }: "io",
+    Frame(FrameFailure): "frame",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionFault {
-    UnexpectedFrame(ConnectionFaultUnexpectedFrame),
+    UnexpectedFrame {
+        receiver: ProtocolPeer,
+        phase: ProtocolPhase,
+        actual: FrameKind,
+    },
     ReadingForDispatch,
-    ProbeAnswer(ConnectionFaultProbeAnswer),
-    ProbeRejected(ConnectionFaultProbeRejected),
-    Unencodable(ConnectionFaultUnencodable),
+    ProbeAnswer {
+        probe: Probe,
+        cause: DecodeFailure,
+    },
+    ProbeRejected {
+        probe: Probe,
+        cause: ProbeFailure,
+    },
+    Unencodable {
+        operation: ProtocolOperation,
+        cause: FrameEncodeFailure,
+    },
     WorkersSurvived(Count),
 }
-variant!(ConnectionFault { UnexpectedFrame(ConnectionFaultUnexpectedFrame): "unexpected-frame", ReadingForDispatch: "reading-for-dispatch", ProbeAnswer(ConnectionFaultProbeAnswer): "probe-answer", ProbeRejected(ConnectionFaultProbeRejected): "probe-rejected", Unencodable(ConnectionFaultUnencodable): "unencodable", WorkersSurvived(Count): "workers-survived" });
+variant!(ConnectionFault {
+    UnexpectedFrame {
+        receiver: "receiver",
+        phase: "phase",
+        actual: "actual",
+    }: "unexpected-frame",
+    ReadingForDispatch: "reading-for-dispatch",
+    ProbeAnswer { probe: "probe", cause: "cause" }: "probe-answer",
+    ProbeRejected { probe: "probe", cause: "cause" }: "probe-rejected",
+    Unencodable { operation: "operation", cause: "cause" }: "unencodable",
+    WorkersSurvived(Count): "workers-survived",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionFailure {
@@ -195,144 +283,46 @@ pub enum ConnectionFailure {
     Silent(DurationFact),
     Faulted(ConnectionFault),
 }
-variant!(ConnectionFailure { Closed(ConnectionClosed): "closed", Silent(DurationFact): "silent", Faulted(ConnectionFault): "faulted" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrameEncodeFailureTooLarge {
-    pub actual: Count,
-    pub limit: Count,
-}
-record!(FrameEncodeFailureTooLarge {
-    actual: "actual",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrameFailureTooLarge {
-    pub actual: Count,
-    pub limit: Count,
-}
-record!(FrameFailureTooLarge {
-    actual: "actual",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrameFailurePartial {
-    pub part: FramePart,
-    pub got: Count,
-    pub expected: Count,
-}
-record!(FrameFailurePartial {
-    part: "part",
-    got: "got",
-    expected: "expected"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolFailureVersionMismatch {
-    pub front: u32,
-    pub engine: u32,
-}
-record!(ProtocolFailureVersionMismatch {
-    front: "front",
-    engine: "engine"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolFailureDecode {
-    pub kind: ProtocolData,
-    pub operation: String,
-    pub cause: DecodeFailure,
-}
-record!(ProtocolFailureDecode {
-    kind: "kind",
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolFailureUnencodable {
-    pub operation: ProtocolOperation,
-    pub cause: FrameEncodeFailure,
-}
-record!(ProtocolFailureUnencodable {
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionClosedIo {
-    pub operation: ConnectionOperation,
-    pub cause: IoCause,
-}
-record!(ConnectionClosedIo {
-    operation: "operation",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionFaultUnexpectedFrame {
-    pub receiver: ProtocolPeer,
-    pub phase: ProtocolPhase,
-    pub actual: FrameKind,
-}
-record!(ConnectionFaultUnexpectedFrame {
-    receiver: "receiver",
-    phase: "phase",
-    actual: "actual"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionFaultProbeAnswer {
-    pub probe: Probe,
-    pub cause: DecodeFailure,
-}
-record!(ConnectionFaultProbeAnswer {
-    probe: "probe",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionFaultProbeRejected {
-    pub probe: Probe,
-    pub cause: ProbeFailure,
-}
-record!(ConnectionFaultProbeRejected {
-    probe: "probe",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionFaultUnencodable {
-    pub operation: ProtocolOperation,
-    pub cause: FrameEncodeFailure,
-}
-record!(ConnectionFaultUnencodable {
-    operation: "operation",
-    cause: "cause"
+variant!(ConnectionFailure {
+    Closed(ConnectionClosed): "closed",
+    Silent(DurationFact): "silent",
+    Faulted(ConnectionFault): "faulted",
 });
 
 impl FramePart {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl FrameEncodeFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::TooLarge(value) => value.describe(),
+            Self::TooLarge { actual, limit } => format!(
+                "encoded frame has {}, exceeding limit {limit}",
+                crate::text::plural(actual.to_u64(), "byte"),
+            ),
             Self::Json(value) => value.describe(),
         }
     }
 }
 
 impl FrameFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::TooLarge(value) => value.describe(),
-            Self::Partial(value) => value.describe(),
+            Self::TooLarge { actual, limit } => format!(
+                "frame has {}, exceeding limit {limit}",
+                crate::text::plural(actual.to_u64(), "byte"),
+            ),
+            Self::Partial {
+                part,
+                got,
+                expected,
+            } => format!(
+                "partial frame {}: got {}, expected {expected}",
+                part.describe(),
+                crate::text::plural(got.to_u64(), "byte"),
+            ),
             Self::Json(value) => format!("invalid frame JSON: {}", value.describe()),
             Self::Io(value) => format!("could not read frame: {}", value.describe()),
         }
@@ -340,32 +330,60 @@ impl FrameFailure {
 }
 
 impl ProtocolOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl ProtocolData {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl ProtocolWork {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl ProtocolFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::VersionMismatch(value) => value.describe(),
+            Self::VersionMismatch { front, engine } => {
+                format!("protocol version mismatch: frontend {front}, engine {engine}")
+            }
             Self::UnknownInstaller(value) => format!("unknown installer {value:?}"),
-            Self::Decode(value) => value.describe(),
-            Self::Unencodable(value) => value.describe(),
+            Self::Decode {
+                kind,
+                operation,
+                cause,
+            } => match kind {
+                ProtocolData::Answer => {
+                    format!(
+                        "{operation}: the host answered out of shape; {}",
+                        cause.describe()
+                    )
+                }
+                ProtocolData::Parent => format!(
+                    "{operation}: cannot read the image of the parent shell that ral itself wrote for this child: {}. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
+                    cause.describe()
+                ),
+                ProtocolData::Request | ProtocolData::RootConfig => format!(
+                    "{operation}: malformed {}: {}",
+                    kind.describe(),
+                    cause.describe()
+                ),
+            },
+            Self::Unencodable { operation, cause } => {
+                format!(
+                    "cannot encode {}: {}",
+                    operation.describe(),
+                    cause.describe()
+                )
+            }
             Self::Marshal(value) => match &value.cause {
-                JsonEncodeCause::NonUnicodePath(bad) => {
+                JsonEncodeCause::NonUnicodePath(shown) => {
                     let mut at = String::new();
                     let _ = super::decode::write_path(&value.path, &mut at);
                     let remedy = match value.path.as_slice() {
@@ -377,8 +395,7 @@ impl ProtocolFailure {
                         _ => "",
                     };
                     format!(
-                        "cannot start a child: {at}a child receives its parent shell as text, so every path in it must be valid Unicode, and {} is not{remedy}",
-                        bad.shown
+                        "cannot start a child: {at}a child receives its parent shell as text, so every path in it must be valid Unicode, and {shown} is not{remedy}"
                     )
                 }
             },
@@ -389,31 +406,19 @@ impl ProtocolFailure {
 }
 
 impl ProtocolPeer {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl ProtocolPhase {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl FrameKind {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
-
-impl ConnectionOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    pub(crate) fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl Probe {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::BindingCount => "binding count".to_owned(),
             Self::LeasedBindingCount => "leased binding count".to_owned(),
@@ -437,7 +442,7 @@ impl Probe {
 }
 
 impl ProbeFailure {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Busy => "the engine is busy".into(),
             Self::WorkerPanicked => "the probe worker panicked".into(),
@@ -452,27 +457,62 @@ impl ProbeFailure {
 }
 
 impl ConnectionClosed {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Eof(value) => format!("end of stream from the {}", value.describe()),
             Self::ReaderThreadEnded => "the reader thread ended".into(),
             Self::TransportDropped => "the transport was dropped".into(),
-            Self::Io(value) => value.describe(),
+            Self::Io { operation, cause } => format!(
+                "could not {}: {}",
+                match operation {
+                    ConnectionOperation::Adopt => "adopt the connection",
+                    ConnectionOperation::Read => "read from the connection",
+                    ConnectionOperation::Write => "write to the connection",
+                    ConnectionOperation::SetWriteDeadline => "set the connection's write deadline",
+                },
+                cause.describe()
+            ),
             Self::Frame(value) => value.describe(),
         }
     }
 }
 
 impl ConnectionFault {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::UnexpectedFrame(value) => value.describe(),
+            Self::UnexpectedFrame {
+                receiver,
+                phase,
+                actual,
+            } => format!(
+                "the {} received an unexpected {} frame {}",
+                receiver.describe(),
+                actual.describe(),
+                match phase {
+                    ProtocolPhase::AwaitAttach => "while awaiting attachment",
+                    ProtocolPhase::Attached => "after attachment",
+                }
+            ),
             Self::ReadingForDispatch => {
                 "received a probe reading while awaiting a dispatch report".into()
             }
-            Self::ProbeAnswer(value) => value.describe(),
-            Self::ProbeRejected(value) => value.describe(),
-            Self::Unencodable(value) => value.describe(),
+            Self::ProbeAnswer { probe, cause } => format!(
+                "malformed answer to the {} probe: {}",
+                probe.describe(),
+                cause.describe()
+            ),
+            Self::ProbeRejected { probe, cause } => format!(
+                "the {} probe was rejected: {}",
+                probe.describe(),
+                cause.describe()
+            ),
+            Self::Unencodable { operation, cause } => {
+                format!(
+                    "cannot encode {}: {}",
+                    operation.describe(),
+                    cause.describe()
+                )
+            }
             Self::WorkersSurvived(value) => format!(
                 "{} remained after session shutdown",
                 crate::text::plural(value.to_u64(), "worker thread")
@@ -494,145 +534,13 @@ impl ConnectionFailure {
     }
 }
 
-impl FrameEncodeFailureTooLarge {
-    pub fn describe(&self) -> String {
-        format!(
-            "encoded frame has {}, exceeding limit {}",
-            crate::text::plural(self.actual.to_u64(), "byte"),
-            self.limit
-        )
-    }
-}
-
-impl FrameFailureTooLarge {
-    pub fn describe(&self) -> String {
-        format!(
-            "frame has {}, exceeding limit {}",
-            crate::text::plural(self.actual.to_u64(), "byte"),
-            self.limit
-        )
-    }
-}
-
-impl FrameFailurePartial {
-    pub fn describe(&self) -> String {
-        format!(
-            "partial frame {}: got {}, expected {}",
-            self.part.describe(),
-            crate::text::plural(self.got.to_u64(), "byte"),
-            self.expected
-        )
-    }
-}
-
-impl ProtocolFailureVersionMismatch {
-    pub fn describe(&self) -> String {
-        format!(
-            "protocol version mismatch: frontend {}, engine {}",
-            self.front, self.engine
-        )
-    }
-}
-
-impl ProtocolFailureDecode {
-    pub fn describe(&self) -> String {
-        match self.kind {
-            ProtocolData::Answer => format!(
-                "{}: the host answered out of shape; {}",
-                self.operation,
-                self.cause.describe()
-            ),
-            ProtocolData::Parent => format!(
-                "{}: cannot read the image of the parent shell that ral itself wrote for this child: {}. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
-                self.operation,
-                self.cause.describe()
-            ),
-            ProtocolData::Request | ProtocolData::RootConfig => format!(
-                "{}: malformed {}: {}",
-                self.operation,
-                self.kind.describe(),
-                self.cause.describe()
-            ),
-        }
-    }
-}
-
-impl ProtocolFailureUnencodable {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot encode {}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl ConnectionClosedIo {
-    pub fn describe(&self) -> String {
-        format!(
-            "could not {}: {}",
-            match self.operation {
-                ConnectionOperation::Adopt => "adopt the connection",
-                ConnectionOperation::Read => "read from the connection",
-                ConnectionOperation::Write => "write to the connection",
-                ConnectionOperation::SetWriteDeadline => "set the connection's write deadline",
-            },
-            self.cause.describe()
-        )
-    }
-}
-
-impl ConnectionFaultUnexpectedFrame {
-    pub fn describe(&self) -> String {
-        format!(
-            "the {} received an unexpected {} frame {}",
-            self.receiver.describe(),
-            self.actual.describe(),
-            match self.phase {
-                ProtocolPhase::AwaitAttach => "while awaiting attachment",
-                ProtocolPhase::Attached => "after attachment",
-            }
-        )
-    }
-}
-
-impl ConnectionFaultProbeAnswer {
-    pub fn describe(&self) -> String {
-        format!(
-            "malformed answer to the {} probe: {}",
-            self.probe.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl ConnectionFaultProbeRejected {
-    pub fn describe(&self) -> String {
-        format!(
-            "the {} probe was rejected: {}",
-            self.probe.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl ConnectionFaultUnencodable {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot encode {}: {}",
-            self.operation.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
 #[cfg(test)]
 mod payload_presentation_tests {
     use super::super::decode::DecodeCause;
     use super::*;
     use crate::data::datum::Datum;
     use crate::error::Error;
-    use crate::fact::{JsonEncodeCauseNonUnicodePath, Reason};
+    use crate::fact::Reason;
     use std::fmt::Write as _;
 
     fn check(value: &ProtocolFailure, description: &str, advice: &[&str]) {
@@ -651,13 +559,14 @@ mod payload_presentation_tests {
             assert_eq!(error.plain(), expected);
         }
     }
+
     fn decode(
         kind: ProtocolData,
         operation: &str,
         path: &[DataStep],
         cause: &DecodeCause,
-    ) -> ProtocolFailureDecode {
-        ProtocolFailureDecode {
+    ) -> ProtocolFailure {
+        ProtocolFailure::Decode {
             kind,
             operation: operation.into(),
             cause: DecodeFailure {
@@ -676,7 +585,7 @@ mod payload_presentation_tests {
 
     #[test]
     fn parent_decode_is_presented_as_malformed_parent_at_its_path() {
-        let value = ProtocolFailure::Decode(decode(
+        let value = decode(
             ProtocolData::Parent,
             "child",
             &[
@@ -684,7 +593,7 @@ mod payload_presentation_tests {
                 DataStep::Index(Count::from_u64(0)),
             ],
             &DecodeCause::UnknownBuiltin("x".into()),
-        ));
+        );
         check(
             &value,
             "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: the receiving runtime has no builtin `x`; a builtin crosses by name. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
@@ -695,13 +604,9 @@ mod payload_presentation_tests {
     #[test]
     fn marshal_refusal_names_the_path_and_the_remedy() {
         let cwd = ProtocolFailure::Marshal(
-            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                JsonEncodeCauseNonUnicodePath {
-                    shown: "\"/invalid-\\xff\"".into(),
-                },
-            ))
-            .field("cwd")
-            .field("context"),
+            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"/invalid-\\xff\"".into()))
+                .field("cwd")
+                .field("context"),
         );
         check(
             &cwd,
@@ -709,13 +614,9 @@ mod payload_presentation_tests {
             &[],
         );
         let grant = ProtocolFailure::Marshal(
-            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                JsonEncodeCauseNonUnicodePath {
-                    shown: "\"/invalid-\\xff\"".into(),
-                },
-            ))
-            .index(Count::from_u64(0))
-            .field("grants"),
+            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"/invalid-\\xff\"".into()))
+                .index(Count::from_u64(0))
+                .field("grants"),
         );
         check(
             &grant,

@@ -14,12 +14,6 @@ pub enum EditorVariable {
 }
 label!(EditorVariable);
 
-impl EditorVariable {
-    pub fn describe(&self) -> String {
-        self.to_string()
-    }
-}
-
 impl fmt::Display for EditorVariable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -37,12 +31,6 @@ pub enum EditorCommandCause {
     NoProgram,
 }
 label!(EditorCommandCause);
-
-impl EditorCommandCause {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
 
 /// Why the variable chosen for an external editor names no runnable command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,12 +84,6 @@ pub enum DraftOperation {
     Read,
 }
 label!(DraftOperation);
-
-impl DraftOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
-    }
-}
 
 /// Why a draft cannot cross the external editor's file.
 #[derive(Debug, Clone, PartialEq, Eq)]

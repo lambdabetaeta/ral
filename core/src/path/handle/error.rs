@@ -166,40 +166,33 @@ pub(crate) fn directory_refusal_for_test() -> io::Error {
 
 /// The custom path payloads, including every wrapper's original source.
 pub(crate) fn io_failure(error: &io::Error) -> Option<crate::fact::IoCause> {
-    use crate::fact::{
-        IoCause, IoContext, IoLeaf, PathIoContext, PathIoContextDangling, PathIoContextUnsynced,
-        PathIoLeaf, PathIoLeafEntryName, PathIoLeafLoop,
-    };
+    use crate::fact::{IoCause, IoContext, IoLeaf, PathIoContext, PathIoLeaf};
     let inner = error.get_ref()?;
     let leaf = if let Some(leaf) = inner.downcast_ref::<PathIoLeaf>() {
         leaf.clone()
     } else if let Some(looped) = inner.downcast_ref::<Looped>() {
-        PathIoLeaf::Loop(PathIoLeafLoop {
-            at: looped
+        PathIoLeaf::Loop(
+            looped
                 .trace
                 .as_ref()
                 .map(|trace| crate::text::quote_native(trace.real().as_path().as_os_str())),
-        })
+        )
     } else if let Some(dangling) = inner.downcast_ref::<Dangling>() {
         return Some(crate::io::failure(&dangling.error).at(IoContext::Path(
-            PathIoContext::Dangling(PathIoContextDangling {
-                target: crate::text::quote_native(dangling.target.as_os_str()),
-            }),
+            PathIoContext::Dangling(crate::text::quote_native(dangling.target.as_os_str())),
         )));
     } else if let Some(unsynced) = inner.downcast_ref::<Unsynced>() {
         return Some(crate::io::failure(&unsynced.error).at(IoContext::Path(
-            PathIoContext::Unsynced(PathIoContextUnsynced {
-                at: crate::text::quote_native(unsynced.at.as_path().as_os_str()),
-            }),
+            PathIoContext::Unsynced(crate::text::quote_native(unsynced.at.as_path().as_os_str())),
         )));
     } else if inner.is::<DirectoryRefused>() {
         PathIoLeaf::DirectoryNotWritable
     } else {
         let name = inner.downcast_ref::<super::names::NotAnEntryName>()?;
-        PathIoLeaf::EntryName(PathIoLeafEntryName {
+        PathIoLeaf::EntryName {
             name: crate::text::quote_native(name.name()),
             cause: name.into(),
-        })
+        }
     };
     Some(IoCause::new(IoLeaf::Path(leaf)))
 }
@@ -236,45 +229,43 @@ mod projection_tests {
             PathIoLeaf::EmptyLinkTarget,
             PathIoLeaf::VettingRefused,
             PathIoLeaf::AbsoluteRequired(text()),
-            PathIoLeaf::EntryName(PathIoLeafEntryName {
+            PathIoLeaf::EntryName {
                 name: text(),
                 cause: EntryNameFailure::Separator,
-            }),
+            },
             PathIoLeaf::NoFileEntry,
             PathIoLeaf::DirectoryChanged,
             PathIoLeaf::EntryMoved(text()),
-            PathIoLeaf::StoredNameUnheld(PathIoLeafStoredNameUnheld {
+            PathIoLeaf::StoredNameUnheld {
                 requested: text(),
                 answered: r#""other""#.into(),
-            }),
-            PathIoLeaf::StoredNameAmbiguous(PathIoLeafStoredNameAmbiguous {
+            },
+            PathIoLeaf::StoredNameAmbiguous {
                 name: text(),
                 spellings: 2_usize.into(),
-            }),
+            },
             PathIoLeaf::Untraversable(text()),
             PathIoLeaf::PrivateAncestorOwnerOrMode,
             PathIoLeaf::PrivateDirectoryOwnerOrMode,
             PathIoLeaf::ExtendedAcl,
-            PathIoLeaf::NoProtectedBoundary(PathIoLeafNoProtectedBoundary {
-                limit: 256_usize.into(),
-            }),
+            PathIoLeaf::NoProtectedBoundary(256_usize.into()),
             PathIoLeaf::ScopedDirectoryReparse,
             PathIoLeaf::OwnerOnlyDaclMismatch,
             PathIoLeaf::UnsafeAncestorDacl,
             PathIoLeaf::KernelReplyShort(KernelReply::MacosAttributes),
             PathIoLeaf::KernelReplyShort(KernelReply::WindowsInformation),
-            PathIoLeaf::VolumeAttributesUnsupported(PathIoLeafVolumeAttributesUnsupported {
+            PathIoLeaf::VolumeAttributesUnsupported {
                 required: 7,
                 returned: 3,
-            }),
+            },
             PathIoLeaf::MissingPathTerminator,
             PathIoLeaf::UnsupportedReparseTag(0x1234),
-            PathIoLeaf::RequiredInformationClass(PathIoLeafRequiredInformationClass {
+            PathIoLeaf::RequiredInformationClass {
                 operation: WindowsPathOperation::Rename,
                 class: WindowsInformationClass::FileRenameInformationEx,
                 cause: (&io::Error::from_raw_os_error(87)).into(),
-            }),
-            PathIoLeaf::Loop(PathIoLeafLoop { at: None }),
+            },
+            PathIoLeaf::Loop(None),
         ];
         for leaf in leaves {
             assert_eq!(
@@ -299,17 +290,15 @@ mod projection_tests {
         assert_eq!(
             cause.context,
             vec![
-                IoContext::Path(PathIoContext::Unsynced(PathIoContextUnsynced {
-                    at: crate::text::quote_native(at.as_path().as_os_str())
-                })),
-                IoContext::Path(PathIoContext::Dangling(PathIoContextDangling {
-                    target: r#""target""#.into()
-                })),
+                IoContext::Path(PathIoContext::Unsynced(crate::text::quote_native(
+                    at.as_path().as_os_str(),
+                ))),
+                IoContext::Path(PathIoContext::Dangling(r#""target""#.into())),
             ]
         );
         assert_eq!(
             *crate::io::failure(&loop_error()).leaf,
-            IoLeaf::Path(PathIoLeaf::Loop(PathIoLeafLoop { at: None }))
+            IoLeaf::Path(PathIoLeaf::Loop(None))
         );
     }
 }

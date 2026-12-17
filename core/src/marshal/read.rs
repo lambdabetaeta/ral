@@ -5,8 +5,7 @@ use crate::builtin::BuiltinEntry;
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{
-    DecodeCause, DecodeFailure, Expected, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin,
-    ShapeFailure, UnresolvedRow, ValueShape,
+    DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ShapeFailure, ValueShape,
 };
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
@@ -178,10 +177,10 @@ struct Reader<'a> {
 }
 
 fn unresolved(row: RowId, defect: RowDefect) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+    DecodeFailure::new(DecodeCause::UnresolvedRow {
         row: u64::from(row).into(),
         defect,
-    }))
+    })
 }
 
 impl Reader<'_> {
@@ -207,10 +206,10 @@ impl Reader<'_> {
             DecodedRow::Env(env) => Ok(env.clone()),
             other => Err(unresolved(
                 row,
-                RowDefect::Kind(RowDefectKind {
+                RowDefect::Kind {
                     expected: RowKind::Env,
                     found: other.kind(),
-                }),
+                },
             )),
         }
     }
@@ -223,10 +222,10 @@ impl Reader<'_> {
             DecodedRow::List(list) => Ok(list),
             other => Err(unresolved(
                 row,
-                RowDefect::Kind(RowDefectKind {
+                RowDefect::Kind {
                     expected: RowKind::List,
                     found: other.kind(),
-                }),
+                },
             )),
         }
     }
@@ -239,10 +238,10 @@ impl Reader<'_> {
             DecodedRow::Map(value) => Ok(value),
             other => Err(unresolved(
                 row,
-                RowDefect::Kind(RowDefectKind {
+                RowDefect::Kind {
                     expected: RowKind::Map,
                     found: other.kind(),
-                }),
+                },
             )),
         }
     }
@@ -377,13 +376,11 @@ impl Reader<'_> {
                 let arity = entry.decl.fixed_arity();
                 let count = list.len();
                 if count == 0 || count >= arity {
-                    return Err(DecodeFailure::new(DecodeCause::SaturatedBuiltin(
-                        SaturatedBuiltin {
-                            name: name.clone(),
-                            arity: arity.into(),
-                            supplied: count.into(),
-                        },
-                    ))
+                    return Err(DecodeFailure::new(DecodeCause::SaturatedBuiltin {
+                        name: name.clone(),
+                        arity: arity.into(),
+                        supplied: count.into(),
+                    })
                     .payload("Builtin"));
                 }
                 Ok(Value::partial_builtin(

@@ -231,10 +231,10 @@ fn a_failed_control_write_marks_the_transport_dead() {
     assert!(
         matches!(
             transport.severed(),
-            Some(Severed::Closed(ConnectionClosed::Io(ConnectionClosedIo {
+            Some(Severed::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::Write,
                 ..
-            })))
+            }))
         ),
         "a cancel that cannot be written is a typed put failure"
     );
@@ -341,10 +341,10 @@ fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
 fn refused() -> WireError {
     WireError::of(
         &Error::new(Reason::Protocol(Box::new(
-            ProtocolFailure::VersionMismatch(crate::fact::ProtocolFailureVersionMismatch {
+            ProtocolFailure::VersionMismatch {
                 front: PROTOCOL_VERSION + 1,
                 engine: PROTOCOL_VERSION,
-            }),
+            },
         )))
         .with_hint("ask the host"),
     )
@@ -484,17 +484,15 @@ fn unexpected_frame_keeps_receiver_phase_and_actual_kind() {
         assert!(transport.events().recv().is_none());
         assert_eq!(
             transport.severed(),
-            Some(Severed::Faulted(ConnectionFault::UnexpectedFrame(
-                ConnectionFaultUnexpectedFrame {
-                    receiver: ProtocolPeer::Frontend,
-                    phase: if attached {
-                        ProtocolPhase::Attached
-                    } else {
-                        ProtocolPhase::AwaitAttach
-                    },
-                    actual: crate::fact::FrameKind::Ping,
+            Some(Severed::Faulted(ConnectionFault::UnexpectedFrame {
+                receiver: ProtocolPeer::Frontend,
+                phase: if attached {
+                    ProtocolPhase::Attached
+                } else {
+                    ProtocolPhase::AwaitAttach
                 },
-            )))
+                actual: crate::fact::FrameKind::Ping,
+            }))
         );
     }
 }
@@ -510,11 +508,11 @@ fn partial_frame_read_keeps_original_cause_separate_from_dump_evidence() {
     assert_eq!(
         transport.severed(),
         Some(Severed::Closed(ConnectionClosed::Frame(
-            crate::fact::FrameFailure::Partial(crate::fact::FrameFailurePartial {
+            crate::fact::FrameFailure::Partial {
                 part: crate::fact::FramePart::Length,
                 got: 2u64.into(),
                 expected: 4u64.into(),
-            }),
+            },
         )))
     );
 }
@@ -536,10 +534,10 @@ fn a_refused_probe_names_itself() {
     let probe = Probe::PathBytes("/scratch".into());
     assert_eq!(
         transport.probe(&probe),
-        Err(ProbeError::Rejected(ConnectionFaultProbeRejected {
+        Err(ProbeError::Rejected {
             probe: probe.clone(),
             cause: ProbeFailure::Busy,
-        }))
+        })
     );
     assert_eq!(
         peer.join().unwrap(),
@@ -568,12 +566,10 @@ fn an_unencodable_attach_keeps_the_frame_encoding_cause() {
     };
     assert_eq!(
         wire.reason,
-        Reason::Protocol(Box::new(ProtocolFailure::Unencodable(
-            ProtocolFailureUnencodable {
-                operation: ProtocolOperation::Attach,
-                cause: expected
-            },
-        )))
+        Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
+            operation: ProtocolOperation::Attach,
+            cause: expected
+        }))
     );
 }
 

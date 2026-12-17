@@ -13,9 +13,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::InvalidFailure;
-use ral_core::fact::{
-    CountRule, InvalidCause, ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason,
-};
+use ral_core::fact::{CountRule, InvalidCause, ProtocolData, ProtocolFailure, Reason};
 use ral_core::path::is_absolute;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
@@ -73,13 +71,11 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     })?;
     let record = FOValue::try_from(argument).map_err(|cause| invalid(cause.into()))?;
     let boot = Boot::decode(&record).map_err(|cause| {
-        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-            ProtocolFailureDecode {
-                kind: ProtocolData::Request,
-                operation: NAME.into(),
-                cause,
-            },
-        ))))
+        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+            kind: ProtocolData::Request,
+            operation: NAME.into(),
+            cause,
+        })))
     })?;
     // The front-end anchored every profile (`Boot::profiles`); a relative
     // one would now read the shell's cwd, which the rc may yet move.
@@ -197,11 +193,11 @@ mod tests {
         let malformed = FOValue::Int { value: 4 };
         assert_eq!(
             refused(&[malformed.clone().into()]).reason,
-            Reason::Protocol(Box::new(ProtocolFailure::Decode(ProtocolFailureDecode {
+            Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
                 operation: NAME.into(),
                 cause: Boot::decode(&malformed).err().unwrap()
-            })))
+            }))
         );
         let relative = Boot {
             no_rc: true,

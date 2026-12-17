@@ -4,9 +4,8 @@ use super::syntax::{JsonKind, JsonMember};
 use super::{JsonRef, RawFOValue, on_json_stack};
 use crate::data::FOValue;
 use crate::fact::{
-    Count, CountRule, DataStep, DecodeCause, DecodeFailure, DecodeLength, FiniteBitsFailure,
-    JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
-    JsonShapeFailure, JsonStringFailure, UnknownField, UnknownTag,
+    Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget,
+    JsonShape, JsonStringFailure, UnknownField, UnknownTag,
 };
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -42,14 +41,14 @@ impl Error {
     fn finish(mut self, expected: &[JsonShape], length: Option<usize>) -> Self {
         self.cause = Cause::Ready(match self.cause {
             Cause::Ready(cause) => cause,
-            Cause::Type(found) => Box::new(DecodeCause::JsonShape(JsonShapeFailure {
+            Cause::Type(found) => Box::new(DecodeCause::JsonShape {
                 expected: expected.to_vec(),
                 found,
-            })),
-            Cause::Length(got) => Box::new(DecodeCause::Length(DecodeLength {
+            }),
+            Cause::Length(got) => Box::new(DecodeCause::Length {
                 expected: CountRule::Exactly(Count::from(length.expect("cardinality context"))),
                 got: Count::from(got),
-            })),
+            }),
         });
         self
     }
@@ -96,9 +95,7 @@ impl de::Error for Error {
     fn invalid_value(unexpected: de::Unexpected<'_>, _expected: &dyn de::Expected) -> Self {
         match unexpected {
             de::Unexpected::Float(float) if !float.is_finite() => {
-                Self::ready(DecodeCause::FiniteBits(FiniteBitsFailure {
-                    bits: Count::from_u64(float.to_bits()),
-                }))
+                Self::ready(DecodeCause::FiniteBits(Count::from_u64(float.to_bits())))
             }
             _ => panic!("semantic serde invalid_value in an unaudited JSON representation"),
         }
@@ -147,21 +144,21 @@ pub fn decode_structural<'a, T: Deserialize<'a>>(
 struct Decoder<'d, 'a>(JsonRef<'d, 'a>);
 
 fn wrong(value: JsonRef<'_, '_>, expected: &[JsonShape]) -> Error {
-    Error::ready(DecodeCause::JsonShape(JsonShapeFailure {
+    Error::ready(DecodeCause::JsonShape {
         expected: expected.to_vec(),
         found: value.shape(),
-    }))
+    })
 }
 
 fn length(expected: usize, got: usize) -> Error {
-    Error::ready(DecodeCause::Length(DecodeLength {
+    Error::ready(DecodeCause::Length {
         expected: CountRule::Exactly(Count::from(expected)),
         got: Count::from(got),
-    }))
+    })
 }
 
 /// Why the number `text` is no `target`.
-pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> JsonNumberFailure {
+pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> DecodeCause {
     use JsonNumberTarget::{F32, F64, I128, U128};
     let cause = match target {
         F32 | F64 => JsonNumberFault::NonFinite,
@@ -170,7 +167,7 @@ pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> JsonNumber
         }
         _ => JsonNumberFault::OutOfRange,
     };
-    JsonNumberFailure {
+    DecodeCause::JsonNumber {
         text: text.into(),
         target,
         cause,
@@ -178,7 +175,7 @@ pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> JsonNumber
 }
 
 fn number_error(text: &str, target: JsonNumberTarget) -> Error {
-    Error::ready(DecodeCause::JsonNumber(number_failure(text, target)))
+    Error::ready(number_failure(text, target))
 }
 
 macro_rules! number {
@@ -568,13 +565,13 @@ macro_rules! numeric_key {
             bytes.extend_from_slice(b":null}");
             let PrimitiveKey(value): PrimitiveKey<$ty> =
                 serde_json::from_slice(&bytes).map_err(|_| {
-                    Error::ready(DecodeCause::JsonMapKey(JsonMapKeyFailure {
+                    Error::ready(DecodeCause::JsonMapKey {
                         text: self.text.to_string(),
                         lexeme: std::str::from_utf8(self.source)
                             .expect("validated JSON map key")
                             .into(),
                         target: JsonNumberTarget::$target,
-                    }))
+                    })
                 })?;
             visitor
                 .$visit(value)
@@ -603,10 +600,10 @@ impl<'a> Deserializer<'a> for Key<'_, 'a> {
         match self.source {
             b"\"true\"" => visitor.visit_bool(true),
             b"\"false\"" => visitor.visit_bool(false),
-            _ => Err(Error::ready(DecodeCause::JsonShape(JsonShapeFailure {
+            _ => Err(Error::ready(DecodeCause::JsonShape {
                 expected: vec![JsonShape::Bool],
                 found: JsonShape::String,
-            }))),
+            })),
         }
     }
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {

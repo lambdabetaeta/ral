@@ -16,7 +16,7 @@ use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason};
+use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
 use ral_core::shell::runtime::no_desk;
 use std::sync::Arc;
@@ -147,13 +147,11 @@ impl ExarchDesk {
 
     fn dispatch(&self, req: &FOValue) -> Result<FOValue, Error> {
         match Request::decode(req).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-                ProtocolFailureDecode {
-                    kind: ProtocolData::Request,
-                    operation: "exarch enquiry".into(),
-                    cause,
-                },
-            ))))
+            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+                kind: ProtocolData::Request,
+                operation: "exarch enquiry".into(),
+                cause,
+            })))
         })? {
             Request::Agents(Agents::List) => {
                 Ok(listing(&self.call.handle, &self.call.fleet).encode())

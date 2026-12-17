@@ -2258,7 +2258,7 @@ fn a_stage_panic_stops_its_siblings_and_is_reraised() {
 
 #[test]
 fn missing_hook_dispatch_retains_its_namespace_as_a_state_fact() {
-    use crate::fact::{HookRef, PluginHookRef, Reason, StateFailure};
+    use crate::fact::{HookRef, Reason, StateFailure};
     use crate::shell::runtime::HookName;
     for (name, expected) in [
         (
@@ -2267,10 +2267,10 @@ fn missing_hook_dispatch_retains_its_namespace_as_a_state_fact() {
         ),
         (
             HookName::plugin("editor", "change"),
-            HookRef::Plugin(PluginHookRef {
+            HookRef::Plugin {
                 plugin: "editor".into(),
                 hook: "change".into(),
-            }),
+            },
         ),
     ] {
         let mut shell = crate::test_helper::core_shell();

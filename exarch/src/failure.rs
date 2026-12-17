@@ -4210,9 +4210,7 @@ mod parser_presentation_tests {
     use super::*;
     use ral_core::Error;
     use ral_core::data::datum::Datum;
-    use ral_core::fact::{
-        DecodeCause, ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason,
-    };
+    use ral_core::fact::{DecodeCause, ProtocolData, ProtocolFailure, Reason};
     use std::fmt::Debug;
 
     fn round_trip<T>(value: &T) -> T
@@ -4230,11 +4228,11 @@ mod parser_presentation_tests {
         assert_eq!(round_trip(&decode).describe(), description);
         for reason in [
             Reason::host(&ExarchFailure::Schedule(schedule)),
-            Reason::Protocol(Box::new(ProtocolFailure::Decode(ProtocolFailureDecode {
+            Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
                 operation: "exarch-schedules".into(),
                 cause: decode,
-            }))),
+            })),
         ] {
             let decoded = round_trip(&reason);
             for reason in [reason, decoded] {

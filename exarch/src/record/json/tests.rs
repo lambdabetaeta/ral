@@ -191,15 +191,15 @@ fn record_json_nonempty_body_and_post_lists_retain_length_causes() {
     assert_eq!(body_failure.path, vec![DataStep::Field("records".into())]);
     assert_eq!(
         *body_failure.cause,
-        DecodeCause::Length(DecodeLength {
+        DecodeCause::Length {
             expected: CountRule::AtLeast(1u64.into()),
             got: 0u64.into()
-        })
+        }
     );
     for text in [r#"{"taken":{"posts":[]}}"#, r#"{"withdrawn":{"posts":[]}}"#] {
         assert!(matches!(
             *failure::<Control>(text).cause,
-            DecodeCause::Length(_)
+            DecodeCause::Length { .. }
         ));
     }
 }
@@ -325,7 +325,7 @@ fn record_json_settlement_internal_tags_keep_order_duplicates_units_and_sequence
     ));
     assert!(matches!(
         *failure::<Settlement>(r#"["stopped",1]"#).cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
 }
 
@@ -439,7 +439,7 @@ fn record_json_card_recognized_duplicates_and_missing_tag_content_are_typed() {
     );
     assert!(matches!(
         *failure::<Measure>(r#"["label",1]"#).cause,
-        DecodeCause::JsonShape(_)
+        DecodeCause::JsonShape { .. }
     ));
 }
 
@@ -459,7 +459,7 @@ fn record_json_card_selected_payload_paths_and_byte_ranges_are_structured() {
             DataStep::Index(0u64.into())
         ]
     );
-    assert!(matches!(*error.cause, DecodeCause::JsonNumber(c) if c.text == "256"));
+    assert!(matches!(*error.cause, DecodeCause::JsonNumber { ref text, .. } if text == "256"));
 }
 
 #[test]
@@ -513,7 +513,7 @@ fn record_json_raw_recursive_provider_drop_survives_a_later_field_refusal() {
             .validate()
             .unwrap_err()
             .cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
 }
 
@@ -525,7 +525,7 @@ fn record_json_foreign_json_prefix_cleanup_and_destination_replacement_are_safe(
     );
     assert!(matches!(
         *failure::<Transcript>(&text).cause,
-        DecodeCause::JsonShape(_)
+        DecodeCause::JsonShape { .. }
     ));
     let text = format!(
         r#"{{"import":{{"turn":1,"message":{{"role":"User","content":[{{"Custom":{{"data":{{"x":{deep},"x":1}}}}}}]}}}}}}"#
@@ -605,7 +605,7 @@ fn record_json_severances_use_repeated_validation_and_later_checks() {
             .validate()
             .unwrap_err()
             .cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
 }
 
@@ -676,10 +676,10 @@ fn record_json_ordinary_products_keep_sequence_optional_unknown_and_duplicate_ru
         failure::<Selected>(r#"["m",null,"l","s","a",null,{}]"#)
             .cause
             .as_ref(),
-        &DecodeCause::Length(DecodeLength {
+        &DecodeCause::Length {
             expected: CountRule::Exactly(8u64.into()),
             got: 7u64.into(),
-        })
+        }
     );
     assert!(matches!(
         *failure::<Selected>(
@@ -992,7 +992,7 @@ fn record_json_internal_numeric_buffering_keeps_streaming_tag_precedence() {
         r#"["text",[],1e400]"#,
     ] {
         assert!(
-            matches!(*failure::<Mark>(text).cause, DecodeCause::JsonNumber(c) if c.text == "1e400")
+            matches!(*failure::<Mark>(text).cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400")
         );
     }
     assert!(matches!(
@@ -1003,7 +1003,7 @@ fn record_json_internal_numeric_buffering_keeps_streaming_tag_precedence() {
         matches!(*failure::<Mark>(r#"{"mark":"text","mark":1e400,"ignored":1e400}"#).cause, DecodeCause::DuplicateField(f) if f == "mark")
     );
     assert!(
-        matches!(*failure::<Settlement>(r#"{"outcome":"replied","ignored":{"nested":[1e400]}}"#).cause, DecodeCause::JsonNumber(c) if c.text == "1e400")
+        matches!(*failure::<Settlement>(r#"{"outcome":"replied","ignored":{"nested":[1e400]}}"#).cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400")
     );
     let _: Mark = json::from_slice(br#"{"mark":"text","spans":[],"ignored":1e300}"#).unwrap();
     let _: Settlement =
@@ -1024,13 +1024,13 @@ fn record_json_adjacent_numeric_buffering_depends_on_tag_content_order_only() {
             DataStep::Field("ignored".into())
         ]
     );
-    assert!(matches!(*error.cause, DecodeCause::JsonNumber(c) if c.text == "1e400"));
+    assert!(matches!(*error.cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400"));
     for row in [tag_first, content_first] {
         let mark = format!(
             r#"{{"mark":"diff","path":"p","diff":{{"hunks":[{{"old":1,"new":1,"rows":[{row}]}}],"added":1,"removed":0}}}}"#
         );
         assert!(
-            matches!(*failure::<Mark>(&mark).cause, DecodeCause::JsonNumber(c) if c.text == "1e400")
+            matches!(*failure::<Mark>(&mark).cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400")
         );
     }
     let _: Row = json::from_slice(br#"{"ignored":1e400,"tag":"add","segs":[]}"#).unwrap();
@@ -1039,15 +1039,15 @@ fn record_json_adjacent_numeric_buffering_depends_on_tag_content_order_only() {
 #[test]
 fn record_json_flattened_measure_preflights_buffered_fields_not_direct_label() {
     assert!(
-        matches!(*failure::<Measure>(r#"{"label":"l","value":1,"ignored":1e400}"#).cause, DecodeCause::JsonNumber(c) if c.text == "1e400")
+        matches!(*failure::<Measure>(r#"{"label":"l","value":1,"ignored":1e400}"#).cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400")
     );
     assert!(matches!(
         *failure::<Measure>(r#"{"label":false,"ignored":1e400}"#).cause,
-        DecodeCause::JsonShape(_)
+        DecodeCause::JsonShape { .. }
     ));
     assert!(matches!(
         *failure::<Measure>(r#"{"ignored":1e400,"label":false}"#).cause,
-        DecodeCause::JsonNumber(_)
+        DecodeCause::JsonNumber { .. }
     ));
     let _: Measure = json::from_slice(br#"{"label":"l","value":1,"ignored":1e300}"#).unwrap();
 }
@@ -1092,7 +1092,7 @@ fn record_json_optional_object_fields_are_required_positional_slots() {
         assert!(serde_json::from_str::<Selected>(text).is_err());
         assert!(matches!(
             failure::<Selected>(text).cause.as_ref(),
-            DecodeCause::Length(_)
+            DecodeCause::Length { .. }
         ));
     }
     let full = br#"["m",null,"l","s","a",null,{},null]"#;
@@ -1106,10 +1106,10 @@ fn record_json_optional_object_fields_are_required_positional_slots() {
     let error = RawChatMessage::read(document.root()).unwrap_err();
     assert_eq!(
         error.cause.as_ref(),
-        &DecodeCause::Length(DecodeLength {
+        &DecodeCause::Length {
             expected: CountRule::Exactly(3u64.into()),
             got: 2u64.into(),
-        })
+        }
     );
     let document = JsonDocument::parse(br#"["User",[],null]"#).unwrap();
     assert!(RawChatMessage::read(document.root()).is_ok());
@@ -1119,7 +1119,7 @@ fn record_json_optional_object_fields_are_required_positional_slots() {
             .unwrap_err()
             .cause
             .as_ref(),
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     let document = JsonDocument::parse(br#"["c","f",{},null]"#).unwrap();
     assert!(RawToolCall::read(document.root()).is_ok());
@@ -1189,7 +1189,10 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
             DataStep::Field("$serde_json::private::RawValue".into())
         ]
     );
-    assert!(matches!(error.cause.as_ref(), DecodeCause::JsonShape(_)));
+    assert!(matches!(
+        error.cause.as_ref(),
+        DecodeCause::JsonShape { .. }
+    ));
 
     let document =
         JsonDocument::parse(br#"{"$serde_json::private::RawValue":"1","later":2}"#).unwrap();
@@ -1198,7 +1201,7 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
             .unwrap_err()
             .cause
             .as_ref(),
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     let document = JsonDocument::parse(br#"{"$serde_json::private::RawValue":"[1e400]"}"#).unwrap();
     let error = RawForeignValue::read(document.root()).unwrap_err();
@@ -1209,5 +1212,8 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
             DataStep::Index(0u64.into())
         ]
     );
-    assert!(matches!(error.cause.as_ref(), DecodeCause::JsonNumber(_)));
+    assert!(matches!(
+        error.cause.as_ref(),
+        DecodeCause::JsonNumber { .. }
+    ));
 }

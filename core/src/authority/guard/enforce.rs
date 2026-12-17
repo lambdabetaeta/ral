@@ -16,7 +16,7 @@ use crate::path::{LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
 
 pub(crate) use crate::fact::Denial;
-use crate::fact::{ReadOrWrite, SingleOrNested, Withholding, WithholdingExcluded};
+use crate::fact::{ReadOrWrite, SingleOrNested, Withholding};
 
 fn layers(layers: impl Iterator) -> SingleOrNested {
     if layers.count() > 1 {
@@ -36,10 +36,10 @@ fn withholding<T, U>(
         Withheld::Excluded {
             scope: denied,
             matched_by,
-        } => Withholding::Excluded(WithholdingExcluded {
+        } => Withholding::Excluded {
             scope: scope(*denied),
             matched_by,
-        }),
+        },
     }
 }
 
@@ -135,11 +135,12 @@ fn exec_denial(
         ExecDenial::Read(why) => {
             let cause = withholding(why, || layers(grants.fs()), |scope| scope.to_string());
             match (tool, cause) {
-                (Some(tool), Withholding::Excluded(exclusion)) => Denial::bundled_read(
+                (Some(tool), Withholding::Excluded { scope, matched_by }) => Denial::bundled_read(
                     shown.into(),
                     tool.into(),
                     baseline.image().map(|image| image.real().to_string()),
-                    exclusion,
+                    scope,
+                    matched_by,
                 ),
                 (_, cause) => Denial::exec_read(shown.into(), cause),
             }

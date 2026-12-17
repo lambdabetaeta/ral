@@ -1,10 +1,7 @@
 //! Length-prefixed JSON frames for the engine wire in [`crate::protocol::channel`].
 
 use crate::data::json::{self, JsonDecode, JsonEncode};
-use crate::fact::{
-    FrameEncodeFailure, FrameEncodeFailureTooLarge, FrameFailure, FrameFailurePartial,
-    FrameFailureTooLarge, FramePart,
-};
+use crate::fact::{FrameEncodeFailure, FrameFailure, FramePart};
 use crate::own::OwnDir;
 use crate::path::{Visibility, XdgKind, shown};
 use std::fmt;
@@ -14,13 +11,10 @@ use std::path::PathBuf;
 /// Checked before the body is allocated, so no peer names a huge buffer.
 const MAX_FRAME_LEN: u32 = 256 * 1024 * 1024;
 
-fn fuse(len: usize) -> Result<u32, FrameEncodeFailureTooLarge> {
+fn fuse(len: usize) -> Result<u32, (crate::fact::Count, crate::fact::Count)> {
     match u32::try_from(len) {
         Ok(len) if len <= MAX_FRAME_LEN => Ok(len),
-        _ => Err(FrameEncodeFailureTooLarge {
-            actual: len.into(),
-            limit: u64::from(MAX_FRAME_LEN).into(),
-        }),
+        _ => Err((len.into(), u64::from(MAX_FRAME_LEN).into())),
     }
 }
 
@@ -31,7 +25,8 @@ pub(crate) struct Encoded {
 
 pub(crate) fn encode<T: JsonEncode + ?Sized>(value: &T) -> Result<Encoded, FrameEncodeFailure> {
     let body = json::to_vec(value).map_err(FrameEncodeFailure::Json)?;
-    let len = fuse(body.len()).map_err(FrameEncodeFailure::TooLarge)?;
+    let len = fuse(body.len())
+        .map_err(|(actual, limit)| FrameEncodeFailure::TooLarge { actual, limit })?;
     Ok(Encoded { len, body })
 }
 
@@ -97,11 +92,11 @@ fn read_part<R: Read + ?Sized>(reader: &mut R, bytes: &mut [u8]) -> Result<usize
 }
 
 fn partial(part: FramePart, got: usize, expected: usize) -> FrameReadError {
-    FrameFailure::Partial(FrameFailurePartial {
+    FrameFailure::Partial {
         part,
         got: got.into(),
         expected: expected.into(),
-    })
+    }
     .into()
 }
 
@@ -113,11 +108,8 @@ fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameR
         4 => {}
         got => return Err(partial(FramePart::Length, got, 4)),
     }
-    let len = fuse(u32::from_le_bytes(prefix) as usize).map_err(|size| {
-        FrameReadError::from(FrameFailure::TooLarge(FrameFailureTooLarge {
-            actual: size.actual,
-            limit: size.limit,
-        }))
+    let len = fuse(u32::from_le_bytes(prefix) as usize).map_err(|(actual, limit)| {
+        FrameReadError::from(FrameFailure::TooLarge { actual, limit })
     })?;
     let mut body = vec![0; len as usize];
     let got = read_part(reader, &mut body)?;
@@ -208,7 +200,7 @@ mod tests {
     fn an_oversized_length_is_refused_before_the_body_is_allocated() {
         let mut reader = std::io::Cursor::new(vec![0xFF; 4]);
         let err = read_frame::<_, Structural<String>>(&mut reader).unwrap_err();
-        assert!(matches!(err.cause, FrameFailure::TooLarge(_)));
+        assert!(matches!(err.cause, FrameFailure::TooLarge { .. }));
     }
 
     /// Both ends judge a body by the one fuse, so an oversized frame fails
@@ -216,9 +208,9 @@ mod tests {
     #[test]
     fn the_fuse_is_the_same_at_both_ends() {
         assert_eq!(fuse(MAX_FRAME_LEN as usize).unwrap(), MAX_FRAME_LEN);
-        let err = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
-        assert_eq!(err.actual.to_u64(), u64::from(MAX_FRAME_LEN) + 1);
-        assert_eq!(err.limit.to_u64(), u64::from(MAX_FRAME_LEN));
+        let (actual, limit) = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
+        assert_eq!(actual.to_u64(), u64::from(MAX_FRAME_LEN) + 1);
+        assert_eq!(limit.to_u64(), u64::from(MAX_FRAME_LEN));
     }
 
     #[test]
@@ -231,11 +223,11 @@ mod tests {
         let err = read_frame::<_, Structural<String>>(&mut partial).unwrap_err();
         assert_eq!(
             err.cause,
-            FrameFailure::Partial(FrameFailurePartial {
+            FrameFailure::Partial {
                 part: FramePart::Length,
                 got: 2_usize.into(),
                 expected: 4_usize.into(),
-            })
+            }
         );
     }
 
@@ -246,11 +238,11 @@ mod tests {
         let error = read_frame::<_, Structural<String>>(&mut io::Cursor::new(bytes)).unwrap_err();
         assert_eq!(
             error.cause,
-            FrameFailure::Partial(FrameFailurePartial {
+            FrameFailure::Partial {
                 part: FramePart::Body,
                 got: 3_usize.into(),
                 expected: 8_usize.into(),
-            })
+            }
         );
         assert!(error.dump.is_none());
     }

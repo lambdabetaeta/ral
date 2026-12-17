@@ -50,7 +50,16 @@ pub enum IoSubject {
     HostFile(String),
     Unspecified,
 }
-variant!(IoSubject { Path(String): "path", Stream(StandardStream): "stream", Terminal: "terminal", Pipe: "pipe", PipelineAnchor: "pipeline-anchor", Thread(String): "thread", HostFile(String): "host-file", Unspecified: "unspecified" });
+variant!(IoSubject {
+    Path(String): "path",
+    Stream(StandardStream): "stream",
+    Terminal: "terminal",
+    Pipe: "pipe",
+    PipelineAnchor: "pipeline-anchor",
+    Thread(String): "thread",
+    HostFile(String): "host-file",
+    Unspecified: "unspecified",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -153,6 +162,10 @@ label!(WindowsPathOperation);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their wire labels"
+)]
 pub enum WindowsInformationClass {
     FileNormalizedNameInfo,
     FileRenameInformationEx,
@@ -174,29 +187,29 @@ record!(IoCause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IoContext {
     Path(PathIoContext),
-    Owned(OwnIoContext),
+    Owned {
+        act: OwnAct,
+        at: String,
+        to: Option<String>,
+    },
 }
-variant!(IoContext { Path(PathIoContext): "path", Owned(OwnIoContext): "owned" });
+variant!(IoContext {
+    Path(PathIoContext): "path",
+    Owned { act: "act", at: "at", to: "to" }: "owned",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathIoContext {
-    StoredNameRead(PathIoContextStoredNameRead),
+    StoredNameRead(String),
     UnsafeScopedInheritance,
-    Dangling(PathIoContextDangling),
-    Unsynced(PathIoContextUnsynced),
+    Dangling(String),
+    Unsynced(String),
 }
-variant!(PathIoContext { StoredNameRead(PathIoContextStoredNameRead): "stored-name-read", UnsafeScopedInheritance: "unsafe-scoped-inheritance", Dangling(PathIoContextDangling): "dangling", Unsynced(PathIoContextUnsynced): "unsynced" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnIoContext {
-    pub act: OwnAct,
-    pub at: String,
-    pub to: Option<String>,
-}
-record!(OwnIoContext {
-    act: "act",
-    at: "at",
-    to: "to"
+variant!(PathIoContext {
+    StoredNameRead(String): "stored-name-read",
+    UnsafeScopedInheritance: "unsafe-scoped-inheritance",
+    Dangling(String): "dangling",
+    Unsynced(String): "unsynced",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,18 +221,42 @@ pub enum IoLeaf {
     Torn,
     JsonEncoding(JsonEncodeFailure),
 }
-variant!(IoLeaf { Os(OsFailure): "os", Path(PathIoLeaf): "path", Owned(OwnLeaf): "owned", WriteAbortedUnknownPrefix(OsFailure): "write-aborted-unknown-prefix", Torn: "torn", JsonEncoding(JsonEncodeFailure): "json-encoding" });
+variant!(IoLeaf {
+    Os(OsFailure): "os",
+    Path(PathIoLeaf): "path",
+    Owned(OwnLeaf): "owned",
+    WriteAbortedUnknownPrefix(OsFailure): "write-aborted-unknown-prefix",
+    Torn: "torn",
+    JsonEncoding(JsonEncodeFailure): "json-encoding",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnLeaf {
     NoBase(XdgKind),
     NoCwd(String),
     Linked(String),
-    Dangling(OwnLeafDangling),
-    Outside(OwnLeafOutside),
-    Json(OwnLeafJson),
+    Dangling {
+        at: String,
+        to: String,
+    },
+    Outside {
+        at: String,
+        root: String,
+    },
+    Json {
+        act: OwnAct,
+        at: String,
+        cause: OwnJsonCause,
+    },
 }
-variant!(OwnLeaf { NoBase(XdgKind): "no-base", NoCwd(String): "no-cwd", Linked(String): "linked", Dangling(OwnLeafDangling): "dangling", Outside(OwnLeafOutside): "outside", Json(OwnLeafJson): "json" });
+variant!(OwnLeaf {
+    NoBase(XdgKind): "no-base",
+    NoCwd(String): "no-cwd",
+    Linked(String): "linked",
+    Dangling { at: "at", to: "to" }: "dangling",
+    Outside { at: "at", root: "root" }: "outside",
+    Json { act: "act", at: "at", cause: "cause" }: "json",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnJsonCause {
@@ -227,7 +264,11 @@ pub enum OwnJsonCause {
     Decode(DecodeFailure),
     Encode(JsonEncodeFailure),
 }
-variant!(OwnJsonCause { Syntax(JsonSyntaxFailure): "syntax", Decode(DecodeFailure): "decode", Encode(JsonEncodeFailure): "encode" });
+variant!(OwnJsonCause {
+    Syntax(JsonSyntaxFailure): "syntax",
+    Decode(DecodeFailure): "decode",
+    Encode(JsonEncodeFailure): "encode",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathIoLeaf {
@@ -247,142 +288,88 @@ pub enum PathIoLeaf {
     EmptyLinkTarget,
     VettingRefused,
     AbsoluteRequired(String),
-    EntryName(PathIoLeafEntryName),
+    EntryName {
+        name: String,
+        cause: EntryNameFailure,
+    },
     NoFileEntry,
     DirectoryChanged,
     EntryMoved(String),
-    StoredNameUnheld(PathIoLeafStoredNameUnheld),
-    StoredNameAmbiguous(PathIoLeafStoredNameAmbiguous),
+    StoredNameUnheld {
+        requested: String,
+        answered: String,
+    },
+    StoredNameAmbiguous {
+        name: String,
+        spellings: Count,
+    },
     Untraversable(String),
     PrivateAncestorOwnerOrMode,
     PrivateDirectoryOwnerOrMode,
     ExtendedAcl,
-    NoProtectedBoundary(PathIoLeafNoProtectedBoundary),
+    NoProtectedBoundary(Count),
     ScopedDirectoryReparse,
     OwnerOnlyDaclMismatch,
     UnsafeAncestorDacl,
     KernelReplyShort(KernelReply),
-    VolumeAttributesUnsupported(PathIoLeafVolumeAttributesUnsupported),
+    VolumeAttributesUnsupported {
+        required: u32,
+        returned: u32,
+    },
     MissingPathTerminator,
     UnsupportedReparseTag(u32),
-    RequiredInformationClass(PathIoLeafRequiredInformationClass),
-    Loop(PathIoLeafLoop),
+    RequiredInformationClass {
+        operation: WindowsPathOperation,
+        class: WindowsInformationClass,
+        cause: OsFailure,
+    },
+    Loop(Option<String>),
 }
-variant!(PathIoLeaf { DirectoryNotWritable: "directory-not-writable", NotHeld: "not-held", LinkHasNoData: "link-has-no-data", RootHasNoEntry: "root-has-no-entry", UpdateNeedsHeldFile: "update-needs-held-file", SpecialFileNotReplaceable: "special-file-not-replaceable", NotDirectory(String): "not-directory", NotLink(String): "not-link", RelativeWalk: "relative-walk", MalformedRoot: "malformed-root", MoreThanRoot(String): "more-than-root", ParentInPosition(String): "parent-in-position", NonCanonicalPosition(String): "non-canonical-position", EmptyLinkTarget: "empty-link-target", VettingRefused: "vetting-refused", AbsoluteRequired(String): "absolute-required", EntryName(PathIoLeafEntryName): "entry-name", NoFileEntry: "no-file-entry", DirectoryChanged: "directory-changed", EntryMoved(String): "entry-moved", StoredNameUnheld(PathIoLeafStoredNameUnheld): "stored-name-unheld", StoredNameAmbiguous(PathIoLeafStoredNameAmbiguous): "stored-name-ambiguous", Untraversable(String): "untraversable", PrivateAncestorOwnerOrMode: "private-ancestor-owner-or-mode", PrivateDirectoryOwnerOrMode: "private-directory-owner-or-mode", ExtendedAcl: "extended-acl", NoProtectedBoundary(PathIoLeafNoProtectedBoundary): "no-protected-boundary", ScopedDirectoryReparse: "scoped-directory-reparse", OwnerOnlyDaclMismatch: "owner-only-dacl-mismatch", UnsafeAncestorDacl: "unsafe-ancestor-dacl", KernelReplyShort(KernelReply): "kernel-reply-short", VolumeAttributesUnsupported(PathIoLeafVolumeAttributesUnsupported): "volume-attributes-unsupported", MissingPathTerminator: "missing-path-terminator", UnsupportedReparseTag(u32): "unsupported-reparse-tag", RequiredInformationClass(PathIoLeafRequiredInformationClass): "required-information-class", Loop(PathIoLeafLoop): "loop" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoContextStoredNameRead {
-    pub name: String,
-}
-record!(PathIoContextStoredNameRead { name: "name" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoContextDangling {
-    pub target: String,
-}
-record!(PathIoContextDangling { target: "target" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoContextUnsynced {
-    pub at: String,
-}
-record!(PathIoContextUnsynced { at: "at" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnLeafDangling {
-    pub at: String,
-    pub to: String,
-}
-record!(OwnLeafDangling { at: "at", to: "to" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnLeafOutside {
-    pub at: String,
-    pub root: String,
-}
-record!(OwnLeafOutside {
-    at: "at",
-    root: "root"
+variant!(PathIoLeaf {
+    DirectoryNotWritable: "directory-not-writable",
+    NotHeld: "not-held",
+    LinkHasNoData: "link-has-no-data",
+    RootHasNoEntry: "root-has-no-entry",
+    UpdateNeedsHeldFile: "update-needs-held-file",
+    SpecialFileNotReplaceable: "special-file-not-replaceable",
+    NotDirectory(String): "not-directory",
+    NotLink(String): "not-link",
+    RelativeWalk: "relative-walk",
+    MalformedRoot: "malformed-root",
+    MoreThanRoot(String): "more-than-root",
+    ParentInPosition(String): "parent-in-position",
+    NonCanonicalPosition(String): "non-canonical-position",
+    EmptyLinkTarget: "empty-link-target",
+    VettingRefused: "vetting-refused",
+    AbsoluteRequired(String): "absolute-required",
+    EntryName { name: "name", cause: "cause" }: "entry-name",
+    NoFileEntry: "no-file-entry",
+    DirectoryChanged: "directory-changed",
+    EntryMoved(String): "entry-moved",
+    StoredNameUnheld { requested: "requested", answered: "answered" }: "stored-name-unheld",
+    StoredNameAmbiguous { name: "name", spellings: "spellings" }: "stored-name-ambiguous",
+    Untraversable(String): "untraversable",
+    PrivateAncestorOwnerOrMode: "private-ancestor-owner-or-mode",
+    PrivateDirectoryOwnerOrMode: "private-directory-owner-or-mode",
+    ExtendedAcl: "extended-acl",
+    NoProtectedBoundary(Count): "no-protected-boundary",
+    ScopedDirectoryReparse: "scoped-directory-reparse",
+    OwnerOnlyDaclMismatch: "owner-only-dacl-mismatch",
+    UnsafeAncestorDacl: "unsafe-ancestor-dacl",
+    KernelReplyShort(KernelReply): "kernel-reply-short",
+    VolumeAttributesUnsupported { required: "required", returned: "returned" }: "volume-attributes-unsupported",
+    MissingPathTerminator: "missing-path-terminator",
+    UnsupportedReparseTag(u32): "unsupported-reparse-tag",
+    RequiredInformationClass {
+        operation: "operation",
+        class: "class",
+        cause: "cause",
+    }: "required-information-class",
+    Loop(Option<String>): "loop",
 });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnLeafJson {
-    pub act: OwnAct,
-    pub at: String,
-    pub cause: OwnJsonCause,
-}
-record!(OwnLeafJson {
-    act: "act",
-    at: "at",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafEntryName {
-    pub name: String,
-    pub cause: EntryNameFailure,
-}
-record!(PathIoLeafEntryName {
-    name: "name",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafStoredNameUnheld {
-    pub requested: String,
-    pub answered: String,
-}
-record!(PathIoLeafStoredNameUnheld {
-    requested: "requested",
-    answered: "answered"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafStoredNameAmbiguous {
-    pub name: String,
-    pub spellings: Count,
-}
-record!(PathIoLeafStoredNameAmbiguous {
-    name: "name",
-    spellings: "spellings"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafNoProtectedBoundary {
-    pub limit: Count,
-}
-record!(PathIoLeafNoProtectedBoundary { limit: "limit" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafVolumeAttributesUnsupported {
-    pub required: u32,
-    pub returned: u32,
-}
-record!(PathIoLeafVolumeAttributesUnsupported {
-    required: "required",
-    returned: "returned"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafRequiredInformationClass {
-    pub operation: WindowsPathOperation,
-    pub class: WindowsInformationClass,
-    pub cause: OsFailure,
-}
-record!(PathIoLeafRequiredInformationClass {
-    operation: "operation",
-    class: "class",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathIoLeafLoop {
-    pub at: Option<String>,
-}
-record!(PathIoLeafLoop { at: "at" });
 
 impl IoFailure {
-    pub fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         let action = match (&self.operation, &self.subject) {
             (IoOperation::StartThread, IoSubject::Thread(name)) => format!("start thread {name:?}"),
             (operation, subject) => format!("{} {}", operation.describe(), subject.describe()),
@@ -392,13 +379,13 @@ impl IoFailure {
 }
 
 impl IoOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl IoSubject {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Path(path) => path.clone(),
             Self::HostFile(path) => format!("{path:?}"),
@@ -413,13 +400,13 @@ impl IoSubject {
 }
 
 impl StandardStream {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    pub(super) fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl OsFailure {
-    pub fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         match self.kind {
             IoKind::NotFound => "no such file or directory".into(),
             IoKind::PermissionDenied => "permission denied".into(),
@@ -429,32 +416,32 @@ impl OsFailure {
 }
 
 impl IoKind {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl OwnAct {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl KernelReply {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl WindowsPathOperation {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
 impl WindowsInformationClass {
-    pub fn describe(&self) -> String {
-        <&str>::from(*self).replace('-', " ")
+    fn describe(self) -> String {
+        <&str>::from(self).replace('-', " ")
     }
 }
 
@@ -467,80 +454,43 @@ impl IoCause {
             .fold(self.leaf.describe(), |inner, (index, context)| match context {
                 IoContext::Path(context) => match context {
                     PathIoContext::StoredNameRead(name) => {
-                        format!("could not read stored name {}: {inner}", name.name)
+                        format!("could not read stored name {name}: {inner}")
                     }
                     PathIoContext::UnsafeScopedInheritance => {
                         format!("unsafe scoped inheritance: {inner}")
                     }
-                    PathIoContext::Dangling(link) => {
-                        format!("dangling link to {}: {inner}", link.target)
+                    PathIoContext::Dangling(target) => {
+                        format!("dangling link to {target}: {inner}")
                     }
-                    PathIoContext::Unsynced(file) => {
-                        format!("change at {} was not synced: {inner}", file.at)
+                    PathIoContext::Unsynced(at) => {
+                        format!("change at {at} was not synced: {inner}")
                     }
                 },
-                IoContext::Owned(context) => {
+                IoContext::Owned { act, at, to } => {
                     let os = match self.leaf.as_ref() {
                         IoLeaf::Os(cause) if index + 1 == self.context.len() => Some(cause.kind),
                         _ => None,
                     };
-                    match (context.act, &context.to, os) {
+                    match (act, to, os) {
                         (OwnAct::Make, _, Some(IoKind::AlreadyExists)) => format!(
-                            "{} already exists, and is never overwritten: choose another name",
-                            context.at
+                            "{at} already exists, and is never overwritten: choose another name"
                         ),
                         (
                             OwnAct::Write,
                             Some(to),
                             Some(IoKind::PermissionDenied | IoKind::ReadOnlyFilesystem),
                         ) => format!(
-                            "could not write {}: it is a link to {to}, which cannot be changed ({inner}); change it where it is generated (home-manager, for one), or replace the link with a file",
-                            context.at
+                            "could not write {at}: it is a link to {to}, which cannot be changed ({inner}); change it where it is generated (home-manager, for one), or replace the link with a file"
                         ),
-                        _ => format!(
-                            "could not {} {}: {inner}",
-                            context.act.describe(),
-                            context.at
-                        ),
+                        _ => format!("could not {} {at}: {inner}", act.describe()),
                     }
-                },
+                }
             })
     }
 }
 
-impl IoContext {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Path(value) => format!("path: {}", value.describe()),
-            Self::Owned(value) => format!("owned: {}", value.describe()),
-        }
-    }
-}
-
-impl PathIoContext {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::StoredNameRead(value) => format!("stored name read: {}", value.describe()),
-            Self::UnsafeScopedInheritance => "unsafe scoped inheritance".to_owned(),
-            Self::Dangling(value) => format!("dangling: {}", value.describe()),
-            Self::Unsynced(value) => format!("unsynced: {}", value.describe()),
-        }
-    }
-}
-
-impl OwnIoContext {
-    pub fn describe(&self) -> String {
-        format!(
-            "act: {}, at: {}, to: {}",
-            self.act.describe(),
-            self.at,
-            self.to.as_deref().unwrap_or("none")
-        )
-    }
-}
-
 impl IoLeaf {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Os(cause) => cause.describe(),
             Self::Path(cause) => cause.describe(),
@@ -556,7 +506,7 @@ impl IoLeaf {
 }
 
 impl OwnLeaf {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::NoBase(kind) => format!(
                 "no {} directory: {} is not an absolute path, and this process has no home directory; set HOME (or {}) and run it again",
@@ -570,15 +520,23 @@ impl OwnLeaf {
             Self::Linked(at) => format!(
                 "{at} is a link, and a program's own files are written through no link: remove the link, and it will be made again"
             ),
-            Self::Dangling(value) => value.describe(),
-            Self::Outside(value) => value.describe(),
-            Self::Json(value) => value.describe(),
+            Self::Dangling { at, to } => format!(
+                "{at} is a link to {to}, which is not there: restore it (is the dotfiles checkout present?) or remove the link"
+            ),
+            Self::Outside { at, root } => format!(
+                "{at} is not under {root}, where this program keeps its own: move it there to use it"
+            ),
+            Self::Json { act, at, cause } => format!(
+                "could not {} {at} as JSON: {}",
+                act.describe(),
+                cause.describe()
+            ),
         }
     }
 }
 
 impl OwnJsonCause {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Syntax(value) => format!("syntax: {}", value.describe()),
             Self::Decode(value) => format!("decode: {}", value.describe()),
@@ -588,7 +546,7 @@ impl OwnJsonCause {
 }
 
 impl PathIoLeaf {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::DirectoryNotWritable => "its directory is not writable".to_owned(),
             Self::NotHeld => "the file is not held open".to_owned(),
@@ -608,140 +566,56 @@ impl PathIoLeaf {
             Self::EmptyLinkTarget => "the symbolic link has an empty target".to_owned(),
             Self::VettingRefused => "the path walk's vetting policy refused this step".to_owned(),
             Self::AbsoluteRequired(value) => format!("{value} must be an absolute path"),
-            Self::EntryName(value) => format!("entry name: {}", value.describe()),
+            Self::EntryName { name, cause } => {
+                format!("entry name: name: {name}, cause: {}", cause.describe())
+            }
             Self::NoFileEntry => "the path must name a file entry in a parent directory".to_owned(),
             Self::DirectoryChanged => "the directory changed during resolution; the replacement was refused; retry".to_owned(),
             Self::EntryMoved(value) => format!("entry {value} changed during resolution; retry"),
-            Self::StoredNameUnheld(value) => value.describe(),
-            Self::StoredNameAmbiguous(value) => value.describe(),
+            Self::StoredNameUnheld {
+                requested,
+                answered,
+            } => format!(
+                "requested {requested}, but the filesystem answered {answered} and no held identity can verify its stored name"
+            ),
+            Self::StoredNameAmbiguous { name, spellings } => format!(
+                "cannot determine the stored name for {name}: {} reach the same object",
+                crate::text::plural(spellings.to_u64(), "spelling")
+            ),
             Self::Untraversable(value) => format!("permission to traverse directory {value} was denied"),
             Self::PrivateAncestorOwnerOrMode => "private workspace ancestors must be owned by the current user or root, with no group/other write permission unless sticky".to_owned(),
             Self::PrivateDirectoryOwnerOrMode => "the private workspace must be owned by the current user with no group/other permissions".to_owned(),
             Self::ExtendedAcl => "the private workspace and its ancestors must have no extended ACL entries".to_owned(),
-            Self::NoProtectedBoundary(value) => value.describe(),
+            Self::NoProtectedBoundary(limit) => format!(
+                "no protected ACL inheritance boundary was found within {}",
+                crate::text::plural(limit.to_u64(), "ancestor")
+            ),
             Self::ScopedDirectoryReparse => "the private workspace and its ancestors must be directories, not reparse points".to_owned(),
             Self::OwnerOnlyDaclMismatch => "the private workspace must be owned by the current user with a protected DACL granting only that user full control, inheritable by files and directories".to_owned(),
             Self::UnsafeAncestorDacl => "private workspace ancestors must be owned by the current user, SYSTEM or Administrators and have a non-null DACL; only those principals may be granted DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or GENERIC_ALL; effective ACEs must be ordinary allow or deny entries".to_owned(),
             Self::KernelReplyShort(value) => format!("kernel reply short: {}", value.describe()),
-            Self::VolumeAttributesUnsupported(value) => {
-                format!("volume attributes unsupported: {}", value.describe())
+            Self::VolumeAttributesUnsupported { required, returned } => {
+                format!("volume attributes unsupported: required: {required}, returned: {returned}")
             }
             Self::MissingPathTerminator => "missing path terminator".to_owned(),
             Self::UnsupportedReparseTag(value) => {
                 format!("unsupported reparse tag: {value}")
             }
-            Self::RequiredInformationClass(value) => {
-                format!("required information class: {}", value.describe())
-            }
-            Self::Loop(value) => value.describe(),
+            Self::RequiredInformationClass {
+                operation,
+                class,
+                cause,
+            } => format!(
+                "required information class: operation: {}, class: {}, cause: {}",
+                operation.describe(),
+                class.describe(),
+                cause.describe()
+            ),
+            Self::Loop(at) => at.as_ref().map_or_else(
+                || "too many levels of symbolic links".to_owned(),
+                |at| format!("too many levels of symbolic links at {at}"),
+            ),
         }
-    }
-}
-
-impl PathIoContextStoredNameRead {
-    pub fn describe(&self) -> String {
-        format!("name: {}", self.name)
-    }
-}
-
-impl PathIoContextDangling {
-    pub fn describe(&self) -> String {
-        format!("target: {}", self.target)
-    }
-}
-
-impl PathIoContextUnsynced {
-    pub fn describe(&self) -> String {
-        format!("at: {}", self.at)
-    }
-}
-
-impl OwnLeafDangling {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} is a link to {}, which is not there: restore it (is the dotfiles checkout present?) or remove the link",
-            self.at, self.to
-        )
-    }
-}
-
-impl OwnLeafOutside {
-    pub fn describe(&self) -> String {
-        format!(
-            "{} is not under {}, where this program keeps its own: move it there to use it",
-            self.at, self.root
-        )
-    }
-}
-
-impl OwnLeafJson {
-    pub fn describe(&self) -> String {
-        format!(
-            "could not {} {} as JSON: {}",
-            self.act.describe(),
-            self.at,
-            self.cause.describe()
-        )
-    }
-}
-
-impl PathIoLeafEntryName {
-    pub fn describe(&self) -> String {
-        format!("name: {}, cause: {}", self.name, self.cause.describe())
-    }
-}
-
-impl PathIoLeafStoredNameUnheld {
-    pub fn describe(&self) -> String {
-        format!(
-            "requested {}, but the filesystem answered {} and no held identity can verify its stored name",
-            self.requested, self.answered
-        )
-    }
-}
-
-impl PathIoLeafStoredNameAmbiguous {
-    pub fn describe(&self) -> String {
-        format!(
-            "cannot determine the stored name for {}: {} reach the same object",
-            self.name,
-            crate::text::plural(self.spellings.to_u64(), "spelling")
-        )
-    }
-}
-
-impl PathIoLeafNoProtectedBoundary {
-    pub fn describe(&self) -> String {
-        format!(
-            "no protected ACL inheritance boundary was found within {}",
-            crate::text::plural(self.limit.to_u64(), "ancestor")
-        )
-    }
-}
-
-impl PathIoLeafVolumeAttributesUnsupported {
-    pub fn describe(&self) -> String {
-        format!("required: {}, returned: {}", self.required, self.returned)
-    }
-}
-
-impl PathIoLeafRequiredInformationClass {
-    pub fn describe(&self) -> String {
-        format!(
-            "operation: {}, class: {}, cause: {}",
-            self.operation.describe(),
-            self.class.describe(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl PathIoLeafLoop {
-    pub fn describe(&self) -> String {
-        self.at.as_ref().map_or_else(
-            || "too many levels of symbolic links".to_owned(),
-            |at| format!("too many levels of symbolic links at {at}"),
-        )
     }
 }
 
@@ -770,11 +644,11 @@ mod tests {
     fn boxed_io_leaf_preserves_datum_context_order_and_json_equality() {
         let leaf = IoLeaf::Path(PathIoLeaf::NotHeld);
         let inner = IoContext::Path(PathIoContext::UnsafeScopedInheritance);
-        let outer = IoContext::Owned(OwnIoContext {
+        let outer = IoContext::Owned {
             act: OwnAct::Read,
             at: r#""/owned""#.into(),
             to: None,
-        });
+        };
         let cause = IoCause::new(leaf.clone())
             .at(inner.clone())
             .at(outer.clone());

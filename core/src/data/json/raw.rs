@@ -11,8 +11,8 @@ use crate::data::datum::Datum;
 use crate::data::token::assemble;
 use crate::data::{FOValue, Finite, Token, byte_encoding};
 use crate::fact::{
-    Count, CountRule, DataStep, DecodeCause, DecodeFailure, DecodeLength, JsonEncodeFailure,
-    JsonNumberTarget, JsonShape, JsonShapeFailure, UnknownField, UnknownTag,
+    Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonEncodeFailure, JsonNumberTarget,
+    JsonShape, UnknownField, UnknownTag,
 };
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -400,22 +400,21 @@ fn number<T: serde::de::DeserializeOwned>(
     let text = value
         .number()
         .ok_or_else(|| shape(value, &[JsonShape::Number]))?;
-    serde_json::from_str(text)
-        .map_err(|_| DecodeFailure::new(DecodeCause::JsonNumber(number_failure(text, target))))
+    serde_json::from_str(text).map_err(|_| DecodeFailure::new(number_failure(text, target)))
 }
 
 fn shape(value: JsonRef<'_, '_>, expected: &[JsonShape]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::JsonShape(JsonShapeFailure {
+    DecodeFailure::new(DecodeCause::JsonShape {
         expected: expected.to_vec(),
         found: value.shape(),
-    }))
+    })
 }
 
 fn length(expected: usize, got: usize) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::Length(DecodeLength {
+    DecodeFailure::new(DecodeCause::Length {
         expected: CountRule::Exactly(Count::from(expected)),
         got: Count::from(got),
-    }))
+    })
 }
 
 /// Its JSON representation is the existing first-order value alone.

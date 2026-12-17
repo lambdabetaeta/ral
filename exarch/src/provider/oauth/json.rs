@@ -67,7 +67,7 @@ mod tests {
             panic!("structural failure")
         };
         assert_eq!(failure.path, [DataStep::Field("access_token".into())]);
-        assert!(matches!(*failure.cause, DecodeCause::JsonShape(_)));
+        assert!(matches!(*failure.cause, DecodeCause::JsonShape { .. }));
         assert!(!failure.describe().contains("do-not-retain"));
         assert!(matches!(
             from_slice::<RefreshResponse>(b"{"),
@@ -82,7 +82,7 @@ mod tests {
             failure.path,
             ["accounts", "account", "access_token"].map(|key| DataStep::Field(key.into()))
         );
-        assert!(matches!(*failure.cause, DecodeCause::JsonShape(_)));
+        assert!(matches!(*failure.cause, DecodeCause::JsonShape { .. }));
         let JsonInputFailure::Decode(failure) =
             from_slice::<RawStore>(br#"{"accounts":{},"accounts":{}}"#)
                 .err()

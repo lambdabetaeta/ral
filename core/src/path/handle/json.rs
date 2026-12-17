@@ -7,8 +7,7 @@ use crate::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, decode_structural, serialize_structural,
 };
 use crate::fact::{
-    DecodeCause, DecodeFailure, JsonEncodeFailure, OsStringPlatform, OsStringPlatformFailure,
-    PathDecodeFailure, TraceDecodeFailure, TraceDecodeFailurePositionMismatch,
+    DecodeCause, DecodeFailure, JsonEncodeFailure, OsStringPlatform, TraceDecodeFailure,
 };
 use crate::path::shown;
 use serde::{Deserialize, Serialize};
@@ -87,17 +86,14 @@ impl RawOsString {
 }
 
 fn platform(expected: OsStringPlatform, found: OsStringPlatform) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::OsStringPlatform(OsStringPlatformFailure {
-        expected,
-        found,
-    }))
+    DecodeFailure::new(DecodeCause::OsStringPlatform { expected, found })
 }
 
 fn path_failure(raw: &OsStr, cause: crate::fact::LexicalPathFailure) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::Path(PathDecodeFailure {
+    DecodeFailure::new(DecodeCause::Path {
         shown: crate::text::quote_native(raw),
         cause,
-    }))
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,10 +200,10 @@ impl RawTrace {
         let trace = Trace::new(root, self.root_id, steps, tail, passed);
         if trace.real() != &real {
             return Err(DecodeFailure::new(DecodeCause::Trace(
-                TraceDecodeFailure::PositionMismatch(TraceDecodeFailurePositionMismatch {
+                TraceDecodeFailure::PositionMismatch {
                     assembled: shown(trace.real().as_path()),
                     claimed: shown(real.as_path()),
-                }),
+                },
             )));
         }
         Ok(trace)
@@ -420,7 +416,7 @@ mod tests {
                 ]
             );
             assert!(
-                matches!(*error.cause, DecodeCause::Path(PathDecodeFailure { cause: LexicalPathFailure::EntryName(cause), .. }) if cause == expected)
+                matches!(*error.cause, DecodeCause::Path { cause: LexicalPathFailure::EntryName(cause), .. } if cause == expected)
             );
         }
         #[cfg(windows)]
@@ -429,10 +425,10 @@ mod tests {
                 .entry()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::EntryName(EntryNameFailure::Stream),
                 ..
-            })
+            }
         ));
     }
 
@@ -445,20 +441,20 @@ mod tests {
                 .root()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::Relative,
                 ..
-            })
+            }
         ));
         assert!(matches!(
             *RawOsString::from(original.real().as_path().as_os_str())
                 .root()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::MoreThanRoot,
                 ..
-            })
+            }
         ));
         let mut parent = root.to_os_string();
         parent.push("../leaf");
@@ -467,10 +463,10 @@ mod tests {
                 .real()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::ParentInPosition,
                 ..
-            })
+            }
         ));
         let mut doubled = root.to_os_string();
         doubled.push("leaf//child");
@@ -479,10 +475,10 @@ mod tests {
                 .real()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::NonCanonicalPosition,
                 ..
-            })
+            }
         ));
         #[cfg(windows)]
         assert!(matches!(
@@ -490,10 +486,10 @@ mod tests {
                 .root()
                 .unwrap_err()
                 .cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::MalformedRoot,
                 ..
-            })
+            }
         ));
     }
 
@@ -509,7 +505,7 @@ mod tests {
         raw.real = raw.root.clone();
         assert!(matches!(
             *raw.validate().unwrap_err().cause,
-            DecodeCause::Trace(TraceDecodeFailure::PositionMismatch(_))
+            DecodeCause::Trace(TraceDecodeFailure::PositionMismatch { .. })
         ));
     }
 

@@ -11,7 +11,7 @@
 use super::WorkerId;
 use crate::data::datum::{Datum, field, tag, untag};
 use crate::data::{Bytes, FOValue};
-use crate::fact::{CheckDecisionFailure, DecodeCause, DecodeFailure};
+use crate::fact::{DecodeCause, DecodeFailure};
 use crate::io::{Retained, Streams};
 use crate::ir::WriteMode;
 use crate::source::CallSite;
@@ -208,9 +208,10 @@ impl Datum for Check {
         let resource: Resource = field(v, "resource")?;
         let decision: Decision = field(v, "decision")?;
         if decision != resource.decision() {
-            return Err(DecodeFailure::new(DecodeCause::CheckDecision(
-                CheckDecisionFailure { resource, decision },
-            )));
+            return Err(DecodeFailure::new(DecodeCause::CheckDecision {
+                resource,
+                decision,
+            }));
         }
         Ok(Self::new(resource, field(v, "fields")?))
     }

@@ -1,9 +1,8 @@
 //! Pure domain leaves beneath the record mirrors.
 use super::{
     Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeCause,
-    JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf,
-    SealSpellingFailure, Serialize, Span, Sum, TimestampParseFailure, UnknownField, Via, duplicate,
-    length, missing,
+    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, SealSpellingFailure, Serialize, Span,
+    Sum, TimestampParseFailure, UnknownField, Via, duplicate, length, missing,
 };
 
 #[derive(Debug, Serialize)]
@@ -25,9 +24,7 @@ impl Mirror for RawPath {
             .map(|s| Self(s.into()))
             .map_err(|_| {
                 JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                    JsonEncodeCauseNonUnicodePath {
-                        shown: ral_core::text::quote_native(v.as_os_str()),
-                    },
+                    ral_core::text::quote_native(v.as_os_str()),
                 ))
             })
     }

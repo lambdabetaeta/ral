@@ -3,9 +3,7 @@
 use super::Context;
 use crate::authority::policy::json::RawGrantStack;
 use crate::environ::EnvVars;
-use crate::fact::{
-    DecodeCause, DecodeFailure, JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure,
-};
+use crate::fact::{DecodeFailure, JsonEncodeCause, JsonEncodeFailure};
 use crate::path::CwdPath;
 use serde::{Deserialize, Serialize};
 
@@ -27,9 +25,8 @@ impl<H> RawContext<H> {
         Ok(Context {
             env_overrides: EnvVars::from_json_map(self.env_overrides)
                 .map_err(|error| error.field("env_overrides"))?,
-            cwd: CwdPath::new(self.cwd.into()).map_err(|error| {
-                DecodeFailure::new(DecodeCause::Path((&error).into())).field("cwd")
-            })?,
+            cwd: CwdPath::new(self.cwd.into())
+                .map_err(|error| DecodeFailure::new((&error).into()).field("cwd"))?,
             grants: self
                 .grants
                 .validate()
@@ -44,11 +41,9 @@ impl<H> RawContext<H> {
         handlers: impl FnOnce(&G) -> Result<H, JsonEncodeFailure>,
     ) -> Result<Self, JsonEncodeFailure> {
         let cwd = crate::path::utf8(value.cwd.as_path()).map_err(|_| {
-            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                JsonEncodeCauseNonUnicodePath {
-                    shown: crate::text::quote_native(value.cwd.as_path().as_os_str()),
-                },
-            ))
+            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(crate::text::quote_native(
+                value.cwd.as_path().as_os_str(),
+            )))
             .field("cwd")
         })?;
         Ok(Self {

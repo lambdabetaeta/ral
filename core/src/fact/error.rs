@@ -17,31 +17,13 @@ mod shared;
 mod state;
 
 pub use decode::{
-    Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
-    Base64FailureInvalidLength, CaptureOverrun, CheckDecisionFailure, DanglingNode, DecodeCause,
-    DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength, DurationOverflow,
-    FiniteBitsFailure, JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure,
-    JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault, JsonNumberTarget,
-    JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
-    LexicalPathFailureNotWorkingDirectory, NodeSort, OsStringPlatform, OsStringPlatformFailure,
-    PathDecodeFailure, RecIndex, ReservedEnvironmentFailure, RowDefect, RowDefectKind, RowKind,
-    SaturatedBuiltin, SchemeNames, TraceDecodeFailure, TraceDecodeFailurePositionMismatch,
-    UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
+    DecodeCause, DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure, JsonShape,
 };
-pub use denial::{
-    Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorVerb,
-    ExecExclusion, ExecReadSubject, ExecReadSubjectBundled, Flag, FsRefusal, MatchedBy,
-    PinnedBinary, ReadOrWrite, ShellVerb, SingleOrNested, Withholding, WithholdingExcluded,
-};
+pub use denial::Denial;
 pub use editor::{
     DraftFailure, DraftOperation, EditorCommandCause, EditorCommandFailure, EditorVariable,
 };
-pub use evaluation::{
-    Access, ApplyFailure, ArithmeticFailure, BinaryArithmeticOp, CallOrForce, CaseArmFailure,
-    CompareFailure, DivOrMod, EqualityOrOrder, EvalFailure, FloatBinaryOverflow, FloatOverflow,
-    IndexBounds, IntegerBinaryOverflow, IntegerOverflow, KeyOrField, MissingEntry, PatternLength,
-    RoundUnrepresentable, Unreadable,
-};
+pub use evaluation::EvalFailure;
 pub use host::{HostCause, HostFailure};
 pub use invalid::{
     AdmissionCause, AdmissionFailure, CodecFailure, GrantFailure, InvalidCause, InvalidFailure,
@@ -49,25 +31,48 @@ pub use invalid::{
 };
 pub use invariant::InvariantFailure;
 pub use io::{
-    IoCause, IoContext, IoFailure, IoKind, IoLeaf, IoOperation, IoSubject, KernelReply, OsFailure,
-    OwnAct, OwnIoContext, OwnJsonCause, OwnLeaf, OwnLeafDangling, OwnLeafJson, OwnLeafOutside,
-    PathIoContext, PathIoContextDangling, PathIoContextStoredNameRead, PathIoContextUnsynced,
-    PathIoLeaf, PathIoLeafEntryName, PathIoLeafLoop, PathIoLeafNoProtectedBoundary,
-    PathIoLeafRequiredInformationClass, PathIoLeafStoredNameAmbiguous, PathIoLeafStoredNameUnheld,
-    PathIoLeafVolumeAttributesUnsupported, StandardStream, WindowsInformationClass,
-    WindowsPathOperation,
+    IoCause, IoContext, IoFailure, IoKind, IoLeaf, IoOperation, IoSubject, OsFailure, OwnAct,
+    OwnJsonCause, PathIoLeaf,
 };
 pub use launch::LaunchFailure;
+pub use protocol::{
+    ConnectionClosed, ConnectionFailure, ConnectionFault, Probe, ProbeFailure, ProtocolData,
+    ProtocolFailure, ProtocolPeer,
+};
+pub use shared::{
+    Count, CountRule, DataStep, DurationFact, Expected, Found, JsonSyntaxFailure, Number,
+    NumberFault, OpaqueKind, RegexCause, RegexFailure, ShapeFailure, UnexpectedPayload,
+    UnknownField, UnknownTag, Utf8Failure, ValueShape,
+};
+pub use state::{AmbientSetting, StateFailure};
 
 /// Failure types named inside `ral-core` only; kept apart from `error`'s
 /// `pub` exports so `fact.rs` can re-export both globs without overlap.
 pub(crate) mod internal {
+    pub(crate) use super::decode::{
+        Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, JsonStringFailure,
+        LexicalPathFailure, NodeSort, OsStringPlatform, RowDefect, RowKind, TraceDecodeFailure,
+        VarSort,
+    };
+    pub(crate) use super::denial::{PinnedBinary, ReadOrWrite, SingleOrNested, Withholding};
+    pub(crate) use super::evaluation::{
+        Access, ArithmeticFailure, BinaryArithmeticOp, CallOrForce, DivOrMod, EqualityOrOrder,
+        FloatOverflow, IntegerOverflow, KeyOrField,
+    };
     #[cfg(test)]
     pub(crate) use super::host::TestCause;
     pub(crate) use super::invalid::{
         AdmissionAdvice, CodecJsonNumberFailure, CsvPosition, CsvReadFailure, GitPointerFailure,
         GlobFailure, HomeClassification, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
         LiteralOrRegex, MissingGrantAnchor, RuntimeSigilFailure, Vocabulary, WorldRelation,
+    };
+    #[allow(
+        unused_imports,
+        reason = "path I/O facts are cross-platform on the wire, while some constructors are OS-gated"
+    )]
+    pub(crate) use super::io::{
+        KernelReply, OwnLeaf, PathIoContext, StandardStream, WindowsInformationClass,
+        WindowsPathOperation,
     };
     #[allow(
         unused_imports,
@@ -86,26 +91,16 @@ pub(crate) mod internal {
         SeatbeltFailure, SessionLimit, SidFailure, UnavailableFailure, UnsupportedConfinement,
         WarrantFailure, WarrantField,
     };
+    pub(crate) use super::protocol::{
+        ConnectionOperation, FrameEncodeFailure, FrameFailure, FrameKind, FramePart,
+        ProtocolOperation, ProtocolPhase, ProtocolWork,
+    };
+    pub(crate) use super::shared::{
+        DataHead, DataKind, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,
+        TextPreview,
+    };
+    pub(crate) use super::state::{DepthKind, HookRef, HookRegistrationFailure, HookSignature};
 }
-pub use protocol::{
-    ConnectionClosed, ConnectionClosedIo, ConnectionFailure, ConnectionFault,
-    ConnectionFaultProbeAnswer, ConnectionFaultProbeRejected, ConnectionFaultUnencodable,
-    ConnectionFaultUnexpectedFrame, ConnectionOperation, FrameEncodeFailure,
-    FrameEncodeFailureTooLarge, FrameFailure, FrameFailurePartial, FrameFailureTooLarge, FrameKind,
-    FramePart, Probe, ProbeFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode,
-    ProtocolFailureUnencodable, ProtocolFailureVersionMismatch, ProtocolOperation, ProtocolPeer,
-    ProtocolPhase, ProtocolWork,
-};
-pub use shared::{
-    Count, CountRule, DataHead, DataKind, DataStep, DurationFact, EntryNameFailure, Expected,
-    Found, IntOrFloat, JsonCategory, JsonSyntaxFailure, Number, NumberFault, NumberOrText,
-    OpaqueKind, RegexCause, RegexFailure, ReservedVar, ShapeFailure, TextPreview,
-    UnexpectedPayload, UnknownField, UnknownTag, Utf8Failure, ValueShape,
-};
-pub use state::{
-    AmbientSetting, CaptureLimit, DepthFailure, DepthKind, HookArity, HookNotFunction, HookRef,
-    HookRegistrationFailure, HookSignature, OperationState, PluginHookRef, StateFailure, WorkerCap,
-};
 
 use super::FailureCode as _;
 use crate::process::CancelCause;
@@ -503,7 +498,7 @@ impl ErrorRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::internal::TestCause;
+    use super::internal::{SingleOrNested, TestCause, Withholding};
     use super::*;
     use crate::data::datum::Datum;
     use crate::fact::FailureCode;
@@ -526,16 +521,14 @@ mod tests {
                 cause: InvalidCause::Empty,
             })),
             Reason::Evaluation(Box::new(EvalFailure::MissingBinding("STATUS".into()))),
-            Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
-                bytes: Count::from_u64(u64::MAX),
-            }))),
+            Reason::State(Box::new(StateFailure::CaptureLimit(Count::from_u64(
+                u64::MAX,
+            )))),
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-            Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch(
-                ProtocolFailureVersionMismatch {
-                    front: 1,
-                    engine: 2,
-                },
-            ))),
+            Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch {
+                front: 1,
+                engine: 2,
+            })),
             Reason::host(&TestCause::Plain("plain host failure".into())),
             Reason::host(&TestCause::Advised {
                 message: "advised host failure".into(),

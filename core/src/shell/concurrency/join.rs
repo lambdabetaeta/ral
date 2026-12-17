@@ -11,7 +11,7 @@
 use super::brood::stop_and_drain;
 use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
-use crate::fact::{OperationState, Reason, StateFailure};
+use crate::fact::{Reason, StateFailure};
 use crate::io::{Retained, Streams};
 use crate::shell::runtime::{Owner, Settled, Shell, Value};
 use std::time::Duration;
@@ -44,9 +44,7 @@ fn cut_note(title: &str, stream: &str, retained: &Retained) -> String {
 /// `verb`'s refusal of a handle whose result is gone to another claimer.
 fn already_claimed(verb: &str) -> Error {
     Error::new(Reason::State(Box::new(StateFailure::WorkerClaimed(
-        OperationState {
-            operation: verb.into(),
-        },
+        verb.into(),
     ))))
 }
 

@@ -490,11 +490,11 @@ mod unix {
             .expect("the payload is the portable IoCause");
         assert_eq!(
             cause.context,
-            vec![IoContext::Owned(OwnIoContext {
+            vec![IoContext::Owned {
                 act: OwnAct::Sync,
                 at: crate::text::quote_native(physical.as_os_str()),
                 to: None,
-            })]
+            }]
         );
         assert!(matches!(
             cause.leaf.as_ref(),

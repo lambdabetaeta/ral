@@ -1,9 +1,8 @@
 //! CBPV CEK machine: computations, partial natives, and returned values step in one loop.
 
 use crate::fact::{
-    ApplyFailure, CallOrForce, CaptureLimit, CaseArmFailure, CountRule, DepthFailure, DepthKind,
-    ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause, InvariantFailure, Reason,
-    StateFailure, ValueShape, tag,
+    CallOrForce, CountRule, DepthKind, ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause,
+    InvariantFailure, Reason, StateFailure, ValueShape, tag,
 };
 use crate::shell::runtime::invalid;
 use std::ops::ControlFlow;
@@ -128,10 +127,10 @@ fn prepare_force(v: &Value) -> Result<Forced, Error> {
             supplied: supplied.to_vec(),
         }),
         _ => Err(Error::new(Reason::Evaluation(Box::new(
-            EvalFailure::Apply(ApplyFailure {
+            EvalFailure::Apply {
                 operation: CallOrForce::Force,
                 found: v.found(),
-            }),
+            },
         )))),
     }
 }
@@ -312,9 +311,7 @@ fn exit_case(outcome: &Settled<Value>, shell: &Shell) -> Value {
 
 fn capture_overflowed() -> Error {
     Error::new(Reason::State(Box::new(StateFailure::CaptureLimit(
-        CaptureLimit {
-            bytes: io::SINK_BUFFER_CAP.into(),
-        },
+        io::SINK_BUFFER_CAP.into(),
     ))))
 }
 
@@ -435,13 +432,11 @@ impl<'m> Stack<'m> {
     fn room(&self, n: usize, shell: &Shell) -> Settled<()> {
         let depth = self.frames.len() - self.call_site_frames;
         if depth + n > shell.session.stack_limit {
-            return Err(
-                Error::new(Reason::State(Box::new(StateFailure::Depth(DepthFailure {
-                    kind: DepthKind::EvalStack,
-                    limit: shell.session.stack_limit.into(),
-                }))))
-                .into(),
-            );
+            return Err(Error::new(Reason::State(Box::new(StateFailure::Depth {
+                kind: DepthKind::EvalStack,
+                limit: shell.session.stack_limit.into(),
+            })))
+            .into());
         }
         Ok(())
     }
@@ -875,13 +870,13 @@ impl<'m> Stack<'m> {
             .find(|arm| arm.tag.item.as_str() == label.as_ref())
         else {
             let handled: Vec<String> = arms.iter().map(|a| a.tag.item.clone()).collect();
-            return Err(Error::new(Reason::Evaluation(Box::new(EvalFailure::CaseArm(
-                CaseArmFailure {
+            return Err(
+                Error::new(Reason::Evaluation(Box::new(EvalFailure::CaseArm {
                     tag: label.to_string(),
                     handled,
-                },
-            ))))
-            .into());
+                })))
+                .into(),
+            );
         };
         self.push_args(vec![payload.clone()], span, shell)?;
         Ok(Focus::Comp(Arc::clone(&arm.body), env))
@@ -1184,13 +1179,11 @@ impl Machine<'_> {
     /// panic, `abandon` walks every frame top-down before resuming.
     fn run(self, shell: &mut Shell) -> Settled<Value> {
         if shell.local.machine_depth >= NESTED_MACHINE_LIMIT {
-            return Err(
-                Error::new(Reason::State(Box::new(StateFailure::Depth(DepthFailure {
-                    kind: DepthKind::NativeReentry,
-                    limit: NESTED_MACHINE_LIMIT.into(),
-                }))))
-                .into(),
-            );
+            return Err(Error::new(Reason::State(Box::new(StateFailure::Depth {
+                kind: DepthKind::NativeReentry,
+                limit: NESTED_MACHINE_LIMIT.into(),
+            })))
+            .into());
         }
         shell.local.machine_depth += 1;
         let Self { mut focus, mut stk } = self;
@@ -2124,7 +2117,7 @@ mod tests {
         match out {
             Err(Break::Error(e)) => {
                 assert!(
-                    matches!(&e.reason, Reason::State(f) if **f == StateFailure::Depth(DepthFailure { kind: DepthKind::EvalStack, limit: 4usize.into() })),
+                    matches!(&e.reason, Reason::State(f) if **f == StateFailure::Depth { kind: DepthKind::EvalStack, limit: 4usize.into() }),
                     "got {:?}",
                     e.describe()
                 );
@@ -2313,10 +2306,10 @@ mod tests {
             };
             assert_eq!(
                 error.reason,
-                Reason::State(Box::new(StateFailure::Depth(DepthFailure {
+                Reason::State(Box::new(StateFailure::Depth {
                     kind: DepthKind::EvalStack,
                     limit: shell.stack_limit().into(),
-                })))
+                }))
             );
         })
         .join()
@@ -2356,7 +2349,7 @@ mod tests {
             match out {
                 Err(Break::Error(e)) => {
                     assert!(
-                        matches!(&e.reason, Reason::State(failure) if matches!(**failure, StateFailure::Depth(DepthFailure { kind: DepthKind::NativeReentry, .. }))),
+                        matches!(&e.reason, Reason::State(failure) if matches!(**failure, StateFailure::Depth { kind: DepthKind::NativeReentry, .. })),
                         "expected the depth-exceeded error, got {:?}",
                         e.describe()
                     );
@@ -2383,10 +2376,10 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::State(Box::new(StateFailure::Depth(DepthFailure {
+            Reason::State(Box::new(StateFailure::Depth {
                 kind: DepthKind::NativeReentry,
                 limit: NESTED_MACHINE_LIMIT.into()
-            })))
+            }))
         );
     }
     #[test]
@@ -2443,10 +2436,10 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::Evaluation(Box::new(EvalFailure::CaseArm(CaseArmFailure {
+            Reason::Evaluation(Box::new(EvalFailure::CaseArm {
                 tag: "tag".into(),
                 handled: vec!["other".into()]
-            })))
+            }))
         );
         let entry = &crate::shell::builtins::BOUNDARY_BUILTINS[0];
         let arity = entry.decl.fixed_arity();

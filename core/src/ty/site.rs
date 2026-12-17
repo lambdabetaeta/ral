@@ -10,9 +10,7 @@
 //! `shell::runtime::admit`.
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
-use crate::fact::{
-    DanglingNode, DecodeCause, DecodeFailure, NodeSort, UnguardedCycle, VarSort, VariableConflict,
-};
+use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
 use crate::source::Span;
 use crate::sync::LockExt as _;
 use crate::ty::Kind;
@@ -473,10 +471,10 @@ impl Nodes {
             };
             if conflict {
                 return Err(located(
-                    DecodeFailure::new(DecodeCause::VariableConflict(VariableConflict {
+                    DecodeFailure::new(DecodeCause::VariableConflict {
                         sort,
                         var: u64::from(id).into(),
-                    })),
+                    }),
                     ix,
                 ));
             }
@@ -511,12 +509,10 @@ impl Nodes {
                     Mark::Done => {}
                     Mark::Active => {
                         let (sort, id) = sorted(child);
-                        return Err(DecodeFailure::new(DecodeCause::UnguardedCycle(
-                            UnguardedCycle {
-                                sort,
-                                id: id.into(),
-                            },
-                        )));
+                        return Err(DecodeFailure::new(DecodeCause::UnguardedCycle {
+                            sort,
+                            id: id.into(),
+                        }));
                     }
                     Mark::New if is_data(child) => {}
                     Mark::New => {
@@ -583,11 +579,11 @@ fn check_bounds<R: Roots>(raw: &RawGraph<R>) -> Result<(), DecodeFailure> {
             NodeSort::Computation => raw.comps.len(),
         };
         (id >= nodes).then(|| {
-            DecodeFailure::new(DecodeCause::DanglingNode(DanglingNode {
+            DecodeFailure::new(DecodeCause::DanglingNode {
                 sort,
                 id: id.into(),
                 nodes: nodes.into(),
-            }))
+            })
         })
     };
     if let Some(failure) = raw.root.each().find_map(dangling) {
@@ -822,11 +818,11 @@ mod tests {
         ));
         assert_eq!(
             *failure.cause,
-            DecodeCause::DanglingNode(DanglingNode {
+            DecodeCause::DanglingNode {
                 sort: NodeSort::Computation,
                 id: 1usize.into(),
                 nodes: 1usize.into(),
-            })
+            }
         );
         assert_eq!(
             failure.path,
@@ -841,10 +837,10 @@ mod tests {
         root.root = ValIx(1);
         assert!(matches!(
             *refusal(root).cause,
-            DecodeCause::DanglingNode(DanglingNode {
+            DecodeCause::DanglingNode {
                 sort: NodeSort::Value,
                 ..
-            })
+            }
         ));
     }
 
@@ -856,7 +852,7 @@ mod tests {
         );
         assert!(matches!(
             *refusal(returns).cause,
-            DecodeCause::UnguardedCycle(_)
+            DecodeCause::UnguardedCycle { .. }
         ));
         let arrows = raw(
             vec![ValShape::Thunk(CompIx(0)), ValShape::Int],
@@ -864,10 +860,10 @@ mod tests {
         );
         assert!(matches!(
             *refusal(arrows).cause,
-            DecodeCause::UnguardedCycle(UnguardedCycle {
+            DecodeCause::UnguardedCycle {
                 sort: NodeSort::Computation,
                 ..
-            })
+            }
         ));
         let handle = raw(
             vec![ValShape::Handle(GradeShape::Value, ValIx(0))],
@@ -875,7 +871,7 @@ mod tests {
         );
         assert!(matches!(
             *refusal(handle).cause,
-            DecodeCause::UnguardedCycle(_)
+            DecodeCause::UnguardedCycle { .. }
         ));
 
         let guarded = raw(
@@ -888,7 +884,7 @@ mod tests {
     #[test]
     fn a_variable_is_described_once() {
         let conflict = |raw| match *refusal(raw).cause {
-            DecodeCause::VariableConflict(conflict) => conflict.sort,
+            DecodeCause::VariableConflict { sort, .. } => sort,
             other => panic!("expected a variable conflict, got {other:?}"),
         };
         let pair = |a, b| {

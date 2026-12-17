@@ -136,7 +136,7 @@ async fn refresh_success_transport_syntax_and_local_shape_failures_remain_ambigu
     );
     assert!(matches!(
         *failure.cause,
-        ral_core::fact::DecodeCause::JsonShape(_)
+        ral_core::fact::DecodeCause::JsonShape { .. }
     ));
 }
 

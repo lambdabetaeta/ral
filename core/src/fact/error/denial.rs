@@ -1,7 +1,7 @@
 //! Authority refusals contain requests and causes, never runtime errors.
 
 use crate::fact::{Check, Resource};
-use crate::{label, record, variant};
+use crate::{label, variant};
 use strum::{IntoStaticStr, VariantArray};
 
 pub use crate::authority::grant::value::Target as ExecExclusion;
@@ -10,91 +10,50 @@ pub use crate::path::MatchedBy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Denial {
-    ExecRun(DenialExecRun),
-    ExecRead(DenialExecRead),
-    Fs(DenialFs),
-    Flag(DenialFlag),
-    Device(DenialDevice),
+    ExecRun {
+        requested: String,
+        cause: Withholding<ExecExclusion>,
+    },
+    ExecRead {
+        requested: String,
+        subject: ExecReadSubject,
+        cause: Withholding<String>,
+    },
+    Fs {
+        requested: String,
+        op: ReadOrWrite,
+        cause: FsRefusal,
+    },
+    Flag {
+        who: String,
+        flag: Flag,
+    },
+    Device {
+        requested: String,
+        device: String,
+    },
 }
 variant!(Denial {
-    ExecRun(DenialExecRun): "exec-run", ExecRead(DenialExecRead): "exec-read",
-    Fs(DenialFs): "fs", Flag(DenialFlag): "flag", Device(DenialDevice): "device",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DenialExecRun {
-    requested: String,
-    cause: Withholding<ExecExclusion>,
-}
-record!(DenialExecRun {
-    requested: "requested",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DenialExecRead {
-    requested: String,
-    subject: ExecReadSubject,
-    cause: Withholding<String>,
-}
-record!(DenialExecRead {
-    requested: "requested",
-    subject: "subject",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DenialFs {
-    requested: String,
-    op: ReadOrWrite,
-    cause: FsRefusal,
-}
-record!(DenialFs {
-    requested: "requested",
-    op: "op",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DenialFlag {
-    who: String,
-    flag: Flag,
-}
-record!(DenialFlag {
-    who: "who",
-    flag: "flag"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DenialDevice {
-    requested: String,
-    device: String,
-}
-record!(DenialDevice {
-    requested: "requested",
-    device: "device"
+    ExecRun { requested: "requested", cause: "cause" }: "exec-run",
+    ExecRead { requested: "requested", subject: "subject", cause: "cause" }: "exec-read",
+    Fs { requested: "requested", op: "op", cause: "cause" }: "fs",
+    Flag { who: "who", flag: "flag" }: "flag",
+    Device { requested: "requested", device: "device" }: "device",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Withholding<T> {
     MissingAllowance(SingleOrNested),
-    Excluded(WithholdingExcluded<T>),
+    Excluded { scope: T, matched_by: MatchedBy },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WithholdingExcluded<T> {
-    pub scope: T,
-    pub matched_by: MatchedBy,
-}
-record!(WithholdingExcluded<ExecExclusion> { scope: "scope", matched_by: "matched-by" });
-record!(WithholdingExcluded<String> { scope: "scope", matched_by: "matched-by" });
 variant!(Withholding<ExecExclusion> {
     MissingAllowance(SingleOrNested): "missing-allowance",
-    Excluded(WithholdingExcluded<ExecExclusion>): "excluded",
+    Excluded { scope: "scope", matched_by: "matched-by" }: "excluded",
 });
 variant!(Withholding<String> {
     MissingAllowance(SingleOrNested): "missing-allowance",
-    Excluded(WithholdingExcluded<String>): "excluded",
+    Excluded { scope: "scope", matched_by: "matched-by" }: "excluded",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -128,53 +87,56 @@ pub enum FsRefusal {
     Withheld(Withholding<String>),
     Pinned(PinnedBinary),
 }
-variant!(FsRefusal { Withheld(Withholding<String>): "withheld", Pinned(PinnedBinary): "pinned" });
+variant!(FsRefusal {
+    Withheld(Withholding<String>): "withheld",
+    Pinned(PinnedBinary): "pinned",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecReadSubject {
     Executable,
-    Bundled(ExecReadSubjectBundled),
+    Bundled {
+        tool: String,
+        binary: Option<String>,
+    },
 }
-variant!(ExecReadSubject { Executable: "executable", Bundled(ExecReadSubjectBundled): "bundled" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecReadSubjectBundled {
-    pub tool: String,
-    pub binary: Option<String>,
-}
-record!(ExecReadSubjectBundled {
-    tool: "tool",
-    binary: "binary"
+variant!(ExecReadSubject {
+    Executable: "executable",
+    Bundled { tool: "tool", binary: "binary" }: "bundled",
 });
 
-variant!(Flag { Editor(EditorVerb): "editor", Shell(ShellVerb): "shell" });
+variant!(Flag {
+    Editor(EditorVerb): "editor",
+    Shell(ShellVerb): "shell",
+});
 label!(EditorVerb);
 label!(ShellVerb);
 
 impl Denial {
     pub(crate) fn exec_run(requested: String, cause: Withholding<ExecExclusion>) -> Self {
-        Self::ExecRun(DenialExecRun { requested, cause })
+        Self::ExecRun { requested, cause }
     }
 
     pub(crate) fn exec_read(requested: String, cause: Withholding<String>) -> Self {
-        Self::ExecRead(DenialExecRead {
+        Self::ExecRead {
             requested,
             subject: ExecReadSubject::Executable,
             cause,
-        })
+        }
     }
 
     pub(crate) fn bundled_read(
         requested: String,
         tool: String,
         binary: Option<String>,
-        exclusion: WithholdingExcluded<String>,
+        scope: String,
+        matched_by: MatchedBy,
     ) -> Self {
-        Self::ExecRead(DenialExecRead {
+        Self::ExecRead {
             requested,
-            subject: ExecReadSubject::Bundled(ExecReadSubjectBundled { tool, binary }),
-            cause: Withholding::Excluded(exclusion),
-        })
+            subject: ExecReadSubject::Bundled { tool, binary },
+            cause: Withholding::Excluded { scope, matched_by },
+        }
     }
 
     pub(crate) fn fs_withheld(
@@ -182,234 +144,229 @@ impl Denial {
         op: ReadOrWrite,
         cause: Withholding<String>,
     ) -> Self {
-        Self::Fs(DenialFs {
+        Self::Fs {
             requested,
             op,
             cause: FsRefusal::Withheld(cause),
-        })
+        }
     }
 
     pub(crate) fn pinned_write(requested: String, binary: PinnedBinary) -> Self {
-        Self::Fs(DenialFs {
+        Self::Fs {
             requested,
             op: ReadOrWrite::Write,
             cause: FsRefusal::Pinned(binary),
-        })
+        }
     }
 
     pub(crate) fn flag(who: String, flag: Flag) -> Self {
-        Self::Flag(DenialFlag { who, flag })
+        Self::Flag { who, flag }
     }
 
     pub(crate) fn device(requested: String, device: String) -> Self {
-        Self::Device(DenialDevice { requested, device })
+        Self::Device { requested, device }
     }
 
     pub fn missing_allowance(&self) -> bool {
         match self {
-            Self::ExecRun(request) => matches!(request.cause, Withholding::MissingAllowance(_)),
-            Self::ExecRead(request) => matches!(request.cause, Withholding::MissingAllowance(_)),
-            Self::Fs(request) => matches!(
-                request.cause,
-                FsRefusal::Withheld(Withholding::MissingAllowance(_))
-            ),
-            Self::Flag(_) | Self::Device(_) => false,
+            Self::ExecRun { cause, .. } => matches!(cause, Withholding::MissingAllowance(_)),
+            Self::ExecRead { cause, .. } => matches!(cause, Withholding::MissingAllowance(_)),
+            Self::Fs { cause, .. } => {
+                matches!(cause, FsRefusal::Withheld(Withholding::MissingAllowance(_)))
+            }
+            Self::Flag { .. } | Self::Device { .. } => false,
         }
     }
 
     pub fn audit_check(&self) -> Option<Check> {
-        let (resource, mut fields) = match self {
-            Self::ExecRun(request) => {
+        let (resource, fields) = match self {
+            Self::ExecRun { requested, cause } => {
                 let mut fields =
-                    std::collections::BTreeMap::from([("name".into(), request.requested.clone())]);
-                if let Withholding::Excluded(exclusion) = &request.cause {
-                    fields.insert("deny".into(), exclusion.scope.to_string());
+                    std::collections::BTreeMap::from([("name".into(), requested.clone())]);
+                if let Withholding::Excluded { scope, .. } = cause {
+                    fields.insert("deny".into(), scope.to_string());
                 }
                 (Resource::Exec, fields)
             }
-            Self::ExecRead(request) => {
+            Self::ExecRead {
+                requested, cause, ..
+            } => {
                 let mut fields =
-                    std::collections::BTreeMap::from([("name".into(), request.requested.clone())]);
-                if let Withholding::Excluded(exclusion) = &request.cause {
-                    fields.insert("deny".into(), exclusion.scope.clone());
+                    std::collections::BTreeMap::from([("name".into(), requested.clone())]);
+                if let Withholding::Excluded { scope, .. } = cause {
+                    fields.insert("deny".into(), scope.clone());
                 }
                 (Resource::Exec, fields)
             }
-            Self::Fs(request) => {
-                let fields = std::collections::BTreeMap::from([
-                    ("op".into(), <&str>::from(request.op).to_owned()),
-                    ("path".into(), request.requested.clone()),
+            Self::Fs {
+                requested,
+                op,
+                cause,
+            } => {
+                let mut fields = std::collections::BTreeMap::from([
+                    ("op".into(), <&str>::from(*op).to_owned()),
+                    ("path".into(), requested.clone()),
                 ]);
+                match cause {
+                    FsRefusal::Withheld(Withholding::Excluded { scope, .. }) => {
+                        fields.insert("deny".into(), scope.clone());
+                    }
+                    FsRefusal::Pinned(binary) => {
+                        fields.insert("pinned".into(), <&str>::from(*binary).to_owned());
+                    }
+                    FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {}
+                }
                 (Resource::Fs, fields)
             }
-            Self::Flag(_) | Self::Device(_) => return None,
+            Self::Flag { .. } | Self::Device { .. } => return None,
         };
-        if let Self::Fs(request) = self {
-            match &request.cause {
-                FsRefusal::Withheld(Withholding::Excluded(exclusion)) => {
-                    fields.insert("deny".into(), exclusion.scope.clone());
-                }
-                FsRefusal::Pinned(binary) => {
-                    fields.insert("pinned".into(), <&str>::from(*binary).to_owned());
-                }
-                FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {}
-            }
-        }
         Some(Check::new(resource, fields))
     }
 
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::ExecRun(request) => {
-                let cause = match &request.cause {
+            Self::ExecRun { requested, cause } => {
+                let cause = match cause {
                     Withholding::MissingAllowance(SingleOrNested::Single) => {
                         "nothing in the grant's exec `allow` list lets it run".into()
                     }
                     Withholding::MissingAllowance(SingleOrNested::Nested) => {
                         "some layer's exec `allow` list does not let it run".into()
                     }
-                    Withholding::Excluded(exclusion) => exclusion.describe(
-                        &format!("{:?}", request.requested),
-                        &crate::text::code(&exclusion.scope.to_string()),
+                    Withholding::Excluded { scope, matched_by } => describe_exclusion(
+                        *matched_by,
+                        &format!("{requested:?}"),
+                        &crate::text::code(&scope.to_string()),
                     ),
                 };
-                format!(
-                    "command {:?} denied by active grant: {cause}",
-                    request.requested
-                )
+                format!("command {requested:?} denied by active grant: {cause}")
             }
-            Self::ExecRead(request) => {
-                let (lead, subject) = match &request.subject {
-                    ExecReadSubject::Executable => {
-                        (String::new(), format!("{:?}", request.requested))
-                    }
-                    ExecReadSubject::Bundled(tool) => (
-                        format!("{:?} is built into ral, and ", tool.tool),
-                        tool.binary.as_ref().map_or_else(
+            Self::ExecRead {
+                requested,
+                subject,
+                cause,
+            } => {
+                let (lead, subject) = match subject {
+                    ExecReadSubject::Executable => (String::new(), format!("{requested:?}")),
+                    ExecReadSubject::Bundled { tool, binary } => (
+                        format!("{tool:?} is built into ral, and "),
+                        binary.as_ref().map_or_else(
                             || "ral's binary".into(),
                             |binary| format!("ral's binary {binary:?}"),
                         ),
                     ),
                 };
-                let cause = match &request.cause {
+                let cause = match cause {
                     Withholding::MissingAllowance(_) => {
                         format!("{subject} may run, but it is not readable under the active grant")
                     }
-                    Withholding::Excluded(exclusion) => {
-                        exclusion.describe(&subject, &format!("the fs deny {:?}", exclusion.scope))
+                    Withholding::Excluded { scope, matched_by } => {
+                        describe_exclusion(*matched_by, &subject, &format!("the fs deny {scope:?}"))
                     }
                 };
-                format!(
-                    "command {:?} denied by active grant: {lead}{cause}",
-                    request.requested
-                )
+                format!("command {requested:?} denied by active grant: {lead}{cause}")
             }
-            Self::Fs(request) => {
-                let op = <&str>::from(request.op);
-                match &request.cause {
-                    FsRefusal::Withheld(Withholding::MissingAllowance(_)) => format!(
-                        "grant does not allow {op} access to {:?}",
-                        request.requested
-                    ),
-                    FsRefusal::Withheld(Withholding::Excluded(exclusion)) => format!(
+            Self::Fs {
+                requested,
+                op,
+                cause,
+            } => {
+                let op = <&str>::from(*op);
+                match cause {
+                    FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {
+                        format!("grant does not allow {op} access to {requested:?}")
+                    }
+                    FsRefusal::Withheld(Withholding::Excluded { scope, matched_by }) => format!(
                         "fs {op} denied by grant: {}",
-                        exclusion.describe(
-                            &format!("{:?}", request.requested),
-                            &format!("{:?}", exclusion.scope),
+                        describe_exclusion(
+                            *matched_by,
+                            &format!("{requested:?}"),
+                            &format!("{scope:?}"),
                         )
                     ),
                     FsRefusal::Pinned(binary) => format!(
-                        "fs {op} refused: {:?} is the {} binary ral pinned at startup, which confines every command run under a grant",
-                        request.requested,
+                        "fs {op} refused: {requested:?} is the {} binary ral pinned at startup, which confines every command run under a grant",
                         <&str>::from(*binary)
                     ),
                 }
             }
-            Self::Flag(request) => match request.flag {
+            Self::Flag { who, flag } => match flag {
                 Flag::Shell(ShellVerb::Detach) => format!(
-                    "{}: an active grant withholds it, so nothing here may outlive this session",
-                    request.who
+                    "{who}: an active grant withholds it, so nothing here may outlive this session"
                 ),
-                flag => format!("denied: {} requires {}", request.who, flag.key()),
+                flag => format!("denied: {who} requires {}", flag.key()),
             },
-            Self::Device(request) => format!(
-                "path {:?} names the reserved DOS device {:?}, not a filesystem object",
-                request.requested, request.device
+            Self::Device { requested, device } => format!(
+                "path {requested:?} names the reserved DOS device {device:?}, not a filesystem object"
             ),
         }
     }
 
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         const NESTED: &str = "an enclosing grant may be the one that withholds it, and a nested grant cannot add authority its caller withholds";
         const EXCLUSION: &str = "an allowance cannot override an exclusion; remove the exclusion from the policy that imposes it";
         let advice = match self {
-            Self::ExecRun(request) => match &request.cause {
+            Self::ExecRun { cause, .. } => match cause {
                 Withholding::MissingAllowance(SingleOrNested::Single) => {
                     "add it to the grant's exec `allow` list: `` `name git `` for a command name, `` `absolute /path/to/it `` for a file, or `` `dir `absolute /path `` for its directory"
                 }
                 Withholding::MissingAllowance(SingleOrNested::Nested) => NESTED,
-                Withholding::Excluded(_) => EXCLUSION,
+                Withholding::Excluded { .. } => EXCLUSION,
             },
-            Self::ExecRead(request) => match &request.cause {
+            Self::ExecRead { cause, .. } => match cause {
                 Withholding::MissingAllowance(SingleOrNested::Single) => {
                     "running a program reads it: add it to the grant's fs `read` list"
                 }
                 Withholding::MissingAllowance(SingleOrNested::Nested) => NESTED,
-                Withholding::Excluded(_) => EXCLUSION,
+                Withholding::Excluded { .. } => EXCLUSION,
             },
-            Self::Fs(request) => match &request.cause {
+            Self::Fs { op, cause, .. } => match cause {
                 FsRefusal::Withheld(Withholding::MissingAllowance(SingleOrNested::Nested)) => {
                     NESTED
                 }
                 FsRefusal::Withheld(Withholding::MissingAllowance(SingleOrNested::Single)) => {
-                    match request.op {
+                    match op {
                         ReadOrWrite::Read => "add it to the grant's fs `read` or `write` list",
                         ReadOrWrite::Write => "add it to the grant's fs `write` list",
                     }
                 }
-                FsRefusal::Withheld(Withholding::Excluded(_)) => EXCLUSION,
+                FsRefusal::Withheld(Withholding::Excluded { .. }) => EXCLUSION,
                 FsRefusal::Pinned(_) => {
                     "ral never writes into the binary that enforces its grants, whatever the grant allows. Install a new one by replacing the file rather than rewriting it: a rename leaves this session's pinned copy intact"
                 }
             },
-            Self::Flag(request) => match request.flag {
+            Self::Flag { flag, .. } => match flag {
                 Flag::Shell(ShellVerb::Detach) => {
                     "Would `spawn` do, since it ends when the session does?"
                 }
                 Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) => return Vec::new(),
             },
-            Self::Device(request) if request.is_null_device() => {
+            Self::Device { device, .. } if is_null_device(device) => {
                 r"use \\.\NUL to name the Windows null device explicitly"
             }
-            Self::Device(_) => return Vec::new(),
+            Self::Device { .. } => return Vec::new(),
         };
         vec![advice.to_owned()]
     }
 }
 
-impl<T> WithholdingExcluded<T> {
-    fn describe(&self, subject: &str, scope: &str) -> String {
-        match self.matched_by {
-            MatchedBy::Name => format!("{subject} is excluded by {scope}"),
-            MatchedBy::FoldedName => format!(
-                "{subject} is excluded by {scope} after case or Unicode folding; a deny holds under every spelling"
-            ),
-            MatchedBy::Identity => {
-                format!(
-                    "{subject} is excluded by {scope} through a filesystem object reached under another name"
-                )
-            }
-        }
+fn describe_exclusion(matched_by: MatchedBy, subject: &str, scope: &str) -> String {
+    match matched_by {
+        MatchedBy::Name => format!("{subject} is excluded by {scope}"),
+        MatchedBy::FoldedName => format!(
+            "{subject} is excluded by {scope} after case or Unicode folding; a deny holds under every spelling"
+        ),
+        MatchedBy::Identity => format!(
+            "{subject} is excluded by {scope} through a filesystem object reached under another name"
+        ),
     }
 }
 
-impl DenialDevice {
-    fn is_null_device(&self) -> bool {
-        let component = self.device.trim_end_matches([' ', '.']);
-        let stem = component
-            .split_once('.')
-            .map_or(component, |(stem, _)| stem);
-        stem.trim_end_matches([' ', '.'])
-            .eq_ignore_ascii_case("NUL")
-    }
+fn is_null_device(device: &str) -> bool {
+    let component = device.trim_end_matches([' ', '.']);
+    let stem = component
+        .split_once('.')
+        .map_or(component, |(stem, _)| stem);
+    stem.trim_end_matches([' ', '.'])
+        .eq_ignore_ascii_case("NUL")
 }

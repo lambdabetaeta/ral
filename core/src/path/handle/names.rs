@@ -236,12 +236,10 @@ pub(super) fn lexical_error(raw: &OsStr, cause: &LexicalPathFailure) -> io::Erro
         LexicalPathFailure::Relative => PathIoLeaf::RelativeWalk,
         LexicalPathFailure::MalformedRoot => PathIoLeaf::MalformedRoot,
         LexicalPathFailure::MoreThanRoot => PathIoLeaf::MoreThanRoot(shown),
-        LexicalPathFailure::EntryName(cause) => {
-            PathIoLeaf::EntryName(crate::fact::PathIoLeafEntryName {
-                name: shown,
-                cause: *cause,
-            })
-        }
+        LexicalPathFailure::EntryName(cause) => PathIoLeaf::EntryName {
+            name: shown,
+            cause: *cause,
+        },
         LexicalPathFailure::ParentInPosition => PathIoLeaf::ParentInPosition(shown),
         LexicalPathFailure::NonCanonicalPosition => PathIoLeaf::NonCanonicalPosition(shown),
         LexicalPathFailure::NotWorkingDirectory(_) => PathIoLeaf::NotDirectory(shown),

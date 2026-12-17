@@ -154,12 +154,12 @@ pub(super) fn settle(
         return Ok(name.clone());
     }
     let Some(id) = held else {
-        return Err(io::Error::other(crate::fact::PathIoLeaf::StoredNameUnheld(
-            crate::fact::PathIoLeafStoredNameUnheld {
+        return Err(io::Error::other(
+            crate::fact::PathIoLeaf::StoredNameUnheld {
                 requested: quote_native(name.as_os_str()),
                 answered: quote_native(answered),
             },
-        )));
+        ));
     };
     stored_entry(dir, id, name)
 }
@@ -174,11 +174,7 @@ fn stored_entry(dir: &File, id: ObjectId, name: &EntryName) -> io::Result<EntryN
         io::Error::new(
             error.kind(),
             crate::io::failure(&error).at(crate::fact::IoContext::Path(
-                crate::fact::PathIoContext::StoredNameRead(
-                    crate::fact::PathIoContextStoredNameRead {
-                        name: quote_native(name.as_os_str()),
-                    },
-                ),
+                crate::fact::PathIoContext::StoredNameRead(quote_native(name.as_os_str())),
             )),
         )
     };
@@ -216,12 +212,10 @@ pub(super) fn pick(entries: &[EntryName], name: &EntryName) -> io::Result<EntryN
         [only] => Ok((*only).clone()),
         [] => Err(moved(name)),
         several => Err(io::Error::other(
-            crate::fact::PathIoLeaf::StoredNameAmbiguous(
-                crate::fact::PathIoLeafStoredNameAmbiguous {
-                    name: quote_native(name.as_os_str()),
-                    spellings: several.len().into(),
-                },
-            ),
+            crate::fact::PathIoLeaf::StoredNameAmbiguous {
+                name: quote_native(name.as_os_str()),
+                spellings: several.len().into(),
+            },
         )),
     }
 }
@@ -366,12 +360,10 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<Looked> {
     if common & REQUIRED != REQUIRED {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            crate::fact::PathIoLeaf::VolumeAttributesUnsupported(
-                crate::fact::PathIoLeafVolumeAttributesUnsupported {
-                    required: REQUIRED,
-                    returned: common,
-                },
-            ),
+            crate::fact::PathIoLeaf::VolumeAttributesUnsupported {
+                required: REQUIRED,
+                returned: common,
+            },
         ));
     }
     let name = reply.name()?;

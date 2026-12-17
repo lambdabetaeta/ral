@@ -130,8 +130,11 @@ impl Engine {
         let transport = self.transport();
         probe(transport).map_err(|e| match e {
             ProbeError::Severed(cause) => cause,
-            ProbeError::Rejected(fault) => {
-                transport.sever(Severed::Faulted(ConnectionFault::ProbeRejected(fault)))
+            ProbeError::Rejected { probe, cause } => {
+                transport.sever(Severed::Faulted(ConnectionFault::ProbeRejected {
+                    probe,
+                    cause,
+                }))
             }
         })
     }

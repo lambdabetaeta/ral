@@ -2,7 +2,7 @@
 
 use super::{Error, Settled, Value, View};
 use crate::data::Finite;
-use crate::fact::{CompareFailure, EqualityOrOrder, EvalFailure, Reason, ValueShape};
+use crate::fact::{EqualityOrOrder, EvalFailure, Reason, ValueShape};
 use std::cmp::Ordering;
 
 fn cmp_int_float(i: i64, f: Finite) -> Ordering {
@@ -23,14 +23,12 @@ fn comparison_error(
     operation: &str,
     relation: EqualityOrOrder,
 ) -> Error {
-    Error::new(Reason::Evaluation(Box::new(EvalFailure::Compare(
-        CompareFailure {
-            operation: operation.into(),
-            relation,
-            left,
-            right,
-        },
-    ))))
+    Error::new(Reason::Evaluation(Box::new(EvalFailure::Compare {
+        operation: operation.into(),
+        relation,
+        left,
+        right,
+    })))
 }
 impl Value {
     fn number_order(&self, other: &Self) -> Option<Ordering> {

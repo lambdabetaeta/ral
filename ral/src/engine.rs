@@ -88,11 +88,11 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn batch_root(root: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
     let config = BatchConfig::decode(&root.config).map_err(|cause| {
         Error::new(ral_core::fact::Reason::Protocol(Box::new(
-            ral_core::fact::ProtocolFailure::Decode(ral_core::fact::ProtocolFailureDecode {
+            ral_core::fact::ProtocolFailure::Decode {
                 kind: ral_core::fact::ProtocolData::RootConfig,
                 operation: "batch".into(),
                 cause,
-            }),
+            },
         )))
     })?;
     shell.set_exit_hints(crate::platform::load_exit_hints());

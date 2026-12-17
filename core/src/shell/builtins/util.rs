@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, OperationState, Reason,
-    RegexCause, RegexFailure, ShapeFailure, StandardStream, StateFailure, ValueShape,
+    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason, RegexCause,
+    RegexFailure, ShapeFailure, StandardStream, StateFailure, ValueShape,
 };
 use crate::io::Source;
 use crate::process::Scope;
@@ -47,9 +47,7 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
 pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io::BufRead>> {
     if matches!(shell.io.stdin, Source::Terminal) {
         return Err(Error::new(Reason::State(Box::new(StateFailure::NoByteInput(
-            OperationState {
-                operation: name.into(),
-            },
+            name.into(),
         ))))
         .into());
     }

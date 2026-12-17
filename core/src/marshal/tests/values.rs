@@ -2,7 +2,7 @@ use crate::data::Bytes;
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{
     DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, ProtocolData, ProtocolFailure,
-    Reason, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin, UnresolvedRow,
+    Reason, RowDefect, RowKind,
 };
 use crate::ir::{Comp, CompKind, Name, Node, Prim, Val};
 use crate::marshal::wire::{self, Foot, RawData, Row, Wire, WireValue};
@@ -71,12 +71,17 @@ fn refused(parent: &Marshalled) -> DecodeFailure {
     let Reason::Protocol(failure) = error.reason else {
         panic!("a refused parent must be a protocol failure")
     };
-    let ProtocolFailure::Decode(failure) = *failure else {
+    let ProtocolFailure::Decode {
+        kind,
+        operation,
+        cause,
+    } = *failure
+    else {
         panic!("a refused parent must be wrapped exactly once as Decode")
     };
-    assert_eq!(failure.kind, ProtocolData::Parent);
-    assert_eq!(failure.operation, "child");
-    failure.cause
+    assert_eq!(kind, ProtocolData::Parent);
+    assert_eq!(operation, "child");
+    cause
 }
 
 fn binding(value: WireValue) -> wire::Binding {
@@ -373,11 +378,11 @@ fn partial_builtins_require_between_one_and_arity_minus_one_arguments() {
             refused(&encoded(&wire)),
             DecodeFailure {
                 path,
-                cause: Box::new(DecodeCause::SaturatedBuiltin(SaturatedBuiltin {
+                cause: Box::new(DecodeCause::SaturatedBuiltin {
                     name: "has".into(),
                     arity: 2usize.into(),
                     supplied: count.into(),
-                })),
+                }),
             },
             "supplied={count}"
         );
@@ -444,13 +449,13 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
                 refused(&encoded(&wire)),
                 DecodeFailure {
                     path,
-                    cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                    cause: Box::new(DecodeCause::UnresolvedRow {
                         row: u64::from(row).into(),
                         defect: match row {
                             u32::MAX => RowDefect::Absent(3usize.into()),
                             _ => RowDefect::Forward(1usize.into()),
                         },
-                    })),
+                    }),
                 },
                 "{label} row={row}"
             );
@@ -464,10 +469,10 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
             refused(&encoded(&wire)),
             DecodeFailure {
                 path: vec![DataStep::Field("env".into())],
-                cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                cause: Box::new(DecodeCause::UnresolvedRow {
                     row: u64::from(row).into(),
                     defect: RowDefect::Absent(1usize.into()),
-                })),
+                }),
             }
         );
     }
@@ -551,13 +556,13 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
                 refused(&encoded(&wire)),
                 DecodeFailure {
                     path,
-                    cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                    cause: Box::new(DecodeCause::UnresolvedRow {
                         row: u64::from(row).into(),
-                        defect: RowDefect::Kind(RowDefectKind {
+                        defect: RowDefect::Kind {
                             expected,
                             found: row_kind(row),
-                        }),
-                    })),
+                        },
+                    }),
                 }
             );
         }
@@ -570,13 +575,13 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
             refused(&encoded(&wire)),
             DecodeFailure {
                 path: vec![DataStep::Field("env".into())],
-                cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                cause: Box::new(DecodeCause::UnresolvedRow {
                     row: u64::from(row).into(),
-                    defect: RowDefect::Kind(RowDefectKind {
+                    defect: RowDefect::Kind {
                         expected: RowKind::Env,
                         found: row_kind(row),
-                    }),
-                })),
+                    },
+                }),
             }
         );
     }
@@ -809,7 +814,7 @@ fn malformed_schemes_are_refused_at_their_binding_paths() {
 
 #[test]
 fn malformed_rows_are_structural_failures_at_the_row_payload() {
-    use crate::fact::{JsonShape, JsonShapeFailure};
+    use crate::fact::JsonShape;
 
     for variant in ["Env", "List", "Map"] {
         let mut json: serde_json::Value = serde_json::from_slice(&encoded(&raw()).0).unwrap();
@@ -823,10 +828,10 @@ fn malformed_rows_are_structural_failures_at_the_row_payload() {
                     DataStep::Index(0usize.into()),
                     DataStep::Payload(variant.into())
                 ],
-                cause: Box::new(DecodeCause::JsonShape(JsonShapeFailure {
+                cause: Box::new(DecodeCause::JsonShape {
                     expected: vec![JsonShape::Array],
                     found: JsonShape::Null
-                })),
+                }),
             }
         );
     }

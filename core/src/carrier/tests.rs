@@ -37,12 +37,10 @@ mod severance_codes {
         let codes = [
             (
                 Severed::Refused(WireError::of(&Error::new(crate::fact::Reason::Protocol(
-                    Box::new(crate::fact::ProtocolFailure::VersionMismatch(
-                        crate::fact::ProtocolFailureVersionMismatch {
-                            front: 9,
-                            engine: 10,
-                        },
-                    )),
+                    Box::new(crate::fact::ProtocolFailure::VersionMismatch {
+                        front: 9,
+                        engine: 10,
+                    }),
                 ))))
                 .code(),
                 "engine-refused",
@@ -72,7 +70,7 @@ mod severance_codes {
 
 mod typed_readings {
     use super::*;
-    use crate::fact::{ConnectionFaultProbeAnswer, DecodeFailure};
+    use crate::fact::DecodeFailure;
 
     struct ReadingTransport {
         ends: Ends,
@@ -121,10 +119,10 @@ mod typed_readings {
         let value = FOValue::Int { value: -1 };
         let expected: DecodeFailure = Option::<String>::decode(&value).unwrap_err();
         let transport = ReadingTransport::new(value);
-        let cause = Severed::Faulted(ConnectionFault::ProbeAnswer(ConnectionFaultProbeAnswer {
+        let cause = Severed::Faulted(ConnectionFault::ProbeAnswer {
             probe: Probe::EnvVar("HOME".into()),
             cause: expected,
-        }));
+        });
         assert_eq!(
             transport.env_var("HOME"),
             Err(ProbeError::Severed(cause.clone()))

@@ -490,9 +490,9 @@ fn a_desk_dispatch_returns_its_state_and_retained_enquiries_answer_no_desk() {
 }
 
 fn request_failure(cause: DecodeFailure) -> Reason {
-    Reason::Protocol(Box::new(ProtocolFailure::Decode(ProtocolFailureDecode {
+    Reason::Protocol(Box::new(ProtocolFailure::Decode {
         kind: ProtocolData::Request,
         operation: "exarch enquiry".into(),
         cause,
-    })))
+    }))
 }

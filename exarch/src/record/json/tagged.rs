@@ -1,8 +1,8 @@
 //! Tagged cards and settlements select payloads without serde Content replay.
 use super::{
     Card, Count, CountRule, DecodeCause, DecodeFailure, Fields, JsonEncodeFailure, JsonRef,
-    JsonShape, JsonShapeFailure, Mirror, RawChildFailure, RawDiff, Row, Serialize, Settlement,
-    UnknownField, decode_structural, duplicate, length, missing, shape, unknown_tag,
+    JsonShape, Mirror, RawChildFailure, RawDiff, Row, Serialize, Settlement, UnknownField,
+    decode_structural, duplicate, length, missing, shape, unknown_tag,
 };
 use crate::card::{Field, Mark, Measure, Readout, Seg};
 use ral_core::fact::DataStep;
@@ -161,12 +161,10 @@ pub(crate) struct RawMeasure {
 impl RawMeasure {
     fn fields(fields: Fields<'_, '_>) -> Result<Self, DecodeFailure> {
         let Fields::Object(members) = fields else {
-            return Err(DecodeFailure::new(DecodeCause::JsonShape(
-                JsonShapeFailure {
-                    expected: vec![JsonShape::Object],
-                    found: JsonShape::Array,
-                },
-            )));
+            return Err(DecodeFailure::new(DecodeCause::JsonShape {
+                expected: vec![JsonShape::Object],
+                found: JsonShape::Array,
+            }));
         };
         let mut label = None;
         let mut readout = Vec::new();

@@ -2,9 +2,7 @@
 //! Pure and all-or-nothing: [`destructure`] collects every binding first, so a
 //! pattern that fails partway — `let [[p],[q,r]] = [[1],[2]]` — binds nothing.
 
-use crate::fact::{
-    CountRule, EvalFailure, Expected, KeyOrField, MissingEntry, PatternLength, Reason, ValueShape,
-};
+use crate::fact::{CountRule, EvalFailure, Expected, KeyOrField, Reason, ValueShape};
 use crate::ir::{Name, Pattern};
 use crate::shell::runtime::{Binding, Env, Error, Settled, Value, View};
 
@@ -87,11 +85,11 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
                 let key_label = &entry.key;
                 let Some(val) = m.get(key_label) else {
                     return Err(Error::new(Reason::Evaluation(Box::new(
-                        EvalFailure::MissingEntry(MissingEntry {
+                        EvalFailure::MissingEntry {
                             kind: KeyOrField::Field,
                             key: key_label.clone(),
                             available: m.keys().map(str::to_owned).collect(),
-                        }),
+                        },
                     )))
                     .into());
                 };
@@ -103,16 +101,14 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
 }
 
 fn length_failure(expected: usize, got: usize, rest: bool) -> Error {
-    Error::new(Reason::Evaluation(Box::new(EvalFailure::PatternLength(
-        PatternLength {
-            expected: if rest {
-                CountRule::AtLeast(expected.into())
-            } else {
-                CountRule::Exactly(expected.into())
-            },
-            got: got.into(),
+    Error::new(Reason::Evaluation(Box::new(EvalFailure::PatternLength {
+        expected: if rest {
+            CountRule::AtLeast(expected.into())
+        } else {
+            CountRule::Exactly(expected.into())
         },
-    ))))
+        got: got.into(),
+    })))
 }
 
 #[cfg(test)]
@@ -144,10 +140,10 @@ mod tests {
         let value = Value::list(vec![Value::string("x")]);
         assert_eq!(
             failure(destructure(&pat, &value)),
-            EvalFailure::PatternLength(PatternLength {
+            EvalFailure::PatternLength {
                 expected: CountRule::AtLeast(2usize.into()),
                 got: 1usize.into()
-            })
+            }
         );
     }
 
@@ -161,10 +157,10 @@ mod tests {
         ]);
         assert_eq!(
             failure(destructure(&pat, &value)),
-            EvalFailure::PatternLength(PatternLength {
+            EvalFailure::PatternLength {
                 expected: CountRule::Exactly(2usize.into()),
                 got: 3usize.into()
-            })
+            }
         );
     }
 
@@ -209,11 +205,11 @@ mod tests {
                 &pattern,
                 &Value::map(vec![("available".into(), Value::UNIT)])
             )),
-            EvalFailure::MissingEntry(MissingEntry {
+            EvalFailure::MissingEntry {
                 kind: KeyOrField::Field,
                 key: "wanted".into(),
                 available: vec!["available".into()]
-            })
+            }
         );
     }
 }

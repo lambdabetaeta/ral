@@ -1,16 +1,16 @@
 use super::*;
 use crate::failure::HelperFailure;
 use ral_core::data::datum::Datum;
-use ral_core::fact::{ConnectionClosed, ProtocolFailure, ProtocolFailureVersionMismatch, Reason};
+use ral_core::fact::{ConnectionClosed, ProtocolFailure, Reason};
 use serde_json::json;
 
 #[test]
 fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panics() {
     let error = ral_core::error::Error::new(Reason::Protocol(Box::new(
-        ProtocolFailure::VersionMismatch(ProtocolFailureVersionMismatch {
+        ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
-        }),
+        },
     )))
     .with_context("helper attachment");
     assert_eq!(WireError::of(&error).hints, Vec::<String>::new());

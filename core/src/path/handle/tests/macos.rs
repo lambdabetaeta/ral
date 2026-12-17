@@ -143,7 +143,7 @@ fn the_stored_name_rule_takes_a_spelling_and_lists_for_another_links_name() {
     let err = host::settle(&held.file, &name("a"), None, OsStr::new("b")).unwrap_err();
     assert!(matches!(
         *crate::io::failure(&err).leaf,
-        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameUnheld(_))
+        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameUnheld { .. })
     ));
 
     if root_user() {
@@ -231,7 +231,7 @@ fn an_ambiguous_fold_refuses() {
     .unwrap_err();
     assert!(matches!(
         *crate::io::failure(&err).leaf,
-        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameAmbiguous(_))
+        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameAmbiguous { .. })
     ));
 }
 
@@ -243,7 +243,7 @@ fn pick_takes_the_byte_equal_name_then_the_unique_fold() {
     assert_eq!(picked(&["Desktop"], "desktop").unwrap(), name("Desktop"));
     let err = picked(&["\u{e1}", "\u{c1}"], "a\u{301}").unwrap_err();
     assert!(
-        matches!(*crate::io::failure(&err).leaf, crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameAmbiguous(cause)) if cause.spellings.to_u64() == 2)
+        matches!(*crate::io::failure(&err).leaf, crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameAmbiguous { spellings, .. }) if spellings.to_u64() == 2)
     );
     let err = picked(&["b"], "a").unwrap_err();
     assert!(matches!(
@@ -496,7 +496,7 @@ fn a_stated_object_in_another_spelling_is_refused() {
     };
     assert!(matches!(
         *crate::io::failure(&err).leaf,
-        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameUnheld(_))
+        crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameUnheld { .. })
     ));
     let loc = located_with(&dir.join("Pipe"), LeafMode::Follow).unwrap();
     assert_eq!(loc.real().as_path(), dir.join("Pipe"));

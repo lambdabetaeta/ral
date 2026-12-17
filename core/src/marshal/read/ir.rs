@@ -2,7 +2,7 @@
 
 use super::super::wire::RawData;
 use crate::data::json::on_json_stack;
-use crate::fact::{DecodeCause, DecodeFailure, RecIndex, SchemeNames};
+use crate::fact::{DecodeCause, DecodeFailure};
 use crate::ir::{
     Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsOf, Key, MapEntryV, Module,
     Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel,
@@ -183,10 +183,10 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
         }),
         CompKind::Rec { group, index } => {
             if *index >= group.shape().len() {
-                return Err(DecodeFailure::new(DecodeCause::RecIndex(RecIndex {
+                return Err(DecodeFailure::new(DecodeCause::RecIndex {
                     index: (*index).into(),
                     members: group.shape().len().into(),
-                }))
+                })
                 .field("index")
                 .payload("Rec"));
             }
@@ -559,9 +559,9 @@ fn bind_exactly(pattern: &Pattern, schemes: &DefineSchemes<RawGraph>) -> Result<
     if sorted(&bound) == sorted(&schemed) {
         Ok(())
     } else {
-        Err(DecodeFailure::new(DecodeCause::SchemeNames(SchemeNames {
+        Err(DecodeFailure::new(DecodeCause::SchemeNames {
             bound,
             schemed,
-        })))
+        }))
     }
 }

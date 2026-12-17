@@ -91,7 +91,7 @@ label!(DecodeIntegerTarget);
 
 impl DecodeIntegerTarget {
     #[must_use]
-    pub fn describe(self) -> &'static str {
+    fn describe(self) -> &'static str {
         match self {
             Self::Byte => "a byte (0..=255)",
             Self::FailureStatus => "a failure status (1..=255)",
@@ -102,36 +102,6 @@ impl DecodeIntegerTarget {
         }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodeIntegerRange {
-    pub value: i64,
-    pub target: DecodeIntegerTarget,
-}
-record!(DecodeIntegerRange {
-    value: "value",
-    target: "target"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodeLength {
-    pub expected: CountRule,
-    pub got: Count,
-}
-record!(DecodeLength {
-    expected: "expected",
-    got: "got"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckDecisionFailure {
-    pub resource: Resource,
-    pub decision: Decision,
-}
-record!(CheckDecisionFailure {
-    resource: "resource",
-    decision: "decision"
-});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -144,16 +114,6 @@ pub enum JsonShape {
     Object,
 }
 label!(JsonShape);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonShapeFailure {
-    pub expected: Vec<JsonShape>,
-    pub found: JsonShape,
-}
-record!(JsonShapeFailure {
-    expected: "expected",
-    found: "found"
-});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -182,30 +142,6 @@ pub enum JsonNumberFault {
 }
 label!(JsonNumberFault);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonNumberFailure {
-    pub text: String,
-    pub target: JsonNumberTarget,
-    pub cause: JsonNumberFault,
-}
-record!(JsonNumberFailure {
-    text: "text",
-    target: "target",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonMapKeyFailure {
-    pub text: String,
-    pub lexeme: String,
-    pub target: JsonNumberTarget,
-}
-record!(JsonMapKeyFailure {
-    text: "text",
-    lexeme: "lexeme",
-    target: "target"
-});
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum JsonStringFailure {
@@ -214,48 +150,22 @@ pub enum JsonStringFailure {
 label!(JsonStringFailure);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Base64FailureInvalidByte {
-    pub index: Count,
-    pub byte: u8,
-}
-record!(Base64FailureInvalidByte {
-    index: "index",
-    byte: "byte"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Base64FailureInvalidLength {
-    pub length: Count,
-}
-record!(Base64FailureInvalidLength { length: "length" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Base64FailureInvalidLastSymbol {
-    pub index: Count,
-    pub byte: u8,
-}
-record!(Base64FailureInvalidLastSymbol {
-    index: "index",
-    byte: "byte"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "names mirror base64::DecodeError variants and their wire labels"
+)]
 pub enum Base64Failure {
-    InvalidByte(Base64FailureInvalidByte),
-    InvalidLength(Base64FailureInvalidLength),
-    InvalidLastSymbol(Base64FailureInvalidLastSymbol),
+    InvalidByte { index: Count, byte: u8 },
+    InvalidLength(Count),
+    InvalidLastSymbol { index: Count, byte: u8 },
     InvalidPadding,
 }
 variant!(Base64Failure {
-    InvalidByte(Base64FailureInvalidByte): "invalid-byte", InvalidLength(Base64FailureInvalidLength): "invalid-length",
-    InvalidLastSymbol(Base64FailureInvalidLastSymbol): "invalid-last-symbol", InvalidPadding: "invalid-padding",
+    InvalidByte { index: "index", byte: "byte" }: "invalid-byte",
+    InvalidLength(Count): "invalid-length",
+    InvalidLastSymbol { index: "index", byte: "byte" }: "invalid-last-symbol",
+    InvalidPadding: "invalid-padding",
 });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FiniteBitsFailure {
-    pub bits: Count,
-}
-record!(FiniteBitsFailure { bits: "bits" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -275,22 +185,6 @@ impl OsStringPlatform {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OsStringPlatformFailure {
-    pub expected: OsStringPlatform,
-    pub found: OsStringPlatform,
-}
-record!(OsStringPlatformFailure {
-    expected: "expected",
-    found: "found"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LexicalPathFailureNotWorkingDirectory {
-    pub rules: PathRules,
-}
-record!(LexicalPathFailureNotWorkingDirectory { rules: "rules" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LexicalPathFailure {
     Relative,
     MalformedRoot,
@@ -298,73 +192,26 @@ pub enum LexicalPathFailure {
     EntryName(EntryNameFailure),
     ParentInPosition,
     NonCanonicalPosition,
-    NotWorkingDirectory(LexicalPathFailureNotWorkingDirectory),
+    NotWorkingDirectory(PathRules),
 }
 variant!(LexicalPathFailure {
-    Relative: "relative", MalformedRoot: "malformed-root", MoreThanRoot: "more-than-root",
-    EntryName(EntryNameFailure): "entry-name", ParentInPosition: "parent-in-position",
-    NonCanonicalPosition: "non-canonical-position", NotWorkingDirectory(LexicalPathFailureNotWorkingDirectory): "not-working-directory",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathDecodeFailure {
-    /// Escaped native spelling, including quotes.
-    pub shown: String,
-    pub cause: LexicalPathFailure,
-}
-record!(PathDecodeFailure {
-    shown: "shown",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TraceDecodeFailurePositionMismatch {
-    pub assembled: String,
-    pub claimed: String,
-}
-record!(TraceDecodeFailurePositionMismatch {
-    assembled: "assembled",
-    claimed: "claimed"
+    Relative: "relative",
+    MalformedRoot: "malformed-root",
+    MoreThanRoot: "more-than-root",
+    EntryName(EntryNameFailure): "entry-name",
+    ParentInPosition: "parent-in-position",
+    NonCanonicalPosition: "non-canonical-position",
+    NotWorkingDirectory(PathRules): "not-working-directory",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceDecodeFailure {
     NonDirectorySpine,
-    PositionMismatch(TraceDecodeFailurePositionMismatch),
+    PositionMismatch { assembled: String, claimed: String },
 }
 variant!(TraceDecodeFailure {
-    NonDirectorySpine: "non-directory-spine", PositionMismatch(TraceDecodeFailurePositionMismatch): "position-mismatch",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReservedEnvironmentFailure {
-    pub name: String,
-    pub reserved: ReservedVar,
-}
-record!(ReservedEnvironmentFailure {
-    name: "name",
-    reserved: "reserved"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurationOverflow {
-    pub seconds: Count,
-    pub nanos: u32,
-}
-record!(DurationOverflow {
-    seconds: "seconds",
-    nanos: "nanos"
-});
-
-/// A captured stream keeping more bytes than it claims were written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CaptureOverrun {
-    pub kept: Count,
-    pub total: Count,
-}
-record!(CaptureOverrun {
-    kept: "kept",
-    total: "total"
+    NonDirectorySpine: "non-directory-spine",
+    PositionMismatch { assembled: "assembled", claimed: "claimed" }: "position-mismatch",
 });
 
 /// Which kind of row a marshalled image holds.
@@ -379,7 +226,7 @@ label!(RowKind);
 
 impl RowKind {
     #[must_use]
-    pub const fn describe(self) -> &'static str {
+    const fn describe(self) -> &'static str {
         match self {
             Self::Env => "an environment row",
             Self::List => "a list row",
@@ -387,16 +234,6 @@ impl RowKind {
         }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowDefectKind {
-    pub expected: RowKind,
-    pub found: RowKind,
-}
-record!(RowDefectKind {
-    expected: "expected",
-    found: "found"
-});
 
 /// Why a named row cannot be used where it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,46 +244,12 @@ pub enum RowDefect {
     /// The image holds this many rows, none of them the one named.
     Absent(Count),
     /// The named row holds a different kind of node than the reference expects.
-    Kind(RowDefectKind),
+    Kind { expected: RowKind, found: RowKind },
 }
 variant!(RowDefect {
     Forward(Count): "forward",
     Absent(Count): "absent",
-    Kind(RowDefectKind): "kind",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnresolvedRow {
-    pub row: Count,
-    pub defect: RowDefect,
-}
-record!(UnresolvedRow {
-    row: "row",
-    defect: "defect"
-});
-
-/// A partial builtin whose supplied arguments are empty or saturate its arity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SaturatedBuiltin {
-    pub name: String,
-    pub arity: Count,
-    pub supplied: Count,
-}
-record!(SaturatedBuiltin {
-    name: "name",
-    arity: "arity",
-    supplied: "supplied"
-});
-
-/// A recursive group's member index beyond the group.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecIndex {
-    pub index: Count,
-    pub members: Count,
-}
-record!(RecIndex {
-    index: "index",
-    members: "members"
+    Kind { expected: "expected", found: "found" }: "kind",
 });
 
 /// Which of a type graph's two node arrays an index names.
@@ -458,29 +261,14 @@ pub enum NodeSort {
 }
 label!(NodeSort);
 
-/// A type graph's node index beyond its nodes of that sort.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DanglingNode {
-    pub sort: NodeSort,
-    pub id: Count,
-    pub nodes: Count,
+impl NodeSort {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::Computation => "computation",
+        }
+    }
 }
-record!(DanglingNode {
-    sort: "sort",
-    id: "id",
-    nodes: "nodes"
-});
-
-/// A node on a type cycle that passes through no list, map, record or variant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnguardedCycle {
-    pub sort: NodeSort,
-    pub id: Count,
-}
-record!(UnguardedCycle {
-    sort: "sort",
-    id: "id"
-});
 
 /// The sort of a type variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -492,28 +280,6 @@ pub enum VarSort {
 }
 label!(VarSort);
 
-/// A type variable a graph describes twice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VariableConflict {
-    pub sort: VarSort,
-    pub var: Count,
-}
-record!(VariableConflict {
-    sort: "sort",
-    var: "var"
-});
-
-/// A definition whose schemes and pattern bind different names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemeNames {
-    pub bound: Vec<String>,
-    pub schemed: Vec<String>,
-}
-record!(SchemeNames {
-    bound: "bound",
-    schemed: "schemed"
-});
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeCause {
     Shape(ShapeFailure),
@@ -523,55 +289,138 @@ pub enum DecodeCause {
     UnknownTag(UnknownTag),
     MissingPayload(String),
     UnexpectedPayload(UnexpectedPayload),
-    IntegerRange(DecodeIntegerRange),
-    Length(DecodeLength),
-    CheckDecision(CheckDecisionFailure),
+    IntegerRange {
+        value: i64,
+        target: DecodeIntegerTarget,
+    },
+    Length {
+        expected: CountRule,
+        got: Count,
+    },
+    CheckDecision {
+        resource: Resource,
+        decision: Decision,
+    },
     Regex(RegexFailure),
-    JsonShape(JsonShapeFailure),
-    JsonNumber(JsonNumberFailure),
-    JsonMapKey(JsonMapKeyFailure),
+    JsonShape {
+        expected: Vec<JsonShape>,
+        found: JsonShape,
+    },
+    JsonNumber {
+        text: String,
+        target: JsonNumberTarget,
+        cause: JsonNumberFault,
+    },
+    JsonMapKey {
+        text: String,
+        lexeme: String,
+        target: JsonNumberTarget,
+    },
     JsonString(JsonStringFailure),
     JsonSyntax(JsonSyntaxFailure),
     Base64(Base64Failure),
-    FiniteBits(FiniteBitsFailure),
-    OsStringPlatform(OsStringPlatformFailure),
-    Path(PathDecodeFailure),
+    FiniteBits(Count),
+    OsStringPlatform {
+        expected: OsStringPlatform,
+        found: OsStringPlatform,
+    },
+    Path {
+        /// Escaped native spelling, including quotes.
+        shown: String,
+        cause: LexicalPathFailure,
+    },
     Trace(TraceDecodeFailure),
-    ReservedEnvironment(ReservedEnvironmentFailure),
-    DurationOverflow(DurationOverflow),
-    CaptureOverrun(CaptureOverrun),
-    UnresolvedRow(UnresolvedRow),
+    ReservedEnvironment {
+        name: String,
+        reserved: ReservedVar,
+    },
+    DurationOverflow {
+        seconds: Count,
+        nanos: u32,
+    },
+    /// A captured stream keeping more bytes than it claims were written.
+    CaptureOverrun {
+        kept: Count,
+        total: Count,
+    },
+    UnresolvedRow {
+        row: Count,
+        defect: RowDefect,
+    },
     UnknownBuiltin(String),
-    SaturatedBuiltin(SaturatedBuiltin),
+    /// A partial builtin whose supplied arguments are empty or saturate its arity.
+    SaturatedBuiltin {
+        name: String,
+        arity: Count,
+        supplied: Count,
+    },
     /// A JSON document nests deeper than this many levels.
     TooDeep(Count),
     /// A field that sorts before the one preceding it.
     UnorderedField(String),
-    RecIndex(RecIndex),
-    DanglingNode(DanglingNode),
-    UnguardedCycle(UnguardedCycle),
-    VariableConflict(VariableConflict),
-    SchemeNames(SchemeNames),
+    /// A recursive group's member index beyond the group.
+    RecIndex {
+        index: Count,
+        members: Count,
+    },
+    /// A type graph's node index beyond its nodes of that sort.
+    DanglingNode {
+        sort: NodeSort,
+        id: Count,
+        nodes: Count,
+    },
+    /// A node on a type cycle that passes through no list, map, record or variant.
+    UnguardedCycle {
+        sort: NodeSort,
+        id: Count,
+    },
+    /// A type variable a graph describes twice.
+    VariableConflict {
+        sort: VarSort,
+        var: Count,
+    },
+    /// A definition whose schemes and pattern bind different names.
+    SchemeNames {
+        bound: Vec<String>,
+        schemed: Vec<String>,
+    },
     Host(Box<HostFailure>),
 }
 variant!(DecodeCause {
-    Shape(ShapeFailure): "shape", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field",
-    DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload",
-    UnexpectedPayload(UnexpectedPayload): "unexpected-payload", IntegerRange(DecodeIntegerRange): "integer-range",
-    Length(DecodeLength): "length", CheckDecision(CheckDecisionFailure): "check-decision",
-    Regex(RegexFailure): "regex", JsonShape(JsonShapeFailure): "json-shape",
-    JsonNumber(JsonNumberFailure): "json-number", JsonMapKey(JsonMapKeyFailure): "json-map-key",
-    JsonString(JsonStringFailure): "json-string", JsonSyntax(JsonSyntaxFailure): "json-syntax",
-    Base64(Base64Failure): "base64", FiniteBits(FiniteBitsFailure): "finite-bits",
-    OsStringPlatform(OsStringPlatformFailure): "os-string-platform", Path(PathDecodeFailure): "path",
-    Trace(TraceDecodeFailure): "trace", ReservedEnvironment(ReservedEnvironmentFailure): "reserved-environment",
-    DurationOverflow(DurationOverflow): "duration-overflow", CaptureOverrun(CaptureOverrun): "capture-overrun",
-    UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
-    SaturatedBuiltin(SaturatedBuiltin): "saturated-builtin",
-    TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
-    DanglingNode(DanglingNode): "dangling-node", UnguardedCycle(UnguardedCycle): "unguarded-cycle",
-    VariableConflict(VariableConflict): "variable-conflict",
-    SchemeNames(SchemeNames): "scheme-names",
+    Shape(ShapeFailure): "shape",
+    MissingField(String): "missing-field",
+    UnknownField(UnknownField): "unknown-field",
+    DuplicateField(String): "duplicate-field",
+    UnknownTag(UnknownTag): "unknown-tag",
+    MissingPayload(String): "missing-payload",
+    UnexpectedPayload(UnexpectedPayload): "unexpected-payload",
+    IntegerRange { value: "value", target: "target" }: "integer-range",
+    Length { expected: "expected", got: "got" }: "length",
+    CheckDecision { resource: "resource", decision: "decision" }: "check-decision",
+    Regex(RegexFailure): "regex",
+    JsonShape { expected: "expected", found: "found" }: "json-shape",
+    JsonNumber { text: "text", target: "target", cause: "cause" }: "json-number",
+    JsonMapKey { text: "text", lexeme: "lexeme", target: "target" }: "json-map-key",
+    JsonString(JsonStringFailure): "json-string",
+    JsonSyntax(JsonSyntaxFailure): "json-syntax",
+    Base64(Base64Failure): "base64",
+    FiniteBits(Count): "finite-bits",
+    OsStringPlatform { expected: "expected", found: "found" }: "os-string-platform",
+    Path { shown: "shown", cause: "cause" }: "path",
+    Trace(TraceDecodeFailure): "trace",
+    ReservedEnvironment { name: "name", reserved: "reserved" }: "reserved-environment",
+    DurationOverflow { seconds: "seconds", nanos: "nanos" }: "duration-overflow",
+    CaptureOverrun { kept: "kept", total: "total" }: "capture-overrun",
+    UnresolvedRow { row: "row", defect: "defect" }: "unresolved-row",
+    UnknownBuiltin(String): "unknown-builtin",
+    SaturatedBuiltin { name: "name", arity: "arity", supplied: "supplied" }: "saturated-builtin",
+    TooDeep(Count): "too-deep",
+    UnorderedField(String): "unordered-field",
+    RecIndex { index: "index", members: "members" }: "rec-index",
+    DanglingNode { sort: "sort", id: "id", nodes: "nodes" }: "dangling-node",
+    UnguardedCycle { sort: "sort", id: "id" }: "unguarded-cycle",
+    VariableConflict { sort: "sort", var: "var" }: "variable-conflict",
+    SchemeNames { bound: "bound", schemed: "schemed" }: "scheme-names",
     Host(Box<HostFailure>): "host",
 });
 
@@ -581,7 +430,7 @@ impl DecodeCause {
     }
 
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Shape(s) => s.describe(),
             Self::MissingField(field) => format!("missing field {field:?}"),
@@ -615,72 +464,107 @@ impl DecodeCause {
             Self::UnexpectedPayload(u) => {
                 format!("tag {:?} takes no value, got {}", u.tag, u.found.describe())
             }
-            Self::IntegerRange(r) => format!("{} is not {}", r.value, r.target.describe()),
-            Self::Length(l) => format!("expected a length of {}, got {}", l.expected, l.got),
-            Self::CheckDecision(c) => format!(
+            Self::IntegerRange { value, target } => format!("{value} is not {}", target.describe()),
+            Self::Length { expected, got } => format!("expected a length of {expected}, got {got}"),
+            Self::CheckDecision { resource, decision } => format!(
                 "a `{}` check is never `{}`",
-                <&str>::from(c.resource),
-                <&str>::from(c.decision)
+                <&str>::from(*resource),
+                <&str>::from(*decision)
             ),
             Self::Regex(c) => c.describe(),
-            Self::JsonShape(c) => format!(
+            Self::JsonShape { expected, found } => format!(
                 "expected JSON {}, got {}",
-                c.expected
+                expected
                     .iter()
                     .map(|s| <&str>::from(*s))
                     .collect::<Vec<_>>()
                     .join(" or "),
-                <&str>::from(c.found)
+                <&str>::from(*found)
             ),
-            Self::JsonNumber(c) => format!(
-                "JSON number {:?} cannot decode as {}: {}",
-                c.text,
-                <&str>::from(c.target),
-                match c.cause {
+            Self::JsonNumber {
+                text,
+                target,
+                cause,
+            } => format!(
+                "JSON number {text:?} cannot decode as {}: {}",
+                <&str>::from(*target),
+                match cause {
                     JsonNumberFault::NotIntegerRepresentation =>
                         "not an accepted integer representation",
                     JsonNumberFault::OutOfRange => "out of range",
                     JsonNumberFault::NonFinite => "not finite",
                 }
             ),
-            Self::JsonMapKey(c) => format!(
-                "JSON map key {:?} (token {:?}) cannot decode as {}: expected an unescaped numeric spelling valid for this type",
-                c.text,
-                c.lexeme,
-                <&str>::from(c.target)
+            Self::JsonMapKey {
+                text,
+                lexeme,
+                target,
+            } => format!(
+                "JSON map key {text:?} (token {lexeme:?}) cannot decode as {}: expected an unescaped numeric spelling valid for this type",
+                <&str>::from(*target)
             ),
             Self::JsonString(JsonStringFailure::BorrowedRequired) => {
                 "JSON string requires borrowing but contains escapes".into()
             }
             Self::JsonSyntax(c) => c.describe(),
             Self::Base64(c) => c.describe(),
-            Self::FiniteBits(c) => format!("IEEE bits {} do not represent a finite float", c.bits),
-            Self::OsStringPlatform(c) => format!(
+            Self::FiniteBits(bits) => format!("IEEE bits {bits} do not represent a finite float"),
+            Self::OsStringPlatform { expected, found } => format!(
                 "cannot decode a {} OS string on {}",
-                c.found.describe(),
-                c.expected.describe()
+                found.describe(),
+                expected.describe()
             ),
-            Self::Path(c) => c.describe(),
+            Self::Path { shown, cause } => format!("path {shown}: {}", cause.describe()),
             Self::Trace(c) => c.describe(),
-            Self::ReservedEnvironment(c) => format!(
-                "environment variable {:?} is reserved ({})",
-                c.name,
-                <&str>::from(c.reserved)
+            Self::ReservedEnvironment { name, reserved } => format!(
+                "environment variable {name:?} is reserved ({})",
+                <&str>::from(*reserved)
             ),
-            Self::DurationOverflow(c) => format!(
-                "duration overflows: {} seconds and {} nanoseconds",
-                c.seconds, c.nanos
+            Self::DurationOverflow { seconds, nanos } => {
+                format!("duration overflows: {seconds} seconds and {nanos} nanoseconds")
+            }
+            Self::CaptureOverrun { kept, total } => format!(
+                "a capture keeps {} of its stream, which wrote only {total}: a kept prefix is never longer than the total",
+                crate::text::plural(kept.to_u64(), "byte"),
             ),
-            Self::CaptureOverrun(c) => format!(
-                "a capture keeps {} of its stream, which wrote only {}: a kept prefix is never longer than the total",
-                crate::text::plural(c.kept.to_u64(), "byte"),
-                c.total
-            ),
-            Self::UnresolvedRow(c) => c.describe(),
+            Self::UnresolvedRow { row, defect } => {
+                let head = format!("names row {row}");
+                match defect {
+                    RowDefect::Forward(before) => format!(
+                        "{head}, but rows are read in order and only the {} before it can be named; that row comes later",
+                        crate::text::plural(before.to_u64(), "row")
+                    ),
+                    RowDefect::Absent(rows) => format!(
+                        "{head}, but the image holds only {}",
+                        crate::text::plural(rows.to_u64(), "row")
+                    ),
+                    RowDefect::Kind { expected, found } => format!(
+                        "{head}, expecting {}, but it holds {}",
+                        expected.describe(),
+                        found.describe()
+                    ),
+                }
+            }
             Self::UnknownBuiltin(name) => {
                 format!("the receiving runtime has no builtin `{name}`; a builtin crosses by name")
             }
-            Self::SaturatedBuiltin(c) => c.describe(),
+            Self::SaturatedBuiltin {
+                name,
+                arity,
+                supplied,
+            } => {
+                if supplied.to_u64() == 0 {
+                    format!(
+                        "partial builtin `{name}` supplies 0 of its {}; a bare builtin carries no supplied row",
+                        crate::text::plural(arity.to_u64(), "argument")
+                    )
+                } else {
+                    format!(
+                        "partial builtin `{name}` supplies {supplied} of its {}; a partial builtin awaits at least one argument",
+                        crate::text::plural(arity.to_u64(), "argument")
+                    )
+                }
+            }
             Self::TooDeep(limit) => format!(
                 "the document nests more than {} deep",
                 crate::text::plural(limit.to_u64(), "level")
@@ -688,151 +572,68 @@ impl DecodeCause {
             Self::UnorderedField(key) => format!(
                 "field {key:?} sorts before the field above it; the fields of a record or map are sorted by key"
             ),
-            Self::RecIndex(c) => c.describe(),
-            Self::DanglingNode(c) => c.describe(),
-            Self::UnguardedCycle(c) => c.describe(),
-            Self::VariableConflict(c) => c.describe(),
-            Self::SchemeNames(c) => c.describe(),
+            Self::RecIndex { index, members } => format!(
+                "names member {index} of a recursive group that has {}",
+                crate::text::plural(members.to_u64(), "member")
+            ),
+            Self::DanglingNode { sort, id, nodes } => {
+                let sort = sort.noun();
+                format!(
+                    "names {sort} node {id}, but the type has only {}",
+                    crate::text::plural(nodes.to_u64(), &format!("{sort} node"))
+                )
+            }
+            Self::UnguardedCycle { sort, id } => format!(
+                "{} node {id} lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
+                sort.noun()
+            ),
+            Self::VariableConflict { sort, var } => match sort {
+                VarSort::Value => {
+                    format!("writes value variable {var} at two nodes; a variable is one node")
+                }
+                VarSort::Computation => {
+                    format!(
+                        "writes computation variable {var} at two nodes; a variable is one node"
+                    )
+                }
+                VarSort::Row => format!(
+                    "writes row variable {var} with two depths or weaknesses; every tail it ends agrees on both"
+                ),
+            },
+            Self::SchemeNames { bound, schemed } => {
+                let list = |names: &[String]| {
+                    if names.is_empty() {
+                        "nothing".to_owned()
+                    } else {
+                        names
+                            .iter()
+                            .map(|name| format!("`{name}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                };
+                format!(
+                    "a definition's pattern binds {} but its schemes name {}; it carries exactly one scheme per bound name",
+                    list(bound),
+                    list(schemed)
+                )
+            }
             Self::Host(host) => host.message().to_owned(),
         }
     }
 }
 
-impl UnresolvedRow {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        let head = format!("names row {}", self.row);
-        match &self.defect {
-            RowDefect::Forward(before) => format!(
-                "{head}, but rows are read in order and only the {} before it can be named; that row comes later",
-                crate::text::plural(before.to_u64(), "row")
-            ),
-            RowDefect::Absent(rows) => format!(
-                "{head}, but the image holds only {}",
-                crate::text::plural(rows.to_u64(), "row")
-            ),
-            RowDefect::Kind(kind) => format!(
-                "{head}, expecting {}, but it holds {}",
-                kind.expected.describe(),
-                kind.found.describe()
-            ),
-        }
-    }
-}
-
-impl SaturatedBuiltin {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        if self.supplied.to_u64() == 0 {
-            format!(
-                "partial builtin `{}` supplies 0 of its {}; a bare builtin carries no supplied row",
-                self.name,
-                crate::text::plural(self.arity.to_u64(), "argument")
-            )
-        } else {
-            format!(
-                "partial builtin `{}` supplies {} of its {}; a partial builtin awaits at least one argument",
-                self.name,
-                self.supplied,
-                crate::text::plural(self.arity.to_u64(), "argument")
-            )
-        }
-    }
-}
-
-impl RecIndex {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        format!(
-            "names member {} of a recursive group that has {}",
-            self.index,
-            crate::text::plural(self.members.to_u64(), "member")
-        )
-    }
-}
-
-impl NodeSort {
-    const fn noun(self) -> &'static str {
-        match self {
-            Self::Value => "value",
-            Self::Computation => "computation",
-        }
-    }
-}
-
-impl DanglingNode {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        let sort = self.sort.noun();
-        format!(
-            "names {sort} node {}, but the type has only {}",
-            self.id,
-            crate::text::plural(self.nodes.to_u64(), &format!("{sort} node"))
-        )
-    }
-}
-
-impl UnguardedCycle {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        format!(
-            "{} node {} lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
-            self.sort.noun(),
-            self.id
-        )
-    }
-}
-
-impl VariableConflict {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        let var = &self.var;
-        match self.sort {
-            VarSort::Value => {
-                format!("writes value variable {var} at two nodes; a variable is one node")
-            }
-            VarSort::Computation => {
-                format!("writes computation variable {var} at two nodes; a variable is one node")
-            }
-            VarSort::Row => format!(
-                "writes row variable {var} with two depths or weaknesses; every tail it ends agrees on both"
-            ),
-        }
-    }
-}
-
-impl SchemeNames {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        let list = |names: &[String]| {
-            if names.is_empty() {
-                "nothing".to_owned()
-            } else {
-                names
-                    .iter()
-                    .map(|name| format!("`{name}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        };
-        format!(
-            "a definition's pattern binds {} but its schemes name {}; it carries exactly one scheme per bound name",
-            list(&self.bound),
-            list(&self.schemed)
-        )
-    }
-}
-
 impl Base64Failure {
     #[must_use]
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::InvalidByte(c) => format!("invalid base64 byte {} at index {}", c.byte, c.index),
-            Self::InvalidLength(c) => format!("invalid base64 length {}", c.length),
-            Self::InvalidLastSymbol(c) => format!(
-                "invalid final base64 symbol {} at index {}",
-                c.byte, c.index
-            ),
+            Self::InvalidByte { index, byte } => {
+                format!("invalid base64 byte {byte} at index {index}")
+            }
+            Self::InvalidLength(length) => format!("invalid base64 length {length}"),
+            Self::InvalidLastSymbol { index, byte } => {
+                format!("invalid final base64 symbol {byte} at index {index}")
+            }
             Self::InvalidPadding => "invalid base64 padding".into(),
         }
     }
@@ -840,7 +641,7 @@ impl Base64Failure {
 
 impl LexicalPathFailure {
     #[must_use]
-    pub fn describe(&self) -> &'static str {
+    fn describe(&self) -> &'static str {
         match self {
             Self::Relative => "path must be absolute",
             Self::MalformedRoot => "malformed path root",
@@ -848,7 +649,7 @@ impl LexicalPathFailure {
             Self::EntryName(c) => c.describe(),
             Self::ParentInPosition => "parent component is not a canonical position",
             Self::NonCanonicalPosition => "path position is not canonical",
-            Self::NotWorkingDirectory(c) => match c.rules {
+            Self::NotWorkingDirectory(rules) => match rules {
                 PathRules::Posix => "working-directory path must be absolute",
                 PathRules::Windows => "working-directory path must be absolute on a drive or share",
             },
@@ -856,22 +657,14 @@ impl LexicalPathFailure {
     }
 }
 
-impl PathDecodeFailure {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        format!("path {}: {}", self.shown, self.cause.describe())
-    }
-}
-
 impl TraceDecodeFailure {
     #[must_use]
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::NonDirectorySpine => "path trace spine contains a non-directory".into(),
-            Self::PositionMismatch(c) => format!(
-                "path trace assembles {:?}, but claims {:?}",
-                c.assembled, c.claimed
-            ),
+            Self::PositionMismatch { assembled, claimed } => {
+                format!("path trace assembles {assembled:?}, but claims {claimed:?}")
+            }
         }
     }
 }
@@ -881,7 +674,10 @@ pub enum JsonInputFailure {
     Syntax(JsonSyntaxFailure),
     Decode(DecodeFailure),
 }
-variant!(JsonInputFailure { Syntax(JsonSyntaxFailure): "syntax", Decode(DecodeFailure): "decode" });
+variant!(JsonInputFailure {
+    Syntax(JsonSyntaxFailure): "syntax",
+    Decode(DecodeFailure): "decode",
+});
 
 impl JsonInputFailure {
     #[must_use]
@@ -901,28 +697,21 @@ impl fmt::Display for JsonInputFailure {
 impl std::error::Error for JsonInputFailure {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonEncodeCauseNonUnicodePath {
-    /// Escaped native spelling, including quotes.
-    pub shown: String,
-}
-record!(JsonEncodeCauseNonUnicodePath { shown: "shown" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonEncodeCause {
-    NonUnicodePath(JsonEncodeCauseNonUnicodePath),
+    /// Escaped native spelling, including quotes.
+    NonUnicodePath(String),
 }
 variant!(JsonEncodeCause {
-    NonUnicodePath(JsonEncodeCauseNonUnicodePath): "non-unicode-path",
+    NonUnicodePath(String): "non-unicode-path",
 });
 
 impl JsonEncodeCause {
     #[must_use]
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         match self {
-            Self::NonUnicodePath(c) => format!(
-                "path {} is not Unicode and cannot be encoded as JSON",
-                c.shown
-            ),
+            Self::NonUnicodePath(shown) => {
+                format!("path {shown} is not Unicode and cannot be encoded as JSON")
+            }
         }
     }
 }
@@ -968,7 +757,7 @@ impl JsonEncodeFailure {
     }
 
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         format!("{self}")
     }
 }
@@ -1016,10 +805,10 @@ mod tests {
                 "names row 18446744073709551615, but the image holds only 1 row",
             ),
             (
-                RowDefect::Kind(RowDefectKind {
+                RowDefect::Kind {
                     expected: RowKind::Env,
                     found: RowKind::List,
-                }),
+                },
                 encoded(tag(
                     "kind",
                     Some(FOValue::Map {
@@ -1033,10 +822,10 @@ mod tests {
                 "names row 18446744073709551615, expecting an environment row, but it holds a list row",
             ),
             (
-                RowDefect::Kind(RowDefectKind {
+                RowDefect::Kind {
                     expected: RowKind::List,
                     found: RowKind::Map,
-                }),
+                },
                 encoded(tag(
                     "kind",
                     Some(FOValue::Map {
@@ -1052,7 +841,7 @@ mod tests {
         ];
         for (defect, expected, description) in cases {
             check_projection(
-                &DecodeCause::UnresolvedRow(UnresolvedRow { row: row(), defect }),
+                &DecodeCause::UnresolvedRow { row: row(), defect },
                 &expected,
                 description,
             );
@@ -1106,11 +895,11 @@ mod tests {
                 }),
             );
             check_projection(
-                &DecodeCause::SaturatedBuiltin(SaturatedBuiltin {
+                &DecodeCause::SaturatedBuiltin {
                     name: "has".into(),
                     arity: Count::from_u64(2),
                     supplied: Count::from_u64(supplied),
-                }),
+                },
                 &expected,
                 description,
             );
@@ -1130,46 +919,46 @@ mod tests {
                 "field \"a\" sorts before the field above it; the fields of a record or map are sorted by key",
             ),
             (
-                DecodeCause::RecIndex(RecIndex {
+                DecodeCause::RecIndex {
                     index: count(2),
                     members: count(2),
-                }),
+                },
                 "names member 2 of a recursive group that has 2 members",
             ),
             (
-                DecodeCause::DanglingNode(DanglingNode {
+                DecodeCause::DanglingNode {
                     sort: NodeSort::Computation,
                     id: count(5),
                     nodes: count(1),
-                }),
+                },
                 "names computation node 5, but the type has only 1 computation node",
             ),
             (
-                DecodeCause::UnguardedCycle(UnguardedCycle {
+                DecodeCause::UnguardedCycle {
                     sort: NodeSort::Value,
                     id: count(2),
-                }),
+                },
                 "value node 2 lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
             ),
             (
-                DecodeCause::VariableConflict(VariableConflict {
+                DecodeCause::VariableConflict {
                     sort: VarSort::Row,
                     var: count(3),
-                }),
+                },
                 "writes row variable 3 with two depths or weaknesses; every tail it ends agrees on both",
             ),
             (
-                DecodeCause::VariableConflict(VariableConflict {
+                DecodeCause::VariableConflict {
                     sort: VarSort::Value,
                     var: count(4),
-                }),
+                },
                 "writes value variable 4 at two nodes; a variable is one node",
             ),
             (
-                DecodeCause::SchemeNames(SchemeNames {
+                DecodeCause::SchemeNames {
                     bound: vec!["x".into(), "y".into()],
                     schemed: vec![],
-                }),
+                },
                 "a definition's pattern binds `x`, `y` but its schemes name nothing; it carries exactly one scheme per bound name",
             ),
         ] {
@@ -1194,14 +983,10 @@ mod tests {
         .payload("inner")
         .index(Count::from_u64(3))
         .field("outer");
-        let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-            JsonEncodeCauseNonUnicodePath {
-                shown: "\"path\"".into(),
-            },
-        ))
-        .payload("inner")
-        .index(Count::from_u64(3))
-        .field("outer");
+        let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"path\"".into()))
+            .payload("inner")
+            .index(Count::from_u64(3))
+            .field("outer");
         assert_eq!(decode.path, path);
         assert_eq!(encode.path, path);
         assert_eq!(DecodeFailure::decode(&decode.clone().encode()), Ok(decode));
@@ -1245,22 +1030,20 @@ mod tests {
     #[test]
     fn json_domain_facts_retain_lossless_operands() {
         let causes = [
-            DecodeCause::FiniteBits(FiniteBitsFailure {
-                bits: Count::from_u64(u64::MAX),
-            }),
-            DecodeCause::JsonNumber(JsonNumberFailure {
+            DecodeCause::FiniteBits(Count::from_u64(u64::MAX)),
+            DecodeCause::JsonNumber {
                 text: "340282366920938463463374607431768211456".into(),
                 target: JsonNumberTarget::U128,
                 cause: JsonNumberFault::OutOfRange,
-            }),
-            DecodeCause::DurationOverflow(DurationOverflow {
+            },
+            DecodeCause::DurationOverflow {
                 seconds: Count::from_u64(u64::MAX),
                 nanos: u32::MAX,
-            }),
-            DecodeCause::Base64(Base64Failure::InvalidByte(Base64FailureInvalidByte {
+            },
+            DecodeCause::Base64(Base64Failure::InvalidByte {
                 index: Count::from_u64(1_u64 << 63),
                 byte: 255,
-            })),
+            }),
         ];
         for cause in causes {
             assert_eq!(DecodeCause::decode(&cause.clone().encode()), Ok(cause));

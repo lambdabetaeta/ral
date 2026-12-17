@@ -6,7 +6,7 @@ use super::handle::HandleInner;
 use super::join::join;
 use super::surface::DeferredSurface;
 use crate::error::Error;
-use crate::fact::{Reason, StateFailure, Worker, WorkerCap};
+use crate::fact::{Reason, StateFailure, Worker};
 use crate::io::{Sink, Streams, new_buffer};
 use crate::process::{DurableRoot, Scope};
 use crate::shell::runtime::{
@@ -44,9 +44,7 @@ where
         .reserve(mooring.worker_cap)
         .map_err(|err| {
             Error::new(Reason::State(Box::new(StateFailure::WorkerCap(
-                WorkerCap {
-                    limit: err.0.into(),
-                },
+                err.0.into(),
             ))))
         })?;
 

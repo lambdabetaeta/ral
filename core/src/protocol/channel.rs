@@ -368,10 +368,10 @@ mod tests {
         let error = b.read_frame().unwrap_err();
         assert!(matches!(
             error.cause,
-            FrameFailure::Partial(crate::fact::FrameFailurePartial {
+            FrameFailure::Partial {
                 part: FramePart::Length,
                 ..
-            })
+            }
         ));
         assert!(error.dump.is_none());
     }

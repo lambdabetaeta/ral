@@ -18,9 +18,8 @@ use crate::data::datum::Datum;
 use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionClosedIo, ConnectionFailure, ConnectionFault,
-    ConnectionFaultProbeAnswer, ConnectionFaultProbeRejected, ConnectionOperation, DurationFact,
-    Probe,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, DurationFact, Probe,
+    ProbeFailure,
 };
 use crate::process::{
     Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, ScopeNode, interrupt_epoch,
@@ -136,7 +135,7 @@ pub enum ProbeError {
     /// The probe was refused, and why: by the engine, its rendezvous held by
     /// an in-flight run or its reading panicked, or before it was sent, by
     /// the frame fuse.
-    Rejected(ConnectionFaultProbeRejected),
+    Rejected { probe: Probe, cause: ProbeFailure },
     /// No answer will ever come.
     Severed(Severed),
 }
@@ -424,12 +423,10 @@ pub(crate) fn read<T: Datum>(
 ) -> Result<T, ProbeError> {
     let answer = t.probe(probe)?;
     T::decode(&answer).map_err(|cause| {
-        ProbeError::Severed(t.sever(Severed::Faulted(ConnectionFault::ProbeAnswer(
-            ConnectionFaultProbeAnswer {
-                probe: probe.clone(),
-                cause,
-            },
-        ))))
+        ProbeError::Severed(t.sever(Severed::Faulted(ConnectionFault::ProbeAnswer {
+            probe: probe.clone(),
+            cause,
+        })))
     })
 }
 
@@ -588,11 +585,10 @@ impl Line {
     /// `Closed` cause.
     fn write(&self, frame: &Frame) -> Result<(), WriteError> {
         write_or_sever(&self.channel, frame, |e| {
-            self.severance
-                .latch(Severed::Closed(ConnectionClosed::Io(ConnectionClosedIo {
-                    operation: ConnectionOperation::Write,
-                    cause: crate::io::failure(e),
-                })));
+            self.severance.latch(Severed::Closed(ConnectionClosed::Io {
+                operation: ConnectionOperation::Write,
+                cause: crate::io::failure(e),
+            }));
         })
     }
 

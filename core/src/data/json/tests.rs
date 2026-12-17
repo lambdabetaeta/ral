@@ -104,7 +104,7 @@ fn struct_destination_owns_duplicate_unknown_default_and_sequence_policy() {
     );
     assert!(matches!(
         *structural::<Product>(b"[9]").unwrap_err().cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
 }
 
@@ -147,10 +147,10 @@ fn nested_failures_have_field_index_and_payload_steps() {
     );
     assert_eq!(
         *error.cause,
-        DecodeCause::JsonShape(JsonShapeFailure {
+        DecodeCause::JsonShape {
             expected: vec![JsonShape::Bool],
             found: JsonShape::Number
-        })
+        }
     );
     let missing = structural::<Choice>(br#"{"Product":{}}"#).unwrap_err();
     assert_eq!(missing.path, [DataStep::Payload("Product".into())]);
@@ -174,13 +174,13 @@ fn enum_payload_and_tuple_cardinality_is_structured() {
     );
     assert!(matches!(
         *structural::<Choice>(b"{}").unwrap_err().cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     assert!(matches!(
         *structural::<Choice>(br#"{"One":true,"Empty":null}"#)
             .unwrap_err()
             .cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     assert_eq!(
         *structural::<Choice>(br#""One""#).unwrap_err().cause,
@@ -202,10 +202,10 @@ fn enum_payload_and_tuple_cardinality_is_structured() {
         let error = structural::<(u8, u8)>(input).unwrap_err();
         assert_eq!(
             *error.cause,
-            DecodeCause::Length(DecodeLength {
+            DecodeCause::Length {
                 expected: CountRule::Exactly(Count::from_u64(2)),
                 got: Count::from_u64(if input == b"[1]" { 1 } else { 3 }),
-            })
+            }
         );
     }
 }
@@ -278,18 +278,18 @@ fn primitive_numbers_preserve_pinned_acceptance_and_128_bit_precision() {
     let error = structural::<i64>(b"1.00e+2").unwrap_err();
     assert_eq!(
         *error.cause,
-        DecodeCause::JsonNumber(JsonNumberFailure {
+        DecodeCause::JsonNumber {
             text: "1.00e+2".into(),
             target: JsonNumberTarget::I64,
             cause: JsonNumberFault::NotIntegerRepresentation,
-        })
+        }
     );
     assert!(matches!(
         *structural::<f64>(b"1e999").unwrap_err().cause,
-        DecodeCause::JsonNumber(JsonNumberFailure {
+        DecodeCause::JsonNumber {
             cause: JsonNumberFault::NonFinite,
             ..
-        })
+        }
     ));
 }
 
@@ -317,11 +317,11 @@ fn numeric_map_keys_preserve_the_original_escaped_token_rules() {
     assert_eq!(error.path, [DataStep::Field("256".into())]);
     assert_eq!(
         *error.cause,
-        DecodeCause::JsonMapKey(JsonMapKeyFailure {
+        DecodeCause::JsonMapKey {
             text: "256".into(),
             lexeme: r#""256""#.into(),
             target: JsonNumberTarget::U8
-        })
+        }
     );
 }
 
@@ -348,32 +348,25 @@ fn finite_and_base64_leaf_failures_are_closed_and_lossless() {
         assert_eq!(
             from_slice::<Finite>(bits.to_string().as_bytes()).unwrap_err(),
             JsonInputFailure::Decode(DecodeFailure::new(DecodeCause::FiniteBits(
-                FiniteBitsFailure {
-                    bits: Count::from_u64(bits)
-                }
+                Count::from_u64(bits)
             )))
         );
     }
     for (text, expected) in [
         (
             "??",
-            Base64Failure::InvalidByte(Base64FailureInvalidByte {
+            Base64Failure::InvalidByte {
                 index: Count::from_u64(0),
                 byte: b'?',
-            }),
+            },
         ),
-        (
-            "A",
-            Base64Failure::InvalidLength(Base64FailureInvalidLength {
-                length: Count::from_u64(1),
-            }),
-        ),
+        ("A", Base64Failure::InvalidLength(Count::from_u64(1))),
         (
             "Zh==",
-            Base64Failure::InvalidLastSymbol(Base64FailureInvalidLastSymbol {
+            Base64Failure::InvalidLastSymbol {
                 index: Count::from_u64(1),
                 byte: b'h',
-            }),
+            },
         ),
         ("Zg", Base64Failure::InvalidPadding),
     ] {
@@ -588,33 +581,31 @@ fn a_malformed_wire_value_is_refused_where_it_is() {
         (
             r#"{"int":{"value":1},"bool":{"value":true}}"#.to_string(),
             vec![],
-            DecodeCause::Length(DecodeLength {
+            DecodeCause::Length {
                 expected: CountRule::Exactly(Count::from_u64(1)),
                 got: Count::from_u64(2),
-            }),
+            },
         ),
         (
             r#"{"int":[1]}"#.to_string(),
             vec![payload("int")],
-            DecodeCause::JsonShape(JsonShapeFailure {
+            DecodeCause::JsonShape {
                 expected: vec![JsonShape::Object],
                 found: JsonShape::Array,
-            }),
+            },
         ),
         (
             r#"{"bytes":{"value":"??"}}"#.to_string(),
             vec![payload("bytes"), field("value")],
-            DecodeCause::Base64(Base64Failure::InvalidByte(Base64FailureInvalidByte {
+            DecodeCause::Base64(Base64Failure::InvalidByte {
                 index: Count::from_u64(0),
                 byte: b'?',
-            })),
+            }),
         ),
         (
             format!(r#"{{"float":{{"value":{nan}}}}}"#),
             vec![payload("float"), field("value")],
-            DecodeCause::FiniteBits(FiniteBitsFailure {
-                bits: Count::from_u64(nan),
-            }),
+            DecodeCause::FiniteBits(Count::from_u64(nan)),
         ),
     ];
     on_a_small_stack(|| {

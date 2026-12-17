@@ -758,14 +758,19 @@ mod typed_boundaries {
         let Reason::Protocol(failure) = error.reason else {
             panic!("protocol answer failure")
         };
-        let ProtocolFailure::Decode(failure) = *failure else {
+        let ProtocolFailure::Decode {
+            kind,
+            operation,
+            cause,
+        } = *failure
+        else {
             panic!("decode failure")
         };
-        assert_eq!(failure.kind, ProtocolData::Answer);
-        assert_eq!(failure.operation, "exarch-pins");
-        assert_eq!(failure.cause.path, [DataStep::Index(0usize.into())]);
+        assert_eq!(kind, ProtocolData::Answer);
+        assert_eq!(operation, "exarch-pins");
+        assert_eq!(cause.path, [DataStep::Index(0usize.into())]);
         assert_eq!(
-            *failure.cause.cause,
+            *cause.cause,
             DecodeCause::Shape(ShapeFailure {
                 expected: ral_core::fact::Expected::Shape(ValueShape::String),
                 found: Found::Int(3)

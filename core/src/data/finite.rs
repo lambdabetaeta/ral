@@ -38,9 +38,7 @@ impl Finite {
     pub fn from_bits(bits: u64) -> Result<Self, crate::fact::DecodeFailure> {
         Self::new(f64::from_bits(bits)).ok_or_else(|| {
             crate::fact::DecodeFailure::new(crate::fact::DecodeCause::FiniteBits(
-                crate::fact::FiniteBitsFailure {
-                    bits: crate::fact::Count::from_u64(bits),
-                },
+                crate::fact::Count::from_u64(bits),
             ))
         })
     }

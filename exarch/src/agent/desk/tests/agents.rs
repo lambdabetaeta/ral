@@ -1022,14 +1022,14 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
 fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
     use crate::failure::{AgentFailure, AgentFailureReplyFailed, ExarchFailure, HelperFailure};
     use crate::record::ChildFailure;
-    use ral_core::fact::{ProtocolFailure, ProtocolFailureVersionMismatch, Reason};
+    use ral_core::fact::{ProtocolFailure, Reason};
     use ral_core::protocol::WireError;
 
     let original = Error::new(Reason::Protocol(Box::new(
-        ProtocolFailure::VersionMismatch(ProtocolFailureVersionMismatch {
+        ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
-        }),
+        },
     )))
     .with_context("original host context")
     .with_hint("first")

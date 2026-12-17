@@ -2,7 +2,7 @@ use super::*;
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::data::FOValue;
 use crate::fact::{ExitCode as _, FailureCode as _};
-use crate::fact::{InvalidCause, OperationState, Reason, StateFailure, WorkerCap};
+use crate::fact::{InvalidCause, Reason, StateFailure};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
 use crate::shell::concurrency::{
@@ -55,9 +55,7 @@ fn expect_claimed(b: Break, verb: &str) {
         Break::Error(e) => {
             assert_eq!(
                 e.reason,
-                Reason::State(Box::new(StateFailure::WorkerClaimed(OperationState {
-                    operation: verb.into()
-                },)))
+                Reason::State(Box::new(StateFailure::WorkerClaimed(verb.into())))
             );
             assert_eq!(e.hints(), []);
         }
@@ -681,9 +679,7 @@ fn cap_refused_spawn_observes_no_birth() {
         .expect("audit swallows the refusal as data, not an error");
     let outcome = field(&report, "outcome").expect("a report carries its outcome");
     let error = expect_map(expect_variant(outcome, "err"));
-    let reason = Reason::State(Box::new(StateFailure::WorkerCap(WorkerCap {
-        limit: 0usize.into(),
-    })));
+    let reason = Reason::State(Box::new(StateFailure::WorkerCap(0usize.into())));
     assert_eq!(
         error.get("message").cloned(),
         Some(Value::string(reason.describe().into_owned())),
@@ -1016,9 +1012,7 @@ fn race_refuses_an_empty_list() {
     match builtin_race(&[Value::list(vec![])], &Mooring::adrift(), &mut shell) {
         Err(Break::Error(e)) => assert_eq!(
             e.reason,
-            Reason::State(Box::new(StateFailure::EmptyWait(OperationState {
-                operation: "race".into()
-            }))),
+            Reason::State(Box::new(StateFailure::EmptyWait("race".into()))),
         ),
         other => panic!("an empty race must be refused, got {other:?}"),
     }
@@ -1131,9 +1125,7 @@ fn first_settled_refuses_an_empty_list() {
     match builtin_first_settled(&[Value::list(vec![])], &shell) {
         Err(Break::Error(e)) => assert_eq!(
             e.reason,
-            Reason::State(Box::new(StateFailure::EmptyWait(OperationState {
-                operation: "first-settled".into()
-            }))),
+            Reason::State(Box::new(StateFailure::EmptyWait("first-settled".into()))),
         ),
         other => panic!("an empty first-settled must be refused, got {other:?}"),
     }
@@ -1928,9 +1920,7 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
     };
     assert_eq!(
         err.reason,
-        Reason::State(Box::new(StateFailure::WorkerCap(WorkerCap {
-            limit: 2usize.into(),
-        })))
+        Reason::State(Box::new(StateFailure::WorkerCap(2usize.into())))
     );
     assert!(err.describe().contains('2'));
     assert!(err.hints().is_empty(), "remedies must not be stored");

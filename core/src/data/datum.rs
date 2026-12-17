@@ -5,9 +5,8 @@
 
 use crate::data::{FOValue, Finite, Payload};
 use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget,
-    DecodeLength, Expected, Found, ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag,
-    ValueShape,
+    Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerTarget, Expected, Found,
+    ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag, ValueShape,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
@@ -32,10 +31,7 @@ fn expected(shape: ValueShape, v: &FOValue) -> DecodeFailure {
 }
 
 fn integer_range(value: i64, target: DecodeIntegerTarget) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::IntegerRange(DecodeIntegerRange {
-        value,
-        target,
-    }))
+    DecodeFailure::new(DecodeCause::IntegerRange { value, target })
 }
 
 /// A tagged value; `Unit` is represented by an absent payload.
@@ -617,10 +613,10 @@ impl<A: Datum, B: Datum> Datum for (A, B) {
                 A::decode(a).map_err(|why| why.index(Count::from_u64(0)))?,
                 B::decode(b).map_err(|why| why.index(Count::from_u64(1)))?,
             )),
-            _ => Err(DecodeFailure::new(DecodeCause::Length(DecodeLength {
+            _ => Err(DecodeFailure::new(DecodeCause::Length {
                 expected: CountRule::Exactly(Count::from_u64(2)),
                 got: Count::from(items.len()),
-            }))),
+            })),
         }
     }
 }
@@ -843,10 +839,10 @@ mod tests {
             <(i64, bool)>::decode(&FOValue::List {
                 items: Items::default()
             }),
-            Err(DecodeFailure::new(DecodeCause::Length(DecodeLength {
+            Err(DecodeFailure::new(DecodeCause::Length {
                 expected: CountRule::Exactly(Count::from_u64(2)),
                 got: Count::from_u64(0),
-            })))
+            }))
         );
         assert_eq!(
             i32::decode(&i64::MAX.encode()),

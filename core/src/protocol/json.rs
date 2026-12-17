@@ -13,8 +13,8 @@ use crate::data::json::{
 };
 use crate::environ::EnvVars;
 use crate::fact::{
-    CaptureOverrun, DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget,
-    DurationOverflow, ErrorFact, JsonEncodeFailure, Probe, ProbeFailure, Reason,
+    DecodeCause, DecodeFailure, DecodeIntegerTarget, ErrorFact, JsonEncodeFailure, Probe,
+    ProbeFailure, Reason,
 };
 use crate::io::{Retained, RunIo, RunStdin, Streams};
 use crate::path::RawEnginePath;
@@ -162,10 +162,10 @@ impl RawDuration {
         Duration::from_secs(self.secs)
             .checked_add(Duration::from_nanos(u64::from(self.nanos)))
             .ok_or_else(|| {
-                DecodeFailure::new(DecodeCause::DurationOverflow(DurationOverflow {
+                DecodeFailure::new(DecodeCause::DurationOverflow {
                     seconds: self.secs.into(),
                     nanos: self.nanos,
-                }))
+                })
             })
     }
 }
@@ -180,10 +180,10 @@ impl From<Duration> for RawDuration {
 
 fn status(value: u8) -> Result<NonZeroU8, DecodeFailure> {
     NonZeroU8::new(value).ok_or_else(|| {
-        DecodeFailure::new(DecodeCause::IntegerRange(DecodeIntegerRange {
+        DecodeFailure::new(DecodeCause::IntegerRange {
             value: i64::from(value),
             target: DecodeIntegerTarget::FailureStatus,
-        }))
+        })
     })
 }
 
@@ -442,12 +442,10 @@ impl RawRetained {
     fn validate(self) -> Result<Retained, DecodeFailure> {
         let bytes = decode_base64(&self.bytes).map_err(|e| e.field("bytes"))?;
         if bytes.len() as u64 > self.total {
-            return Err(DecodeFailure::new(DecodeCause::CaptureOverrun(
-                CaptureOverrun {
-                    kept: bytes.len().into(),
-                    total: self.total.into(),
-                },
-            )));
+            return Err(DecodeFailure::new(DecodeCause::CaptureOverrun {
+                kept: bytes.len().into(),
+                total: self.total.into(),
+            }));
         }
         Ok(Retained {
             bytes,

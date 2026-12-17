@@ -640,7 +640,7 @@ fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
     assert!(
         matches!(fault.failure(), RecordLineFailure::InvalidEnvelope(cause)
         if cause.path == vec![DataStep::Field("sum".into())]
-        && matches!(cause.cause.as_ref(), DecodeCause::JsonShape(shape) if shape.found == JsonShape::Bool))
+        && matches!(cause.cause.as_ref(), DecodeCause::JsonShape { found: JsonShape::Bool, .. }))
     );
 
     for sealed in ["not-a-seal", "FFFFFFFFFFFFFFFF", "0000000000000000"] {
@@ -660,7 +660,7 @@ fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
     assert!(!fault.damaged());
     assert!(
         matches!(fault.failure(), RecordLineFailure::InvalidRecords(cause)
-        if cause.path.is_empty() && matches!(cause.cause.as_ref(), DecodeCause::JsonShape(_)))
+        if cause.path.is_empty() && matches!(cause.cause.as_ref(), DecodeCause::JsonShape { .. }))
     );
 }
 

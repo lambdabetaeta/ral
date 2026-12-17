@@ -3,9 +3,7 @@
 use crate::data::datum::Datum;
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::data::{Bytes, FOValue};
-use crate::fact::{
-    DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason,
-};
+use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Error, Image, Runtime};
 
@@ -45,13 +43,11 @@ pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, Spa
         })
     };
     decode().map_err(|cause| {
-        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-            ProtocolFailureDecode {
-                kind: ProtocolData::Parent,
-                operation: "child".into(),
-                cause,
-            },
-        ))))
+        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+            kind: ProtocolData::Parent,
+            operation: "child".into(),
+            cause,
+        })))
     })
 }
 

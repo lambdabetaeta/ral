@@ -529,11 +529,11 @@ fn reqwest_sources_do_not_duplicate_consumed_io_context_spine() {
         raw: Some(13),
         detail: None,
     }))
-    .at(IoContext::Owned(OwnIoContext {
+    .at(IoContext::Owned {
         act: OwnAct::Read,
         at: ral_core::text::quote_native(std::ffi::OsStr::new("owned")),
         to: None,
-    }));
+    });
     let error = io::Error::other(cause.clone());
     assert_eq!(
         reqwest_sources(Some(&error)),

@@ -396,13 +396,11 @@ pub(super) fn normalized(f: &File) -> io::Result<Vec<u16>> {
         }
         return Err(io::Error::new(
             error.kind(),
-            crate::fact::PathIoLeaf::RequiredInformationClass(
-                crate::fact::PathIoLeafRequiredInformationClass {
-                    operation: crate::fact::WindowsPathOperation::StoredName,
-                    class: crate::fact::WindowsInformationClass::FileNormalizedNameInfo,
-                    cause: (&error).into(),
-                },
-            ),
+            crate::fact::PathIoLeaf::RequiredInformationClass {
+                operation: crate::fact::WindowsPathOperation::StoredName,
+                class: crate::fact::WindowsInformationClass::FileNormalizedNameInfo,
+                cause: (&error).into(),
+            },
         ));
     }
 }
@@ -695,9 +693,7 @@ pub(super) fn validate_scoped_parents<'a>(
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
-        crate::fact::PathIoLeaf::NoProtectedBoundary(crate::fact::PathIoLeafNoProtectedBoundary {
-            limit: 256_usize.into(),
-        }),
+        crate::fact::PathIoLeaf::NoProtectedBoundary(256_usize.into()),
     ))
 }
 
@@ -912,13 +908,11 @@ fn class_refused(
     if error.raw_os_error() == i32::try_from(ERROR_INVALID_PARAMETER).ok() {
         io::Error::new(
             error.kind(),
-            crate::fact::PathIoLeaf::RequiredInformationClass(
-                crate::fact::PathIoLeafRequiredInformationClass {
-                    operation,
-                    class,
-                    cause: (&error).into(),
-                },
-            ),
+            crate::fact::PathIoLeaf::RequiredInformationClass {
+                operation,
+                class,
+                cause: (&error).into(),
+            },
         )
     } else {
         error

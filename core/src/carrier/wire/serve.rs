@@ -17,9 +17,8 @@ use crate::engine::{Engine, EngineInstaller, Outlet, Rails};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
-    ConnectionFault, ConnectionFaultUnexpectedFrame, FrameFailure, ProbeFailure, ProtocolFailure,
-    ProtocolFailureUnencodable, ProtocolOperation, ProtocolPeer, ProtocolPhase, ProtocolWork,
-    Reason,
+    ConnectionFault, FrameFailure, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
+    ProtocolPhase, ProtocolWork, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_sever};
@@ -166,12 +165,10 @@ impl EnquiryDesk for WireDesk {
             self.parks.parked.lock_ignore_poison().remove(&eid);
             return Err(Error::new(Reason::Protocol(Box::new(match e {
                 WriteError::Severed => ProtocolFailure::ConnectionLostDuringEnquiry,
-                WriteError::Unencodable(cause) => {
-                    ProtocolFailure::Unencodable(ProtocolFailureUnencodable {
-                        operation: ProtocolOperation::Enquiry,
-                        cause,
-                    })
-                }
+                WriteError::Unencodable(cause) => ProtocolFailure::Unencodable {
+                    operation: ProtocolOperation::Enquiry,
+                    cause,
+                },
             })))
             .into());
         }
@@ -364,11 +361,11 @@ fn engine_session(
         }
         Ok(None) => return 0,
         Ok(Some(frame)) => {
-            let fault = ConnectionFault::UnexpectedFrame(ConnectionFaultUnexpectedFrame {
+            let fault = ConnectionFault::UnexpectedFrame {
                 receiver: ProtocolPeer::Engine,
                 phase: ProtocolPhase::AwaitAttach,
                 actual: frame.kind(),
-            });
+            };
             crate::errln!("engine: {}", fault.describe());
             return 1;
         }
@@ -544,11 +541,11 @@ fn engine_session(
             | Frame::Event(..)
             | Frame::Session(..)
             | Frame::Pong(_)) => {
-                let fault = ConnectionFault::UnexpectedFrame(ConnectionFaultUnexpectedFrame {
+                let fault = ConnectionFault::UnexpectedFrame {
                     receiver: ProtocolPeer::Engine,
                     phase: ProtocolPhase::Attached,
                     actual: out_of_protocol.kind(),
-                });
+                };
                 crate::errln!("engine: {} — ending the session", fault.describe());
                 break SessionEnd::Corrupt;
             }
@@ -1123,23 +1120,23 @@ mod engine_session_tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod typed_fault_tests {
     use super::*;
-    use crate::fact::{FrameEncodeFailure, FrameEncodeFailureTooLarge};
+    use crate::fact::FrameEncodeFailure;
 
     fn encoding() -> FrameEncodeFailure {
-        FrameEncodeFailure::TooLarge(FrameEncodeFailureTooLarge {
+        FrameEncodeFailure::TooLarge {
             actual: u64::MAX.into(),
             limit: 256u64.into(),
-        })
+        }
     }
 
     #[test]
     fn enquiry_send_failure_distinguishes_lost_connection_from_encoding_refusal() {
         let expected = [
             ProtocolFailure::ConnectionLostDuringEnquiry,
-            ProtocolFailure::Unencodable(ProtocolFailureUnencodable {
+            ProtocolFailure::Unencodable {
                 operation: ProtocolOperation::Enquiry,
                 cause: encoding(),
-            }),
+            },
         ];
         for (unencodable, cause) in [false, true].into_iter().zip(expected) {
             let desk = WireDesk {

@@ -3,9 +3,8 @@
 use super::assemble;
 use crate::data::Finite;
 use crate::fact::{
-    Access, ArithmeticFailure, BinaryArithmeticOp, DivOrMod, EvalFailure, Expected,
-    FloatBinaryOverflow, FloatOverflow, IndexBounds, IntegerBinaryOverflow, IntegerOverflow,
-    InvariantFailure, KeyOrField, MissingEntry, Reason, Unreadable, Utf8Subject, ValueShape,
+    Access, ArithmeticFailure, BinaryArithmeticOp, DivOrMod, EvalFailure, Expected, FloatOverflow,
+    IntegerOverflow, InvariantFailure, KeyOrField, Reason, Utf8Subject, ValueShape,
 };
 use crate::io;
 use crate::ir::{ArithOp, BinaryOp, CompareOp, EqOp, Key, Prim, Val};
@@ -27,10 +26,10 @@ pub(crate) fn position(val: &Value, n: usize) -> Result<Value, Error> {
         return Err(unreadable(val, Access::Position(n.into())));
     };
     items.get(n).cloned().ok_or_else(|| {
-        evaluation(EvalFailure::IndexBounds(IndexBounds {
+        evaluation(EvalFailure::IndexBounds {
             index: n.into(),
             length: items.len().into(),
-        }))
+        })
     })
 }
 
@@ -47,19 +46,19 @@ pub(crate) fn lookup(val: &Value, key: &Value) -> Result<Value, Error> {
 
 fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<Value, Error> {
     map.get(key).cloned().ok_or_else(|| {
-        evaluation(EvalFailure::MissingEntry(MissingEntry {
+        evaluation(EvalFailure::MissingEntry {
             kind,
             key: key.into(),
             available: map.keys().map(str::to_owned).collect(),
-        }))
+        })
     })
 }
 
 fn unreadable(val: &Value, access: Access) -> Error {
-    evaluation(EvalFailure::Unreadable(Unreadable {
+    evaluation(EvalFailure::Unreadable {
         access,
         found: val.found(),
-    }))
+    })
 }
 
 fn evaluation(cause: EvalFailure) -> Error {
@@ -196,13 +195,13 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
                 DivOrMod::Mod,
             ))),
             _ => op.int(a, b).map(Value::int).ok_or_else(|| {
-                arithmetic_error(ArithmeticFailure::IntegerOverflow(IntegerOverflow::Binary(
-                    IntegerBinaryOverflow {
+                arithmetic_error(ArithmeticFailure::IntegerOverflow(
+                    IntegerOverflow::Binary {
                         operator: arithmetic_op(op),
                         left: a,
                         right: b,
                     },
-                )))
+                ))
             }),
         },
         _ => match (l.as_float(), r.as_float()) {
@@ -215,13 +214,11 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
                     .ok_or_else(|| arithmetic_error(ArithmeticFailure::ModuloNeedsIntegers))?;
                 // Finite operands with a nonzero divisor can still overflow to ±∞.
                 Finite::new(v).map(Value::float).ok_or_else(|| {
-                    arithmetic_error(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary(
-                        FloatBinaryOverflow {
-                            operator: arithmetic_op(op),
-                            left: Finite::new(a).expect("finite numeric operand"),
-                            right: Finite::new(b).expect("finite numeric operand"),
-                        },
-                    )))
+                    arithmetic_error(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary {
+                        operator: arithmetic_op(op),
+                        left: Finite::new(a).expect("finite numeric operand"),
+                        right: Finite::new(b).expect("finite numeric operand"),
+                    }))
                 })
             }
             (None, _) => Err(not_numeric(l)),
@@ -264,21 +261,21 @@ mod tests {
         ] {
             assert_eq!(
                 eval_reason(result.unwrap_err()),
-                EvalFailure::MissingEntry(MissingEntry {
+                EvalFailure::MissingEntry {
                     kind,
                     key: "b".into(),
                     available: vec!["a".into()],
-                })
+                }
             );
         }
         let index = usize::try_from(1u64 << 63).unwrap();
         let reason = eval_reason(position(&Value::EMPTY_LIST, index).unwrap_err());
         assert_eq!(
             reason,
-            EvalFailure::IndexBounds(IndexBounds {
+            EvalFailure::IndexBounds {
                 index: Count::from_u64(1u64 << 63),
                 length: 0usize.into(),
-            })
+            }
         );
         assert_eq!(
             EvalFailure::decode(&reason.clone().encode()).unwrap(),
@@ -297,10 +294,10 @@ mod tests {
         ] {
             assert_eq!(
                 eval_reason(result.unwrap_err()),
-                EvalFailure::Unreadable(Unreadable {
+                EvalFailure::Unreadable {
                     access,
                     found: Found::Unit
-                })
+                }
             );
         }
         assert!(matches!(
@@ -321,11 +318,11 @@ mod tests {
             assert_eq!(
                 eval_reason(arithmetic(&Value::int(a), operator, &Value::int(b)).unwrap_err()),
                 EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(
-                    IntegerOverflow::Binary(IntegerBinaryOverflow {
+                    IntegerOverflow::Binary {
                         operator: fact,
                         left: a,
                         right: b,
-                    })
+                    }
                 ))
             );
         }
@@ -340,13 +337,11 @@ mod tests {
             eval_reason(
                 arithmetic(&Value::float(large), ArithOp::Mul, &Value::int(2)).unwrap_err()
             ),
-            EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary(
-                FloatBinaryOverflow {
-                    operator: BinaryArithmeticOp::Multiply,
-                    left: large,
-                    right: Finite::from(2_i64),
-                }
-            )))
+            EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary {
+                operator: BinaryArithmeticOp::Multiply,
+                left: large,
+                right: Finite::from(2_i64),
+            }))
         );
         assert_eq!(
             eval_reason(
@@ -407,10 +402,10 @@ mod tests {
         };
         assert_eq!(
             eval_reason(error),
-            EvalFailure::Apply(crate::fact::ApplyFailure {
+            EvalFailure::Apply {
                 operation: crate::fact::CallOrForce::Call,
                 found: Found::Int(1)
-            })
+            }
         );
     }
 }

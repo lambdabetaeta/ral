@@ -8,7 +8,7 @@ use ral_core::carrier::{Host, Severed, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason};
+use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::io::ansi::{DIM, RESET};
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
@@ -222,13 +222,11 @@ impl Host for ReplHost {
 
     fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
         match Enquiry::decode(&req).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-                ProtocolFailureDecode {
-                    kind: ProtocolData::Request,
-                    operation: "repl".into(),
-                    cause,
-                },
-            ))))
+            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+                kind: ProtocolData::Request,
+                operation: "repl".into(),
+                cause,
+            })))
         })? {
             Enquiry::Editor(op) => self
                 .editor

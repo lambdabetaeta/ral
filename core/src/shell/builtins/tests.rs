@@ -247,7 +247,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     }
     assert!(
         matches!(super::math::builtin_round(&[Value::float(crate::data::Finite::new(f64::MAX).unwrap()), Value::int(308)]),
-        Err(Break::Error(crate::Error { reason: Reason::Evaluation(f), .. })) if matches!(*f, EvalFailure::Arithmetic(ArithmeticFailure::RoundUnrepresentable(_))))
+        Err(Break::Error(crate::Error { reason: Reason::Evaluation(f), .. })) if matches!(*f, EvalFailure::Arithmetic(ArithmeticFailure::RoundUnrepresentable { .. })))
     );
     assert!(matches!(
         invalid(

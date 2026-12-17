@@ -24,7 +24,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
     DataStep, DecodeCause, DecodeFailure, Expected, InvalidFailure, ProtocolData, ProtocolFailure,
-    ProtocolFailureDecode, Reason, ShapeFailure, UnknownTag, ValueShape,
+    Reason, ShapeFailure, UnknownTag, ValueShape,
 };
 use ral_core::shell::runtime::{Mooring, Settled, no_desk};
 use ral_core::ty::Site;
@@ -83,13 +83,11 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
 
 fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
     let hint = decode_hint(operation, kind, &cause);
-    let error = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-        ProtocolFailureDecode {
-            kind,
-            operation: operation.into(),
-            cause,
-        },
-    ))));
+    let error = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+        kind,
+        operation: operation.into(),
+        cause,
+    })));
     match hint {
         Some(hint) => error.with_hint(hint),
         None => error,

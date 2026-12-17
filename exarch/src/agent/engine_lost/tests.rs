@@ -54,12 +54,10 @@ fn the_sentence_carries_a_path_and_nothing_else() {
 #[test]
 fn the_logged_form_keeps_what_the_sentence_drops() {
     let refused = ral_core::error::Error::new(ral_core::fact::Reason::Protocol(Box::new(
-        ral_core::fact::ProtocolFailure::VersionMismatch(
-            ral_core::fact::ProtocolFailureVersionMismatch {
-                front: 43,
-                engine: 44,
-            },
-        ),
+        ral_core::fact::ProtocolFailure::VersionMismatch {
+            front: 43,
+            engine: 44,
+        },
     )))
     .with_hint("upgrade the engine");
     let lost = EngineLost::running(

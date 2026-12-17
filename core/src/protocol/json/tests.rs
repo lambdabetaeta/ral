@@ -101,9 +101,7 @@ fn reasons() -> Vec<Reason> {
         Reason::Evaluation(Box::new(EvalFailure::WithheldHandle(
             "parent worker".into(),
         ))),
-        Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
-            bytes: u64::MAX.into(),
-        }))),
+        Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::host(&TestCause::Plain("plain host failure".into())),
@@ -261,10 +259,10 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
     );
     assert_eq!(
         *error.cause,
-        DecodeCause::IntegerRange(DecodeIntegerRange {
+        DecodeCause::IntegerRange {
             value: -1,
             target: DecodeIntegerTarget::U32
-        })
+        }
     );
 }
 
@@ -422,10 +420,10 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
     );
     assert_eq!(
         *error.cause,
-        DecodeCause::CaptureOverrun(CaptureOverrun {
+        DecodeCause::CaptureOverrun {
             kept: 2u64.into(),
             total: 1u64.into(),
-        })
+        }
     );
     assert_eq!(
         error.cause.describe(),
@@ -493,7 +491,7 @@ fn malformed_frame_shape_tag_tuple_and_missing_fields_are_typed() {
     );
     assert!(matches!(
         *failure::<Frame>(br#"{"Dispatch":[1]}"#).cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     assert_eq!(
         failure::<Frame>(br#"{"Attach":{}}"#),
@@ -505,7 +503,7 @@ fn malformed_frame_shape_tag_tuple_and_missing_fields_are_typed() {
     ));
     assert!(matches!(
         *failure::<Frame>(b"0").cause,
-        DecodeCause::JsonShape(_)
+        DecodeCause::JsonShape { .. }
     ));
     assert!(matches!(
         from_slice::<Frame>(b"{").unwrap_err(),
@@ -513,17 +511,17 @@ fn malformed_frame_shape_tag_tuple_and_missing_fields_are_typed() {
     ));
     assert!(matches!(
         *failure::<Frame>(br#"{"Ping":1,"Pong":2}"#).cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     let error = failure::<Frame>(br#"{"Ping":18446744073709551616}"#);
     assert_eq!(error.path, [DataStep::Payload("Ping".into())]);
     assert_eq!(
         *error.cause,
-        DecodeCause::JsonNumber(JsonNumberFailure {
+        DecodeCause::JsonNumber {
             text: "18446744073709551616".into(),
             target: JsonNumberTarget::U64,
             cause: JsonNumberFault::OutOfRange
-        })
+        }
     );
 }
 
@@ -558,10 +556,10 @@ fn root_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() 
     assert_eq!(error.path, [DataStep::Field("env".into())]);
     assert_eq!(
         *error.cause,
-        DecodeCause::ReservedEnvironment(ReservedEnvironmentFailure {
+        DecodeCause::ReservedEnvironment {
             name: "PWD".into(),
             reserved: ReservedVar::Pwd
-        })
+        }
     );
     let bytes =
         br#"{"cwd":{"Host":"work"},"grants":[],"env":{"A":"first","A":"last"},"config":"unit"}"#;
@@ -639,9 +637,7 @@ fn finite_base64_and_present_value_paths_cross_all_frame_data_envelopes() {
         assert_eq!(error.path, prefix);
         assert_eq!(
             *error.cause,
-            DecodeCause::FiniteBits(FiniteBitsFailure {
-                bits: f64::NAN.to_bits().into()
-            })
+            DecodeCause::FiniteBits(f64::NAN.to_bits().into())
         );
     }
     let error = failure::<Frame>(br#"{"Event":[1,{"Surface":{"bytes":{"value":"!"}}}]}"#);
@@ -707,10 +703,10 @@ fn report_failure_status_zero_is_domain_failure_and_outside_byte_is_numeric_fail
         );
         assert_eq!(
             *error.cause,
-            DecodeCause::IntegerRange(DecodeIntegerRange {
+            DecodeCause::IntegerRange {
                 value: 0,
                 target: DecodeIntegerTarget::FailureStatus
-            })
+            }
         );
         let error = failure::<Report>(
             format!(r#"{{"{tag}":{{"rendered":"report","status":256{trail}}}}}"#).as_bytes(),
@@ -724,11 +720,11 @@ fn report_failure_status_zero_is_domain_failure_and_outside_byte_is_numeric_fail
         );
         assert_eq!(
             *error.cause,
-            DecodeCause::JsonNumber(JsonNumberFailure {
+            DecodeCause::JsonNumber {
                 text: "256".into(),
                 target: JsonNumberTarget::U8,
                 cause: JsonNumberFault::OutOfRange
-            })
+            }
         );
     }
 }
@@ -750,10 +746,10 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
     assert_eq!(error.path, [DataStep::Field("wall".into())]);
     assert_eq!(
         *error.cause,
-        DecodeCause::DurationOverflow(DurationOverflow {
+        DecodeCause::DurationOverflow {
             seconds: u64::MAX.into(),
             nanos: 1_000_000_000
-        })
+        }
     );
     let mut value = serde_json::to_value(RawRun::from_value(&run())).unwrap();
     value["cleanup_grace"]["unknown"] = json!(true);
@@ -802,10 +798,10 @@ fn typed_probe_refusals_keep_all_causes_in_the_existing_datum_convention() {
     let causes = [
         ProbeFailure::Busy,
         ProbeFailure::WorkerPanicked,
-        ProbeFailure::Unencodable(FrameEncodeFailure::TooLarge(FrameEncodeFailureTooLarge {
+        ProbeFailure::Unencodable(FrameEncodeFailure::TooLarge {
             actual: u64::MAX.into(),
             limit: 100u64.into(),
-        })),
+        }),
     ];
     for cause in causes {
         let event = Event::Reading(Err(cause.clone()));
@@ -863,9 +859,7 @@ fn authored_spawn_grants_remain_unresolved_and_keep_map_pair_duplicates() {
     );
     assert_eq!(
         *error.cause,
-        DecodeCause::FiniteBits(FiniteBitsFailure {
-            bits: f64::INFINITY.to_bits().into()
-        })
+        DecodeCause::FiniteBits(f64::INFINITY.to_bits().into())
     );
 }
 
@@ -1081,7 +1075,7 @@ fn every_admitted_root_rejects_a_wrong_json_shape_without_a_semantic_serde_fallb
         ($type:ty) => {
             assert!(matches!(
                 *failure::<$type>(b"0").cause,
-                DecodeCause::JsonShape(_)
+                DecodeCause::JsonShape { .. }
             ));
         };
     }

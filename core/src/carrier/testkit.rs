@@ -97,9 +97,7 @@ pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
         Reason::Evaluation(Box::new(EvalFailure::WithheldHandle(
             "parent worker".into(),
         ))),
-        Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
-            bytes: u64::MAX.into(),
-        }))),
+        Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::host(&TestCause::Plain("plain host failure".into())),

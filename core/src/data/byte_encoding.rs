@@ -26,31 +26,24 @@ pub(crate) fn encode_base64(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, crate::fact::DecodeFailure> {
-    use crate::fact::{
-        Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
-        Base64FailureInvalidLength, Count, DecodeCause, DecodeFailure,
-    };
+    use crate::fact::{Base64Failure, Count, DecodeCause, DecodeFailure};
     STANDARD.decode(text).map_err(|error| {
         let cause = match error {
-            base64::DecodeError::InvalidByte(index, byte) => {
-                Base64Failure::InvalidByte(Base64FailureInvalidByte {
-                    index: Count::from(index),
-                    byte,
-                })
-            }
+            base64::DecodeError::InvalidByte(index, byte) => Base64Failure::InvalidByte {
+                index: Count::from(index),
+                byte,
+            },
             base64::DecodeError::InvalidLength(length) => {
-                Base64Failure::InvalidLength(Base64FailureInvalidLength {
-                    length: Count::from(length),
-                })
+                Base64Failure::InvalidLength(Count::from(length))
             }
             base64::DecodeError::InvalidLastSymbol {
                 offset,
                 symbol,
                 symbol_value: _,
-            } => Base64Failure::InvalidLastSymbol(Base64FailureInvalidLastSymbol {
+            } => Base64Failure::InvalidLastSymbol {
                 index: Count::from(offset),
                 byte: symbol,
-            }),
+            },
             base64::DecodeError::InvalidPadding => Base64Failure::InvalidPadding,
         };
         DecodeFailure::new(DecodeCause::Base64(cause))
@@ -83,7 +76,7 @@ impl Visitor<'_> for ByteVisitor {
 #[cfg(test)]
 mod tests {
     use crate::data::FOValue;
-    use crate::fact::{DecodeCause, JsonInputFailure, JsonShape, JsonShapeFailure};
+    use crate::fact::{DecodeCause, JsonInputFailure, JsonShape};
 
     #[test]
     fn json_bytes_are_lossless_and_compact() {
@@ -114,10 +107,10 @@ mod tests {
     fn json_byte_arrays_are_refused() {
         assert!(matches!(
             refusal(r#"{"bytes":{"value":[0,128,255]}}"#),
-            DecodeCause::JsonShape(JsonShapeFailure {
+            DecodeCause::JsonShape {
                 found: JsonShape::Array,
                 ..
-            })
+            }
         ));
     }
 
@@ -131,15 +124,15 @@ mod tests {
 
     #[test]
     fn decode_base64_retains_noncanonical_final_symbol() {
-        use crate::fact::{Base64Failure, Base64FailureInvalidLastSymbol, Count, DecodeFailure};
+        use crate::fact::{Base64Failure, Count, DecodeFailure};
 
         assert_eq!(
             super::decode_base64("Zh=="),
             Err(DecodeFailure::new(DecodeCause::Base64(
-                Base64Failure::InvalidLastSymbol(Base64FailureInvalidLastSymbol {
+                Base64Failure::InvalidLastSymbol {
                     index: Count::from_u64(1),
                     byte: b'h',
-                })
+                }
             )))
         );
     }

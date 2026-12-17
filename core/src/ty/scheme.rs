@@ -667,7 +667,7 @@ mod tests {
             root: ValIx(0),
         };
         let err = Scheme::new(empty).unwrap_err();
-        assert!(matches!(*err.cause, DecodeCause::DanglingNode(_)));
+        assert!(matches!(*err.cause, DecodeCause::DanglingNode { .. }));
     }
 
     #[test]

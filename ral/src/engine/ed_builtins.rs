@@ -14,8 +14,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
     DataStep, Expected, FailureCode as _, InvalidCause, InvalidFailure, ProtocolData,
-    ProtocolFailure, ProtocolFailureDecode, Reason, ShapeFailure, UnexpectedPayload, UnknownTag,
-    ValueShape,
+    ProtocolFailure, Reason, ShapeFailure, UnexpectedPayload, UnknownTag, ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
 use ral_core::ty::Site;
@@ -39,13 +38,11 @@ fn answer<T: Datum>(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated
     shell.check(op.flag(), name)?;
     Ok(
         T::decode(&shell.enquire(mooring, op.into().encode())?).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode(
-                ProtocolFailureDecode {
-                    kind: ProtocolData::Answer,
-                    operation: name.into(),
-                    cause,
-                },
-            ))))
+            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+                kind: ProtocolData::Answer,
+                operation: name.into(),
+                cause,
+            })))
         })?,
     )
 }
@@ -884,11 +881,11 @@ mod tests {
         let error = run(Ok(malformed.clone()));
         assert_eq!(
             error.reason,
-            Reason::Protocol(Box::new(ProtocolFailure::Decode(ProtocolFailureDecode {
+            Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Answer,
                 operation: "_ed-parse".into(),
                 cause: CommandAt::decode(&malformed).unwrap_err(),
-            })))
+            }))
         );
         assert_eq!(error.hints(), []);
         assert!(error.context().is_none());

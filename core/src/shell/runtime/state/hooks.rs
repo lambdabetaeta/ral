@@ -13,8 +13,7 @@
 //! handler and what the handler returns, and a keybinding's guard.
 
 use crate::fact::{
-    HookArity, HookNotFunction, HookRef, HookRegistrationFailure, HookSignature, PluginHookRef,
-    Reason, StateFailure, ValueShape,
+    HookRef, HookRegistrationFailure, HookSignature, Reason, StateFailure, ValueShape,
 };
 use crate::io::RunIo;
 use crate::process::RequestedTerminalAccess;
@@ -251,10 +250,10 @@ impl From<&HookName> for HookRef {
     fn from(name: &HookName) -> Self {
         match &name.namespace {
             Namespace::Session => Self::Session(name.name.clone()),
-            Namespace::Plugin(plugin) => Self::Plugin(PluginHookRef {
+            Namespace::Plugin(plugin) => Self::Plugin {
                 plugin: plugin.clone(),
                 hook: name.name.clone(),
-            }),
+            },
         }
     }
 }
@@ -392,23 +391,21 @@ impl RegisterError {
 impl From<&RegisterError> for Reason {
     fn from(error: &RegisterError) -> Self {
         let failure = match error {
-            RegisterError::NotFunction { name, actual } => {
-                HookRegistrationFailure::NotFunction(HookNotFunction {
-                    name: name.into(),
-                    actual: *actual,
-                })
-            }
+            RegisterError::NotFunction { name, actual } => HookRegistrationFailure::NotFunction {
+                name: name.into(),
+                actual: *actual,
+            },
             RegisterError::ArityMismatch {
                 name,
                 expected,
                 actual,
                 signature,
-            } => HookRegistrationFailure::Arity(HookArity {
+            } => HookRegistrationFailure::Arity {
                 name: name.into(),
                 expected: (*expected).into(),
                 actual: (*actual).into(),
                 signature: signature.clone(),
-            }),
+            },
             RegisterError::AlreadyRegistered { name } => {
                 HookRegistrationFailure::AlreadyRegistered(name.into())
             }

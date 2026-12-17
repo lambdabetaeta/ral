@@ -385,7 +385,10 @@ mod tests {
                 crate::fact::DataStep::Field("position".into()),
             ]
         );
-        assert!(matches!(*failure.cause, crate::fact::DecodeCause::Path(_)));
+        assert!(matches!(
+            *failure.cause,
+            crate::fact::DecodeCause::Path { .. }
+        ));
     }
 
     #[test]
@@ -441,7 +444,10 @@ mod tests {
                 crate::fact::DataStep::Field("real".into()),
             ]
         );
-        assert!(matches!(*failure.cause, crate::fact::DecodeCause::Path(_)));
+        assert!(matches!(
+            *failure.cause,
+            crate::fact::DecodeCause::Path { .. }
+        ));
     }
 
     #[test]

@@ -611,7 +611,7 @@ fn guard_refusals_are_portable_and_flags_have_no_audit_observation() {
         Flag::Shell(ShellVerb::Detach),
     ] {
         let refusal = check_flag(&stack, flag, "fixture").unwrap_err();
-        assert!(matches!(refusal, Denial::Flag(_)));
+        assert!(matches!(refusal, Denial::Flag { .. }));
         assert!(refusal.audit_check().is_none());
         assert!(!refusal.missing_allowance());
         assert_eq!(Denial::decode(&refusal.clone().encode()).unwrap(), refusal);

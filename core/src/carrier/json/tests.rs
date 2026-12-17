@@ -8,10 +8,10 @@ use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 use std::time::Duration;
 
 fn frame_encoding() -> FrameEncodeFailure {
-    FrameEncodeFailure::TooLarge(FrameEncodeFailureTooLarge {
+    FrameEncodeFailure::TooLarge {
         actual: u64::MAX.into(),
         limit: 256u64.into(),
-    })
+    }
 }
 
 fn severances() -> Vec<Severed> {
@@ -24,38 +24,38 @@ fn severances() -> Vec<Severed> {
         ConnectionClosed::Eof(ProtocolPeer::Frontend),
         ConnectionClosed::ReaderThreadEnded,
         ConnectionClosed::TransportDropped,
-        ConnectionClosed::Io(ConnectionClosedIo {
+        ConnectionClosed::Io {
             operation: ConnectionOperation::Write,
             cause: crate::io::failure(&std::io::Error::from_raw_os_error(5)),
-        }),
-        ConnectionClosed::Frame(FrameFailure::Partial(FrameFailurePartial {
+        },
+        ConnectionClosed::Frame(FrameFailure::Partial {
             part: FramePart::Body,
             got: 2u64.into(),
             expected: u64::MAX.into(),
-        })),
+        }),
     ] {
         values.push(Severed::Closed(cause));
     }
     for cause in [
-        ConnectionFault::UnexpectedFrame(ConnectionFaultUnexpectedFrame {
+        ConnectionFault::UnexpectedFrame {
             receiver: ProtocolPeer::Frontend,
             phase: ProtocolPhase::AwaitAttach,
             actual: FrameKind::Attach,
-        }),
+        },
         ConnectionFault::ReadingForDispatch,
-        ConnectionFault::ProbeAnswer(ConnectionFaultProbeAnswer {
+        ConnectionFault::ProbeAnswer {
             probe: Probe::PathEntries("/safe".into()),
             cause: DecodeFailure::new(DecodeCause::MissingField("name".into()))
                 .index(u64::MAX.into()),
-        }),
-        ConnectionFault::ProbeRejected(ConnectionFaultProbeRejected {
+        },
+        ConnectionFault::ProbeRejected {
             probe: Probe::Cwd,
             cause: ProbeFailure::Busy,
-        }),
-        ConnectionFault::Unencodable(ConnectionFaultUnencodable {
+        },
+        ConnectionFault::Unencodable {
             operation: ProtocolOperation::Answer,
             cause: frame_encoding(),
-        }),
+        },
         ConnectionFault::WorkersSurvived(u64::MAX.into()),
     ] {
         values.push(Severed::Faulted(cause));
@@ -178,10 +178,10 @@ fn refusal_reason_and_silence_failures_keep_enclosing_payload_paths() {
     assert_eq!(error.path, [DataStep::Payload("Silent".into())]);
     assert_eq!(
         *error.cause,
-        DecodeCause::DurationOverflow(DurationOverflow {
+        DecodeCause::DurationOverflow {
             seconds: u64::MAX.into(),
             nanos: 1_000_000_000,
-        })
+        }
     );
     let back: Severed = json::from_slice(br#"{"Silent":{"secs":2,"nanos":1000000001}}"#).unwrap();
     assert_eq!(back, Severed::Silent(Duration::new(3, 1)));

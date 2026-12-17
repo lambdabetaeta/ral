@@ -14,10 +14,8 @@ use crate::carrier::{
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionClosedIo, ConnectionFault, ConnectionFaultProbeRejected,
-    ConnectionFaultUnencodable, ConnectionFaultUnexpectedFrame, ConnectionOperation, Probe,
-    ProbeFailure, ProtocolFailure, ProtocolFailureUnencodable, ProtocolOperation, ProtocolPeer,
-    ProtocolPhase, Reason,
+    ConnectionClosed, ConnectionFault, ConnectionOperation, Probe, ProbeFailure, ProtocolFailure,
+    ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
 };
 use crate::process::{Fatal, Scope};
 use crate::protocol::channel::{Liveness, WireChannel, WireStream, WriteError, ticks};
@@ -148,13 +146,11 @@ fn spawn_wire_reader(
                                     ProtocolPhase::Attached
                                 }
                             };
-                            severance.latch(Severed::Faulted(ConnectionFault::UnexpectedFrame(
-                                ConnectionFaultUnexpectedFrame {
-                                    receiver: ProtocolPeer::Frontend,
-                                    phase,
-                                    actual: other.kind(),
-                                },
-                            )));
+                            severance.latch(Severed::Faulted(ConnectionFault::UnexpectedFrame {
+                                receiver: ProtocolPeer::Frontend,
+                                phase,
+                                actual: other.kind(),
+                            }));
                             break;
                         }
                     }
@@ -265,10 +261,10 @@ impl WireTransport {
         // Darwin refuses options on a socket whose peer is already gone:
         // the death Linux learns at the first read, learnt here.
         if let Err(e) = deadline {
-            line.sever(Severed::Closed(ConnectionClosed::Io(ConnectionClosedIo {
+            line.sever(Severed::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::SetWriteDeadline,
                 cause: crate::io::failure(&e),
-            })));
+            }));
         }
         let reader = spawn_wire_reader(
             reader_ch,
@@ -297,12 +293,10 @@ impl WireTransport {
         // No session yet to refuse into: the refusal is the attach's verdict.
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Attach(attach)) {
             self.sever(Severed::Refused(WireError::of(&Error::new(
-                Reason::Protocol(Box::new(ProtocolFailure::Unencodable(
-                    ProtocolFailureUnencodable {
-                        operation: ProtocolOperation::Attach,
-                        cause: e,
-                    },
-                ))),
+                Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
+                    operation: ProtocolOperation::Attach,
+                    cause: e,
+                })),
             ))));
             return;
         }
@@ -347,12 +341,10 @@ impl WireTransport {
             return Err(cause);
         }
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Detach) {
-            return Err(self.sever(Severed::Faulted(ConnectionFault::Unencodable(
-                ConnectionFaultUnencodable {
-                    operation: ProtocolOperation::Detach,
-                    cause: e,
-                },
-            ))));
+            return Err(self.sever(Severed::Faulted(ConnectionFault::Unencodable {
+                operation: ProtocolOperation::Detach,
+                cause: e,
+            })));
         }
         self.await_state(SessionState::Ended)
     }
@@ -427,12 +419,11 @@ impl Transport for WireTransport {
         // it — `dispatch_to_report`. A failed write severs and closes the
         // event stream.
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Dispatch(id, Box::new(run))) {
-            let report = Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Unencodable(
-                ProtocolFailureUnencodable {
+            let report =
+                Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Dispatch,
                     cause: e,
-                },
-            ))));
+                })));
             self.ends
                 .events
                 .stash
@@ -445,11 +436,9 @@ impl Transport for WireTransport {
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
         let id = mint_dispatch_id();
-        let rejected = |cause| {
-            ProbeError::Rejected(ConnectionFaultProbeRejected {
-                probe: probe.clone(),
-                cause,
-            })
+        let rejected = |cause| ProbeError::Rejected {
+            probe: probe.clone(),
+            cause,
         };
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Probe(id, probe.clone())) {
             return Err(rejected(ProbeFailure::Unencodable(e)));
@@ -489,12 +478,10 @@ impl Transport for WireTransport {
     fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Error>) {
         let answer = answer.map_err(|e| WireError::of(&e));
         if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Answer(eid, answer)) {
-            let refusal = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Unencodable(
-                ProtocolFailureUnencodable {
-                    operation: ProtocolOperation::Answer,
-                    cause: e,
-                },
-            ))));
+            let refusal = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
+                operation: ProtocolOperation::Answer,
+                cause: e,
+            })));
             let _ = self.write(&Frame::Answer(eid, Err(WireError::of(&refusal))));
         }
     }

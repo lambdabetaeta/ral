@@ -11,19 +11,22 @@ mod wire;
 #[test]
 fn a_rejected_probe_severs_with_its_fault() {
     use super::*;
-    use ral_core::fact::{ConnectionFaultProbeRejected, Probe, ProbeFailure};
+    use ral_core::fact::{Probe, ProbeFailure};
 
-    let fault = ConnectionFaultProbeRejected {
-        probe: Probe::PathBytes("/scratch".into()),
-        cause: ProbeFailure::Busy,
-    };
+    let probe = Probe::PathBytes("/scratch".into());
+    let cause = ProbeFailure::Busy;
     let engine = Engine::child(crate::boot::test_transport());
     let failure = engine
-        .read::<()>(|_| Err(ProbeError::Rejected(fault.clone())))
+        .read::<()>(|_| {
+            Err(ProbeError::Rejected {
+                probe: probe.clone(),
+                cause: cause.clone(),
+            })
+        })
         .unwrap_err();
     assert_eq!(
         failure,
-        Severed::Faulted(ConnectionFault::ProbeRejected(fault))
+        Severed::Faulted(ConnectionFault::ProbeRejected { probe, cause })
     );
     assert_eq!(engine.severed(), Some(failure));
 }
@@ -31,14 +34,14 @@ fn a_rejected_probe_severs_with_its_fault() {
 #[test]
 fn read_severance_and_computation_refusal_keep_the_original_envelope() {
     use super::*;
-    use ral_core::fact::{ProtocolFailure, ProtocolFailureVersionMismatch};
+    use ral_core::fact::ProtocolFailure;
     use ral_core::protocol::WireError;
 
     let original = Error::new(Reason::Protocol(Box::new(
-        ProtocolFailure::VersionMismatch(ProtocolFailureVersionMismatch {
+        ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
-        }),
+        },
     )))
     .with_context("original attach context")
     .with_hint("first")

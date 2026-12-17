@@ -95,15 +95,11 @@ impl From<&NotACwd> for crate::fact::PathFailure {
     }
 }
 
-impl From<&NotACwd> for crate::fact::PathDecodeFailure {
+impl From<&NotACwd> for crate::fact::DecodeCause {
     fn from(error: &NotACwd) -> Self {
-        Self {
+        Self::Path {
             shown: crate::text::quote_native(error.0.as_os_str()),
-            cause: crate::fact::LexicalPathFailure::NotWorkingDirectory(
-                crate::fact::LexicalPathFailureNotWorkingDirectory {
-                    rules: PathRules::HOST,
-                },
-            ),
+            cause: crate::fact::LexicalPathFailure::NotWorkingDirectory(PathRules::HOST),
         }
     }
 }
@@ -113,9 +109,7 @@ impl crate::data::json::JsonDecode for CwdPath {
         value: crate::data::json::JsonRef<'_, '_>,
     ) -> Result<Self, crate::fact::DecodeFailure> {
         let path: String = crate::data::json::decode_structural(value)?;
-        Self::new(path.into()).map_err(|error| {
-            crate::fact::DecodeFailure::new(crate::fact::DecodeCause::Path((&error).into()))
-        })
+        Self::new(path.into()).map_err(|error| crate::fact::DecodeFailure::new((&error).into()))
     }
 }
 
@@ -126,9 +120,7 @@ impl crate::data::json::JsonEncode for CwdPath {
     ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
         let text = utf8(&self.0).map_err(|_| {
             crate::fact::JsonEncodeFailure::new(crate::fact::JsonEncodeCause::NonUnicodePath(
-                crate::fact::JsonEncodeCauseNonUnicodePath {
-                    shown: crate::text::quote_native(self.0.as_os_str()),
-                },
+                crate::text::quote_native(self.0.as_os_str()),
             ))
         })?;
         Ok(crate::data::json::serialize_structural(text, format))
@@ -419,7 +411,7 @@ mod tests {
     #[test]
     fn typed_cwd_json_uses_lexical_validation_and_frozen_json_keeps_its_spelling() {
         use crate::data::json::{from_slice, to_vec};
-        use crate::fact::{DecodeCause, JsonInputFailure, LexicalPathFailure, PathDecodeFailure};
+        use crate::fact::{DecodeCause, JsonInputFailure, LexicalPathFailure};
         let JsonInputFailure::Decode(error) =
             from_slice::<super::CwdPath>(br#""relative""#).unwrap_err()
         else {
@@ -427,10 +419,10 @@ mod tests {
         };
         assert!(matches!(
             *error.cause,
-            DecodeCause::Path(PathDecodeFailure {
+            DecodeCause::Path {
                 cause: LexicalPathFailure::NotWorkingDirectory(_),
                 ..
-            })
+            }
         ));
         let frozen = from_slice::<super::FrozenPath>(br#""relative/../literal""#).unwrap();
         assert_eq!(frozen.as_str(), "relative/../literal");

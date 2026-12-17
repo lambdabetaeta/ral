@@ -7,7 +7,7 @@ use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
     ArithmeticFailure, EvalFailure, Expected, InvalidCause, InvalidFailure, Number, Reason,
-    RoundUnrepresentable, ShapeFailure, ValueShape,
+    ShapeFailure, ValueShape,
 };
 use crate::shell::runtime::{Settled, Value, View, invalid};
 
@@ -62,7 +62,7 @@ pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
         .map(Value::float)
         .ok_or_else(|| {
             Error::new(Reason::Evaluation(Box::new(EvalFailure::Arithmetic(
-                ArithmeticFailure::RoundUnrepresentable(RoundUnrepresentable { value: x, places }),
+                ArithmeticFailure::RoundUnrepresentable { value: x, places },
             ))))
             .into()
         })

@@ -147,11 +147,9 @@ impl RawEnginePath {
                 .map(|path| Self::Host(path.into()))
                 .map_err(|_| {
                     crate::fact::JsonEncodeFailure::new(
-                        crate::fact::JsonEncodeCause::NonUnicodePath(
-                            crate::fact::JsonEncodeCauseNonUnicodePath {
-                                shown: crate::text::quote_native(path.as_os_str()),
-                            },
-                        ),
+                        crate::fact::JsonEncodeCause::NonUnicodePath(crate::text::quote_native(
+                            path.as_os_str(),
+                        )),
                     )
                     .payload("Host")
                 }),

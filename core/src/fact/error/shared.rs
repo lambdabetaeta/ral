@@ -133,7 +133,7 @@ label!(ValueShape);
 
 impl ValueShape {
     #[must_use]
-    pub fn describe(self) -> &'static str {
+    pub(super) fn describe(self) -> &'static str {
         match self {
             Self::Unit => "()",
             Self::Bool => "a boolean",
@@ -250,7 +250,7 @@ label!(DataHead);
 
 impl DataHead {
     #[must_use]
-    pub fn describe(self) -> &'static str {
+    fn describe(self) -> &'static str {
         match self {
             Self::Unit => "()",
             Self::Bool => "a boolean",
@@ -288,7 +288,7 @@ record!(DataKind {
 
 impl DataKind {
     #[must_use]
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         let heads = alternatives(
             &self
                 .heads
@@ -328,7 +328,7 @@ variant!(Expected {
 
 impl Expected {
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Shape(shape) => shape.describe().into(),
             Self::AnyOf(shapes) => alternatives(
@@ -385,7 +385,7 @@ record!(ShapeFailure {
 
 impl ShapeFailure {
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         match &self.expected {
             Expected::BlockNotBuiltin(name) => format!(
                 "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
@@ -468,7 +468,7 @@ label!(EntryNameFailure);
 
 impl EntryNameFailure {
     #[must_use]
-    pub fn describe(self) -> &'static str {
+    pub(super) fn describe(self) -> &'static str {
         match self {
             Self::Empty => "an entry name cannot be empty",
             Self::Dots => "an entry name cannot be . or ..",
@@ -543,7 +543,7 @@ impl RegexCause {
 
 impl RegexFailure {
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         format!(
             "invalid regex {:?}: {}",
             self.pattern,

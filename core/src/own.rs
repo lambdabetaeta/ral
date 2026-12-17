@@ -27,10 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::data::json::{self, JsonDecode, JsonEncode};
-use crate::fact::{
-    IoCause, IoContext, IoLeaf, JsonInputFailure, OwnAct, OwnIoContext, OwnJsonCause, OwnLeaf,
-    OwnLeafDangling, OwnLeafJson, OwnLeafOutside,
-};
+use crate::fact::{IoCause, IoContext, IoLeaf, JsonInputFailure, OwnAct, OwnJsonCause, OwnLeaf};
 
 use self::site::Silent;
 use crate::authority::policy::Ungoverned;
@@ -199,28 +196,28 @@ impl From<&OwnError> for IoCause {
             OwnError::NoBase(kind) => OwnLeaf::NoBase(*kind),
             OwnError::NoCwd(path) => OwnLeaf::NoCwd(crate::text::quote_native(path.as_os_str())),
             OwnError::Linked(path) => OwnLeaf::Linked(crate::text::quote_native(path.as_os_str())),
-            OwnError::Dangling { at, to } => OwnLeaf::Dangling(OwnLeafDangling {
+            OwnError::Dangling { at, to } => OwnLeaf::Dangling {
                 at: crate::text::quote_native(at.as_os_str()),
                 to: crate::text::quote_native(to.as_os_str()),
-            }),
-            OwnError::Outside { at, root } => OwnLeaf::Outside(OwnLeafOutside {
+            },
+            OwnError::Outside { at, root } => OwnLeaf::Outside {
                 at: crate::text::quote_native(at.as_os_str()),
                 root: crate::text::quote_native(root.as_os_str()),
-            }),
+            },
             OwnError::Io { act, at, to, error } => {
-                return crate::io::failure(error).at(IoContext::Owned(OwnIoContext {
+                return crate::io::failure(error).at(IoContext::Owned {
                     act: *act,
                     at: crate::text::quote_native(at.as_os_str()),
                     to: to
                         .as_ref()
                         .map(|to| crate::text::quote_native(to.as_os_str())),
-                }));
+                });
             }
-            OwnError::Json { act, at, cause } => OwnLeaf::Json(OwnLeafJson {
+            OwnError::Json { act, at, cause } => OwnLeaf::Json {
                 act: *act,
                 at: crate::text::quote_native(at.as_os_str()),
                 cause: cause.clone(),
-            }),
+            },
         };
         Self::new(IoLeaf::Owned(leaf))
     }
@@ -1131,11 +1128,11 @@ mod typed_failure_tests {
         assert_eq!(*cause.leaf, IoLeaf::Path(PathIoLeaf::NotHeld));
         assert_eq!(
             cause.context,
-            vec![IoContext::Owned(OwnIoContext {
+            vec![IoContext::Owned {
                 act: OwnAct::Write,
                 at: crate::text::quote_native(OsStr::new("link")),
                 to: Some(crate::text::quote_native(OsStr::new("target")))
-            })]
+            }]
         );
     }
 
@@ -1160,7 +1157,7 @@ mod typed_failure_tests {
                     ..
                 }),
                 ..
-            }) if matches!(cause.as_ref(), DecodeCause::ReservedEnvironment(_))
+            }) if matches!(cause.as_ref(), DecodeCause::ReservedEnvironment { .. })
         ));
         let (name, mut file) = dir
             .create_fresh("syntax-", ".json", Visibility::Secret)

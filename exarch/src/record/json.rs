@@ -22,9 +22,8 @@ use ral_core::data::json::{
     on_json_stack, serialize_structural,
 };
 use ral_core::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, DecodeLength, Done, JsonEncodeCause,
-    JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonShape, JsonShapeFailure, Reason,
-    UnknownField, UnknownTag, WriteOutcome,
+    Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeCause, JsonEncodeFailure,
+    JsonShape, Reason, UnknownField, UnknownTag, WriteOutcome,
 };
 use serde::Serialize;
 
@@ -38,17 +37,17 @@ trait Mirror: Sized {
 }
 
 pub(super) fn shape(value: JsonRef<'_, '_>, expected: &[JsonShape]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::JsonShape(JsonShapeFailure {
+    DecodeFailure::new(DecodeCause::JsonShape {
         expected: expected.to_vec(),
         found: value.shape(),
-    }))
+    })
 }
 
 fn length(expected: CountRule, got: usize) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::Length(DecodeLength {
+    DecodeFailure::new(DecodeCause::Length {
         expected,
         got: got.into(),
-    }))
+    })
 }
 
 pub(super) fn missing(field: &str) -> DecodeFailure {

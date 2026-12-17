@@ -499,12 +499,17 @@ fn failure(bytes: &[u8]) -> DecodeFailure {
     let Reason::Protocol(protocol) = error.reason else {
         panic!("protocol failure")
     };
-    let ProtocolFailure::Decode(failure) = *protocol else {
+    let ProtocolFailure::Decode {
+        kind,
+        operation,
+        cause,
+    } = *protocol
+    else {
         panic!("one decode envelope")
     };
-    assert_eq!(failure.kind, ProtocolData::Parent);
-    assert_eq!(failure.operation, "child");
-    failure.cause
+    assert_eq!(kind, ProtocolData::Parent);
+    assert_eq!(operation, "child");
+    cause
 }
 
 fn value_failure(value: &serde_json::Value) -> DecodeFailure {
@@ -518,7 +523,7 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
     }
     assert!(matches!(
         *failure(b"false").cause,
-        DecodeCause::JsonShape(_)
+        DecodeCause::JsonShape { .. }
     ));
     let mut value = envelope();
     value["terms"]["stack_limit"] = json!(false);
@@ -530,7 +535,7 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
             DataStep::Field("stack_limit".into())
         ]
     );
-    assert!(matches!(*error.cause, DecodeCause::JsonShape(_)));
+    assert!(matches!(*error.cause, DecodeCause::JsonShape { .. }));
     let mut value = envelope();
     value["context"]["handlers"] = json!([{
         "entries": [["bad", {"tags": [], "foot": {"not-a-foot": null}}]],
@@ -646,7 +651,7 @@ fn raw_context_compact_pretty_and_positional_forms_add_no_defaults() {
     raw_context(&serde_json::to_vec(&positional).unwrap()).unwrap();
     assert!(matches!(
         *context_failure(&json!(&positional[..4])).cause,
-        DecodeCause::Length(_)
+        DecodeCause::Length { .. }
     ));
     let mut missing = value;
     missing.as_object_mut().unwrap().remove("args");
@@ -691,7 +696,7 @@ fn raw_context_duplicates_unknown_fields_and_environment_replacement_are_structu
         let error = context_failure(&value);
         assert_eq!(error.path, [DataStep::Field("env_overrides".into())]);
         assert!(
-            matches!(*error.cause, DecodeCause::ReservedEnvironment(cause) if cause.name == name && cause.reserved == reserved)
+            matches!(*error.cause, DecodeCause::ReservedEnvironment { name: actual, reserved: actual_reserved } if actual == name && actual_reserved == reserved)
         );
     }
     let mut value = context_envelope();
@@ -708,7 +713,7 @@ fn raw_context_validates_cwd_and_prefixes_grant_paths() {
     value["cwd"] = json!("relative");
     let error = context_failure(&value);
     assert_eq!(error.path, [DataStep::Field("cwd".into())]);
-    assert!(matches!(*error.cause, DecodeCause::Path(_)));
+    assert!(matches!(*error.cause, DecodeCause::Path { .. }));
     let mut value = context_envelope();
     let unwalked = format!("{}/../unwalked", value["cwd"].as_str().unwrap());
     value["cwd"] = json!(unwalked);
@@ -733,7 +738,7 @@ fn raw_context_validates_cwd_and_prefixes_grant_paths() {
             DataStep::Field("real".into()),
         ]
     );
-    assert!(matches!(*error.cause, DecodeCause::Path(_)));
+    assert!(matches!(*error.cause, DecodeCause::Path { .. }));
 }
 
 #[test]
@@ -787,7 +792,7 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
         ]
     );
     assert!(
-        matches!(*error.cause, DecodeCause::FiniteBits(cause) if cause.bits == Count::from_u64(f64::INFINITY.to_bits()))
+        matches!(*error.cause, DecodeCause::FiniteBits(bits) if bits == Count::from_u64(f64::INFINITY.to_bits()))
     );
     value["handlers"][0]["entries"][0][1]["foot"] = json!({"Float": (-0.0f64).to_bits()});
     raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
@@ -801,7 +806,7 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
                 parent
             })
             .cause,
-            DecodeCause::UnresolvedRow(_)
+            DecodeCause::UnresolvedRow { .. }
         ),
         "the handler adapter, not RawContext, resolves rows"
     );

@@ -119,12 +119,17 @@ fn refused(document: &Json) -> DecodeFailure {
     let Reason::Protocol(protocol) = error.reason else {
         panic!("IR admission must return a protocol failure")
     };
-    let ProtocolFailure::Decode(failure) = *protocol else {
+    let ProtocolFailure::Decode {
+        kind,
+        operation,
+        cause,
+    } = *protocol
+    else {
         panic!("IR admission must have exactly one protocol decode wrapper")
     };
-    assert_eq!(failure.kind, ProtocolData::Parent);
-    assert_eq!(failure.operation, "child");
-    failure.cause
+    assert_eq!(kind, ProtocolData::Parent);
+    assert_eq!(operation, "child");
+    cause
 }
 
 fn refuses_comp_probe(item: CompKind, inside: Vec<DataStep>) {

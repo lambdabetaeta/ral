@@ -11,10 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::data::FOValue;
 use crate::error::Error;
-use crate::fact::{
-    InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, ProtocolFailureVersionMismatch,
-    Reason,
-};
+use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
 use crate::path::CwdPath;
 use crate::process::{CancelCause, DurableRoot, RootCause, Scope, ScopeNode};
 use crate::protocol::channel::WriteError;
@@ -93,10 +90,10 @@ fn resolve_installer<'a>(
 ) -> Result<&'a EngineInstaller, Error> {
     if proto_version != PROTOCOL_VERSION {
         return Err(Error::new(Reason::Protocol(Box::new(
-            ProtocolFailure::VersionMismatch(ProtocolFailureVersionMismatch {
+            ProtocolFailure::VersionMismatch {
                 front: proto_version,
                 engine: PROTOCOL_VERSION,
-            }),
+            },
         ))));
     }
     installers
@@ -331,12 +328,10 @@ mod tests {
             Ok(_) => panic!("a mismatched protocol version must be refused"),
             Err(msg) => assert_eq!(
                 msg.reason,
-                Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch(
-                    ProtocolFailureVersionMismatch {
-                        front: PROTOCOL_VERSION + 1,
-                        engine: PROTOCOL_VERSION,
-                    }
-                ),))
+                Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch {
+                    front: PROTOCOL_VERSION + 1,
+                    engine: PROTOCOL_VERSION,
+                }))
             ),
         }
     }

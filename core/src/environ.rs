@@ -286,7 +286,8 @@ mod tests {
                     ..
                 })) if matches!(
                     cause.as_ref(),
-                    crate::fact::DecodeCause::ReservedEnvironment(failure) if failure.name == name
+                    crate::fact::DecodeCause::ReservedEnvironment { name: actual, .. }
+                        if actual == name
                 )
             ));
         }
@@ -409,12 +410,10 @@ impl EnvVars {
             .find_map(|key| Reserved::of(key).map(|reserved| (key.clone(), reserved)))
         {
             return Err(crate::fact::DecodeFailure::new(
-                crate::fact::DecodeCause::ReservedEnvironment(
-                    crate::fact::ReservedEnvironmentFailure {
-                        name,
-                        reserved: reserved.into(),
-                    },
-                ),
+                crate::fact::DecodeCause::ReservedEnvironment {
+                    name,
+                    reserved: reserved.into(),
+                },
             ));
         }
         Ok(Self(map))
@@ -457,7 +456,7 @@ mod json_tests {
                 panic!("syntax")
             };
             assert!(
-                matches!(*error.cause, DecodeCause::ReservedEnvironment(cause) if cause.name == key)
+                matches!(*error.cause, DecodeCause::ReservedEnvironment { name, .. } if name == key)
             );
         }
         assert_eq!(
