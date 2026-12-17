@@ -357,7 +357,7 @@ impl Shell {
     ///
     /// # Errors
     /// The cwd is not Unicode.
-    pub fn marshal(&self, grant: &SpawnGrant) -> Result<crate::marshal::Marshalled, Error> {
+    pub fn marshal(&self, grant: &SpawnGrant) -> Result<crate::protocol::Marshalled, Error> {
         let image = Image {
             env: self.env.clone(),
             context: self
@@ -377,7 +377,7 @@ impl Shell {
     /// The parent does not read back, or the grant's narrowing refuses it.
     pub(crate) fn child_of(
         runtime: Arc<Runtime>,
-        parent: &crate::marshal::Marshalled,
+        parent: &crate::protocol::Marshalled,
         narrow: GrantNarrower,
     ) -> Result<Self, Error> {
         let (image, grant) = crate::marshal::read(&runtime, parent)?;

@@ -3,7 +3,7 @@ use super::{
     WithSpan, ast, wrap_binds,
 };
 
-impl Elaborator<'_> {
+impl<E> Elaborator<'_, E> {
     /// Nest `if`/`elsif`/`else` into `CompKind::If`, elaborating in source
     /// order.  The first cond always runs, so its hoists join the caller's
     /// `binds`; every later cond's are wrapped inside the `else_` computation

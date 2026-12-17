@@ -3,9 +3,10 @@
 use super::control::JoinArm;
 use super::{ArgvBoundary, Generator, eta_exec, exec_node, written};
 use crate::ir::{
-    Argv, CommandName, CommandWord, Comp, CompKind, Exec, Redirects, ThunkNode, Val, ValListElem,
+    Argv, CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::Redirects;
 use crate::ty::{Head, Scheme, Site};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
 use crate::typecheck::error::{Reason, SpreadHead, TypeErrorKind};

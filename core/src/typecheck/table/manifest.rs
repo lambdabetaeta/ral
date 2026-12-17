@@ -4,8 +4,7 @@
 //! is checked against what the dispatcher passes it and reads back.
 
 use super::{Holds, Key, Table, Vocab, returning};
-use crate::fact::Vocabulary;
-use crate::shell::runtime::{Guard, KeyPress, hook_events};
+use crate::fact::{Guard, KeyPress, Vocabulary, hook_events};
 use crate::ty::{Binders, CompTy, Ty, Typed, closed_record};
 use crate::typecheck::error::{Collection, Reason};
 
@@ -122,7 +121,7 @@ mod tests {
 
     #[test]
     fn a_hook_tags_payload_is_its_events_handler() {
-        use crate::shell::runtime::{BufferChange, Candidate, Chpwd, CommandAt, PostExec, PreExec};
+        use crate::fact::{BufferChange, Candidate, Chpwd, CommandAt, PostExec, PreExec};
         use crate::ty::{Binders, CompTyNode, Grade, Ty, TyNode, Typed};
         let events = [
             ("buffer-change", BufferChange::ty(), Ty::unit()),

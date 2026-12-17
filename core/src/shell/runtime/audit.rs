@@ -12,20 +12,8 @@ mod observation;
 
 use super::{Prov, Value, outcome_value};
 use crate::fact::{ErrorFact, Observation};
+pub use crate::protocol::CapturePolicy;
 use crate::source::CallSite;
-use serde::{Deserialize, Serialize};
-
-/// Whether per-command bytes are teed into audit observations.  `Off` lets fd
-/// 1 and fd 2 stream live, unbuffered; `Bytes` installs the tee that
-/// `shell::exec::capture` wraps each command in.
-///
-/// Ordered by how much it keeps.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum CapturePolicy {
-    #[default]
-    Off,
-    Bytes,
-}
 
 /// Observations detached from a trail — a sandboxed child or a stage thread
 /// hands some up across its boundary, and the receiving side merges them

@@ -4,8 +4,8 @@ use crate::bus::Emitter;
 use crate::card::testkit::card_value;
 use crate::record::{ChildStatus, Display, Record};
 use ral_core::carrier::Severed;
+use ral_core::fact::WorkerState;
 use ral_core::process::DurableRoot;
-use ral_core::protocol::probe::WorkerState;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use std::time::{Duration, Instant};
 

@@ -7,7 +7,6 @@ pub mod ansi;
 mod bounded;
 pub(crate) mod child;
 mod edge;
-pub(crate) mod frame;
 mod poll;
 mod regime;
 mod sink;
@@ -17,7 +16,6 @@ mod streams;
 pub mod terminal;
 pub use bounded::read_bounded;
 pub(crate) use edge::Edge;
-pub use frame::{FrameDump, FrameReadError};
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;
 #[cfg(windows)]

@@ -391,7 +391,7 @@ mod durability_tests {
         let report = dispatch_to_report(
             &transport,
             crate::protocol::Run {
-                trail: Some(crate::shell::runtime::CapturePolicy::Off),
+                trail: Some(crate::protocol::CapturePolicy::Off),
                 ..crate::protocol::Run::captured(
                     "echo before; protocol-panic-now",
                     crate::source::SourceOrigin::named("<test>"),

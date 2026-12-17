@@ -4,109 +4,15 @@
 //! An answer outside its probe's shape is the engine breaking the protocol,
 //! and severs the carrier that heard it ([`crate::carrier`]).
 
-use crate::fact::{DecodeCause, DecodeFailure, JsonInputFailure};
-
 use crate::authority::grant::value::LayerValue;
 use crate::authority::policy::{GrantLayer, GrantStack};
 use crate::data::datum::Datum;
-use crate::data::{Bytes, FOValue, Finite};
-use crate::shell::concurrency::Sample;
-use crate::shell::runtime::{Done, Owner, Value};
-use crate::ty::{Ty, Typed, closed_record};
-use crate::{memoized_ty, record, variant};
+use crate::data::{Bytes, FOValue};
+use crate::fact::{DecodeCause, DecodeFailure, JsonInputFailure};
+use crate::{record, variant};
 
-/// Where a listed worker is in its lifecycle: a consumed worker has left the
-/// registry, so no row names one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkerState {
-    Running,
-    Stopping,
-    Ready(Done),
-}
-
-impl WorkerState {
-    /// Whether the result is still to be claimed.
-    pub fn unclaimed(&self) -> bool {
-        !matches!(self, Self::Stopping)
-    }
-}
-
-variant!(typed WorkerState {
-    Running: "running",
-    Stopping: "stopping",
-    Ready(Done): "ready",
-});
-
-/// One row of the worker table: data, never a handle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerRow {
-    pub id: u64,
-    pub title: String,
-    pub owner: Owner,
-    pub state: WorkerState,
-    /// Unix seconds.
-    pub started: i64,
-    /// Seconds, so far or in total.
-    pub elapsed: Finite,
-    /// Unix seconds.
-    pub settled: Option<i64>,
-    /// Ral calls until a settled row's retention expires; `None` while it
-    /// runs, or with no retention armed.  A host figure: the probe's only.
-    pub retention_left: Option<u64>,
-}
-
-record!(WorkerRow {
-    id: "id",
-    title: "title",
-    owner: "owner",
-    state: "state",
-    started: "started",
-    elapsed: "elapsed",
-    settled: "settled",
-    retention_left: "retention-left",
-});
-
-/// The ral record [`WorkerRow::ral_value`] builds, not the probe's encoding.
-impl Typed for WorkerRow {
-    fn ty() -> Ty {
-        memoized_ty!(closed_record(&[
-            ("id", u64::ty()),
-            ("title", String::ty()),
-            ("owner", Owner::ty()),
-            ("state", WorkerState::ty()),
-            ("started", i64::ty()),
-            ("elapsed", Finite::ty()),
-            ("settled", Option::<i64>::ty()),
-        ]))
-    }
-}
-
-impl WorkerRow {
-    /// The row as ral reads it: every field but the host's `retention_left`.
-    pub fn ral_value(&self) -> Value {
-        let FOValue::Map { mut entries } = self.clone().encode() else {
-            unreachable!("a record encodes as a map");
-        };
-        entries.retain(|(k, _)| k != "retention-left");
-        Value::from(FOValue::Map { entries })
-    }
-}
-
-/// One adopted command's remnants: data, never a capability to end them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemnantRow {
-    pub command: String,
-    /// `pids.current` at the probe: threads count.
-    pub tasks: u64,
-    /// A kill that left it populated within the grace.
-    pub unkilled: bool,
-}
-
-record!(RemnantRow {
-    command: "command",
-    tasks: "tasks",
-    unkilled: "unkilled",
-});
+pub use crate::fact::{WorkerRow, WorkerState};
+pub use crate::process::domain::RemnantRow;
 
 /// One binding in scope, rendered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,17 +60,6 @@ variant!(HandleStatus {
     Consumed: "consumed",
     Withheld: "withheld",
 });
-
-impl From<Sample<()>> for HandleStatus {
-    fn from(sample: Sample<()>) -> Self {
-        match sample {
-            Sample::Running(()) => Self::Running,
-            Sample::Stopping => Self::Stopping,
-            Sample::Ready(()) => Self::Ready,
-            Sample::Consumed => Self::Consumed,
-        }
-    }
-}
 
 /// Opaque to ral: the stack crosses in the codec `Root.grants` and a
 /// marshalled parent use.
@@ -240,7 +135,10 @@ record!(PathEntry {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::data::Finite;
     use crate::environ::EnvVars;
+    use crate::fact::{Done, Owner};
+    use crate::shell::concurrency::Sample;
 
     /// A row missing a field is named, never defaulted.
     #[test]

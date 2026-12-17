@@ -16,7 +16,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{InvariantFailure, IoOperation, IoSubject, Reason};
-use ral_core::marshal::Marshalled;
+use ral_core::protocol::Marshalled;
 use ral_core::shell::runtime::no_desk;
 use std::sync::Arc;
 

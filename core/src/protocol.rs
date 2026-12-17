@@ -5,27 +5,138 @@
 //! teardown, while EOF initiates it. Dispatch carries one whole run, Event flows
 //! engine to front-end, and Control flows front-end to engine. The carriers
 //! that interpret the algebra are [`crate::carrier`]'s.
-use crate::fact::{ErrorFact, ExitCode as _, FrameKind, Probe, ProbeFailure, Reason};
-use serde::{Deserialize, Serialize};
-use std::num::NonZeroU8;
-
-use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
 use crate::error::Error;
+use crate::fact::{
+    DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookRef, Probe, ProbeFailure, Reason,
+};
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
-use crate::shell::runtime::CapturePolicy;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::num::NonZeroU8;
 
 pub mod channel;
+pub(crate) mod frame;
 pub(crate) mod json;
 pub mod probe;
+pub use frame::{FrameDump, FrameReadError};
 
 /// The engine's contract with the host: frames and command confinement.
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
 pub const PROTOCOL_VERSION: u32 = 56;
+
+// ── Wire policies & identity ──────────────────────────────────────────
+
+/// Whether per-command bytes are teed into audit observations.  `Off` lets fd
+/// 1 and fd 2 stream live, unbuffered; `Bytes` installs the tee that
+/// `shell::exec::capture` wraps each command in.
+///
+/// Ordered by how much it keeps.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CapturePolicy {
+    #[default]
+    Off,
+    Bytes,
+}
+
+/// Whether a `spawn` must name its work: a host's legibility policy, refused
+/// at the spawn step before any birth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TitlePolicy {
+    Optional,
+    Required,
+}
+
+/// Which namespace a hook lives in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Namespace {
+    Session,
+    /// The unique name a plugin was loaded under.
+    Plugin(String),
+}
+
+/// Fully-qualified name of a registered hook.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HookName {
+    pub(crate) namespace: Namespace,
+    pub name: String,
+}
+
+impl HookName {
+    pub fn session(name: impl Into<String>) -> Self {
+        Self {
+            namespace: Namespace::Session,
+            name: name.into(),
+        }
+    }
+
+    pub fn plugin(plugin_id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            namespace: Namespace::Plugin(plugin_id.into()),
+            name: name.into(),
+        }
+    }
+
+    /// How a fault in this hook's run is attributed.
+    pub(crate) fn fault_label(&self) -> String {
+        match &self.namespace {
+            Namespace::Session => self.name.clone(),
+            Namespace::Plugin(id) => format!("plugin '{id}' hook '{}'", self.name),
+        }
+    }
+}
+
+impl fmt::Display for HookName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.namespace {
+            Namespace::Session => write!(f, "{}", self.name),
+            Namespace::Plugin(id) => write!(f, "{}/{}", id, self.name),
+        }
+    }
+}
+
+impl From<&HookName> for HookRef {
+    fn from(name: &HookName) -> Self {
+        match &name.namespace {
+            Namespace::Session => Self::Session(name.name.clone()),
+            Namespace::Plugin(plugin) => Self::Plugin {
+                plugin: plugin.clone(),
+                hook: name.name.clone(),
+            },
+        }
+    }
+}
+
+/// A shell's image and a spawn's grant as one JSON document. The host relays
+/// it unread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marshalled(pub(crate) Bytes);
+
+impl Datum for Marshalled {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
+        Bytes::decode(value).map(Self)
+    }
+}
+
+impl Marshalled {
+    pub(crate) fn from_base64(value: &str) -> Result<Self, DecodeFailure> {
+        Bytes::from_base64(value).map(Self)
+    }
+
+    pub(crate) fn to_base64(&self) -> String {
+        self.0.to_base64()
+    }
+}
 
 // ── Dispatch identity ─────────────────────────────────────────────────
 
@@ -130,7 +241,7 @@ pub struct EngineSpec {
 pub enum Origin {
     Root(Root),
     /// A child's parent, marshalled.
-    Child(crate::marshal::Marshalled),
+    Child(Marshalled),
 }
 
 /// What only a root is told: the session it starts from.
@@ -212,7 +323,7 @@ impl Attach {
     }
 
     /// A child's attach: `engine`, then its parent, marshalled.
-    pub fn child(engine: EngineSpec, parent: crate::marshal::Marshalled) -> Self {
+    pub fn child(engine: EngineSpec, parent: Marshalled) -> Self {
         Self {
             engine,
             origin: Origin::Child(parent),
@@ -244,7 +355,7 @@ pub struct Run {
     /// retention never block admission.
     pub worker_cap: Option<usize>,
     /// Whether a `spawn` must name its work, checked at the spawn step.
-    pub worker_title: crate::shell::runtime::TitlePolicy,
+    pub worker_title: TitlePolicy,
     pub io: RunIo,
     pub terminal: RequestedTerminalAccess,
     pub stdin: RunStdin,
@@ -279,7 +390,7 @@ impl Run {
             wall: None,
             cleanup_grace: crate::process::DEFAULT_CLEANUP_GRACE,
             worker_cap: None,
-            worker_title: crate::shell::runtime::TitlePolicy::Optional,
+            worker_title: TitlePolicy::Optional,
             io: RunIo::Inherit,
             terminal: RequestedTerminalAccess::Leased,
             stdin: RunStdin::Inherit,
@@ -297,7 +408,7 @@ pub enum Program {
     /// Compile as a source run, but do not evaluate or renew binding leases.
     Check(String),
     Hook {
-        name: crate::shell::runtime::HookName,
+        name: HookName,
         args: Vec<FOValue>,
     },
 }

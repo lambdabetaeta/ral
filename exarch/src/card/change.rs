@@ -87,7 +87,7 @@ mod tests {
     use super::*;
     use ral_core::data::Bytes;
     use ral_core::fact::Write;
-    use ral_core::ir::WriteMode;
+    use ral_core::syntax::WriteMode;
 
     fn write(old: Option<&[u8]>, new: Option<&[u8]>, outcome: WriteOutcome) -> Observed {
         Observed::Write(Write {

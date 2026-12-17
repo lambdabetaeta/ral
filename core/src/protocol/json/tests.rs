@@ -39,7 +39,7 @@ fn attach() -> Attach {
 fn run() -> Run {
     Run::captured(
         Program::Hook {
-            name: crate::shell::runtime::HookName::session("hook"),
+            name: HookName::session("hook"),
             args: vec![FOValue::Map {
                 entries: vec![
                     ("same".into(), FOValue::Int { value: 1 }),
@@ -865,7 +865,6 @@ fn authored_spawn_grants_remain_unresolved_and_keep_map_pair_duplicates() {
 
 #[test]
 fn a_child_parent_stays_opaque_until_the_child_reads_it() {
-    use crate::marshal::Marshalled;
     let parent = Marshalled::decode(&crate::data::Bytes::from(&b"not JSON"[..]).encode())
         .expect("bytes are marshalled");
     let attach = Attach::child(attach().engine, parent);
@@ -988,7 +987,7 @@ fn completed_deep_data_prefixes_are_drained_when_later_elements_or_durations_fai
             items: vec![value].into(),
         });
         let program = Program::Hook {
-            name: crate::shell::runtime::HookName::session("deep"),
+            name: HookName::session("deep"),
             args: vec![value],
         };
         let mut raw = RawRun::from_value(&Run::captured(

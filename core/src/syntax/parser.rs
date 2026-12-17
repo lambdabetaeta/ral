@@ -13,11 +13,7 @@
 //! produced for the block — no re-lex, no substring round trip — whose
 //! operands are the ordinary atoms of the value grammar.
 
-use crate::ir::{
-    ArithOp, BinaryOp, FieldPattern, Pattern, Redirect, Redirects, StdinSource, WriteMode,
-};
 use crate::source::{Span, Spanned};
-use crate::syntax::CONTROL_OPERATORS;
 use crate::syntax::ast::{
     Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Options, RecordEntry, ScopeAst,
     Stmt, Word, WordLiteral,
@@ -26,6 +22,10 @@ use crate::syntax::lexer::{
     self, LexError, LexErrorKind, Lexeme, Operator, RedirectOp, StringPart, Token,
 };
 use crate::syntax::numeral::{self, Shape};
+use crate::syntax::{
+    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
+    WriteMode,
+};
 use crate::text::plural;
 use std::fmt;
 

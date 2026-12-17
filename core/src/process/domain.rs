@@ -17,6 +17,22 @@ pub(crate) use linux::{Admission, Domain, Session, enclosing};
 #[cfg(seccomp)]
 pub(in crate::process) use linux::{cgroup_dir, cgroup_name, write_control};
 
+/// One adopted command's remnants: data, never a capability to end them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemnantRow {
+    pub command: String,
+    /// `pids.current` at the probe: threads count.
+    pub tasks: u64,
+    /// A kill that left it populated within the grace.
+    pub unkilled: bool,
+}
+
+crate::record!(RemnantRow {
+    command: "command",
+    tasks: "tasks",
+    unkilled: "unkilled",
+});
+
 /// What a command's remnants were at adoption, for the ready boundary.
 pub(crate) struct Adoption {
     pub(crate) command: String,
@@ -139,7 +155,7 @@ impl Session {
         match *self {}
     }
 
-    pub(crate) fn remnants(&self) -> Vec<crate::protocol::probe::RemnantRow> {
+    pub(crate) fn remnants(&self) -> Vec<RemnantRow> {
         match *self {}
     }
 }

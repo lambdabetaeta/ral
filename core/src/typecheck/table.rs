@@ -712,7 +712,12 @@ mod tests {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let top = match elaborate(&ast, [], None, &mut crate::compile::no_modules) {
             Ok(top) => top,
-            Err(crate::compile::CompileError::Types(errors)) => return errors,
+            Err(crate::elaborator::Refusal::DuplicateFields(fields)) => {
+                return fields
+                    .into_iter()
+                    .map(|(label, at)| TypeError::duplicate_field(&label, at))
+                    .collect();
+            }
             Err(e) => panic!("elaborate error in {src:?}: {e:?}"),
         };
         typecheck(

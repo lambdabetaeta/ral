@@ -7,17 +7,10 @@
 //! onto, so a span rides with the value rather than the parent; `None`
 //! means the node is synthetic — a builtin, the prelude, generated code.
 
-mod op;
-mod pattern;
-mod redirect;
-
-pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
-pub use pattern::{FieldPattern, Pattern};
-pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
-
 use crate::data::{Finite, Str};
 use crate::path::TildePath;
 use crate::source::{SourceOrigin, Span, Spanned};
+use crate::syntax::{BinaryOp, Name, Pattern, Redirects};
 use crate::ty::Site;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -73,11 +66,6 @@ impl IrData for RuntimeData {
 }
 
 // ── Values ──────────────────────────────────────────────────────────────
-
-/// An identifier the IR binds or mentions: a variable, a pattern name, a
-/// bare command head, a variant label. Shared, not copied — a bind, a
-/// capture and a label clone a pointer.
-pub type Name = Arc<str>;
 
 /// A binder only the compiler writes: no source text can name it.
 pub(crate) fn synthetic(tag: &str, n: usize) -> Name {

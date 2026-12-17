@@ -14,7 +14,6 @@
 use crate::authority::policy::FsOp;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
-use crate::ir::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
     open_discard,
@@ -23,6 +22,7 @@ use crate::shell::runtime::{
     Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome, invalid,
 };
 use crate::source::Span;
+use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::fs::File;

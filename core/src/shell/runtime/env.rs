@@ -1,7 +1,8 @@
 //! [`Env`], the finite map a thunk captures.
 
 use super::Value;
-use crate::ir::{Name, Occ};
+use crate::ir::Occ;
+use crate::syntax::Name;
 use crate::ty::Scheme;
 use either::Either;
 use rustc_hash::FxBuildHasher;

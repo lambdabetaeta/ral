@@ -2,15 +2,27 @@
 //! on raw source text.
 
 pub mod ast;
-pub(crate) mod group;
 pub mod highlight;
 pub mod lexer;
 pub(crate) mod numeral;
+mod op;
 pub mod parser;
+mod pattern;
 pub(crate) mod quote;
+mod redirect;
 mod report;
 
+pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
+pub use pattern::{FieldPattern, Pattern};
 pub use quote::{is_bare_word, quote_word};
+pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
+
+use std::sync::Arc;
+
+/// An identifier the syntax and IR bind or mention: a variable, a pattern name,
+/// a bare command head, a variant label. Shared, not copied — a bind, a capture
+/// and a label clone a pointer.
+pub type Name = Arc<str>;
 
 /// The control operators: the stage heads `parse_control_op` reads.
 pub(crate) const CONTROL_OPERATORS: [&str; 8] = [

@@ -6,10 +6,9 @@
 //! `populated 0` stays empty. An `ENOENT` under a held directory means the
 //! cgroup was removed, so it holds nothing.
 
-use super::{Adoption, News};
+use super::{Adoption, News, RemnantRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
 use crate::process::site::Silent;
-use crate::protocol::probe::RemnantRow;
 use crate::site::site;
 use crate::sync::LockExt;
 use guest_abi::layout::{CGROUP_MOUNT, DETACHED_CGROUP, EXEC_TREE};

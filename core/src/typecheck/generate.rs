@@ -15,9 +15,10 @@ use super::table::{self, Table};
 use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
 use crate::ir::{
     Argv, CommandName, CommandWord, Comp, CompKind, Exec, FieldMap, Fields, FieldsNode, GroupNode,
-    Name, Pattern, Phrase, Prim, Redirects, Val, ValListElem, is_synthetic, synthetic,
+    Phrase, Prim, Val, ValListElem, is_synthetic, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Head, Label, RefusedArg, Scheme, Site};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -933,9 +934,9 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::FieldPattern;
     use crate::path::TildePath;
     use crate::source::FileId;
+    use crate::syntax::FieldPattern;
     use crate::syntax::parser::parse;
     use crate::ty::{CompTy, Ty};
     use crate::typecheck::{Manifest, WeakSource};

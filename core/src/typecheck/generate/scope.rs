@@ -2,8 +2,9 @@
 
 use super::control::JoinArm;
 use super::{Expected, Generator, Owed, written};
-use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
+use crate::ir::{Comp, CompKind, Fields, FieldsNode, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::Pattern;
 use crate::ty::{Binders, Ty};
 use crate::typecheck::builtins::{Arm, audit_record};
 use crate::typecheck::error::{Reason, TypeErrorKind, Unwritten};
@@ -381,8 +382,9 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord, Name, Redirects};
+    use crate::ir::{Argv, CommandName, CommandWord};
     use crate::source::FileId;
+    use crate::syntax::{Name, Redirects};
     use crate::ty::Ty;
     use crate::typecheck::generate::tests::{generator, refused, shown, solved};
     use crate::typecheck::generate::{exec_node, lambda_comp};

@@ -228,7 +228,7 @@ pub fn wire_write_frame(
 /// The read's own failure.
 pub fn wire_read_frame(
     channel: &mut WireChannel,
-) -> Result<Option<Frame>, crate::io::FrameReadError> {
+) -> Result<Option<Frame>, crate::protocol::FrameReadError> {
     channel.read_frame()
 }
 

@@ -1,9 +1,9 @@
 use super::{
-    Arc, Argv, Ast, CommandName, CommandWord, Comp, CompKind, Elaborator, Exec, Head, ParseError,
-    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan,
+    Arc, Argv, Ast, CommandName, CommandWord, Comp, CompKind, Elaborator, Exec, Head, Pattern,
+    Redirects, Refusal, Spanned, Val, ValListElem, WithSpan,
 };
 
-impl Elaborator<'_> {
+impl<E> Elaborator<'_, E> {
     /// Every name-dispatched head (`bare`, `^name`, `./path`, `~/path`) funnels
     /// through here.
     fn exec(&self, head: CommandWord, argv: Argv, redirects: Redirects<Val>) -> Comp {
@@ -105,8 +105,7 @@ impl Elaborator<'_> {
             .map(|elem| match elem {
                 ValListElem::Single(arg) => arg,
                 ValListElem::Spread(arg) => {
-                    let (message, hint) = crate::typecheck::spread_into_application();
-                    self.refuse(ParseError::new(arg.span, message).with_hint(hint));
+                    self.refuse(Refusal::Spread(arg.span));
                     arg
                 }
             })

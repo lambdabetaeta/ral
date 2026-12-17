@@ -10,9 +10,9 @@ use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
 use crate::fact::{ErrorRecord, Vocabulary};
-use crate::ir::{ArithOp, BinaryOp};
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
+use crate::syntax::{ArithOp, BinaryOp};
 use crate::text::{code, indefinite, plural};
 use crate::ty::{
     CompIx, CompShape, Fields, GradeShape, Graph, Head, Ix, Kind, Label, Nodes, RefusedArg,

@@ -1,13 +1,13 @@
 //! The scoping of a statement list (SPEC §5.7): its stretches of block
 //! definitions, and the components that split a stretch into recursive groups.
 
-use crate::ir::{Name, Pattern};
 use crate::source::{Span, Spanned};
 use crate::syntax::ast::{Ast, Stmt};
+use crate::syntax::{Name, Pattern};
 use std::collections::HashSet;
 
 /// `let name = rhs`, `rhs` a block or a lambda: what a stretch admits.
-pub(crate) struct Def<'a> {
+pub(super) struct Def<'a> {
     pub span: Option<Span>,
     pub name: Spanned<&'a Name>,
     pub value: &'a Spanned<Box<Ast>>,
@@ -31,14 +31,14 @@ impl<'a> Def<'a> {
 
 /// A part of a statement list: its bindings scope over the parts after it,
 /// and a stretch's also over the stretch itself.
-pub(crate) enum Part<'a> {
+pub(super) enum Part<'a> {
     Stmt(&'a Stmt),
     Stretch(Vec<Def<'a>>),
 }
 
 impl<'a> Part<'a> {
     /// A stretch's definitions; a statement has none.
-    pub(crate) fn defs(&self) -> &[Def<'a>] {
+    pub(super) fn defs(&self) -> &[Def<'a>] {
         match self {
             Self::Stmt(_) => &[],
             Self::Stretch(defs) => defs,
@@ -47,7 +47,7 @@ impl<'a> Part<'a> {
 }
 
 /// `stmts` as parts, in source order.
-pub(crate) fn parts(stmts: &[Stmt]) -> Vec<Part<'_>> {
+pub(super) fn parts(stmts: &[Stmt]) -> Vec<Part<'_>> {
     let mut bound: HashSet<&Name> = HashSet::new();
     let mut out: Vec<Part<'_>> = Vec::new();
     for stmt in stmts {
@@ -70,7 +70,7 @@ pub(crate) fn parts(stmts: &[Stmt]) -> Vec<Part<'_>> {
 /// Tarjan's strongly connected components of `edges` (`edges[i]`: the nodes
 /// `i` refers to), dependencies first, each ascending.  Iterative: a long
 /// chain of definitions would overflow the host stack.
-pub(crate) fn sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut tarjan = Tarjan {
         next: 0,
         index: vec![None; edges.len()],

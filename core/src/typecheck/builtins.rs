@@ -9,9 +9,7 @@
 
 use super::error::Standing;
 use super::unify::{TyId, Unifier};
-use crate::fact::{DirEntry, FileInfo};
-use crate::fact::{ErrorRecord, Io, Observation, Receipt};
-use crate::protocol::probe::WorkerRow;
+use crate::fact::{DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
 use crate::ty::{
     Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar, Typed,
     ValShape, closed_record, closed_variant,

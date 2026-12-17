@@ -127,6 +127,7 @@ fn bake() -> Toplevel {
     let ast = crate::syntax::parser::parse(include_str!("prelude.ral"))
         .unwrap_or_else(|e| panic!("prelude parse error: {e}"));
     let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
+        .map_err(crate::compile::CompileError::from)
         .unwrap_or_else(|e| panic!("prelude elaborate error: {e}"));
     let annotated = crate::bake_prelude(&top, &HostSurface::default().manifest());
     validate_prelude_shape(&annotated);
@@ -403,7 +404,7 @@ fn inherited(key: &str, default: impl FnOnce() -> Option<String>) -> Option<Stri
 ///
 /// postcard carries no schema, so a field added to
 /// [`CompKind`], [`Val`](crate::ir::Val),
-/// [`Pattern`](crate::ir::Pattern), or the scheme's type
+/// [`Pattern`](crate::syntax::Pattern), or the scheme's type
 /// vocabulary would silently invalidate an old bake.  No rerun line guards
 /// it: `ral-core` is a build-dependency of each host, so a change to it
 /// recompiles the build script, which reruns and bakes afresh.  A file the

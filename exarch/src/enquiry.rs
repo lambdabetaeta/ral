@@ -17,7 +17,7 @@ use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ShapeFailure,
     UnexpectedPayload, UnknownTag, ValueShape,
 };
-use ral_core::marshal::Marshalled;
+use ral_core::protocol::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
 use ral_core::{memoized_ty, record, variant};
 use regex::Regex;

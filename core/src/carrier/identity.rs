@@ -13,10 +13,9 @@ use crate::engine::{Engine, EngineInstaller, Rails, Scopes};
 use crate::error::Error;
 use crate::fact::ConnectionFault;
 use crate::fact::Probe;
-use crate::marshal::Marshalled;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Run, WireError};
+use crate::protocol::{Attach, DispatchId, Event, Marshalled, Run, WireError};
 use crate::shell::runtime::{Runtime, Shell};
 use crate::sync::LockExt as _;
 

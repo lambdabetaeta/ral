@@ -5,6 +5,7 @@ use crate::error::Error;
 use crate::fact::{EvalFailure, Io, Reason, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode};
+use crate::protocol::probe::HandleStatus;
 use crate::shell::runtime::{End, Value, View};
 use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -112,6 +113,17 @@ impl<R, L> Sample<R, L> {
 
     pub fn is_claimed(&self) -> bool {
         matches!(self, Self::Stopping | Self::Consumed)
+    }
+}
+
+impl From<Sample<()>> for HandleStatus {
+    fn from(sample: Sample<()>) -> Self {
+        match sample {
+            Sample::Running(()) => Self::Running,
+            Sample::Stopping => Self::Stopping,
+            Sample::Ready(()) => Self::Ready,
+            Sample::Consumed => Self::Consumed,
+        }
     }
 }
 

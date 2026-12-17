@@ -15,12 +15,12 @@
 //! streams instead of re-lexing the bytes, and their spans already point
 //! into the outer file, so diagnostics underline the right columns.
 
-use crate::ir::{ArithOp, BinaryOp, CompareOp, EqOp, WriteMode};
 use crate::path::TildePath;
 use crate::path::{PathRules, names_a_path_for};
 use crate::source::{FileId, Span, Spanned};
 use crate::syntax::ast::Word;
 use crate::syntax::numeral;
+use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp, WriteMode};
 use std::fmt;
 
 /// The identifier alphabet, `[a-zA-Z_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?`: the

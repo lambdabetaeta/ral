@@ -2,8 +2,8 @@
 //! the failed constraint, and a span.  Their user-facing prose is in `explain.rs`.
 
 use super::table::{Table, Vocab};
-use crate::ir::BinaryOp;
 use crate::source::Span;
+use crate::syntax::BinaryOp;
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
 
 /// Which commands an arm stands in for; its value is their output.

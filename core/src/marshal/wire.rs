@@ -2,10 +2,11 @@
 //! earlier rows; a wire value carries a flat tag spine and a non-recursive foot.
 
 use crate::data::{Finite, Str};
-use crate::ir::{Comp, IrData, Name, Val};
+use crate::ir::{Comp, IrData, Val};
 use crate::shell::grant::RawSpawnGrant;
 use crate::shell::runtime::{FrameKind, RawContext, Terms};
 use crate::source::{SourceDb, Spanned};
+use crate::syntax::Name;
 use crate::ty::{Fixings, RawGraph, RawSite};
 use serde::{Deserialize, Serialize};
 

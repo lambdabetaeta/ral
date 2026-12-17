@@ -14,10 +14,9 @@
 //! `Exec` against the command namespace.  Every other head shape (`^name`,
 //! `./x`, `~/x`, `$f`, `{ … }`) declares which it is syntactically.
 
-use crate::compile::{CompileError, UseRefusal};
 use crate::ir::{
     Argv, CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module,
-    Name, Pattern, Phrase, Redirects, Unchecked, Val, ValListElem, synthetic,
+    Phrase, Unchecked, Val, ValListElem, synthetic,
 };
 use crate::prelude_manifest;
 use crate::source::Span;
@@ -26,19 +25,41 @@ use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, RecordEntry, ScopeAst, Stmt, Word, WordLiteral,
 };
-use crate::syntax::group::{self, Def};
 use crate::syntax::parser::ParseError;
+use crate::syntax::{Name, Pattern, Redirects};
+use group::Def;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 /// Links the module a written `use` path names. `at` is the path's span;
 /// `script` is the containing file, if any.
-pub type Loader<'a> =
-    &'a mut (dyn FnMut(Span, &str, Option<&Path>) -> Result<Arc<Module>, UseRefusal> + Send);
+pub type Loader<'a, E> =
+    &'a mut (dyn FnMut(Span, &str, Option<&Path>) -> Result<Arc<Module>, E> + Send);
+
+/// Why [`elaborate`] produced no phrases.
+#[derive(Debug, Clone)]
+pub enum Refusal<E> {
+    Parse(ParseError),
+    /// `...` spliced into a value application, at the spread's span.
+    Spread(Option<Span>),
+    /// Repeated keys in a plain record or map literal, in source order.
+    DuplicateFields(Vec<(Name, Option<Span>)>),
+    /// The module loader refused a written `use` path at `at`.
+    Use {
+        at: Span,
+        refusal: E,
+    },
+}
+
+impl<E> From<ParseError> for Refusal<E> {
+    fn from(error: ParseError) -> Self {
+        Self::Parse(error)
+    }
+}
 
 /// State threaded through the elaboration pass.
-struct Elaborator<'a> {
+struct Elaborator<'a, E> {
     /// Fresh-name counter for `gensym`.
     counter: usize,
     /// Prelude exports, in scope beneath every lexical frame.  Shared and never
@@ -54,10 +75,10 @@ struct Elaborator<'a> {
     current_span: Option<Span>,
     /// Native self-location, both the module anchor and `$SCRIPT`'s source.
     script: Option<&'a Path>,
-    loader: Loader<'a>,
+    loader: Loader<'a, E>,
     /// Elaboration's one failure path, checked by `elaborate` once the walk is
     /// done — a single slot beats threading `Result` through every traversal.
-    error: Option<CompileError>,
+    error: Option<Refusal<E>>,
 }
 
 /// A stretch under elaboration (SPEC §5.7): the references that resolve to
@@ -83,19 +104,19 @@ macro_rules! comp {
     };
 }
 
-impl WithSpan for Elaborator<'_> {
+impl<E> WithSpan for Elaborator<'_, E> {
     fn span_slot(&mut self) -> &mut Option<Span> {
         &mut self.current_span
     }
 }
 
-impl<'a> Elaborator<'a> {
+impl<'a, E> Elaborator<'a, E> {
     /// `bindings` are names already live in the caller (REPL definitions, say);
     /// `script` is the file the source was read from, if any.
     fn new_with_bindings(
         bindings: impl IntoIterator<Item = Name>,
         script: Option<&'a Path>,
-        loader: Loader<'a>,
+        loader: Loader<'a, E>,
     ) -> Self {
         Self {
             counter: 0,
@@ -135,7 +156,7 @@ impl<'a> Elaborator<'a> {
     }
 
     /// Elaboration's one failure: the first refusal stands.
-    fn refuse(&mut self, error: impl Into<CompileError>) {
+    fn refuse(&mut self, error: impl Into<Refusal<E>>) {
         self.error.get_or_insert_with(|| error.into());
     }
 
@@ -280,12 +301,12 @@ pub(crate) fn word_val(s: &str) -> Val {
 ///
 /// # Errors
 /// An invalid binding or operand, or a module the loader refuses.
-pub fn elaborate(
+pub fn elaborate<E>(
     ast: &[Stmt],
     bindings: impl IntoIterator<Item = Name>,
     script: Option<&Path>,
-    loader: Loader<'_>,
-) -> Result<Unchecked, CompileError> {
+    loader: Loader<'_, E>,
+) -> Result<Unchecked, Refusal<E>> {
     let mut elaborator = Elaborator::new_with_bindings(bindings, script, loader);
     let mut phrases = Vec::new();
     let parts = group::parts(ast);
@@ -314,6 +335,7 @@ pub fn elaborate(
 mod branches;
 mod calls;
 mod expr;
+mod group;
 mod statements;
 
 #[cfg(test)]

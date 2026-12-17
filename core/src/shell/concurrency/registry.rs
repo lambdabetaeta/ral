@@ -24,11 +24,11 @@ use super::compacting::Compacting;
 use super::handle::{HandleInner, Sample};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, tag, untag};
-use crate::fact::{Done, WorkerId};
+pub use crate::fact::Owner;
+use crate::fact::{Done, WorkerId, WorkerRow};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
-use crate::protocol::probe::WorkerRow;
 use crate::sync::LockExt as _;
-use crate::{label, record, variant};
+use crate::{label, record};
 use std::collections::HashSet;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,21 +57,6 @@ pub enum ReapCause {
 }
 
 label!(ReapCause);
-
-/// Who settles a worker: the session, the worker it was born inside, or the
-/// `gather` it was born inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Owner {
-    Session,
-    Worker(WorkerId),
-    Gather,
-}
-
-variant!(typed Owner {
-    Session: "session",
-    Worker(WorkerId): "worker",
-    Gather: "gather",
-});
 
 /// The event a worker appends at completion.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -43,8 +43,8 @@ mod tests {
         ValueShape,
     };
     use crate::io::Retained;
-    use crate::ir::WriteMode;
     use crate::shell::runtime::{Value, View, WorkerId};
+    use crate::syntax::WriteMode;
     use std::collections::BTreeMap;
 
     fn site() -> CallSite {

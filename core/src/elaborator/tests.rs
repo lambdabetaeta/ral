@@ -1,9 +1,13 @@
 use super::*;
-use crate::compile::no_modules;
 use crate::ir::Prim;
 use crate::path::TildePath;
 use crate::syntax::parser::parse;
+use std::convert::Infallible;
 use std::path::PathBuf;
+
+fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Module>, &'static str> {
+    Err("this elaborator test has no module loader")
+}
 
 fn linked_module() -> Arc<Module> {
     Arc::new(Module {
@@ -35,7 +39,7 @@ fn use_links_written_paths_at_their_own_spans() {
             let mut calls = Vec::new();
             let top = elaborate(&ast, [], script, &mut |at, path, anchor| {
                 calls.push((at, path.to_owned(), anchor.map(Path::to_path_buf)));
-                Ok(module.clone())
+                Ok::<_, Infallible>(module.clone())
             })
             .expect("elaborate");
             let [(at, path, anchor)] = &calls[..] else {
@@ -66,7 +70,7 @@ fn use_in_a_block_is_linked_during_elaboration() {
     let top = elaborate(&ast, [], None, &mut |_, path, _| {
         assert_eq!(path, "lib.ral");
         calls += 1;
-        Ok(module.clone())
+        Ok::<_, Infallible>(module.clone())
     })
     .expect("elaborate");
     assert_eq!(calls, 1);
@@ -91,7 +95,7 @@ fn computed_use_operands_are_refused_without_loading() {
         })
         .expect_err(&src);
         assert_eq!(calls, 0, "{src}");
-        let CompileError::Parse(error) = error else {
+        let Refusal::Parse(error) = error else {
             panic!("expected an operand refusal: {error:?}");
         };
         assert_eq!(&src[error.span.expect("operand span").range()], written);
@@ -104,28 +108,19 @@ fn computed_use_operands_are_refused_without_loading() {
 }
 
 #[test]
-fn expression_use_is_refused_before_compilation_can_load_a_module() {
-    for written in ["$['lib.ral']", "$[1]", "$[1 + 1]"] {
-        let src = format!("use {written}");
-        let mut calls = 0;
-        let error = crate::compile::compile_and_typecheck(
-            &src,
-            crate::test_helper::core_schemes(),
-            crate::source::FileId::DUMMY,
-            None,
-            crate::typecheck::Unit::Script,
-            &mut |at, path, script| {
-                calls += 1;
-                no_modules(at, path, script)
-            },
-        )
-        .expect_err(&src);
-        assert_eq!(calls, 0, "{src}");
-        let CompileError::Parse(error) = error else {
-            panic!("expected a syntax refusal: {error:?}");
-        };
-        assert_eq!(error.message, crate::syntax::USE_WRITTEN_PATH);
-    }
+fn use_refusal_preserves_sentinel_error_untouched() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Sentinel(u32);
+
+    let src = "use 'lib.ral'";
+    let ast = parse(src).expect("parse");
+    let error = elaborate(&ast, [], None, &mut |_, _, _| Err(Sentinel(42)))
+        .expect_err("sentinel loader error");
+    let Refusal::Use { at, refusal } = error else {
+        panic!("expected Refusal::Use: {error:?}");
+    };
+    assert_eq!(&src[at.range()], "'lib.ral'");
+    assert_eq!(refusal, Sentinel(42));
 }
 
 #[test]
@@ -135,28 +130,22 @@ fn the_first_elaboration_error_stands_and_stops_further_loads() {
     let error = elaborate(&ast, [], None, &mut |_, path, _| {
         calls += 1;
         assert_eq!(path, "first.ral");
-        Err(UseRefusal::Unavailable {
-            reason: "this elaborator test has no module loader".into(),
-        })
+        Err("this elaborator test has no module loader")
     })
     .expect_err("loader refusal");
     assert_eq!(calls, 1);
-    let CompileError::Use {
-        at,
-        refusal: UseRefusal::Unavailable { reason },
-    } = error
-    else {
+    let Refusal::Use { at, refusal } = error else {
         panic!("expected the first loader refusal: {error:?}");
     };
     assert_eq!(at.range(), 4..15);
-    assert_eq!(reason, "this elaborator test has no module loader");
+    assert_eq!(refusal, "this elaborator test has no module loader");
 
     let ast = parse("return $SCRIPT; use 'later.ral'").expect("parse");
-    let error = elaborate(&ast, [], None, &mut |_, _, _| {
+    let error = elaborate::<Infallible>(&ast, [], None, &mut |_, _, _| {
         panic!("no module should be loaded after an elaboration failure")
     })
     .expect_err("missing script");
-    assert!(matches!(error, CompileError::Parse(_)));
+    assert!(matches!(error, Refusal::Parse(_)));
 }
 
 #[cfg(unix)]
@@ -170,7 +159,7 @@ fn the_loader_receives_the_native_script_while_script_is_shown() {
     let ast = parse("use 'lib.ral'; return $SCRIPT").expect("parse");
     let top = elaborate(&ast, [], Some(script), &mut |_, _, anchor| {
         assert_eq!(anchor, Some(script));
-        Ok(linked_module())
+        Ok::<_, Infallible>(linked_module())
     })
     .expect("elaborate");
     let Phrase::Run(comp) = &top[1].item else {
@@ -538,7 +527,7 @@ fn script_with_no_identity_is_an_elaboration_error() {
     let ast = parse("return $SCRIPT").expect("parse");
     assert!(matches!(
         elaborate(&ast, [], None, &mut no_modules),
-        Err(CompileError::Parse(_))
+        Err(Refusal::Parse(_))
     ));
 }
 
@@ -549,7 +538,7 @@ fn script_cannot_be_bound_through_a_rest_pattern() {
     let ast = parse("let [a, ...SCRIPT] = [1, 2]").expect("parse");
     assert!(matches!(
         elaborate(&ast, [], Some("main.ral".as_ref()), &mut no_modules),
-        Err(CompileError::Parse(_))
+        Err(Refusal::Parse(_))
     ));
 }
 
@@ -562,7 +551,7 @@ fn script_cannot_be_bound_by_a_block_definition() {
     ] {
         let ast = parse(src).expect("parse");
         let err = elaborate(&ast, [], Some("main.ral".as_ref()), &mut no_modules).expect_err(src);
-        let CompileError::Parse(err) = err else {
+        let Refusal::Parse(err) = err else {
             panic!("expected an elaboration refusal: {err:?}");
         };
         let span = err.span.expect("the refusal carries the binder's span");
@@ -755,7 +744,7 @@ fn a_block_naming_a_block_past_its_stretch_is_refused() {
     ] {
         let ast = parse(src).expect("parse");
         let err = elaborate(&ast, [], None, &mut no_modules).expect_err(src);
-        let CompileError::Parse(err) = err else {
+        let Refusal::Parse(err) = err else {
             panic!("expected an elaboration refusal: {err:?}");
         };
         let span = err.span.expect("the refusal carries the reference's span");
@@ -860,8 +849,18 @@ fn empty_scope_options_are_empty_records() {
 }
 
 #[test]
+fn spread_into_a_value_application_is_refused_at_its_span() {
+    let src = "let f = { |x| return $x }; f ...$xs";
+    let ast = parse(src).expect("parse");
+    let error = elaborate(&ast, [], None, &mut no_modules).expect_err(src);
+    let Refusal::Spread(span) = error else {
+        panic!("expected a spread refusal: {error:?}");
+    };
+    assert_eq!(&src[span.expect("spread span").range()], "...$xs");
+}
+
+#[test]
 fn a_literal_writing_a_key_twice_is_refused_at_each_later_value() {
-    use crate::typecheck::TypeErrorKind;
     for (src, key, later) in [
         (
             "return [x: 1, x: 'two', x: 3]",
@@ -872,17 +871,14 @@ fn a_literal_writing_a_key_twice_is_refused_at_each_later_value() {
     ] {
         let ast = parse(src).expect("parse");
         let error = elaborate(&ast, [], None, &mut no_modules).expect_err(src);
-        let CompileError::Types(errors) = error else {
+        let Refusal::DuplicateFields(errors) = error else {
             panic!("expected duplicate-field refusals: {error:?}");
         };
         let found: Vec<_> = errors
             .iter()
-            .map(|error| {
-                assert!(
-                    matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == key),
-                    "{error:?}"
-                );
-                &src[error.pos.expect("a span").range()]
+            .map(|(label, span)| {
+                assert_eq!(label.as_ref(), key);
+                &src[span.expect("a span").range()]
             })
             .collect();
         assert_eq!(found, later, "{src}");
@@ -1059,7 +1055,7 @@ fn an_arm_that_would_hoist_is_refused() {
     ] {
         let ast = parse(src).expect("parse");
         let err = elaborate(&ast, [], None, &mut no_modules).expect_err(src);
-        let CompileError::Parse(err) = err else {
+        let Refusal::Parse(err) = err else {
             panic!("expected an elaboration refusal: {err:?}");
         };
         assert!(

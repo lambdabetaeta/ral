@@ -10,11 +10,7 @@ use std::sync::Arc;
 
 use crate::builtin::BuiltinEntry;
 use crate::io::{self, Sink};
-use crate::ir::Name;
-use crate::ir::Redirects;
-use crate::ir::{
-    CaseArm, CommandName, CommandWord, Comp, CompKind, Pattern, Prim, Val, is_synthetic,
-};
+use crate::ir::{CaseArm, CommandName, CommandWord, Comp, CompKind, Prim, Val, is_synthetic};
 use crate::process::Scope;
 use crate::shell::concurrency::{
     Birth, BroodGuard, BroodOwner, Cradle, exit_brood, legible_title, spawn_child,
@@ -30,6 +26,7 @@ use crate::shell::runtime::{
     TrailScope, Value, View, report_value,
 };
 use crate::source::{Span, Spanned};
+use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::Site;
 
 use super::expr;
@@ -1294,7 +1291,7 @@ pub(crate) fn apply_owned(
 mod tests {
     use super::*;
     use crate::io::Retained;
-    use crate::ir::{GroupNode, Name, Occ, Phrase};
+    use crate::ir::{GroupNode, Occ, Phrase};
     use crate::shell::evaluator::{run_source, with_capture};
     use crate::shell::runtime::{Break, Escape, Stop, captured};
     use crate::ty::{Binders, Ty};

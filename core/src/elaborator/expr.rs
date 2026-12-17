@@ -1,18 +1,17 @@
 use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, Elaborator, ListElem, MapEntry, MapEntryV, Name, Pattern,
-    RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan, Word, word_val,
+    RecordEntry, Redirects, Refusal, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan, Word,
+    word_val,
 };
 
-use crate::compile::CompileError;
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
 use crate::syntax::parser::ParseError;
-use crate::typecheck::TypeError;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-impl Elaborator<'_> {
+impl<E> Elaborator<'_, E> {
     fn elab_use(&mut self, path: &Spanned<Box<Ast>>) -> Comp {
         if self.error.is_some() {
             return comp!(self, CompKind::Return(Val::Unit));
@@ -31,7 +30,7 @@ impl Elaborator<'_> {
         match (self.loader)(at, &written, self.script) {
             Ok(module) => comp!(self, CompKind::Use(module)),
             Err(refusal) => {
-                self.refuse(CompileError::Use { at, refusal });
+                self.refuse(Refusal::Use { at, refusal });
                 comp!(self, CompKind::Return(Val::Unit))
             }
         }
@@ -506,11 +505,11 @@ impl Elaborator<'_> {
         let mut repeats: Vec<_> = written
             .windows(2)
             .filter(|pair| pair[0].0 == pair[1].0)
-            .map(|pair| TypeError::duplicate_field(&pair[1].0, pair[1].1.span))
+            .map(|pair| (pair[1].0.clone(), pair[1].1.span))
             .collect();
         if !repeats.is_empty() {
-            repeats.sort_by_key(|error| error.pos.map(|span| span.start));
-            self.refuse(CompileError::Types(repeats));
+            repeats.sort_by_key(|(_, span)| span.map(|span| span.start));
+            self.refuse(Refusal::DuplicateFields(repeats));
         }
         written
     }

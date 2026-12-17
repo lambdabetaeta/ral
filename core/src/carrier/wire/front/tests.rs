@@ -557,7 +557,7 @@ fn an_unencodable_attach_keeps_the_frame_encoding_cause() {
         EnginePath::Host(invalid_path),
         EnginePath::Host("/".into()),
     );
-    let expected = crate::io::frame::encode(&Frame::Attach(attach.clone()))
+    let expected = crate::protocol::frame::encode(&Frame::Attach(attach.clone()))
         .err()
         .unwrap();
     transport.attach(attach);

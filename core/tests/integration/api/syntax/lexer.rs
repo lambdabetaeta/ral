@@ -1,7 +1,7 @@
 //! Progress, original-source spans, and strict/editor agreement.
 
-use ral_core::ir::WriteMode;
 use ral_core::source::{FileId, Span};
+use ral_core::syntax::WriteMode;
 use ral_core::syntax::lexer::{
     LexErrorKind, Lexeme, RedirectOp, StringForm, StringPart, Token, lex, lex_open,
 };

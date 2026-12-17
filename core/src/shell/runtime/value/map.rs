@@ -1,7 +1,7 @@
 //! Persistent maps: one-layer views and `O(k log M)` updates over `imbl::OrdMap`.
 
 use super::{Repr, Value};
-use crate::ir::Name;
+use crate::syntax::Name;
 use std::sync::{Arc, LazyLock};
 
 type Entries = imbl::OrdMap<Name, Value>;

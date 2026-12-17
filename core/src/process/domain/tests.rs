@@ -6,9 +6,8 @@
 //! directory in its place fails the step. Root cases opt in through
 //! `RAL_TEST_CGROUP_ROOT`, an empty delegated cgroup2 directory.
 
-use super::{Adoption, News, Session};
+use super::{Adoption, News, RemnantRow, Session};
 use crate::fact::{DomainFailure, DomainStep, LaunchFailure, StandardStream};
-use crate::protocol::probe::RemnantRow;
 use guest_abi::layout::EXEC_CONTROLLERS;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;

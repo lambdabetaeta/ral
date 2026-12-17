@@ -2,9 +2,8 @@ use super::*;
 use ral_core::data::FOValue;
 use ral_core::data::Finite;
 use ral_core::data::datum::Datum as _;
-use ral_core::fact::Failure;
+use ral_core::fact::{Failure, WorkerState};
 use ral_core::process::CancelCause;
-use ral_core::protocol::probe::WorkerState;
 use ral_core::shell::runtime::{Done, Owner};
 use ral_core::shell::runtime::{ErrorFact, Reason};
 

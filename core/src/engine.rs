@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn a_parent_that_will_not_read_refuses_the_attach() {
         use crate::data::{Bytes, datum::Datum as _};
-        use crate::marshal::Marshalled;
+        use crate::protocol::Marshalled;
         let garbage = Bytes::from(&b"not JSON"[..]).encode();
         let mut attach = crate::carrier::testkit::attach(&crate::carrier::testkit::BARE);
         attach.origin = Origin::Child(Marshalled::decode(&garbage).expect("bytes are marshalled"));

@@ -1,14 +1,16 @@
 use crate::fact::{DataStep, DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
 use crate::ir::{
-    ArithOp, BinaryOp, CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, Fields, Key,
-    MapEntryV, Mentions, Module, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource,
-    Toplevel, Val, ValListElem, WriteMode,
+    CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, Fields, Key, MapEntryV, Mentions,
+    Module, Node, Phrase, Prim, Toplevel, Val, ValListElem,
 };
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Binding, Env, Value, View};
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
-use crate::syntax::NESTING_DEPTH_LIMIT;
+use crate::syntax::{
+    ArithOp, BinaryOp, NESTING_DEPTH_LIMIT, Pattern, Redirects, StderrTarget, StdinSource,
+    WriteMode,
+};
 use crate::ty::{Binders, CompTy, RawGraph, RawSite, Scheme, Site, Ty, UnitId, ValIx, ValShape};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;

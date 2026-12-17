@@ -3,8 +3,8 @@
 //! pattern that fails partway — `let [[p],[q,r]] = [[1],[2]]` — binds nothing.
 
 use crate::fact::{CountRule, EvalFailure, Expected, KeyOrField, Reason, ValueShape};
-use crate::ir::{Name, Pattern};
 use crate::shell::runtime::{Binding, Env, Error, Settled, Value, View};
+use crate::syntax::{Name, Pattern};
 
 /// The `(name, value)` pairs `pattern` binds in `value`, in pattern order.
 ///
@@ -196,7 +196,7 @@ mod tests {
                     .reason
             );
         }
-        let pattern = Pattern::Record(vec![crate::ir::FieldPattern {
+        let pattern = Pattern::Record(vec![crate::syntax::FieldPattern {
             key: "wanted".into(),
             pattern: Pattern::Wildcard,
         }]);

@@ -489,7 +489,7 @@ fn only_a_resuming_root_arms_a_resume_past_the_in_place_wait() {
 #[test]
 fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() {
     use crate::card::testkit::card_value;
-    use ral_core::protocol::probe::WorkerState;
+    use ral_core::fact::WorkerState;
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
     let mut session = trunk(false);
     let (emit, _rx) = emitter(&session);

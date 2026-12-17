@@ -36,7 +36,7 @@ pub struct Prov {
     pub place: Place,
 }
 
-/// A frame's name.  Static spellings and shared [`crate::ir::Name`]s clone
+/// A frame's name.  Static spellings and shared [`crate::syntax::Name`]s clone
 /// without allocating, which the evaluator's per-step register depends on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameName {

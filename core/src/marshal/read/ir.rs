@@ -5,11 +5,10 @@ use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::ir::{
     Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsOf, Key, MapEntryV, Module,
-    Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel,
-    UpdateFields, Val, ValListElem,
+    Node, Phrase, Prim, Toplevel, UpdateFields, Val, ValListElem,
 };
 use crate::source::Spanned;
-use crate::syntax::NESTING_DEPTH_LIMIT;
+use crate::syntax::{NESTING_DEPTH_LIMIT, Name, Pattern, Redirects, StderrTarget, StdinSource};
 use crate::ty::{RawGraph, RawSite, Scheme, Site};
 use std::cmp::Ordering;
 use std::collections::HashSet;

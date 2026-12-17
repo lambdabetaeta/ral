@@ -27,7 +27,7 @@ use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::ExitCode as _;
 use ral_core::fact::{DecodeCause, DecodeFailure, UnknownField, UnknownTag};
-use ral_core::marshal::Marshalled;
+use ral_core::protocol::Marshalled;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::Mutex;

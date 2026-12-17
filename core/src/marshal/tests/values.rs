@@ -4,7 +4,7 @@ use crate::fact::{
     DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, ProtocolData, ProtocolFailure,
     Reason, RowDefect, RowKind,
 };
-use crate::ir::{Comp, CompKind, Name, Node, Prim, Val};
+use crate::ir::{Comp, CompKind, Node, Prim, Val};
 use crate::marshal::wire::{self, Foot, RawData, Row, Wire, WireValue};
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
@@ -12,6 +12,7 @@ use crate::shell::runtime::{
     Break, Error, Mooring, Settled, Shell, Value, View, block_over, captured, outcome_value,
 };
 use crate::source::Spanned;
+use crate::syntax::Name;
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty, Typed as _, closed_variant};
 use crate::typecheck::builtins::outcome_ty;
 use std::sync::Arc;

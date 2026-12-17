@@ -6,6 +6,7 @@ use super::flow::Settled;
 use super::{Error, Value};
 use crate::fact::{Reason, StateFailure};
 use crate::process::{DEFAULT_CLEANUP_GRACE, DurableRoot, ScopeNode, TerminalAccess};
+use crate::protocol::TitlePolicy;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,14 +81,6 @@ pub type Desk = std::sync::Arc<dyn EnquiryDesk>;
 pub trait DeferredSink: Send + Sync {
     /// Deliver surfaced values: a settled worker's whole batch, or one watched line.
     fn deliver(&self, batch: Vec<crate::data::FOValue>);
-}
-
-/// Whether a `spawn` must name its work: a host's legibility policy, refused
-/// at the spawn step before any birth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum TitlePolicy {
-    Optional,
-    Required,
 }
 
 /// The run-invariant half of the frame a run installs: where its events go,

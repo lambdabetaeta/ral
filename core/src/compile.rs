@@ -1,11 +1,12 @@
 //! Source text to a checked [`Toplevel`]: parse, elaborate, typecheck.
 
 use crate::diagnostic::{Label, Rejection, Report};
-use crate::elaborator::{Loader, elaborate};
+use crate::elaborator::{Loader, Refusal, elaborate};
 use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
-use crate::ir::{Module, Name, Toplevel};
+use crate::ir::{Module, Toplevel};
 use crate::source::{FileId, Source, SourceOrigin, Span};
+use crate::syntax::Name;
 use crate::syntax::parser::{ParseError, parse_with};
 use crate::typecheck::{SessionSchemes, TypeError, Unit, typecheck};
 use std::num::NonZeroU8;
@@ -24,6 +25,25 @@ pub enum CompileError {
 impl From<ParseError> for CompileError {
     fn from(error: ParseError) -> Self {
         Self::Parse(error)
+    }
+}
+
+impl From<Refusal<UseRefusal>> for CompileError {
+    fn from(refusal: Refusal<UseRefusal>) -> Self {
+        match refusal {
+            Refusal::Parse(error) => Self::Parse(error),
+            Refusal::Spread(span) => {
+                let (message, hint) = crate::typecheck::spread_into_application();
+                Self::Parse(ParseError::new(span, message).with_hint(hint))
+            }
+            Refusal::DuplicateFields(repeats) => Self::Types(
+                repeats
+                    .into_iter()
+                    .map(|(label, at)| TypeError::duplicate_field(&label, at))
+                    .collect(),
+            ),
+            Refusal::Use { at, refusal } => Self::Use { at, refusal },
+        }
     }
 }
 
@@ -230,7 +250,7 @@ pub fn compile_and_typecheck(
     file: FileId,
     script: Option<&Path>,
     unit: Unit,
-    loader: Loader<'_>,
+    loader: Loader<'_, UseRefusal>,
 ) -> Result<Toplevel, CompileError> {
     on_compile_stack(|| {
         let ast = parse_with(source, file).map_err(CompileError::Parse)?;
@@ -262,6 +282,78 @@ mod tests {
     use crate::test_helper::core_schemes;
     use crate::typecheck::TypeErrorKind;
     use crate::typecheck::table::{Form, declared};
+
+    #[test]
+    fn expression_use_is_refused_before_compilation_can_load_a_module() {
+        for written in ["$['lib.ral']", "$[1]", "$[1 + 1]"] {
+            let src = format!("use {written}");
+            let mut calls = 0;
+            let error = compile_and_typecheck(
+                &src,
+                core_schemes(),
+                FileId::DUMMY,
+                None,
+                Unit::Script,
+                &mut |at, path, script| {
+                    calls += 1;
+                    no_modules(at, path, script)
+                },
+            )
+            .expect_err(&src);
+            assert_eq!(calls, 0, "{src}");
+            let CompileError::Parse(error) = error else {
+                panic!("expected a syntax refusal: {error:?}");
+            };
+            assert_eq!(error.message, crate::syntax::USE_WRITTEN_PATH);
+        }
+    }
+
+    #[test]
+    fn elaborator_spread_and_duplicate_field_refusals_render_through_compile_error() {
+        let spread_src = "let f = { |x| return $x }; f ...$xs";
+        let error = compile_and_typecheck(
+            spread_src,
+            core_schemes(),
+            FileId::DUMMY,
+            None,
+            Unit::Script,
+            &mut no_modules,
+        )
+        .expect_err(spread_src);
+        let CompileError::Parse(parse_error) = &error else {
+            panic!("expected a rendered spread refusal: {error:?}");
+        };
+        let (expected_message, expected_hint) = crate::typecheck::spread_into_application();
+        assert_eq!(parse_error.message, expected_message);
+        assert_eq!(
+            &spread_src[parse_error.span.expect("spread span").range()],
+            "...$xs"
+        );
+        let rejection = error.reject(Source::from_text(SourceOrigin::named("spread"), spread_src));
+        assert_eq!(
+            rejection.reports[0].hint.as_deref(),
+            Some(expected_hint.as_str())
+        );
+
+        let dup_src = "return [x: 1, x: 'two']";
+        let error = compile_and_typecheck(
+            dup_src,
+            core_schemes(),
+            FileId::DUMMY,
+            None,
+            Unit::Script,
+            &mut no_modules,
+        )
+        .expect_err(dup_src);
+        let CompileError::Types(errors) = error else {
+            panic!("expected duplicate-field type errors: {error:?}");
+        };
+        let [dup] = &errors[..] else {
+            panic!("expected one duplicate-field error: {errors:?}");
+        };
+        assert!(matches!(&dup.kind, TypeErrorKind::DuplicateField { label } if label == "x"));
+        assert_eq!(&dup_src[dup.pos.expect("dup span").range()], "'two'");
+    }
 
     #[test]
     fn unavailable_use_keeps_the_written_path_span() {

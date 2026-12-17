@@ -13,9 +13,8 @@ use super::{ToolResult, ral_value_to_text};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::tag;
-use ral_core::fact::{ExitCode as _, Failure, Observation};
+use ral_core::fact::{ExitCode as _, Failure, Observation, WorkerRow};
 use ral_core::process::CancelCause;
-use ral_core::protocol::probe::WorkerRow;
 use ral_core::protocol::{Ending, Ran};
 use std::collections::HashSet;
 

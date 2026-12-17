@@ -1,7 +1,7 @@
 use super::*;
-use crate::ir::{CompareOp, EqOp, StderrTarget};
 use crate::path::TildePath;
 use crate::syntax::ast::ScopeAst;
+use crate::syntax::{CompareOp, EqOp, StderrTarget};
 
 fn plain(s: &str) -> Ast {
     Ast::Word(Word::Plain(s.into()))

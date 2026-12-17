@@ -1,7 +1,7 @@
 //! Binding patterns, shared by `let` and lambda parameters.
 
 use super::Name;
-use crate::syntax::quote::quote_label;
+use super::quote::quote_label;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;

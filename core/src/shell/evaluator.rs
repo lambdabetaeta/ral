@@ -9,8 +9,9 @@ pub(crate) mod pattern;
 pub(crate) mod scope;
 
 use crate::fact::{CallOrForce, EvalFailure, Reason};
-use crate::ir::{Comp, Pattern, Phrase, Toplevel};
+use crate::ir::{Comp, Phrase, Toplevel};
 use crate::shell::runtime::{Binding, Break, Env, Error, Mooring, Settled, Shell, Value, View};
+use crate::syntax::Pattern;
 use crate::ty::Scheme;
 use std::sync::Arc;
 

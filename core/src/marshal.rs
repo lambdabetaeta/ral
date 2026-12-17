@@ -1,20 +1,15 @@
 //! One codec from a parent's image to either kind of child.
 
-use crate::data::datum::Datum;
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
-use crate::data::{Bytes, FOValue};
 use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Error, Image, Runtime};
 
+pub use crate::protocol::Marshalled;
+
 mod read;
 mod wire;
 mod write;
-
-/// A shell's image and a spawn's grant as one JSON document. The host relays
-/// it unread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Marshalled(Bytes);
 
 /// # Errors
 /// The cwd is not Unicode.
@@ -49,26 +44,6 @@ pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, Spa
             cause,
         })))
     })
-}
-
-impl Datum for Marshalled {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        Bytes::decode(value).map(Self)
-    }
-}
-
-impl Marshalled {
-    pub(crate) fn from_base64(value: &str) -> Result<Self, DecodeFailure> {
-        Bytes::from_base64(value).map(Self)
-    }
-
-    pub(crate) fn to_base64(&self) -> String {
-        self.0.to_base64()
-    }
 }
 
 #[cfg(test)]

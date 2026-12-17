@@ -1,8 +1,9 @@
 //! Wire representations retain Datum leaves until semantic validation.
 
 use super::{
-    Attach, Control, DispatchId, Ending, EngineSpec, EnquiryId, Event, Frame, Origin, Program, Ran,
-    Report, Root, Run, SessionEvent, WireError,
+    Attach, CapturePolicy, Control, DispatchId, Ending, EngineSpec, EnquiryId, Event, Frame,
+    HookName, Marshalled, Origin, Program, Ran, Report, Root, Run, SessionEvent, TitlePolicy,
+    WireError,
 };
 use crate::authority::policy::json::RawGrantStack;
 use crate::data::FOValue;
@@ -19,7 +20,6 @@ use crate::fact::{
 use crate::io::{Retained, RunIo, RunStdin, Streams};
 use crate::path::RawEnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess};
-use crate::shell::runtime::CapturePolicy;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU8;
 use std::time::Duration;
@@ -73,7 +73,7 @@ pub(crate) struct RawRun {
     wall: Option<RawDuration>,
     cleanup_grace: RawDuration,
     worker_cap: Option<usize>,
-    worker_title: crate::shell::runtime::TitlePolicy,
+    worker_title: TitlePolicy,
     io: RunIo,
     terminal: RequestedTerminalAccess,
     stdin: RunStdin,
@@ -86,7 +86,7 @@ pub(crate) enum RawProgram {
     Source(String),
     Check(String),
     Hook {
-        name: crate::shell::runtime::HookName,
+        name: HookName,
         args: Vec<RawFOValue>,
     },
 }
@@ -261,7 +261,7 @@ impl RawOrigin {
                 .validate()
                 .map(Origin::Root)
                 .map_err(|e| e.payload("Root")),
-            Self::Child(parent) => crate::marshal::Marshalled::from_base64(&parent)
+            Self::Child(parent) => Marshalled::from_base64(&parent)
                 .map(Origin::Child)
                 .map_err(|e| e.payload("Child")),
         }

@@ -2,8 +2,9 @@
 
 use super::{BindMode, Expected, Generator, called_head, captured_string};
 use crate::fact::{ErrorRecord, ExitCase};
-use crate::ir::{CaseArm, Comp, CompKind, Redirects, StdinSource, Val};
+use crate::ir::{CaseArm, Comp, CompKind, Val};
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::{Redirects, StdinSource};
 use crate::ty::{Head, Kind, Label, Typed as _};
 use crate::typecheck::builtins::BuiltinDiagnostic;
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
@@ -458,8 +459,9 @@ fn stage_root_stdin_feed(stage: &Comp) -> Option<StdinFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord, Key, Pattern, Prim, WriteMode};
+    use crate::ir::{Argv, CommandName, CommandWord, Key, Prim};
     use crate::source::FileId;
+    use crate::syntax::{Pattern, WriteMode};
     use crate::typecheck::builtins::{Convention, Decl, scheme};
     use crate::typecheck::generate::exec_node;
     use crate::typecheck::generate::tests::{generator, refused, solved};

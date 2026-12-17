@@ -3,6 +3,7 @@
 use super::decode::{DecodeFailure, JsonEncodeFailure};
 use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure};
 use crate::path::XdgKind;
+use crate::sync::Torn;
 use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -632,6 +633,12 @@ impl IoCause {
     pub fn at(mut self, context: IoContext) -> Self {
         self.context.insert(0, context);
         self
+    }
+}
+
+impl From<Torn> for IoCause {
+    fn from(_: Torn) -> Self {
+        Self::new(IoLeaf::Torn)
     }
 }
 

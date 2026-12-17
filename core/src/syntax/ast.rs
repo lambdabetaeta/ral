@@ -8,10 +8,10 @@
 //! inherits the enclosing statement's.
 
 use crate::data::Finite;
-use crate::ir::{BinaryOp, Pattern, Redirects};
 use crate::path::TildePath;
 use crate::source::Spanned;
 use crate::syntax::numeral::{self, Shape};
+use crate::syntax::{BinaryOp, Pattern, Redirects};
 use serde::{Deserialize, Serialize};
 
 /// Unquoted word, shaped once by the lexer. A separator under the host's
@@ -65,8 +65,8 @@ pub enum Ast {
     Return(Option<Spanned<Box<Self>>>),
     /// A head applied to arguments. One surface
     /// form, two lowerings: the elaborator emits
-    /// [`crate::ir::CompKind::Exec`] for a name it dispatches, and
-    /// [`crate::ir::CompKind::App`] when the head resolves to a bound value.
+    /// `CompKind::Exec` for a name it dispatches, and
+    /// `CompKind::App` when the head resolves to a bound value.
     Call {
         head: Spanned<Head>,
         args: Vec<Spanned<Self>>,
@@ -174,7 +174,7 @@ pub struct IfBranch {
 ///
 /// The span runs first token to last, not just the keyword, and that matters:
 /// an error raised at the outermost `Comp` has nothing narrower to point at,
-/// since [`crate::ir::Val`] is unspanned, so the caret falls back to this and
+/// since `Val` is unspanned, so the caret falls back to this and
 /// must underline the whole statement. Synthetic statements carry no span at
 /// all, and the elaborator then keeps the position it already had.
 pub(crate) type Stmt = Spanned<Ast>;

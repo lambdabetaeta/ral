@@ -2,10 +2,11 @@
 
 use super::{Generator, written};
 use crate::ir::{
-    ArithOp, BinaryOp, CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim,
-    Redirects, UpdateFields, Val, ValListElem,
+    CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim, UpdateFields, Val,
+    ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::{ArithOp, BinaryOp, Redirects};
 use crate::ty::{Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
@@ -466,8 +467,8 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Name;
     use crate::source::FileId;
+    use crate::syntax::Name;
     use crate::ty::{CompTy, Row, Ty};
     use crate::typecheck::builtins::{Convention, scheme};
     use crate::typecheck::generate::ArgvBoundary;

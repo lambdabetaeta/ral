@@ -17,7 +17,7 @@ use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
-use crate::ir::{CommandName, Redirects};
+use crate::ir::CommandName;
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
 use crate::process::launch::nul_free;
 use crate::process::{
@@ -25,6 +25,7 @@ use crate::process::{
 };
 use crate::shell::runtime::{Break, CommandOrigin, Context, Mooring, Settled, Shell, Value, View};
 use crate::source::Span;
+use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
 use std::borrow::Cow;
 use std::collections::HashSet;

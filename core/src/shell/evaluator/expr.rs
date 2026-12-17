@@ -7,8 +7,9 @@ use crate::fact::{
     IntegerOverflow, InvariantFailure, KeyOrField, Reason, Utf8Subject, ValueShape,
 };
 use crate::io;
-use crate::ir::{ArithOp, BinaryOp, CompareOp, EqOp, Key, Prim, Val};
+use crate::ir::{Key, Prim, Val};
 use crate::shell::runtime::{Break, Env, Error, MapRef, Settled, Signature, Value, View};
+use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp};
 
 // ── Reads ────────────────────────────────────────────────────────────────
 

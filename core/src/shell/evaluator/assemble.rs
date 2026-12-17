@@ -1,9 +1,10 @@
 //! Pure collection assembly.
 
 use crate::fact::{EvalFailure, Expected, Reason, ValueShape};
-use crate::ir::{MapEntryV, Name, Val, ValListElem};
+use crate::ir::{MapEntryV, Val, ValListElem};
 use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
+use crate::syntax::Name;
 use std::collections::HashSet;
 
 /// Evaluated left to right; `[head, ...$tail]` conses directly and spreads share persistent nodes.

@@ -19,15 +19,14 @@ use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, DurationFact, Probe,
-    ProbeFailure,
+    ProbeFailure, WorkerRow,
 };
+use crate::process::domain::RemnantRow;
 use crate::process::{
     Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, ScopeNode, interrupt_epoch,
 };
 use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
-use crate::protocol::probe::{
-    BindingRow, CompletionNames, Grants, PathEntry, RemnantRow, WorkerRow,
-};
+use crate::protocol::probe::{BindingRow, CompletionNames, Grants, PathEntry};
 use crate::protocol::{Control, DispatchId, EnquiryId, Event, Frame, Report, Run, WireError};
 use crate::shell::runtime::{DeferredSink, no_desk};
 use crate::sync::LockExt as _;

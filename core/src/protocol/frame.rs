@@ -83,7 +83,7 @@ fn read_part<R: Read + ?Sized>(reader: &mut R, bytes: &mut [u8]) -> Result<usize
     while got < bytes.len() {
         match reader.read(&mut bytes[got..]) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(FrameFailure::Io(super::failure(&error))),
+            Err(error) => return Err(FrameFailure::Io(crate::io::failure(&error))),
             Ok(0) => break,
             Ok(count) => got += count,
         }

@@ -8,16 +8,24 @@
 mod ending;
 mod error;
 mod fs;
+mod hook;
 mod observation;
+mod worker;
 
 pub use ending::{Done, Ending, ExitCase, ExitCode, FailureCode, PANIC_CODE, tag};
 pub(crate) use error::internal::*;
 pub use error::*;
 pub(crate) use fs::{DirEntry, FileInfo};
+pub(crate) use hook::hook_events;
+pub use hook::{
+    BufferChange, Candidate, Chpwd, CommandAt, Guard, HookEvent, HookPayload, KeyPress, PostExec,
+    PreExec,
+};
 pub use observation::{
     Act, AuditIo, Check, Command, CommandOrigin, Decision, Grep, Observation, Observed, Read,
     Resource, Worker, Write, WriteOutcome,
 };
+pub use worker::{Owner, WorkerRow, WorkerState};
 
 use crate::data::Bytes;
 use crate::data::datum::Datum;

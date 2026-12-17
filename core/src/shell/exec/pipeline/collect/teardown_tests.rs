@@ -716,7 +716,7 @@ mod guest {
                 assert!(tree.leaves().is_empty(), "every stage's domain is finished");
                 assert_eq!(
                     session().remnants(),
-                    [] as [crate::protocol::probe::RemnantRow; 0]
+                    [] as [crate::process::domain::RemnantRow; 0]
                 );
                 drop(shell);
                 ended(&mut ours);
