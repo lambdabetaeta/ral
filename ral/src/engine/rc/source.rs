@@ -2,9 +2,8 @@
 //! the session. `exit` ends the session; any other failure is reported and
 //! boot continues.
 
-use ral_core::error::Error;
 use ral_core::path::shown;
-use ral_core::shell::load::Staged;
+use ral_core::shell::load::{LoadError, Staged};
 use ral_core::shell::runtime::{Break, Escape, Mooring, Settled};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Shell, Value, View, io::terminal};
@@ -24,7 +23,7 @@ enum Stop {
     Exit(u8),
     Failed(String),
     /// Refused by the error, reported with what came of the rc.
-    Refused(Box<Error>, &'static str),
+    Refused(Box<LoadError>, &'static str),
 }
 
 /// Source the rc, or keep defaults when it sets nothing.
@@ -79,7 +78,7 @@ fn apply_rc(
         unreachable!("the rc's type holds a list of manifests (SPEC §15.3)")
     };
     let plugins = install::vet(manifests, &plan.handlers, shell)
-        .map_err(|e| Stop::Refused(Box::new(e), NOT_APPLIED))?;
+        .map_err(|e| Stop::Refused(Box::new(e.into()), NOT_APPLIED))?;
     plan.apply(scope, plugins, mooring, shell)
         .map_err(|b| match b {
             Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
@@ -101,14 +100,14 @@ fn rc_config(
     let src = ral_core::source::normalize_source_text(text);
     let origin = SourceOrigin::File(file);
     ral_core::shell::load::stage_session(mooring, shell, &src, &origin, Some(options)).map_err(
-        |b| match b {
-            Break::Error(e) => Stop::Refused(
+        |e| match e {
+            LoadError::Compile { .. } | LoadError::Run(Break::Error(_)) => Stop::Refused(
                 Box::new(e),
                 "sourcing stopped at the error above, so the rc was not applied; \
                  the shell started with defaults",
             ),
-            Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
-            Break::Escape(stop @ Escape::Stopped(_)) => {
+            LoadError::Run(Break::Escape(Escape::Exit(code))) => Stop::Exit(code),
+            LoadError::Run(Break::Escape(stop @ Escape::Stopped(_))) => {
                 Stop::Failed(format!("{}: {stop}", shown(path)))
             }
         },
@@ -159,7 +158,10 @@ mod tests {
         for src in ["", "let x = 1\n", &rc_source(&[("edit-mode", "42")])] {
             let (outcome, _) = applied(src);
             assert!(
-                matches!(&outcome, Err(Stop::Refused(e, _)) if e.rejection().is_some()),
+                matches!(
+                    &outcome,
+                    Err(Stop::Refused(e, _)) if matches!(e.as_ref(), LoadError::Compile { .. })
+                ),
                 "{src}: {:?}",
                 outcome.as_ref().err()
             );
@@ -183,8 +185,14 @@ mod tests {
                 if exits {
                     matches!(outcome, Err(Stop::Exit(23)))
                 } else {
-                    matches!(&outcome, Err(Stop::Refused(e, _))
-                        if e.rejection().is_none() && e.describe().contains("rc failed"))
+                    matches!(
+                        &outcome,
+                        Err(Stop::Refused(e, _))
+                            if matches!(
+                                e.as_ref(),
+                                LoadError::Run(Break::Error(err)) if err.describe().contains("rc failed")
+                            )
+                    )
                 },
                 "{:?}",
                 outcome.as_ref().err()
@@ -217,7 +225,11 @@ mod tests {
             },
         ));
         assert!(
-            matches!(&outcome, Err(Stop::Refused(e, NOT_APPLIED)) if e.reason == repeated.reason),
+            matches!(
+                &outcome,
+                Err(Stop::Refused(e, NOT_APPLIED))
+                    if matches!(e.as_ref(), LoadError::Run(Break::Error(err)) if err.reason == repeated.reason)
+            ),
             "{:?}",
             outcome.as_ref().err()
         );

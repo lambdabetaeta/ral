@@ -1,8 +1,7 @@
 //! Directory-name slugs of absolute paths, for keying per-project state by the
 //! directory a process was launched in.
 
-use super::site::Silent;
-use crate::site::site;
+use crate::site::{Silent, site};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
 
@@ -21,7 +20,7 @@ use std::path::{Component, Path};
 /// get different keys, short of a 64-bit collision.  On Unix, `/Users/x/proj`
 /// is `-Users-x-proj-25cf7293a3713b73`.
 #[must_use]
-pub fn project_slug(cwd: &Path) -> String {
+pub(super) fn project_slug(cwd: &Path) -> String {
     format!("{}-{}", readable_slug(cwd), identity_hash(cwd))
 }
 
@@ -29,10 +28,10 @@ pub fn project_slug(cwd: &Path) -> String {
 fn readable_slug(cwd: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut rooted = false;
-    for comp in site!(Silent::SlugKey, cwd => components()) {
+    for comp in site!(Silent::ProjectSlug, cwd => components()) {
         match comp {
             Component::Prefix(p) => {
-                let drive: String = site!(Silent::SlugKey, p.as_os_str() => to_string_lossy())
+                let drive: String = site!(Silent::ProjectSlug, p.as_os_str() => to_string_lossy())
                     .chars()
                     .filter(|c| c.is_alphanumeric())
                     .collect();
@@ -42,7 +41,7 @@ fn readable_slug(cwd: &Path) -> String {
             }
             Component::RootDir => rooted = true,
             Component::Normal(s) => {
-                parts.push(site!(Silent::SlugKey, s => to_string_lossy()).into_owned());
+                parts.push(site!(Silent::ProjectSlug, s => to_string_lossy()).into_owned());
             }
             Component::CurDir | Component::ParentDir => {}
         }

@@ -125,7 +125,7 @@ pub fn parse_base(name: &str) -> Result<Base, Error> {
 /// Fails if evaluating or validating the built-in policy fails.
 ///
 /// # Panics
-/// Never: a filesystem root is a working directory.
+/// Never: a filesystem root is a working directory and every built-in base compiles.
 pub fn base_value(base: Base) -> Result<FOValue, Error> {
     let what = format!("built-in base '{base}'");
     let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
@@ -144,6 +144,13 @@ pub fn base_value(base: Base) -> Result<FOValue, Error> {
                 ral_core::typecheck::Form::Grant,
             )),
         )
+    })
+    .map_err(|e| match e {
+        ral_core::shell::load::LoadError::Run(ral_core::shell::runtime::Break::Error(err)) => err,
+        other => unreachable!(
+            "built-in base '{base}' must compile and settle:\n{}",
+            other.plain()
+        ),
     })?;
     FOValue::try_from(&val).map_err(|e| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(

@@ -1,12 +1,12 @@
 //! The rendering of a runtime error, and its minting as a record.
 
 use super::ExitHints;
-use super::flow::Stop;
-use crate::diagnostic::{Label, Rejection, Report, palette};
-use crate::error::{Error, Prov, Unwound, under_context};
-use crate::fact::{Ending, Failure, FailureCode, Reason};
+use super::flow::{Break, Escape, Stop};
+use crate::diagnostic::{Label, Report, palette};
+use crate::error::{Error, Place, Prov, Unwound, under_context};
+use crate::fact::{Ending, Failure, FailureCode, Reason, WitnessSite, with_witness_site};
 use crate::process::CancelCause;
-use crate::source::{FileId, SourceDb, Span};
+use crate::source::{FileId, SourceDb};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::num::NonZeroU8;
@@ -89,8 +89,7 @@ fn context_advice(reason: &Reason, context: Option<&str>) -> Vec<String> {
 }
 
 impl Error {
-    /// A loaded file that failed to compile draws its own report.  Otherwise
-    /// compact only when the error stayed inside `compact_root`'s file, the id
+    /// Compact only when the error stayed inside `compact_root`'s file, the id
     /// of an input that compiled to a single command.
     ///
     /// Shape alone will not do: `boom` at the prompt is one command, but as an
@@ -134,7 +133,6 @@ impl Error {
             &Diagnosis {
                 at: None,
                 witness: None,
-                rejection: None,
                 ..self.diagnosis(exit_hints)
             },
             &SourceDb::default(),
@@ -164,7 +162,6 @@ impl Error {
             hints,
             shown: matches!(self.reason, Reason::TimedOut | Reason::Cancelled)
                 .then(|| self.failure_code()),
-            rejection: self.rejection(),
             context: self.context(),
             unwound: self.unwound(),
             spawn: matches!(
@@ -178,10 +175,9 @@ impl Error {
 struct Diagnosis<'a> {
     message: Cow<'a, str>,
     at: Option<&'a Prov>,
-    witness: Option<Span>,
+    witness: Option<&'a Place>,
     hints: Vec<Cow<'a, str>>,
     shown: Option<NonZeroU8>,
-    rejection: Option<&'a Rejection>,
     context: Option<&'a str>,
     unwound: Unwound,
     spawn: bool,
@@ -195,10 +191,19 @@ impl Stop {
             witness: None,
             hints: Vec::new(),
             shown: Some(self.failure_code()),
-            rejection: None,
             context: None,
             unwound: Unwound::default(),
             spawn: false,
+        }
+    }
+}
+
+impl Break {
+    pub(crate) fn render(&self, db: &SourceDb, exit_hints: &ExitHints) -> String {
+        match self {
+            Self::Error(error) => error.render(db, None, exit_hints),
+            Self::Escape(Escape::Exit(code)) => format!("exit {code}\n"),
+            Self::Escape(Escape::Stopped(stop)) => render(&stop.diagnosis(), db, None),
         }
     }
 }
@@ -223,7 +228,6 @@ impl<V> Ending<V, Error, Stop> {
                     witness: None,
                     hints: Vec::new(),
                     shown: None,
-                    rejection: None,
                     context: None,
                     unwound: Unwound::default(),
                     spawn: false,
@@ -235,13 +239,36 @@ impl<V> Ending<V, Error, Stop> {
     }
 }
 
+/// Resolve a boundary witness against `at` and `db`: same live file becomes
+/// its line number, never comparing script names (every REPL line is `<stdin>`).
+fn resolve_witness(
+    at: Option<&Place>,
+    witness: Option<&Place>,
+    db: Option<&SourceDb>,
+) -> Option<WitnessSite> {
+    let witness = witness?;
+    let site = match witness {
+        Place::Live(span) => db?.site(*span)?,
+        Place::Resolved(site) => (**site).clone(),
+    };
+    let same_source = matches!(
+        (at, witness),
+        (Some(Place::Live(a)), Place::Live(b)) if a.file == b.file
+    );
+    Some(if same_source {
+        WitnessSite::Line(u64::from(site.line).into())
+    } else {
+        WitnessSite::At(site)
+    })
+}
+
 fn render(d: &Diagnosis<'_>, db: &SourceDb, compact_root: Option<FileId>) -> String {
     let (message, notes) = d.compose(Some(db));
-    let stays_in = |root| match d.at {
-        Some(Prov::Live { span, .. }) => span.file == root,
-        Some(Prov::Resolved(_)) | None => true,
+    let stays_in = |root| {
+        d.at.and_then(Prov::span)
+            .is_none_or(|span| span.file == root)
     };
-    if d.rejection.is_some() || compact_root.is_some_and(stays_in) {
+    if compact_root.is_some_and(stays_in) {
         d.compact(&message, &notes)
     } else {
         d.draw(db, &message, &notes)
@@ -252,32 +279,14 @@ impl Diagnosis<'_> {
     /// The words of a diagnosis before layout: the message under its context
     /// and resolved site, and the notes under it.
     fn compose(&self, db: Option<&SourceDb>) -> (String, Vec<String>) {
-        let intrinsic = match self
-            .witness
-            .and_then(|witness| Some((witness, db?.site(witness)?)))
-        {
-            Some((witness, site)) => {
-                let same_source = match self.at {
-                    Some(Prov::Live { span, .. }) => span.file == witness.file,
-                    Some(Prov::Resolved(_)) | None => false,
-                };
-                Cow::Owned(if same_source {
-                    format!("{}, line {}", self.message, site.line)
-                } else {
-                    format!(
-                        "{}, use at {:?}:{}:{}",
-                        self.message, site.script, site.line, site.col
-                    )
-                })
-            }
-            None => self.message.clone(),
-        };
+        let witness = resolve_witness(self.at.map(|prov| &prov.place), self.witness, db);
+        let intrinsic = with_witness_site(self.message.clone(), witness.as_ref());
         let message = under_context(self.context, &intrinsic);
         let message = match self.at {
-            Some(Prov::Resolved(pair)) => format!(
-                "{}:{}:{}: {message}",
-                pair.1.script, pair.1.line, pair.1.col
-            ),
+            Some(Prov {
+                place: Place::Resolved(site),
+                ..
+            }) => format!("{}:{}:{}: {message}", site.script, site.line, site.col),
             _ => message,
         };
         let mut notes = self
@@ -322,6 +331,7 @@ impl Diagnosis<'_> {
             report(
                 Some(label(sp, "here")),
                 self.witness
+                    .and_then(Place::span)
                     .filter(|w| w.file == sp.file)
                     .map(|w| label(w, "the use this script makes of it")),
             )
@@ -331,19 +341,9 @@ impl Diagnosis<'_> {
         }
     }
 
-    /// One line and its hint; a rejection is already a report of its own.
+    /// One line and its hints.
     fn compact(&self, message: &str, notes: &[String]) -> String {
         let (red, cyan, reset) = palette();
-        if let Some(rejection) = self.rejection {
-            let mut out = match self.context {
-                Some(context) => format!("{context}: {}", rejection.render()),
-                None => rejection.render(),
-            };
-            for hint in notes {
-                let _ = writeln!(out, "{cyan}hint{reset}: {hint}");
-            }
-            return out;
-        }
         let mut out = format!("{red}error{reset}: {message}");
         if let Some(code) = self.shown {
             let _ = write!(out, " (exit status {code})");
@@ -359,10 +359,8 @@ impl Diagnosis<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::CompileError;
     use crate::shell::runtime::End;
-    use crate::source::{Source, SourceFile, SourceOrigin};
-    use crate::syntax::parser::{ParseError, ParseErrorKind};
+    use crate::source::{Source, SourceFile, SourceOrigin, Span};
 
     fn file_origin(path: &str) -> SourceOrigin {
         SourceOrigin::File(SourceFile::new(path).expect("UTF-8"))
@@ -380,51 +378,10 @@ mod tests {
         let end = End::Stopped(Stop {
             cause: CancelCause::ReaderGone,
             owner: None,
-            at: Some(Prov::Live {
-                name: "echo".into(),
-                span: Span::new(file, 0, 7),
-            }),
+            at: Some(Prov::live("echo", Span::new(file, 0, 7))),
         });
         assert_eq!(end.render(&db, None, &ExitHints::default()), "");
         assert_eq!(end.render(&db, Some(file), &ExitHints::default()), "");
-    }
-
-    #[test]
-    fn rejected_error_renders_its_compile_report() {
-        let parse = ParseError {
-            message: "expected ]".into(),
-            span: Some(Span::new(FileId::DUMMY, 4, 5)),
-            kind: ParseErrorKind::Plain { hint: None },
-            incomplete: false,
-        };
-        let compile = CompileError::Parse(parse);
-        let err = Error::new(Reason::Compile(Box::new(compile.failure("plugin.ral"))))
-            .with_rejection(compile.reject(Source::from_text(file_origin("plugin.ral"), "let [x")))
-            .discarded(412)
-            .abandoning_tail()
-            .with_context("use");
-        let (db, root) = db_with("main.ral", "load-plugin plugin");
-        let out = err.render(&db, Some(root), &ExitHints::default());
-        assert!(out.contains("P0001") && out.contains("plugin.ral"), "{out}");
-        assert_eq!(err.describe(), "loaded source \"plugin.ral\" did not parse");
-        assert_eq!(err.failure_code(), NonZeroU8::MIN);
-        assert_eq!(err.rejection().unwrap().status.get(), 2);
-        let discard = out.find("412 bytes written").expect("discard note");
-        let tail = out.find("later steps").expect("abandoned tail note");
-        assert!(
-            out.find("P0001").unwrap() < discard && discard < tail,
-            "{out}"
-        );
-        assert_eq!(out.matches("were discarded").count(), 1);
-        assert_eq!(out.matches(ABANDONED_TAIL_HINT).count(), 1);
-
-        let advised = err.with_hint("runtime advice");
-        let out = advised.render(&db, Some(root), &ExitHints::default());
-        assert!(out.contains("P0001"), "{out}");
-        assert!(out.find("runtime advice").unwrap() < out.find("412 bytes written").unwrap());
-        assert_eq!(out.matches("runtime advice").count(), 1);
-        assert_eq!(out.matches("were discarded").count(), 1);
-        assert!(!out.contains(ABANDONED_TAIL_HINT), "{out}");
     }
 
     fn runtime(
@@ -436,10 +393,7 @@ mod tests {
         let mut err = Error::new(Reason::raised("boom")).with_witness(witness);
         err.prov = span
             .filter(|sp| db.get(sp.file).is_some())
-            .map(|span| Prov::Live {
-                name: "fail".into(),
-                span,
-            });
+            .map(|span| Prov::live("fail", span));
         if let Some(hint) = hint {
             err = err.with_hint(hint);
         }
@@ -521,7 +475,6 @@ mod tests {
             message: "failure".into(),
             at: None,
             witness: None,
-            rejection: None,
             hints: vec![
                 "site one".into(),
                 "site two".into(),
@@ -582,10 +535,7 @@ mod tests {
         let mut error = Error::new(reason.clone())
             .with_witness(Some(Span::new(file, 5, 8)))
             .with_context("context");
-        error.prov = Some(Prov::Live {
-            name: "ask".into(),
-            span: Span::new(file, 0, 4),
-        });
+        error.prov = Some(Prov::live("ask", Span::new(file, 0, 4)));
         for compact in [None, Some(file)] {
             let rendered =
                 crate::io::ansi::strip(&error.render(&db, compact, &ExitHints::default()));
@@ -618,10 +568,10 @@ mod tests {
         let decoded = Reason::decode(&reason.clone().encode()).unwrap();
         assert_eq!(decoded, reason);
         assert_eq!(decoded.describe(), intrinsic);
-        error.prov = Some(Prov::Resolved(Box::new((
-            "ask".into(),
+        error.prov = Some(Prov::resolved(
+            "ask",
             db.site(Span::new(file, 0, 4)).unwrap(),
-        ))));
+        ));
         let resolved =
             crate::io::ansi::strip(&error.render(&db, Some(file), &ExitHints::default()));
         assert!(
@@ -637,6 +587,45 @@ mod tests {
     }
 
     #[test]
+    fn error_fact_compares_witness_source_identity_by_file_id_not_script_name() {
+        let mut shell = crate::test_helper::core_shell();
+        let prompt_one = shell.session.sources.register(Source::from_text(
+            SourceOrigin::named("<stdin>"),
+            "bind\nuse\n",
+        ));
+        let prompt_two = shell.session.sources.register(Source::from_text(
+            SourceOrigin::named("<stdin>"),
+            "other\nuse\n",
+        ));
+
+        let mut same =
+            Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_one, 5, 8)));
+        same.prov = Some(Prov::live("from-json", Span::new(prompt_one, 0, 4)));
+        let same_fact = same.fact(&shell);
+        assert_eq!(same_fact.witness(), Some(&WitnessSite::Line(2u64.into())));
+        assert_eq!(same_fact.describe(), "boom, line 2");
+        assert_eq!(same_fact.record().message, "boom, line 2");
+
+        let mut distinct =
+            Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_two, 6, 9)));
+        distinct.prov = Some(Prov::live("from-json", Span::new(prompt_one, 0, 4)));
+        let distinct_fact = distinct.fact(&shell);
+        assert_eq!(
+            distinct_fact.witness(),
+            Some(&WitnessSite::At(crate::source::CallSite {
+                script: "<stdin>".into(),
+                line: 2,
+                col: 1,
+            }))
+        );
+        assert_eq!(distinct_fact.describe(), "boom, use at \"<stdin>\":2:1");
+        assert_eq!(
+            distinct_fact.record().message,
+            "boom, use at \"<stdin>\":2:1"
+        );
+    }
+
+    #[test]
     fn witness_line_never_falls_back_to_the_primary_site_or_another_database() {
         let (mut db, file) = db_with("primary.ral", "first\nsecond\n");
         let witness_file = db.register(Source::from_text(
@@ -645,10 +634,7 @@ mod tests {
         ));
         let mut error =
             Error::new(Reason::raised("boom")).with_witness(Some(Span::new(witness_file, 13, 18)));
-        error.prov = Some(Prov::Live {
-            name: "fail".into(),
-            span: Span::new(file, 6, 12),
-        });
+        error.prov = Some(Prov::live("fail", Span::new(file, 6, 12)));
         let rendered = crate::io::ansi::strip(&error.render(&db, None, &ExitHints::default()));
         assert!(
             rendered.contains("boom, use at \"witness.ral\":3:1"),

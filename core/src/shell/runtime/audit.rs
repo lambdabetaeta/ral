@@ -77,14 +77,14 @@ impl Default for Audit {
         Self {
             trail: None,
             capture: CapturePolicy::default(),
-            call_site: Prov::Resolved(Box::new((
-                "session".into(),
+            call_site: Prov::resolved(
+                "session",
                 CallSite {
                     script: "<session>".into(),
                     line: 1,
                     col: 1,
                 },
-            ))),
+            ),
         }
     }
 }

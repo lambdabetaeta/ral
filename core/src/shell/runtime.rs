@@ -36,7 +36,7 @@ pub use crate::typecheck::builtins::Convention;
 pub use crate::data::Bytes;
 
 mod error;
-pub use crate::error::{Error, FrameName, Prov, Unwound};
+pub use crate::error::{Error, FrameName, Place, Prov, Unwound};
 pub use error::outcome_value;
 
 mod exit_hints;

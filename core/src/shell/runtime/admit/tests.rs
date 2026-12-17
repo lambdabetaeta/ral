@@ -467,7 +467,7 @@ fn the_witness_is_the_use_that_fixed_the_structure() {
     let Break::Error(error) = mismatch.refusal("from-json") else {
         panic!("admission refusal")
     };
-    assert_eq!(error.witness(), Some(at));
+    assert_eq!(error.witness(), Some(&crate::error::Place::Live(at)));
     let without_witness = Mismatch {
         witness: None,
         ..mismatch
@@ -538,7 +538,10 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         let Break::Error(error) = mismatch.refusal("from-json") else {
             panic!("refusal")
         };
-        assert_eq!(error.witness(), mismatch.witness());
+        assert_eq!(
+            error.witness().and_then(crate::error::Place::span),
+            mismatch.witness()
+        );
         assert_eq!(error.hints(), []);
         assert!(
             matches!(&error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Admission(failure))

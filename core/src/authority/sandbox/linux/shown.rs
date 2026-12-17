@@ -10,8 +10,8 @@ use super::host::HostEnvelope;
 use super::{Envelope, Options};
 use crate::authority::policy::FsOp;
 use crate::fact::{
-    BinaryRole, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure, ProjectionFailure,
-    ProjectionFailureCopyHandle, ProjectionFailurePinnedDirectoryRedirected,
+    BinaryRole, IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure,
+    ProjectionFailure, ProjectionFailureCopyHandle, ProjectionFailurePinnedDirectoryRedirected,
     ProjectionFailureResolve, ProjectionOpenFailure, ProjectionOpenFailureFailed,
 };
 use crate::path::{
@@ -20,7 +20,6 @@ use crate::path::{
 };
 use crate::site::{Silent, site};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::path::Path;
@@ -353,21 +352,27 @@ pub(super) fn open_object(
     optional: bool,
 ) -> Result<Option<Located<Installing>>, ProjectionFailure> {
     match open_nofollow(position) {
-        Err(OpenError::Failed { source, .. })
-            if optional && source.kind() == io::ErrorKind::PermissionDenied =>
+        Err(ProjectionOpenFailure::Failed(failure))
+            if optional
+                && matches!(
+                    failure.cause.leaf.as_ref(),
+                    IoLeaf::Os(os) if os.kind == IoKind::PermissionDenied
+                ) =>
         {
             Ok(None)
         }
-        opened => opened.map_err(|e| ProjectionFailure::Open(e.into())),
+        opened => opened.map_err(ProjectionFailure::Open),
     }
 }
 
 /// `real`, held in the host never through a symlink, so a mount or a
 /// Landlock rule attaches to the inode the grant rendered; `None` where it
 /// names nothing.
-pub(super) fn open_nofollow(real: &RealPath) -> Result<Option<Located<Installing>>, OpenError> {
+pub(super) fn open_nofollow(
+    real: &RealPath,
+) -> Result<Option<Located<Installing>>, ProjectionOpenFailure> {
     real.open_nofollow(&TOKEN)
-        .map_err(|source| OpenError::of(real, source))
+        .map_err(|source| open_failure(real, &source))
 }
 
 /// The descriptor `held` lends, which every position held on Linux has.
@@ -381,54 +386,22 @@ pub(super) fn leaf_fd(held: &Located<Installing>) -> io::Result<std::os::fd::Bor
 
 /// [`open_nofollow`] where `real` must be a directory: `None` also where it
 /// is not one.
-pub(super) fn open_dir_nofollow(real: &RealPath) -> Result<Option<Dir<Installing>>, OpenError> {
+pub(super) fn open_dir_nofollow(
+    real: &RealPath,
+) -> Result<Option<Dir<Installing>>, ProjectionOpenFailure> {
     real.open_dir_nofollow(&TOKEN)
-        .map_err(|source| OpenError::of(real, source))
+        .map_err(|source| open_failure(real, &source))
 }
 
-/// Why [`open_nofollow`] refused.
-#[derive(Debug)]
-pub(super) enum OpenError {
-    /// A component is a symlink now, which the grant did not render.
-    Linked(String),
-    Failed {
-        name: String,
-        source: io::Error,
-    },
-}
-
-impl OpenError {
-    fn of(real: &RealPath, source: io::Error) -> Self {
-        let name = crate::path::shown(real.as_path());
-        if is_loop(&source) {
-            Self::Linked(name)
-        } else {
-            Self::Failed { name, source }
-        }
-    }
-}
-
-impl fmt::Display for OpenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&ProjectionOpenFailure::from(self).describe())
-    }
-}
-
-impl From<&OpenError> for ProjectionOpenFailure {
-    fn from(e: &OpenError) -> Self {
-        match e {
-            OpenError::Linked(name) => Self::Linked(name.clone()),
-            OpenError::Failed { name, source } => Self::Failed(ProjectionOpenFailureFailed {
-                path: name.clone(),
-                cause: Box::new(crate::io::failure(source)),
-            }),
-        }
-    }
-}
-
-impl From<OpenError> for ProjectionOpenFailure {
-    fn from(e: OpenError) -> Self {
-        Self::from(&e)
+pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpenFailure {
+    let path = crate::path::shown(real.as_path());
+    if is_loop(source) {
+        ProjectionOpenFailure::Linked(path)
+    } else {
+        ProjectionOpenFailure::Failed(ProjectionOpenFailureFailed {
+            path,
+            cause: Box::new(crate::io::failure(source)),
+        })
     }
 }
 

@@ -658,17 +658,18 @@ mod tests {
             rc_source(&[("handlers", "[ll: { |args| echo hi }]")])
         );
         let mut shell = prelude_shell();
-        let Err(Break::Error(error)) = ral_core::shell::load::extend_session(
-            &Mooring::adrift(),
-            &mut shell,
-            &source,
-            &ral_core::source::SourceOrigin::named("rc.ral"),
-            Some(ral_core::typecheck::table::declared(Form::Rc)),
-        ) else {
+        let Err(ral_core::shell::load::LoadError::Compile { rejection, .. }) =
+            ral_core::shell::load::extend_session(
+                &Mooring::adrift(),
+                &mut shell,
+                &source,
+                &ral_core::source::SourceOrigin::named("rc.ral"),
+                Some(ral_core::typecheck::table::declared(Form::Rc)),
+            )
+        else {
             panic!("a record under handlers must refuse the rc");
         };
-        assert!(matches!(&error.reason, Reason::Compile(_)), "{error:?}");
-        let rendered = error.rejection().expect("static refusal").render();
+        let rendered = rejection.render();
         assert!(
             rendered.contains("write `[:, ll: { |args| … }]`"),
             "{rendered}"
@@ -757,13 +758,15 @@ mod tests {
             rc_source(&[("handlers", "[:, foo: { |args| return $d }]")])
         );
         let mut shell = prelude_shell();
-        let Err(Break::Error(error)) = ral_core::shell::load::extend_session(
-            &Mooring::adrift(),
-            &mut shell,
-            &source,
-            &ral_core::source::SourceOrigin::named("rc.ral"),
-            Some(ral_core::typecheck::table::declared(Form::Rc)),
-        ) else {
+        let Err(ral_core::shell::load::LoadError::Run(Break::Error(error))) =
+            ral_core::shell::load::extend_session(
+                &Mooring::adrift(),
+                &mut shell,
+                &source,
+                &ral_core::source::SourceOrigin::named("rc.ral"),
+                Some(ral_core::typecheck::table::declared(Form::Rc)),
+            )
+        else {
             panic!("the live rc contract must refuse decoded 5: {source}");
         };
         assert!(
@@ -775,7 +778,10 @@ mod tests {
         let fact = error.fact(&shell);
         assert_eq!(fact.site().script.as_ref(), "rc.ral");
         assert_eq!(fact.site().line, 1);
-        let witness = error.witness().expect("the contract must name the use");
+        let witness = error
+            .witness()
+            .and_then(ral_core::error::Place::span)
+            .expect("the contract must name the use");
         assert!(
             source[witness.start as usize..witness.end as usize].contains("return $d"),
             "{error:?}"

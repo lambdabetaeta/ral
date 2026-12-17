@@ -18,10 +18,10 @@ use smoltcp::socket::tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 
-use ral_core::egress::{Host, NetPolicy, refusal};
+use ral_core::egress::{Host, NetPolicy};
 
 use guest_abi::link::{LINK, PROXY_PORT};
-use netgate::{AuditLog, Config, Dialer, LEDGER};
+use netgate::{AuditLog, Config, Dialer, LEDGER, refusal};
 
 const SOCKET_BUF: usize = 8 * 1024;
 /// Must match the private `stack::TUNNEL_CAP`.

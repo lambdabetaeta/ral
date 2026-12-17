@@ -77,10 +77,10 @@ fn stopped_at(cause: CancelCause, at: u32) -> Break {
     Break::Escape(Escape::Stopped(Stop {
         cause,
         owner: None,
-        at: Some(crate::shell::runtime::Prov::Live {
-            name: "pipeline".into(),
-            span: Span::new(FileId::DUMMY, at, at),
-        }),
+        at: Some(crate::shell::runtime::Prov::live(
+            "pipeline",
+            Span::new(FileId::DUMMY, at, at),
+        )),
     }))
 }
 

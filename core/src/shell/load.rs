@@ -3,17 +3,100 @@
 pub mod profile;
 
 use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
+use crate::diagnostic::Rejection;
+use crate::error::under_context;
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::shell::evaluator::{Mode, Ran, run_phrases};
-use crate::shell::runtime::{Break, Env, Error, Mooring, Settled, Shell, Value};
-use crate::source::{FileId, Source, SourceFile, SourceOrigin, Span};
+use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
+use crate::source::{FileId, Source, SourceDb, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 const MAX_SOURCE_DEPTH: usize = 100;
+
+/// Why loading a source unit failed: either it did not compile (carrying its
+/// full [`Rejection`]), or evaluating it failed or escaped.
+#[derive(Debug, Clone)]
+pub enum LoadError {
+    Compile {
+        context: Option<String>,
+        rejection: Box<Rejection>,
+    },
+    Run(Break),
+}
+
+const _: () = assert!(
+    std::mem::size_of::<LoadError>() < 128,
+    "LoadError must stay under clippy's result_large_err threshold"
+);
+
+impl From<Break> for LoadError {
+    fn from(b: Break) -> Self {
+        Self::Run(b)
+    }
+}
+
+impl From<Error> for LoadError {
+    fn from(e: Error) -> Self {
+        Self::Run(Break::Error(e))
+    }
+}
+
+impl LoadError {
+    /// Prepend `ctx` to this load failure's context chain; escapes pass through.
+    pub fn with_context(self, ctx: impl fmt::Display) -> Self {
+        match self {
+            Self::Compile { context, rejection } => Self::Compile {
+                context: Some(match context {
+                    Some(inner) => format!("{ctx}: {inner}"),
+                    None => ctx.to_string(),
+                }),
+                rejection,
+            },
+            Self::Run(b) => Self::Run(b.map_error(|e| e.with_context(ctx))),
+        }
+    }
+
+    /// Render this failure for terminal display against `db` and `exit_hints`.
+    #[must_use]
+    pub fn render(&self, db: &SourceDb, exit_hints: &ExitHints) -> String {
+        match self {
+            Self::Compile { context, rejection } => {
+                under_context(context.as_deref(), &rejection.render())
+            }
+            Self::Run(b) => b.render(db, exit_hints),
+        }
+    }
+
+    /// Uncoloured diagnostic text: ANSI-stripped compile report under context,
+    /// or `Error::plain()` / escape description.
+    #[must_use]
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Compile { context, rejection } => {
+                let rendered = crate::io::ansi::strip(&rejection.render());
+                under_context(context.as_deref(), rendered.trim_end())
+            }
+            Self::Run(Break::Error(e)) => e.plain(),
+            Self::Run(Break::Escape(escape)) => escape.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compile { .. } => f.write_str(&self.plain()),
+            Self::Run(b) => b.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
 
 /// Check `source` against the session and run it there; its `let`s join the session.
 ///
@@ -25,10 +108,10 @@ pub fn extend_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<Value> {
+) -> Result<Value, LoadError> {
     let ran = run_over_session(mooring, shell, source, origin, options)?;
     shell.env = ran.env;
-    ran.outcome
+    ran.outcome.map_err(LoadError::Run)
 }
 
 /// A session extension's `let`s, held back until its host accepts its value.
@@ -52,9 +135,11 @@ pub fn stage_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<(Staged, Value)> {
+) -> Result<(Staged, Value), LoadError> {
     let ran = run_over_session(mooring, shell, source, origin, options)?;
-    ran.outcome.map(|value| (Staged(ran.env), value))
+    ran.outcome
+        .map(|value| (Staged(ran.env), value))
+        .map_err(LoadError::Run)
 }
 
 fn run_over_session(
@@ -63,7 +148,7 @@ fn run_over_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<Ran> {
+) -> Result<Ran, LoadError> {
     let env = shell.env.clone();
     let top = check_source(source, origin, &env, shell, options)?;
     Ok(run_phrases(&top, env, Mode::Local, mooring, shell))
@@ -79,9 +164,11 @@ pub fn evaluate_closed(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<Value> {
+) -> Result<Value, LoadError> {
     let top = check_source(source, origin, &Env::new(), shell, options)?;
-    run_closed(&top, mooring, shell).outcome
+    run_closed(&top, mooring, shell)
+        .outcome
+        .map_err(LoadError::Run)
 }
 
 fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> Ran {
@@ -243,7 +330,7 @@ fn check_source(
     env: &Env,
     shell: &mut Shell,
     options: Option<&'static Table>,
-) -> Settled<Toplevel> {
+) -> Result<Toplevel, LoadError> {
     let text = Source::from_text(origin.clone(), source);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(env);
@@ -255,10 +342,9 @@ fn check_source(
         options.map_or(Unit::Script, Unit::Host),
         shell,
     )
-    .map_err(|error| {
-        Error::new(Reason::Compile(Box::new(error.failure(origin.to_string()))))
-            .with_rejection(error.reject(text))
-            .into()
+    .map_err(|error| LoadError::Compile {
+        context: None,
+        rejection: Box::new(error.reject(text)),
     })
 }
 
@@ -266,45 +352,31 @@ fn check_source(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::fact::{CompilePhase, FailureCode as _};
-    use crate::shell::runtime::Break;
 
     #[test]
-    fn check_source_keeps_compile_summary_separate_from_rich_rejection() {
-        for (source, parse) in [("let = ", true), ("$[1 + true]", false)] {
+    fn check_source_returns_compile_rejection_with_context_and_plain_rendering() {
+        for (source, code, status) in [("let = ", "P0001", 2), ("$[1 + true]", "T0010", 1)] {
             let mut shell = crate::test_helper::core_shell();
             let origin = SourceOrigin::named("<load-summary>");
-            let Err(Break::Error(error)) =
-                check_source(source, &origin, &Env::new(), &mut shell, None)
-            else {
-                panic!("source must fail compilation");
+            let error = check_source(source, &origin, &Env::new(), &mut shell, None)
+                .expect_err("source must fail compilation")
+                .with_context("inner")
+                .with_context("outer");
+            let LoadError::Compile { context, rejection } = &error else {
+                panic!("expected compile rejection: {error:?}");
             };
-            let Reason::Compile(summary) = &error.reason else {
-                panic!("compile summary")
-            };
-            assert_eq!(summary.source, "<load-summary>");
-            let rejection = error.rejection().expect("rich report");
+            assert_eq!(context.as_deref(), Some("outer: inner"));
             assert_eq!(rejection.source.origin(), &origin);
             assert_eq!(rejection.source.as_str(), source);
-            match &summary.phase {
-                CompilePhase::Parse => assert!(parse),
-                CompilePhase::Types(errors) => {
-                    assert!(!parse);
-                    assert_eq!(errors.count, rejection.reports.len().into());
-                }
-                CompilePhase::Use => panic!("fixture has no module load"),
-            }
-            assert_eq!(error.failure_code().get(), 1);
-            assert!(
-                rejection
-                    .render()
-                    .contains(if parse { "P0001" } else { "T0010" })
-            );
-            assert!(
-                !error
-                    .describe()
-                    .contains(if parse { "P0001" } else { "T0010" })
-            );
+            assert_eq!(rejection.status.get(), status);
+            let rendered = error.render(shell.sources(), shell.exit_hints());
+            assert!(rendered.starts_with("outer: inner: "), "{rendered}");
+            assert!(rendered.contains(code), "{rendered}");
+            let plain = error.plain();
+            assert!(plain.starts_with("outer: inner: "), "{plain}");
+            assert!(plain.contains(code), "{plain}");
+            assert!(!plain.contains('\x1b'), "{plain:?}");
+            assert_eq!(error.to_string(), plain);
         }
     }
 
@@ -476,12 +548,12 @@ mod tests {
                 shell.seed_cwd(crate::path::CwdPath::new(real.clone()).unwrap());
                 let before = shell.sources().next_id();
                 let rejection = if host_load {
-                    let Err(Break::Error(error)) =
+                    let Err(LoadError::Compile { rejection, .. }) =
                         check_source(source, &origin, &Env::new(), &mut shell, None)
                     else {
                         panic!("host root self-import must fail")
                     };
-                    error.rejection().unwrap().clone()
+                    *rejection
                 } else {
                     let Err(diagnostics) =
                         crate::shell::run::compile_run(&mut shell, source, &origin)

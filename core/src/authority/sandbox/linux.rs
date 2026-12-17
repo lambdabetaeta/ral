@@ -359,7 +359,6 @@ pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     {
         seccomp::Filter::envelope_programs()
             .map(|programs| programs.iter().map(serialise).collect())
-            .map_err(FilterFailure::from)
     }
     #[cfg(not(seccomp))]
     {

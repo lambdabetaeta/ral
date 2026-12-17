@@ -31,7 +31,6 @@ use crate::fact::{
     IoCause, IoContext, IoLeaf, JsonInputFailure, OwnAct, OwnIoContext, OwnJsonCause, OwnLeaf,
     OwnLeafDangling, OwnLeafJson, OwnLeafOutside,
 };
-use strum::IntoStaticStr;
 
 use self::site::Silent;
 use crate::authority::policy::Ungoverned;
@@ -78,20 +77,6 @@ fn writing<H: Handle>(h: H) -> H::As<Writing> {
 
 // ── Errors ────────────────────────────────────────────────────────────
 
-/// What an operation was doing when the OS refused it, as an error says it.
-#[derive(Clone, Copy, Debug, IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-pub enum Act {
-    Open,
-    Make,
-    Read,
-    Write,
-    Sync,
-    Rename,
-    Remove,
-    List,
-}
-
 /// Why an operation failed, naming its native spelling and what to do.
 #[derive(Debug)]
 pub enum OwnError {
@@ -109,7 +94,7 @@ pub enum OwnError {
     Outside { at: PathBuf, root: PathBuf },
     /// The OS refused `act` at `at`; `to` is where a link at `at` led.
     Io {
-        act: Act,
+        act: OwnAct,
         at: PathBuf,
         to: Option<PathBuf>,
         error: io::Error,
@@ -117,7 +102,7 @@ pub enum OwnError {
     /// The JSON at `at` is not the value `act` was to read, or the value
     /// `act` was to write has no JSON.
     Json {
-        act: Act,
+        act: OwnAct,
         at: PathBuf,
         cause: OwnJsonCause,
     },
@@ -146,7 +131,7 @@ impl fmt::Display for OwnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io {
-                act: Act::Make,
+                act: OwnAct::Make,
                 at,
                 error,
                 ..
@@ -156,7 +141,7 @@ impl fmt::Display for OwnError {
                 crate::text::quote_native(at.as_os_str())
             ),
             Self::Io {
-                act: Act::Write,
+                act: OwnAct::Write,
                 at,
                 to: Some(to),
                 error,
@@ -202,24 +187,9 @@ impl std::error::Error for OwnError {
 }
 
 impl From<OwnError> for io::Error {
-    /// The kind kept, the error itself the payload.
+    /// The kind kept, the portable [`IoCause`] the payload.
     fn from(e: OwnError) -> Self {
-        Self::new(e.kind(), e)
-    }
-}
-
-impl From<Act> for OwnAct {
-    fn from(act: Act) -> Self {
-        match act {
-            Act::Open => Self::Open,
-            Act::Make => Self::Make,
-            Act::Read => Self::Read,
-            Act::Write => Self::Write,
-            Act::Sync => Self::Sync,
-            Act::Rename => Self::Rename,
-            Act::Remove => Self::Remove,
-            Act::List => Self::List,
-        }
+        Self::new(e.kind(), IoCause::from(&e))
     }
 }
 
@@ -239,7 +209,7 @@ impl From<&OwnError> for IoCause {
             }),
             OwnError::Io { act, at, to, error } => {
                 return crate::io::failure(error).at(IoContext::Owned(OwnIoContext {
-                    act: (*act).into(),
+                    act: *act,
                     at: crate::text::quote_native(at.as_os_str()),
                     to: to
                         .as_ref()
@@ -247,7 +217,7 @@ impl From<&OwnError> for IoCause {
                 }));
             }
             OwnError::Json { act, at, cause } => OwnLeaf::Json(OwnLeafJson {
-                act: (*act).into(),
+                act: *act,
                 at: crate::text::quote_native(at.as_os_str()),
                 cause: cause.clone(),
             }),
@@ -263,7 +233,7 @@ impl From<OwnError> for String {
 }
 
 /// The OS's refusal of `act` at `at`.
-fn io_at(act: Act, at: &Path, error: io::Error) -> OwnError {
+fn io_at(act: OwnAct, at: &Path, error: io::Error) -> OwnError {
     OwnError::Io {
         act,
         at: at.to_path_buf(),
@@ -273,11 +243,11 @@ fn io_at(act: Act, at: &Path, error: io::Error) -> OwnError {
 }
 
 /// A walk's refusal `error` of `act` at `at`, said as what to do: a failed
-/// directory sync is [`Act::Sync`] at the directory it failed at, and a link
+/// directory sync is [`OwnAct::Sync`] at the directory it failed at, and a link
 /// at `at` that leads nowhere is [`OwnError::Dangling`].
-fn walked(act: Act, at: &Path, error: io::Error) -> OwnError {
+fn walked(act: OwnAct, at: &Path, error: io::Error) -> OwnError {
     let error = match unsynced(error) {
-        Ok((synced, error)) => return io_at(Act::Sync, synced.as_path(), error),
+        Ok((synced, error)) => return io_at(OwnAct::Sync, synced.as_path(), error),
         Err(error) => error,
     };
     if let Some(to) = dangling(&error) {
@@ -318,7 +288,7 @@ fn anchored(path: &Path) -> Result<LexicalPath, OwnError> {
 fn made(spelling: &LexicalPath, at: &Path) -> Result<Dir<Writing>, OwnError> {
     walk_dir_made(spelling)
         .map(writing)
-        .map_err(|e| walked(Act::Make, at, e))
+        .map_err(|e| walked(OwnAct::Make, at, e))
 }
 
 /// A directory of the program's own, resolved from `path` afresh: not
@@ -393,7 +363,7 @@ impl OwnDir {
                 let spelling = anchored(&path)?;
                 let dir = walk_dir_made_synced(&spelling)
                     .map(writing)
-                    .map_err(|error| walked(Act::Make, &path, error))?;
+                    .map_err(|error| walked(OwnAct::Make, &path, error))?;
                 Self::new(dir, spelling)
             } else {
                 root(&path)?
@@ -406,7 +376,7 @@ impl OwnDir {
         };
         if synced {
             sync_dir_chain(&resolved.0.dir)
-                .map_err(|error| walked(Act::Sync, resolved.path(), error))?;
+                .map_err(|error| walked(OwnAct::Sync, resolved.path(), error))?;
         }
         Ok(resolved)
     }
@@ -414,9 +384,10 @@ impl OwnDir {
     /// Persist entries in this held directory; a no-op on Windows.
     ///
     /// # Errors
-    /// [`OwnError::Io`] with [`Act::Sync`] at the held directory's position.
+    /// [`OwnError::Io`] with [`OwnAct::Sync`] at the held directory's position.
     pub fn sync(&self) -> Result<(), OwnError> {
-        sync_dir(&self.0.dir).map_err(|error| io_at(Act::Sync, self.0.dir.real().as_path(), error))
+        sync_dir(&self.0.dir)
+            .map_err(|error| io_at(OwnAct::Sync, self.0.dir.real().as_path(), error))
     }
 
     /// Where it is, for a consumer that takes names: a child's argv or
@@ -448,7 +419,7 @@ impl OwnDir {
             at: path.to_path_buf(),
             root: self.path().to_path_buf(),
         };
-        let at = walk_dir(&anchored(path)?).map_err(|e| walked(Act::Open, path, e))?;
+        let at = walk_dir(&anchored(path)?).map_err(|e| walked(OwnAct::Open, path, e))?;
         let names = (at.real().relative_to(self.0.dir.real())).ok_or_else(outside)?;
         #[cfg(test)]
         BEFORE_WITHIN_DESCENT.with(|hook| {
@@ -461,7 +432,7 @@ impl OwnDir {
             .try_fold(self.clone(), |dir, name| dir.descend(name))?;
         if reached.0.dir.trace().last_id() != at.trace().last_id() {
             return Err(io_at(
-                Act::Open,
+                OwnAct::Open,
                 path,
                 io::Error::other(crate::fact::PathIoLeaf::DirectoryChanged),
             ));
@@ -474,7 +445,7 @@ impl OwnDir {
     /// # Errors
     /// `NotFound`; [`OwnError::Linked`]; `NotADirectory`.
     pub fn dir(&self, name: &str) -> Result<Self, OwnError> {
-        self.descend(&self.entry(Act::Open, name)?)
+        self.descend(&self.entry(OwnAct::Open, name)?)
     }
 
     /// The directory `name`, made owner-only where absent.
@@ -482,7 +453,7 @@ impl OwnDir {
     /// # Errors
     /// [`OwnError::Linked`]; `NotADirectory`; the make's.
     pub fn make_dir(&self, name: &str) -> Result<Self, OwnError> {
-        self.make_entry(&self.entry(Act::Make, name)?)
+        self.make_entry(&self.entry(OwnAct::Make, name)?)
     }
 
     /// The entries, in name order.  A name that is not Unicode is none of
@@ -492,7 +463,7 @@ impl OwnDir {
     /// The listing's, or the stat of an entry that is there and cannot be
     /// stated.
     pub fn list(&self) -> Result<Vec<Entry>, OwnError> {
-        let listing = (self.0.dir.read_dir()).map_err(|e| io_at(Act::List, self.path(), e))?;
+        let listing = (self.0.dir.read_dir()).map_err(|e| io_at(OwnAct::List, self.path(), e))?;
         let mut entries = Vec::new();
         for listed in listing {
             let Ok(name) = listed.name().as_os_str().to_owned().into_string() else {
@@ -506,7 +477,7 @@ impl OwnDir {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
                     let error = io::Error::new(e.kind(), crate::io::failure(e));
-                    return Err(io_at(Act::List, &self.at(listed.name()), error));
+                    return Err(io_at(OwnAct::List, &self.at(listed.name()), error));
                 }
             }
         }
@@ -516,8 +487,8 @@ impl OwnDir {
     /// What is at `name`, not followed; `None` where nothing is, or nothing
     /// can be said.
     pub fn stat(&self, name: &str) -> Option<Stat> {
-        let name = self.entry(Act::Open, name).ok()?;
-        self.find(Act::Open, &name).ok()?.stat().cloned()
+        let name = self.entry(OwnAct::Open, name).ok()?;
+        self.find(OwnAct::Open, &name).ok()?.stat().cloned()
     }
 
     /// The JSON value in `name`; `Ok(None)` where nothing is at `name`.  A
@@ -536,7 +507,7 @@ impl OwnDir {
         json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| OwnError::Json {
-                act: Act::Read,
+                act: OwnAct::Read,
                 at: self.path().join(name),
                 cause: match error {
                     JsonInputFailure::Syntax(cause) => OwnJsonCause::Syntax(cause),
@@ -559,15 +530,15 @@ impl OwnDir {
         value: &T,
         visibility: Visibility,
     ) -> Result<(), OwnError> {
-        let name = self.entry(Act::Write, name)?;
+        let name = self.entry(OwnAct::Write, name)?;
         let bytes = json::to_vec_pretty(value).map_err(|cause| OwnError::Json {
-            act: Act::Write,
+            act: OwnAct::Write,
             at: self.at(&name),
             cause: OwnJsonCause::Encode(cause),
         })?;
-        let failed = |error| self.failed(Act::Write, &name, error);
+        let failed = |error| self.failed(OwnAct::Write, &name, error);
         let mut staged = self
-            .unlinked(Act::Write, &name)?
+            .unlinked(OwnAct::Write, &name)?
             .stage(visibility)
             .map_err(failed)?;
         staged.file().write_all(&bytes).map_err(failed)?;
@@ -579,11 +550,11 @@ impl OwnDir {
     /// # Errors
     /// `NotFound`; [`OwnError::Linked`]; the read's.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, OwnError> {
-        let name = self.entry(Act::Read, name)?;
+        let name = self.entry(OwnAct::Read, name)?;
         let mut bytes = Vec::new();
-        (self.opened(Act::Read, &name)?)
+        (self.opened(OwnAct::Read, &name)?)
             .read_to_end(&mut bytes)
-            .map_err(|e| self.failed(Act::Read, &name, e))?;
+            .map_err(|e| self.failed(OwnAct::Read, &name, e))?;
         Ok(bytes)
     }
 
@@ -593,7 +564,7 @@ impl OwnDir {
     /// # Errors
     /// `NotFound`; [`OwnError::Linked`]; the open's.
     pub fn open(&self, name: &str) -> Result<File, OwnError> {
-        self.opened(Act::Open, &self.entry(Act::Open, name)?)
+        self.opened(OwnAct::Open, &self.entry(OwnAct::Open, name)?)
     }
 
     /// An existing regular file for reading, writing in place and syncing.
@@ -603,10 +574,10 @@ impl OwnDir {
     /// `NotFound`; [`OwnError::Linked`]; `InvalidInput` for a nonregular file;
     /// the open's, including missing read/write permission.
     pub fn open_update(&self, name: &str) -> Result<File, OwnError> {
-        let name = self.entry(Act::Open, name)?;
-        self.unlinked(Act::Open, &name)?
+        let name = self.entry(OwnAct::Open, name)?;
+        self.unlinked(OwnAct::Open, &name)?
             .open_data(Access::Update, Visibility::Public)
-            .map_err(|error| self.failed(Act::Open, &name, error))
+            .map_err(|error| self.failed(OwnAct::Open, &name, error))
     }
 
     /// `name` for appending, made where absent: each write lands whole at the
@@ -641,10 +612,10 @@ impl OwnDir {
     ) -> Result<(String, File), OwnError> {
         let text = EntryName::fresh_text(prefix, suffix);
         let name = EntryName::parse(OsStr::new(&text))
-            .map_err(|e| io_at(Act::Make, &self.path().join(prefix), e.into()))?;
+            .map_err(|e| io_at(OwnAct::Make, &self.path().join(prefix), e.into()))?;
         let file = writing(self.0.dir.absent(name.clone()))
             .open_data(Access::Write, visibility)
-            .map_err(|e| self.failed(Act::Make, &name, e))?;
+            .map_err(|e| self.failed(OwnAct::Make, &name, e))?;
         Ok((text, file))
     }
 
@@ -653,10 +624,13 @@ impl OwnDir {
     /// # Errors
     /// `NotFound` where `from` is not there; the rename's.
     pub fn rename(&self, from: &str, to: &str) -> Result<(), OwnError> {
-        let (from, to) = (self.entry(Act::Rename, from)?, self.entry(Act::Rename, to)?);
-        (self.find(Act::Rename, &from)?)
+        let (from, to) = (
+            self.entry(OwnAct::Rename, from)?,
+            self.entry(OwnAct::Rename, to)?,
+        );
+        (self.find(OwnAct::Rename, &from)?)
             .rename(&to)
-            .map_err(|e| self.failed(Act::Rename, &from, e))
+            .map_err(|e| self.failed(OwnAct::Rename, &from, e))
     }
 
     /// Remove `name`, whatever it is: a directory with everything beneath it,
@@ -665,7 +639,7 @@ impl OwnDir {
     /// # Errors
     /// The removal's, at the real path of the entry it failed at.
     pub fn remove(&self, name: &str) -> Result<(), OwnError> {
-        self.remove_entry(&self.entry(Act::Remove, name)?)
+        self.remove_entry(&self.entry(OwnAct::Remove, name)?)
     }
 
     /// The host's temp directory itself, held, for a test double that names a
@@ -706,7 +680,7 @@ impl OwnDir {
         let mut tries = 0;
         loop {
             let name = EntryName::fresh(prefix)
-                .map_err(|e| io_at(Act::Make, &self.path().join(prefix), e.into()))?;
+                .map_err(|e| io_at(OwnAct::Make, &self.path().join(prefix), e.into()))?;
             match writing(self.0.dir.absent(name.clone())).create_dir(Visibility::Private) {
                 Ok(dir) => {
                     let dir = Self::new(writing(dir), self.0.path.join(&name));
@@ -715,7 +689,7 @@ impl OwnDir {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries + 1 < MAKE_TRIES => {
                     tries += 1;
                 }
-                Err(e) => return Err(self.failed(Act::Make, &name, e)),
+                Err(e) => return Err(self.failed(OwnAct::Make, &name, e)),
             }
         }
     }
@@ -728,13 +702,13 @@ impl OwnDir {
     }
 
     /// `name` as an entry name; an error of `act` where it is none.
-    fn entry(&self, act: Act, name: &str) -> Result<EntryName, OwnError> {
+    fn entry(&self, act: OwnAct, name: &str) -> Result<EntryName, OwnError> {
         EntryName::parse(OsStr::new(name))
             .map_err(|e| io_at(act, &self.path().join(name), e.into()))
     }
 
     /// The OS's refusal of `act` at the entry `name`.
-    fn failed(&self, act: Act, name: &EntryName, error: io::Error) -> OwnError {
+    fn failed(&self, act: OwnAct, name: &EntryName, error: io::Error) -> OwnError {
         io_at(act, &self.at(name), error)
     }
 
@@ -746,7 +720,7 @@ impl OwnDir {
             Err(e) if e.kind() == io::ErrorKind::NotADirectory && self.is_link(name) => {
                 Err(OwnError::Linked(self.at(name)))
             }
-            Err(e) => Err(self.failed(Act::Open, name, e)),
+            Err(e) => Err(self.failed(OwnAct::Open, name, e)),
         }
     }
 
@@ -760,13 +734,13 @@ impl OwnDir {
             Ok(dir) => Ok(Self::new(writing(dir), self.0.path.join(name))),
             // Another process made it first: it is there now.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.descend(name),
-            Err(e) => Err(self.failed(Act::Make, name, e)),
+            Err(e) => Err(self.failed(OwnAct::Make, name, e)),
         }
     }
 
     /// The entry `name` as the walk finds it, nothing followed: the object it
     /// is, or the create target it would be.
-    fn find(&self, act: Act, name: &EntryName) -> Result<Located<Writing>, OwnError> {
+    fn find(&self, act: OwnAct, name: &EntryName) -> Result<Located<Writing>, OwnError> {
         (self.0.dir.target(name, LeafMode::NoFollow))
             .map(writing)
             .map_err(|e| self.failed(act, name, e))
@@ -774,13 +748,13 @@ impl OwnDir {
 
     /// Whether a link is at `name`.
     fn is_link(&self, name: &EntryName) -> bool {
-        self.find(Act::Open, name)
+        self.find(OwnAct::Open, name)
             .is_ok_and(|found| found.trace().kind() == Some(Kind::Symlink))
     }
 
     /// [`find`](Self::find), refusing a link: where the program keeps a file
     /// of its own, it is written through none.
-    fn unlinked(&self, act: Act, name: &EntryName) -> Result<Located<Writing>, OwnError> {
+    fn unlinked(&self, act: OwnAct, name: &EntryName) -> Result<Located<Writing>, OwnError> {
         let found = self.find(act, name)?;
         if found.trace().kind() == Some(Kind::Symlink) {
             return Err(OwnError::Linked(self.at(name)));
@@ -789,7 +763,7 @@ impl OwnDir {
     }
 
     /// A read handle on the entry `name`.
-    fn opened(&self, act: Act, name: &EntryName) -> Result<File, OwnError> {
+    fn opened(&self, act: OwnAct, name: &EntryName) -> Result<File, OwnError> {
         (self.unlinked(act, name)?)
             .read()
             .map_err(|e| self.failed(act, name, e))
@@ -797,27 +771,28 @@ impl OwnDir {
 
     /// The entry `name` opened for `access`, made where absent.
     fn open_made(&self, name: &str, access: Access) -> Result<File, OwnError> {
-        let name = self.entry(Act::Open, name)?;
+        let name = self.entry(OwnAct::Open, name)?;
         let mut tries = 1;
         loop {
-            let opened = (self.unlinked(Act::Open, &name)?).open_data(access, Visibility::Public);
+            let opened =
+                (self.unlinked(OwnAct::Open, &name)?).open_data(access, Visibility::Public);
             match opened {
                 // Another process made it between the walk and the make.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MAKE_TRIES => {
                     tries += 1;
                 }
-                opened => return opened.map_err(|e| self.failed(Act::Open, &name, e)),
+                opened => return opened.map_err(|e| self.failed(OwnAct::Open, &name, e)),
             }
         }
     }
 
     /// [`remove`](Self::remove), for an entry name.
     fn remove_entry(&self, name: &EntryName) -> Result<(), OwnError> {
-        let Ok(removed) = (self.find(Act::Remove, name)?)
+        let Ok(removed) = (self.find(OwnAct::Remove, name)?)
             .remove_all(|child| Ok::<_, std::convert::Infallible>(writing(child)));
         match removed {
             Err((_, e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed.map_err(|(at, e)| io_at(Act::Remove, at.as_path(), e)),
+            removed => removed.map_err(|(at, e)| io_at(OwnAct::Remove, at.as_path(), e)),
         }
     }
 }
@@ -920,7 +895,7 @@ impl UserFile {
         let Some(found) = self.reached(outcome)? else {
             return Ok(None);
         };
-        let failed = |e| io_at(Act::Read, &self.path, e);
+        let failed = |e| io_at(OwnAct::Read, &self.path, e);
         let mut text = String::new();
         (reading(found).read().map_err(failed)?)
             .read_to_string(&mut text)
@@ -941,10 +916,10 @@ impl UserFile {
         let (dir, name) = self.placed()?;
         let target = (dir.target(&name, LeafMode::Follow))
             .map(writing)
-            .map_err(|e| walked(Act::Write, &self.path, e))?;
+            .map_err(|e| walked(OwnAct::Write, &self.path, e))?;
         let to = target.linked_to().map(Path::to_path_buf);
         let failed = |error| OwnError::Io {
-            act: Act::Write,
+            act: OwnAct::Write,
             at: self.path.clone(),
             to: to.clone(),
             error,
@@ -964,13 +939,13 @@ impl UserFile {
         let (dir, name) = self.placed()?;
         let found = (dir.target(&name, LeafMode::NoFollow))
             .map(writing)
-            .map_err(|e| walked(Act::Make, &self.path, e))?;
+            .map_err(|e| walked(OwnAct::Make, &self.path, e))?;
         let mut file = match found.create_new(Access::Write, Visibility::Public) {
             Ok(file) => file,
             // Something is there, or another process seeded it between the
             // walk and the make.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(io_at(Act::Make, &self.path, e)),
+            Err(e) => return Err(io_at(OwnAct::Make, &self.path, e)),
         };
         let written = file
             .write_all(text.as_bytes())
@@ -981,7 +956,7 @@ impl UserFile {
             let _ = (dir.locate(&name, LeafMode::NoFollow))
                 .map(writing)
                 .and_then(Located::remove);
-            return Err(io_at(Act::Write, &self.path, e));
+            return Err(io_at(OwnAct::Write, &self.path, e));
         }
         Ok(true)
     }
@@ -998,9 +973,9 @@ impl UserFile {
                 io::ErrorKind::InvalidInput,
                 crate::fact::PathIoLeaf::NoFileEntry,
             );
-            return Err(io_at(Act::Open, &self.path, error));
+            return Err(io_at(OwnAct::Open, &self.path, error));
         };
-        let name = EntryName::parse(name).map_err(|e| io_at(Act::Open, &self.path, e.into()))?;
+        let name = EntryName::parse(name).map_err(|e| io_at(OwnAct::Open, &self.path, e.into()))?;
         Ok((made(&dir, dir.as_path())?, name))
     }
 
@@ -1012,7 +987,7 @@ impl UserFile {
                 Some(dangling) => Err(dangling),
                 None => Ok(found.trace().kind().is_some().then_some(found)),
             },
-            Err(e) => match walked(Act::Read, &self.path, e) {
+            Err(e) => match walked(OwnAct::Read, &self.path, e) {
                 absent if absent.is_absent() => Ok(None),
                 refused => Err(refused),
             },
@@ -1026,14 +1001,15 @@ impl UserFile {
 
 /// A read handle and the identity of the same walked object.
 fn opened_named(path: &Path) -> Result<(File, RealPath), OwnError> {
-    let found = walk(&anchored(path)?, LeafMode::Follow).map_err(|e| walked(Act::Open, path, e))?;
+    let found =
+        walk(&anchored(path)?, LeafMode::Follow).map_err(|e| walked(OwnAct::Open, path, e))?;
     if let Some(dangling) = dangled(path, &found) {
         return Err(dangling);
     }
     let real = found.real().clone();
     let file = reading(found)
         .read()
-        .map_err(|e| io_at(Act::Open, path, e))?;
+        .map_err(|e| io_at(OwnAct::Open, path, e))?;
     Ok((file, real))
 }
 
@@ -1056,7 +1032,7 @@ pub fn read_named_source(path: &Path) -> Result<(RealPath, String), OwnError> {
     let (mut file, real) = opened_named(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)
-        .map_err(|e| io_at(Act::Read, path, e))?;
+        .map_err(|e| io_at(OwnAct::Read, path, e))?;
     Ok((real, text))
 }
 
@@ -1086,10 +1062,10 @@ pub fn kind_named(path: &Path) -> Option<Kind> {
 /// reads as the sentence saying so; the make's.
 pub fn create_named(path: &Path) -> Result<File, OwnError> {
     let found =
-        walk(&anchored(path)?, LeafMode::NoFollow).map_err(|e| walked(Act::Make, path, e))?;
+        walk(&anchored(path)?, LeafMode::NoFollow).map_err(|e| walked(OwnAct::Make, path, e))?;
     writing(found)
         .create_new(Access::Write, Visibility::Public)
-        .map_err(|e| io_at(Act::Make, path, e))
+        .map_err(|e| io_at(OwnAct::Make, path, e))
 }
 
 #[cfg(test)]
@@ -1133,7 +1109,7 @@ mod typed_failure_tests {
                 root: "root".into(),
             },
             OwnError::Json {
-                act: Act::Read,
+                act: OwnAct::Read,
                 at: "json".into(),
                 cause: OwnJsonCause::Decode(DecodeFailure::new(DecodeCause::MissingField(
                     "key".into(),
@@ -1146,7 +1122,7 @@ mod typed_failure_tests {
             assert_eq!(crate::io::failure(&io::Error::from(error)), expected);
         }
         let error = OwnError::Io {
-            act: Act::Write,
+            act: OwnAct::Write,
             at: "link".into(),
             to: Some("target".into()),
             error: io::Error::other(PathIoLeaf::NotHeld),

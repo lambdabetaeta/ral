@@ -238,10 +238,7 @@ impl Shell {
         span: Option<Span>,
     ) -> Option<DisplacedSite> {
         let span = span.filter(|span| self.session.sources.get(span.file).is_some())?;
-        Some(self.local.audit.enter_site(Prov::Live {
-            name: name.into(),
-            span,
-        }))
+        Some(self.local.audit.enter_site(Prov::live(name, span)))
     }
 
     /// Run `f` with `span` as the dispatch site, then restore the old one:
@@ -303,10 +300,10 @@ impl Shell {
     /// register spanning it, for [`crate::shell::run::run_framed`] to install.
     pub(crate) fn register_root(&mut self, origin: &SourceOrigin, text: &str) -> (FileId, Prov) {
         let file = self.install_script_context(origin, text);
-        let base = Prov::Live {
-            name: origin.to_string().into(),
-            span: Span::new(file, 0, u32::try_from(text.len()).unwrap_or(u32::MAX)),
-        };
+        let base = Prov::live(
+            origin.to_string(),
+            Span::new(file, 0, u32::try_from(text.len()).unwrap_or(u32::MAX)),
+        );
         (file, base)
     }
 

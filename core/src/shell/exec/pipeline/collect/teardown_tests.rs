@@ -42,10 +42,7 @@ mod failed {
     /// A frame at a site of its own, so its claim is visible.
     fn frame() -> StageFrame {
         StageFrame {
-            prov: Prov::Live {
-                name: "stage".into(),
-                span: Span::new(FileId::DUMMY, 3, 5),
-            },
+            prov: Prov::live("stage", Span::new(FileId::DUMMY, 3, 5)),
             record: CommandRecord::silent(),
         }
     }

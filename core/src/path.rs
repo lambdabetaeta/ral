@@ -14,8 +14,8 @@
 //!   names ([`GuestPath`], [`EnginePath`]).
 //! - `resolver`: the lexical stages composed, the sole maker of a
 //!   [`LexicalPath`] ([`Resolver`]).
-//! - `show`: a path as ral shows it ([`shown`]); `slug`, a cwd as one
-//!   directory name; `complete`, the path half of completing a word.
+//! - `show`: a path as ral shows it ([`shown`]); `complete`, the path half of
+//!   completing a word.
 //!
 //! Physical:
 //! - `handle`: the one resolver, a spelling walked from the root through
@@ -61,7 +61,6 @@ mod shebang;
 mod show;
 mod sigil;
 mod site;
-mod slug;
 mod tilde;
 pub mod tree;
 mod which;
@@ -120,7 +119,6 @@ pub use show::{shown, to_text};
 pub(crate) use sigil::SigilHead;
 #[cfg(test)]
 pub(crate) use sigil::expand_path_prefix;
-pub use slug::project_slug;
 pub use tilde::{TildePath, abbreviate_home};
 #[cfg(target_os = "linux")]
 pub(crate) use which::locate_in;

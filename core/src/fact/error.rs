@@ -3,7 +3,6 @@
 //! projection).  Bytes are absent by design: `audit` is the forensic path.
 //! Minted from an `Error` in `shell::runtime::error`.
 
-mod compile;
 mod decode;
 mod denial;
 mod evaluation;
@@ -16,7 +15,6 @@ mod protocol;
 mod shared;
 mod state;
 
-pub use compile::{CompileFailure, CompilePhase, TypeErrorCount};
 pub use decode::{
     Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
     Base64FailureInvalidLength, CaptureOverrun, CardFailure, CheckDecisionFailure, DanglingNode,
@@ -208,7 +206,6 @@ pub enum Reason {
     Invalid(Box<InvalidFailure>),
     Evaluation(Box<EvalFailure>),
     State(Box<StateFailure>),
-    Compile(Box<CompileFailure>),
     Launch(Box<LaunchFailure>),
     Protocol(Box<ProtocolFailure>),
     Host(Box<HostFailure>),
@@ -225,7 +222,6 @@ variant!(Reason {
     Invalid(Box<InvalidFailure>): "invalid",
     Evaluation(Box<EvalFailure>): "evaluation",
     State(Box<StateFailure>): "state",
-    Compile(Box<CompileFailure>): "compile",
     Launch(Box<LaunchFailure>): "launch",
     Protocol(Box<ProtocolFailure>): "protocol",
     Host(Box<HostFailure>): "host",
@@ -311,19 +307,49 @@ record!(Claim {
     status: "status",
 });
 
-/// A failure as the runtime knows it: why, the frame it is reported at, and
-/// its location.  What the wire, logs and exarch carry.
+/// Where a boundary's use of a value stands, relative to the failure's site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WitnessSite {
+    Line(Count),
+    At(CallSite),
+}
+
+variant!(WitnessSite {
+    Line(Count): "line",
+    At(CallSite): "at",
+});
+
+/// Append `witness` coordinates to `desc`, unchanged when absent.
+pub(crate) fn with_witness_site<'a>(
+    desc: Cow<'a, str>,
+    witness: Option<&WitnessSite>,
+) -> Cow<'a, str> {
+    match witness {
+        Some(WitnessSite::Line(line)) => Cow::Owned(format!("{desc}, line {line}")),
+        Some(WitnessSite::At(site)) => Cow::Owned(format!(
+            "{desc}, use at {:?}:{}:{}",
+            site.script, site.line, site.col
+        )),
+        None => desc,
+    }
+}
+
+/// A failure as the runtime knows it: why, the frame it is reported at, its
+/// location, and an optional boundary-use witness.  What the wire, logs and
+/// exarch carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorFact {
     pub(crate) frame: String,
     pub(crate) reason: Reason,
     pub(crate) site: CallSite,
+    pub(crate) witness: Option<WitnessSite>,
 }
 
 record!(ErrorFact {
     frame: "frame",
     reason: "reason",
     site: "site",
+    witness: "witness",
 });
 
 /// The record a program reads: [`ErrorFact::record`].  Its `message` and
@@ -387,7 +413,6 @@ impl Reason {
             Self::Invalid(cause) => cause.describe().into(),
             Self::Evaluation(cause) => cause.describe().into(),
             Self::State(cause) => cause.describe().into(),
-            Self::Compile(cause) => cause.describe().into(),
             Self::Launch(cause) => cause.describe().into(),
             Self::Protocol(cause) => cause.describe().into(),
             Self::Host(cause) => cause.describe().into(),
@@ -407,9 +432,7 @@ impl Reason {
             Self::Host(cause) => cause.advice(),
             Self::Protocol(cause) => cause.advice(),
             Self::Invariant(cause) => cause.advice(),
-            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Io(_) | Self::Compile(_) => {
-                Vec::new()
-            }
+            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Io(_) => Vec::new(),
         }
     }
 }
@@ -493,7 +516,13 @@ impl ErrorFact {
             frame,
             reason,
             site,
+            witness: None,
         }
+    }
+
+    pub(crate) fn with_witness(mut self, witness: Option<WitnessSite>) -> Self {
+        self.witness = witness;
+        self
     }
 
     pub fn frame(&self) -> &str {
@@ -505,18 +534,22 @@ impl ErrorFact {
     }
 
     pub fn describe(&self) -> Cow<'_, str> {
-        self.reason.describe()
+        with_witness_site(self.reason.describe(), self.witness.as_ref())
     }
 
     pub fn site(&self) -> &CallSite {
         &self.site
     }
 
+    pub fn witness(&self) -> Option<&WitnessSite> {
+        self.witness.as_ref()
+    }
+
     /// What a program reads of this failure.
     pub fn record(&self) -> ErrorRecord {
         ErrorRecord {
             frame: self.frame.clone(),
-            message: self.reason.describe().into_owned(),
+            message: self.describe().into_owned(),
             status: self.reason.failure_code(),
             site: self.site.clone(),
         }
@@ -567,12 +600,6 @@ mod tests {
             Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
                 bytes: Count::from_u64(u64::MAX),
             }))),
-            Reason::Compile(Box::new(CompileFailure {
-                source: "module.ral".into(),
-                phase: CompilePhase::Types(TypeErrorCount {
-                    count: Count::from_u64(i64::MAX as u64 + 1),
-                }),
-            })),
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
             Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch(
                 ProtocolFailureVersionMismatch {
@@ -634,9 +661,40 @@ mod tests {
 
     #[test]
     fn malformed_family_payload_retains_its_decode_path() {
-        let value = crate::data::datum::tag("compile", Some("not a record".to_owned().encode()));
+        let value = crate::data::datum::tag("process", Some("not a record".to_owned().encode()));
         let failure = Reason::decode(&value).unwrap_err();
-        assert_eq!(failure.path, [DataStep::Payload("compile".into())]);
+        assert_eq!(failure.path, [DataStep::Payload("process".into())]);
         assert!(matches!(*failure.cause, DecodeCause::Shape(_)));
+    }
+
+    #[test]
+    fn witness_site_round_trips_and_projects_into_the_error_record() {
+        let site = CallSite {
+            script: "a.ral".into(),
+            line: 1,
+            col: 2,
+        };
+        let other = CallSite {
+            script: "b.ral".into(),
+            line: 7,
+            col: 3,
+        };
+        for (witness, expected) in [
+            (None, "boom"),
+            (Some(WitnessSite::Line(4u64.into())), "boom, line 4"),
+            (Some(WitnessSite::At(other)), "boom, use at \"b.ral\":7:3"),
+        ] {
+            let fact = ErrorFact::new(Reason::raised("boom"), "ask".into(), site.clone())
+                .with_witness(witness);
+            let bytes = crate::data::json::to_datum_vec(&fact);
+            let decoded = crate::data::json::from_datum_slice::<ErrorFact>(&bytes).unwrap();
+            assert_eq!(decoded, fact);
+            assert_eq!(fact.describe(), expected);
+            let record = fact.record();
+            assert_eq!(record.message, expected);
+            let claimed = record.clone().claim();
+            assert_eq!(claimed.witness(), None);
+            assert_eq!(claimed.record(), record);
+        }
     }
 }

@@ -262,7 +262,6 @@ impl FailureCode for Reason {
             | Self::Invalid(_)
             | Self::Evaluation(_)
             | Self::State(_)
-            | Self::Compile(_)
             | Self::Launch(_)
             | Self::Protocol(_)
             | Self::Host(_)

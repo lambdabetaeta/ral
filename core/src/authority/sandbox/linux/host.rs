@@ -74,7 +74,7 @@ impl Builds {
         let root = match super::shown::open_dir_nofollow(&RealPath::universal()) {
             Ok(Some(root)) => root,
             Ok(None) => return Self::Nothing(BwrapProbeFailure::RootAbsent),
-            Err(e) => return Self::Nothing(BwrapProbeFailure::RootOpen(e.into())),
+            Err(e) => return Self::Nothing(BwrapProbeFailure::RootOpen(e)),
         };
         // Outer: whether ral lent `/`, which fails with `lift`'s `ulimit -n`
         // hint; inner: whether bwrap mounted it at `dest`, in a fresh `/tmp`

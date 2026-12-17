@@ -3,13 +3,11 @@
 //! other, `engine` is everything that runs on a `Shell`, and the front-ends
 //! `batch` and `repl` each hold a transport and never reach each other.
 
+use proc_macro2::{TokenStream, TokenTree};
 use ral_lint::{
-    Graph, assert_layered, contains_word, module_graph, module_path, path, production_code,
-    rust_files, workspace_root,
+    Graph, assert_layered, crate_graph, parse_production, parse_production_str, path,
+    production_files, production_tokens, workspace_root,
 };
-
-/// Test scaffolding, out of line.
-const SKIPPED: [&str; 1] = ["testkit"];
 
 /// `(below, above)`: `below` never reaches `above`.
 const LAYERED: [(&str, &str); 9] = [
@@ -25,12 +23,12 @@ const LAYERED: [(&str, &str); 9] = [
 ];
 
 /// Names only the engine half uses: the shell, its mooring and its runtime
-/// values. Whole words, so a module-qualified or renamed path still names
+/// values. Whole identifiers, so a module-qualified or renamed path still names
 /// one; nothing else in `ral` is called `Shell`.
 const ENGINE_WORDS: [&str; 3] = ["Shell", "Mooring", "Value"];
 
 fn graph() -> Graph {
-    module_graph(&workspace_root().join("ral/src"), &SKIPPED)
+    crate_graph(&workspace_root().join("ral/src/main.rs"))
 }
 
 #[test]
@@ -66,41 +64,42 @@ fn the_halves_meet_only_in_protocol() {
     }
 }
 
-/// The 1-based lines of `text` that hold `word` as a whole word.
-fn word_lines(text: &str, word: &str) -> Vec<usize> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| contains_word(line, word))
-        .map(|(i, _)| i + 1)
-        .collect()
-}
-
-/// The engine's words that `code` names, as `(line, word)`, in line order.
-fn engine_words(code: &str) -> Vec<(usize, &'static str)> {
-    let mut found: Vec<_> = ENGINE_WORDS
-        .iter()
-        .flat_map(|word| word_lines(code, word).into_iter().map(move |l| (l, *word)))
-        .collect();
-    found.sort_unstable();
-    found
+/// The engine's words that `tokens` names, as `(line, word)`, in token order.
+fn engine_words(tokens: TokenStream) -> Vec<(usize, &'static str)> {
+    fn go(tokens: TokenStream, out: &mut Vec<(usize, &'static str)>) {
+        for tt in tokens {
+            match tt {
+                TokenTree::Ident(id) => {
+                    if let Some(&word) = ENGINE_WORDS.iter().find(|&&w| id == w) {
+                        out.push((id.span().start().line, word));
+                    }
+                }
+                TokenTree::Group(g) => go(g.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(tokens, &mut out);
+    out
 }
 
 /// Production code outside `engine.rs`, `engine/` and `testkit.rs` names no
 /// `Shell`, `Mooring` or `Value`.
 #[test]
 fn only_the_engine_names_a_shell() {
-    let src = workspace_root().join("ral/src");
+    let root = workspace_root();
     let mut scanned = 0usize;
     let mut violations = Vec::new();
-    for file in &rust_files(&src) {
-        if matches!(module_path(&src, file)[0].as_str(), "engine" | "testkit") {
+    for (module, file) in production_files(&root.join("ral/src/main.rs")) {
+        if module == "engine" {
             continue;
         }
         scanned += 1;
-        let code = production_code(&std::fs::read_to_string(file).unwrap());
-        let shown = file.strip_prefix(workspace_root()).unwrap().display();
+        let tokens = production_tokens(&parse_production(&file));
+        let shown = file.strip_prefix(&root).unwrap().display();
         violations.extend(
-            engine_words(&code)
+            engine_words(tokens)
                 .into_iter()
                 .map(|(line, word)| format!("  {shown}:{line} names `{word}`")),
         );
@@ -117,7 +116,8 @@ fn only_the_engine_names_a_shell() {
 
 #[test]
 fn every_form_of_naming_a_shell_is_caught() {
-    let caught = |code| engine_words(code).iter().any(|&(_, word)| word == "Shell");
+    let words = |code| engine_words(production_tokens(&parse_production_str(code)));
+    let caught = |code| words(code).iter().any(|&(_, word)| word == "Shell");
     assert!(caught("use ral_core::Shell;"));
     assert!(caught("use ::ral_core::Shell;"));
     assert!(caught("use ral_core::{\n    RunIo,\n    Shell,\n};"));
@@ -130,13 +130,16 @@ fn every_form_of_naming_a_shell_is_caught() {
     assert!(!caught("use ral_core::shell::runtime::HookName;"));
     assert!(!caught("use ral_core::{RunIo, ShellKind};"));
     assert!(!caught("fn f(_: &shell::Shells) {}"));
+    assert!(!caught(
+        "/// Shell\nfn f() -> &'static str { /* Shell */ \"Shell\" // Shell\n}"
+    ));
 }
 
 #[test]
 fn an_engine_word_is_blamed_on_its_line() {
     let code = "use ral_core::{\n    RunIo,\n    Shell,\n};\nfn f(_: runtime::Shell, _: Value) {}";
     assert_eq!(
-        engine_words(code),
+        engine_words(production_tokens(&parse_production_str(code))),
         [(3, "Shell"), (5, "Shell"), (5, "Value")]
     );
 }

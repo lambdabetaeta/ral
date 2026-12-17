@@ -191,7 +191,7 @@ impl Confinement {
                 Some(Net::Offline) => Network::Isolated,
             };
             let deny = super::Filter::envelope_programs()
-                .map_err(|e| refused(LaunchFailure::Filter(e.into())))?;
+                .map_err(|e| refused(LaunchFailure::Filter(e)))?;
             launch.apply_guest_jail(*jail, ownership, network, deny, command)?;
         }
         Ok(())

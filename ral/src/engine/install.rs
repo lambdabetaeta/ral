@@ -243,7 +243,7 @@ pub(crate) fn commit(plugins: Vec<Plugin>, mooring: &Mooring, shell: &mut Shell)
             Err(Break::Error(e)) => {
                 let what = format!("plugin '{}'", plugin.manifest.name);
                 let fate = "it and the plugins after it were not installed";
-                report_failed_load(shell, &what, &e, Some(fate));
+                report_failed_load(shell, &what, &e.into(), Some(fate));
                 return Ok(());
             }
             Err(escape) => return Err(escape),

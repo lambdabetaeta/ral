@@ -1,7 +1,6 @@
 //! The one error type: a record (`reason`, `prov`) plus the report of one
 //! unwinding.  Rendering lives in `shell::runtime::error`.
 
-use crate::diagnostic::Rejection;
 use crate::fact::{FailureCode, IoFailure, IoOperation, IoSubject, Reason};
 use crate::source::{CallSite, SourceDb, Span};
 use std::borrow::Cow;
@@ -17,18 +16,24 @@ pub struct Error {
     pub reason: Reason,
     pub prov: Option<Prov>,
     hints: Box<[Box<str>]>,
-    witness: Option<Box<Span>>,
-    rejection: Option<Box<Rejection>>,
+    witness: Option<Box<Place>>,
     context: Option<Box<str>>,
     unwound: Unwound,
 }
 
-/// Where a failure was claimed.  `Live` is resolved against a source registry
-/// only when drawn; `Resolved` carries its coordinates and renders no caret.
+/// Where a failure or boundary witness stands: `Live` resolves against a
+/// [`SourceDb`] when drawn; `Resolved` carries its coordinates and draws no caret.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Prov {
-    Live { name: FrameName, span: Span },
-    Resolved(Box<(String, CallSite)>),
+pub enum Place {
+    Live(Span),
+    Resolved(Box<CallSite>),
+}
+
+/// Where a failure was claimed: its frame name and [`Place`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prov {
+    pub name: FrameName,
+    pub place: Place,
 }
 
 /// A frame's name.  Static spellings and shared [`crate::ir::Name`]s clone
@@ -83,25 +88,18 @@ impl From<String> for FrameName {
     }
 }
 
-impl Prov {
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Live { name, .. } => name,
-            Self::Resolved(pair) => &pair.0,
-        }
-    }
-
+impl Place {
     pub fn span(&self) -> Option<Span> {
         match self {
-            Self::Live { span, .. } => Some(*span),
+            Self::Live(span) => Some(*span),
             Self::Resolved(_) => None,
         }
     }
 
-    pub(crate) fn site(&self, db: &SourceDb) -> CallSite {
+    pub(crate) fn site(&self, db: &SourceDb) -> Option<CallSite> {
         match self {
-            Self::Live { span, .. } => db.site(*span).expect("live provenance is registered"),
-            Self::Resolved(pair) => pair.1.clone(),
+            Self::Live(span) => db.site(*span),
+            Self::Resolved(site) => Some((**site).clone()),
         }
     }
 
@@ -109,11 +107,48 @@ impl Prov {
     /// registry does not hold (or holds as another file) becomes coordinates.
     pub(crate) fn leaving(self, db: &SourceDb) -> Self {
         match self {
-            Self::Live { name, span } if !db.inherits(span.file) => match db.site(span) {
-                Some(site) => Self::Resolved(Box::new((name.to_string(), site))),
-                None => Self::Live { name, span },
+            Self::Live(span) if !db.inherits(span.file) => match db.site(span) {
+                Some(site) => Self::Resolved(Box::new(site)),
+                None => Self::Live(span),
             },
-            prov => prov,
+            place => place,
+        }
+    }
+}
+
+impl Prov {
+    pub fn live(name: impl Into<FrameName>, span: Span) -> Self {
+        Self {
+            name: name.into(),
+            place: Place::Live(span),
+        }
+    }
+
+    pub fn resolved(name: impl Into<FrameName>, site: CallSite) -> Self {
+        Self {
+            name: name.into(),
+            place: Place::Resolved(Box::new(site)),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        self.place.span()
+    }
+
+    pub(crate) fn site(&self, db: &SourceDb) -> CallSite {
+        self.place.site(db).expect("live provenance is registered")
+    }
+
+    /// Leaving the shell `db` belongs to: a span into a file the parent
+    /// registry does not hold (or holds as another file) becomes coordinates.
+    pub(crate) fn leaving(self, db: &SourceDb) -> Self {
+        Self {
+            name: self.name,
+            place: self.place.leaving(db),
         }
     }
 }
@@ -175,7 +210,6 @@ impl Error {
             prov: None,
             hints: Box::default(),
             witness: None,
-            rejection: None,
             context: None,
             unwound: Unwound::default(),
         }
@@ -208,12 +242,8 @@ impl Error {
         self.context.as_deref()
     }
 
-    pub fn witness(&self) -> Option<Span> {
-        self.witness.as_deref().copied()
-    }
-
-    pub fn rejection(&self) -> Option<&Rejection> {
-        self.rejection.as_deref()
+    pub fn witness(&self) -> Option<&Place> {
+        self.witness.as_deref()
     }
 
     pub fn unwound(&self) -> Unwound {
@@ -232,20 +262,15 @@ impl Error {
         self
     }
 
-    /// Resolve local provenance and drop witnesses the parent cannot read.
+    /// Resolve local provenance and witnesses before leaving `sources`.
     pub(crate) fn leaving(mut self, sources: &SourceDb) -> Self {
         self.prov = self.prov.map(|prov| prov.leaving(sources));
-        self.witness = self.witness.filter(|span| sources.inherits(span.file));
+        self.witness = self.witness.map(|place| Box::new(place.leaving(sources)));
         self
     }
 
     pub(crate) fn with_witness(mut self, witness: Option<Span>) -> Self {
-        self.witness = witness.map(Box::new);
-        self
-    }
-
-    pub(crate) fn with_rejection(mut self, rejection: Rejection) -> Self {
-        self.rejection = Some(Box::new(rejection));
+        self.witness = witness.map(|span| Box::new(Place::Live(span)));
         self
     }
 

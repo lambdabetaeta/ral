@@ -1,6 +1,7 @@
 //! The embedded agent library, `data/agent.ral`, and the docs it carries.
 
-use ral_core::shell::runtime::{Mooring, Settled};
+use ral_core::shell::load::LoadError;
+use ral_core::shell::runtime::Mooring;
 use ral_core::source::SourceOrigin;
 use ral_core::{Shell, Value};
 
@@ -11,11 +12,11 @@ const AGENT_SOURCE: &str = include_str!("../data/agent.ral");
 /// `boot::engine_runtime`.
 ///
 /// # Errors
-/// If sourcing raises a ral error (re-surfaced as a signal) or escapes.
-pub fn install_agent_library(mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+/// If sourcing fails to compile, raises a ral error, or escapes.
+pub fn install_agent_library(mooring: &Mooring, shell: &mut Shell) -> Result<Value, LoadError> {
     let origin = SourceOrigin::named("<exarch:agent>");
     ral_core::shell::load::extend_session(mooring, shell, AGENT_SOURCE, &origin, None)
-        .map_err(|b| b.map_error(|e| e.with_context("exarch agent library")))
+        .map_err(|e| e.with_context("exarch agent library"))
 }
 
 /// One-line docs for `agent.ral`'s helpers.  They are ral closures, not

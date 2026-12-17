@@ -325,13 +325,10 @@ struct StderrRedirect {
 fn redirect_stderr_to_file(
     open_log: impl FnOnce() -> io::Result<File>,
 ) -> io::Result<StderrRedirect> {
-    use std::os::fd::AsFd as _;
-
     let saved =
         rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 0).map_err(io::Error::from)?;
     let log = open_log()?;
-    // SAFETY: fd 2 is a live process-global slot, all `clobber_slot` asks.
-    unsafe { ral_core::process::clobber_slot(log.as_fd(), rustix::stdio::raw_stderr()) }?;
+    rustix::stdio::dup2_stderr(&log).map_err(io::Error::from)?;
     Ok(StderrRedirect { saved })
 }
 
@@ -349,12 +346,7 @@ impl StderrRedirect {
 #[cfg(unix)]
 impl Drop for StderrRedirect {
     fn drop(&mut self) {
-        use std::os::fd::AsFd as _;
-
-        // SAFETY: fd 2 is a live process-global slot, all `clobber_slot` asks.
-        let _ = unsafe {
-            ral_core::process::clobber_slot(self.saved.as_fd(), rustix::stdio::raw_stderr())
-        };
+        let _ = rustix::stdio::dup2_stderr(&self.saved);
     }
 }
 
@@ -407,7 +399,7 @@ fn redirect_stderr_to_file(
         unsafe { libc::close(crt_fd) };
         return Err(e);
     }
-    // SAFETY: both fds are live; the CRT analogue of the Unix `clobber_slot`.
+    // SAFETY: both fds are live; the CRT analogue of Unix's `dup2_stderr`.
     let r = unsafe { libc::dup2(crt_fd, 2) };
     let e = (r < 0).then(io::Error::last_os_error);
     // SAFETY: `crt_fd` is this call's own; on success fd 2 holds a duplicate.

@@ -104,12 +104,6 @@ fn reasons() -> Vec<Reason> {
         Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
             bytes: u64::MAX.into(),
         }))),
-        Reason::Compile(Box::new(CompileFailure {
-            source: "source.ral".into(),
-            phase: CompilePhase::Types(TypeErrorCount {
-                count: (i64::MAX as u64 + 1).into(),
-            }),
-        })),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
@@ -190,17 +184,16 @@ fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
         )))
         .abandoning_tail()
         .discarded(17);
-    error.prov = Some(crate::error::Prov::Live {
-        name: "host".into(),
-        span: crate::source::Span::new(crate::source::FileId::DUMMY, 0, 1),
-    });
+    error.prov = Some(crate::error::Prov::live(
+        "host",
+        crate::source::Span::new(crate::source::FileId::DUMMY, 0, 1),
+    ));
     let back = WireError::of(&error).to_error();
     assert_eq!(back.reason, error.reason);
     assert_eq!(back.context(), error.context());
     assert_eq!(back.hints(), error.hints());
     assert!(back.prov.is_none());
     assert!(back.witness().is_none());
-    assert!(back.rejection().is_none());
     assert_eq!(back.unwound(), crate::error::Unwound::default());
     assert_eq!(WireError::of(&back).message(), back.to_string());
 }
@@ -242,37 +235,26 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
         EnquiryId(7),
         Err(RawWireError {
             reason: RawDatum::new(RawFOValue::from_value(&tag(
-                "compile",
-                Some(FOValue::Map {
-                    entries: vec![
-                        (
-                            "source".into(),
-                            FOValue::String {
-                                value: "module".into(),
-                            },
-                        ),
-                        (
-                            "phase".into(),
-                            tag(
-                                "types",
-                                Some(FOValue::Map {
-                                    entries: vec![(
-                                        "count".into(),
-                                        FOValue::Map {
-                                            entries: vec![
-                                                ("high".into(), FOValue::Int { value: -1 }),
-                                                ("low".into(), FOValue::Int { value: 0 }),
-                                            ]
-                                            .into(),
-                                        },
-                                    )]
+                "state",
+                Some(tag(
+                    "depth",
+                    Some(FOValue::Map {
+                        entries: vec![
+                            ("kind".into(), tag("eval-stack", None)),
+                            (
+                                "limit".into(),
+                                FOValue::Map {
+                                    entries: vec![
+                                        ("high".into(), FOValue::Int { value: -1 }),
+                                        ("low".into(), FOValue::Int { value: 0 }),
+                                    ]
                                     .into(),
-                                }),
+                                },
                             ),
-                        ),
-                    ]
-                    .into(),
-                }),
+                        ]
+                        .into(),
+                    }),
+                )),
             ))),
             context: None,
             hints: vec![],
@@ -286,10 +268,9 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
             DataStep::Index(1usize.into()),
             DataStep::Payload("Err".into()),
             DataStep::Field("reason".into()),
-            DataStep::Payload("compile".into()),
-            DataStep::Field("phase".into()),
-            DataStep::Payload("types".into()),
-            DataStep::Field("count".into()),
+            DataStep::Payload("state".into()),
+            DataStep::Payload("depth".into()),
+            DataStep::Field("limit".into()),
             DataStep::Field("high".into()),
         ]
     );
@@ -304,17 +285,17 @@ fn malformed_reason_retains_logical_datum_paths_without_json_wrapper_paths() {
 
 #[test]
 fn duplicate_reason_fields_survive_raw_map_pairs_until_datum_validation() {
-    let mut value = CompileFailure {
-        source: "module".into(),
-        phase: CompilePhase::Parse,
+    let mut value = Process {
+        program: "sh".into(),
+        failure: Failure::NotFound,
     }
     .encode();
     let FOValue::Map { entries } = &mut value else {
         panic!("record")
     };
-    entries.push(("source".into(), "duplicate".to_owned().encode()));
+    entries.push(("program".into(), "duplicate".to_owned().encode()));
     let raw = RawWireError {
-        reason: RawDatum::new(RawFOValue::from_value(&tag("compile", Some(value)))),
+        reason: RawDatum::new(RawFOValue::from_value(&tag("process", Some(value)))),
         context: None,
         hints: vec![],
     };
@@ -323,10 +304,10 @@ fn duplicate_reason_fields_survive_raw_map_pairs_until_datum_validation() {
         error.path,
         [
             DataStep::Field("reason".into()),
-            DataStep::Payload("compile".into())
+            DataStep::Payload("process".into())
         ]
     );
-    assert_eq!(*error.cause, DecodeCause::DuplicateField("source".into()));
+    assert_eq!(*error.cause, DecodeCause::DuplicateField("program".into()));
 }
 
 #[test]

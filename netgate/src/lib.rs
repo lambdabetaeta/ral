@@ -16,6 +16,8 @@ pub use vet::{Dialer, System};
 
 #[cfg(feature = "test-util")]
 pub use device::{TunDevice, spawn as spawn_device};
+#[cfg(feature = "test-util")]
+pub use stack::refusal;
 
 /// # Errors
 /// Reports wire cloning or thread startup failure; the wire uses `guest_abi::packet` framing.

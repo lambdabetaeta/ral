@@ -5694,7 +5694,9 @@ dependencies = [
 name = "ral-lint"
 version = "0.12.0"
 dependencies = [
- "regex",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

@@ -12,9 +12,9 @@ use exarch::policy::{Base, Invocation, for_invocation};
 use ral_core::authority::grant::freeze::Place;
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
-use ral_core::error::Error;
 use ral_core::path::XdgKind;
 use ral_core::path::{LeafMode, Reading, Resolver, Writing, locate};
+use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Settled, Shell};
 use ral_core::test_access::check_file;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ fn compose(
     base: &str,
     extension: Option<&Path>,
     restricts: &[PathBuf],
-) -> Result<Invocation, Error> {
+) -> Result<Invocation, LoadError> {
     let own = own_binary();
     let own = Some(Path::new(&own));
     for_invocation(

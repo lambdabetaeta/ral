@@ -1,10 +1,10 @@
 //! The module graph of exarch: a layered DAG, whose frontends reach agents through the port.
 
-use ral_lint::{Graph, assert_layered, module_graph, production_code, sources, workspace_root};
-use regex::Regex;
-
-/// Modules that are test scaffolding, out of line.
-const SKIPPED: [&str; 2] = ["tests", "testkit"];
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use ral_lint::{
+    Graph, assert_layered, crate_graph, parse_production, production_files, production_tokens,
+    workspace_root,
+};
 
 const LAYERED: [(&str, &str); 18] = [
     ("provider", "record"),
@@ -28,7 +28,7 @@ const LAYERED: [(&str, &str); 18] = [
 ];
 
 fn graph() -> Graph {
-    module_graph(&workspace_root().join("exarch/src"), &SKIPPED)
+    crate_graph(&workspace_root().join("exarch/src/lib.rs"))
 }
 
 /// Exarch's top-level modules form a DAG, layered as the pairs in `LAYERED` say.
@@ -47,35 +47,71 @@ fn frontends_reach_agents_through_the_port() {
         ("vm", &["agent", "bus"][..]),
     ] {
         for d in forbidden {
-            assert!(
-                !graph[m].contains(*d),
-                "`{m}` names `{d}` directly: reach agents through `port`"
-            );
+            if let Some(at) = graph[m].get(*d) {
+                panic!("`{m}` names `{d}` directly at {at}: reach agents through `port`");
+            }
         }
     }
     for (m, deps) in &graph {
-        if m != "lib" {
-            assert!(
-                !deps.contains("vm"),
-                "module `{m}` depends on `vm`, but only `lib` may depend on `vm`"
-            );
+        if m != "lib"
+            && let Some(at) = deps.get("vm")
+        {
+            panic!("module `{m}` depends on `vm` at {at}, but only `lib` may depend on `vm`");
         }
     }
+}
+
+fn commit_hits(tokens: TokenStream) -> Vec<(usize, &'static str)> {
+    fn go(tokens: TokenStream, out: &mut Vec<(usize, &'static str)>) {
+        let tts: Vec<TokenTree> = tokens.into_iter().collect();
+        for (i, tt) in tts.iter().enumerate() {
+            match tt {
+                TokenTree::Ident(id)
+                    if id == "commit_to"
+                        && matches!(
+                            tts.get(i + 1),
+                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                        ) =>
+                {
+                    out.push((id.span().start().line, "commit_to("));
+                }
+                TokenTree::Ident(id)
+                    if id == "Folds"
+                        && matches!(
+                            tts.get(i + 1),
+                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
+                        ) =>
+                {
+                    out.push((id.span().start().line, "Folds {"));
+                }
+                TokenTree::Group(g) => go(g.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(tokens, &mut out);
+    out
 }
 
 #[test]
 fn control_commits_belong_to_record_and_bus() {
     let src = workspace_root().join("exarch/src");
-    let capability = Regex::new(r"\bcommit_to\s*\(|\bFolds\s*\{").unwrap();
-    for file in sources(&src, &SKIPPED) {
-        if file.starts_with(src.join("record")) || file.starts_with(src.join("bus")) {
+    let mut files = production_files(&src.join("lib.rs"));
+    files.push(("lib".to_owned(), src.join("main.rs")));
+
+    let mut scanned = 0usize;
+    for (module, file) in files {
+        if matches!(module.as_str(), "record" | "bus") {
             continue;
         }
-        let code = production_code(&std::fs::read_to_string(&file).unwrap());
+        scanned += 1;
+        let hits = commit_hits(production_tokens(&parse_production(&file)));
         assert!(
-            !capability.is_match(&code),
-            "{} constructs a control commit outside record/ and bus/",
+            hits.is_empty(),
+            "{} constructs a control commit outside record/ and bus/: {hits:?}",
             file.display()
         );
     }
+    assert!(scanned > 0, "no source found under exarch/src");
 }

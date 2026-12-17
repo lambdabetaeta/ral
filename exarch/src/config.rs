@@ -21,6 +21,7 @@ use crate::provider::{Auth, Service, ServiceName, built_in};
 use ral_core::Shell;
 use ral_core::authority::grant::value::Axes;
 use ral_core::own::UserFile;
+use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Value, View};
@@ -184,12 +185,13 @@ pub(crate) fn evaluate_no_authority(
             ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
         })
         .map_err(|e| match e {
-            Break::Escape(Escape::Exit(code)) => format!(
+            LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
                 "{label} {origin}: the config called exit {code}, but a config file is \
                  read for its declarations, not run to completion: is that really what it \
                  should do?"
             ),
-            other => format!("{label} {origin}: {other}"),
+            LoadError::Run(Break::Escape(stop)) => format!("{label} {origin}: {stop}"),
+            other => other.with_context(format!("{label} {origin}")).plain(),
         })
 }
 
@@ -452,6 +454,18 @@ mod tests {
             parse("return [x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']]")
                 .unwrap_err();
         assert!(err.contains("unknown key 'model'"), "got: {err}");
+    }
+
+    /// A broken config keeps its parse or type diagnostic through `.plain()`,
+    /// with ANSI styling stripped.
+    #[test]
+    fn broken_config_preserves_compiler_diagnostics_without_ansi() {
+        for (source, code) in [("let = ", "P0001"), ("$[1 + true]", "T0010")] {
+            let err = parse(source).unwrap_err();
+            assert!(err.starts_with("exarch config <test:config>: "), "{err}");
+            assert!(err.contains(code), "{err}");
+            assert!(!err.contains('\x1b'), "{err:?}");
+        }
     }
 
     /// A bare command statement is ral's surface for an external invocation, so

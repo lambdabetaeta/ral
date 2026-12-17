@@ -106,7 +106,7 @@ mod unix {
     fn sync_refused_at(error: &OwnError, at: &Path) -> bool {
         matches!(
             error,
-            OwnError::Io { act: Act::Sync, at: found, error, .. }
+            OwnError::Io { act: OwnAct::Sync, at: found, error, .. }
                 if found == at && is_eacces(error)
         )
     }
@@ -476,17 +476,31 @@ mod unix {
         let gate = base.make_dir("gate").unwrap();
         let physical = std::fs::canonicalize(gate.path()).unwrap();
         let _restore = RestorePermissions::restrict(gate.path(), 0o300);
-        let error = io::Error::from(gate.sync().unwrap_err());
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        let own = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<OwnError>())
-            .expect("the payload is the OwnError itself");
-        assert!(sync_refused_at(own, &physical), "{own:?}");
-        let source = std::error::Error::source(&error)
+        let own = gate.sync().unwrap_err();
+        assert!(sync_refused_at(&own, &physical), "{own:?}");
+        let source = std::error::Error::source(&own)
             .and_then(|e| e.downcast_ref::<io::Error>())
             .expect("the OS's error is the source");
         assert!(is_eacces(source), "{source:?}");
+        let error = io::Error::from(own);
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let cause = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<IoCause>())
+            .expect("the payload is the portable IoCause");
+        assert_eq!(
+            cause.context,
+            vec![IoContext::Owned(OwnIoContext {
+                act: OwnAct::Sync,
+                at: crate::text::quote_native(physical.as_os_str()),
+                to: None,
+            })]
+        );
+        assert!(matches!(
+            cause.leaf.as_ref(),
+            IoLeaf::Os(os)
+                if os.kind == crate::fact::IoKind::PermissionDenied && os.raw == Some(libc::EACCES)
+        ));
     }
 
     #[test]
@@ -510,7 +524,7 @@ mod unix {
                     .err()
                     .unwrap();
                 assert!(
-                    matches!(&error, OwnError::Io { act: Act::Make, error, .. } if is_eacces(error)),
+                    matches!(&error, OwnError::Io { act: OwnAct::Make, error, .. } if is_eacces(error)),
                     "{error:?}"
                 );
             }
@@ -812,7 +826,7 @@ fn load_reports_what_is_not_the_value_and_none_only_for_nothing() {
     else {
         panic!("a typed JSON decode failure: {wrong}");
     };
-    assert!(matches!(act, Act::Read));
+    assert!(matches!(act, OwnAct::Read));
     assert_eq!(at, &dir.path().join("text"));
     assert!(wrong.to_string().contains("as JSON"), "{wrong}");
 
@@ -957,7 +971,7 @@ fn an_error_says_what_to_do() {
     );
 
     let read_only = OwnError::Io {
-        act: Act::Write,
+        act: OwnAct::Write,
         at: PathBuf::from("/h/.config/exarch/config.ral"),
         to: Some(PathBuf::from("/nix/store/x-config.ral")),
         error: io::ErrorKind::ReadOnlyFilesystem.into(),

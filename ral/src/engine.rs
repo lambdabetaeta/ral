@@ -23,6 +23,7 @@ use ral_core::error::Error;
 use ral_core::io::terminal;
 use ral_core::protocol::{EngineSpec, Root};
 use ral_core::shell::boot::boot_runtime;
+use ral_core::shell::load::LoadError;
 
 pub(crate) static INSTALLERS: [EngineInstaller; 2] = [
     EngineInstaller {
@@ -117,11 +118,11 @@ fn no_child_engines(
 /// Print a failed load's report, then `ral: {what}: …` saying how far it got:
 /// skipped whole if it never compiled, which a compile report cannot say, or
 /// else `ran`, for a caller with that to say.
-fn report_failed_load(shell: &ral_core::Shell, what: &str, e: &Error, ran: Option<&str>) {
-    err!("{}", e.render(shell.sources(), None, shell.exit_hints()));
-    let why = match e.rejection() {
-        Some(_) => Some("skipped, since it does not compile"),
-        None => ran,
+fn report_failed_load(shell: &ral_core::Shell, what: &str, e: &LoadError, ran: Option<&str>) {
+    err!("{}", e.render(shell.sources(), shell.exit_hints()));
+    let why = match e {
+        LoadError::Compile { .. } => Some("skipped, since it does not compile"),
+        LoadError::Run(_) => ran,
     };
     if let Some(why) = why {
         terminal::cmd_error("ral", &format!("{what}: {why}"));

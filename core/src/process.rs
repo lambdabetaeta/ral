@@ -25,8 +25,6 @@ pub(crate) mod report;
 pub(crate) mod seccomp;
 pub(crate) mod signal;
 mod site;
-#[cfg(unix)]
-pub(crate) mod slot;
 pub(crate) mod spawn_lock;
 mod terminal;
 
@@ -70,9 +68,6 @@ use group::SpawnError;
 pub(crate) use signal::reset_child_signals;
 #[cfg(unix)]
 pub use signal::{Disposition, install, install_handlers};
-
-#[cfg(unix)]
-pub use slot::clobber_slot;
 
 #[cfg(windows)]
 pub use group::ReapStatus;

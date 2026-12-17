@@ -328,10 +328,7 @@ mod tests {
             .spawn_worker(Mooring::adrift(), inherited(), move |_, child| {
                 let mut error =
                     crate::shell::runtime::Error::new(crate::fact::Reason::raised("boom"));
-                error.prov = Some(crate::shell::runtime::Prov::Live {
-                    name: "fail".into(),
-                    span,
-                });
+                error.prov = Some(crate::shell::runtime::Prov::live("fail", span));
                 error.render(&child.session.sources, None, child.exit_hints())
             })
             .expect("spawn_worker");

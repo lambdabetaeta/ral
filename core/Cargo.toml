@@ -66,9 +66,6 @@ serde_json    = { workspace = true }
 base64        = { workspace = true }
 serde_stacker = { workspace = true }
 stacker.workspace = true
-# Path digests: the sandbox's persistent DACL capability names, and the
-# identity suffix of `path::project_slug`.
-sha2          = { workspace = true }
 strsim = "0.11"
 strum         = { version = "0.28", features = ["derive"] }
 ryu           = "1"
@@ -161,6 +158,8 @@ seccompiler = "0.5"
 ctrlc        = "3"
 cap-primitives = { workspace = true }
 cap-fs-ext   = { workspace = true }
+# Path digests for the Windows sandbox's persistent DACL capability names.
+sha2         = { workspace = true }
 windows-sys  = { workspace = true, features = [
     # NtCreateFile: component-wise opens relative to a held parent directory.
     "Wdk_Foundation",

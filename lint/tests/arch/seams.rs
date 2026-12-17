@@ -1,8 +1,8 @@
-//! Architecture grep guards for the run host-API cutover.
+//! Architecture token guards for the run host-API cutover.
 //!
 //! [[decisions/260618_run-turn-is-host-api]] makes the run entry
 //! (`Shell::run`) / `RunRequest` / `RunReport` the only host-facing
-//! evaluation seam. These source-text scans hold two lexical consequences of
+//! evaluation seam. These token scans hold two lexical consequences of
 //! that boundary:
 //!
 //!   - `ral_core` names no async runtime — tokio never enters core; the seam
@@ -13,33 +13,48 @@
 //!     from it, so no host reaches past it into core's reaper to time a
 //!     run by hand.
 //!
-//! The invariant being guarded is itself lexical — "this name does not occur
-//! here" — so a source scan is the right instrument. This test file lives
-//! under `lint/tests/`, outside every scanned `src/` tree, so it never matches
-//! itself.
+//! The invariant being guarded is itself lexical — "this identifier does not
+//! occur in production code here" — so a token scan over `production_tokens`
+//! is the right instrument. This test file lives under `lint/tests/`, outside
+//! every scanned `src/` tree, so it never matches itself.
 
-use ral_lint::{contains_word, rust_files, workspace_root};
+use proc_macro2::{TokenStream, TokenTree};
+use ral_lint::{parse_production, production_tokens, rust_files, workspace_root};
 
-/// Collect `path:line: text` for every line under `<root>/<crate_src>` that
-/// satisfies `hit`.
-fn scan(crate_src: &str, hit: impl Fn(&str) -> bool) -> Vec<String> {
+/// Every 1-based line in `tokens` carrying an identifier equal to `needle`.
+fn ident_lines(tokens: TokenStream, needle: &str) -> Vec<usize> {
+    fn go(tokens: TokenStream, needle: &str, out: &mut Vec<usize>) {
+        for tt in tokens {
+            match tt {
+                TokenTree::Ident(id) if id == needle => out.push(id.span().start().line),
+                TokenTree::Group(g) => go(g.stream(), needle, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(tokens, needle, &mut out);
+    out
+}
+
+/// Collect `path:line` for every production identifier equal to `needle` under
+/// `<root>/<crate_src>`.
+fn scan(crate_src: &str, needle: &str) -> Vec<String> {
     let dir = workspace_root().join(crate_src);
     let mut sites = Vec::new();
     for file in rust_files(&dir) {
-        let text = std::fs::read_to_string(&file).expect("read source");
-        for (n, line) in text.lines().enumerate() {
-            if hit(line) {
-                sites.push(format!("  {}:{}: {}", file.display(), n + 1, line.trim()));
-            }
+        let tokens = production_tokens(&parse_production(&file));
+        for line in ident_lines(tokens, needle) {
+            sites.push(format!("  {}:{line}", file.display()));
         }
     }
     sites
 }
 
-/// Assert no `.rs` file under `<root>/<crate_src>` names `needle` as a whole
-/// word; on failure, list the offending sites.
+/// Assert no production `.rs` file under `<root>/<crate_src>` contains an
+/// identifier equal to `needle`; on failure, list the offending sites.
 fn assert_absent(crate_src: &str, needle: &str) {
-    let sites = scan(crate_src, |line| contains_word(line, needle));
+    let sites = scan(crate_src, needle);
     assert!(
         sites.is_empty(),
         "`{needle}` must not appear in `{crate_src}` (run-turn-is-host-api cutover):\n{}",

@@ -28,6 +28,7 @@ use ral_core::fact::{
 };
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
+use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
 
 /// Compose a session's effective [`GrantStack`], with the restrict files'
@@ -60,7 +61,7 @@ pub fn for_invocation(
     extension: Option<&Path>,
     restrict_files: &[PathBuf],
     own: Option<&Path>,
-) -> Result<Invocation, Error> {
+) -> Result<Invocation, LoadError> {
     let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
     let credentials = crate::provider::credential_files();
     compose(
@@ -81,7 +82,7 @@ fn compose(
     restrict_files: &[PathBuf],
     credentials: &[PathBuf],
     own: Option<&Path>,
-) -> Result<Invocation, Error> {
+) -> Result<Invocation, LoadError> {
     let cwd = ctx.cwd();
     // The loader evaluates ral source, so it needs a Shell.  This one is
     // scaffolding: the caller builds the session's real shell separately, from
@@ -421,7 +422,7 @@ mod tests {
 
     #[test]
     fn an_unpinned_reasonable_session_refuses_to_compose() {
-        let err = for_invocation(
+        let LoadError::Run(ral_core::Break::Error(err)) = for_invocation(
             &CwdPath::new(std::env::temp_dir()).expect("temporary cwd"),
             &scratch(),
             "reasonable",
@@ -429,7 +430,9 @@ mod tests {
             &[],
             None,
         )
-        .unwrap_err();
+        .unwrap_err() else {
+            panic!("expected runtime policy error");
+        };
         assert_eq!(
             err.reason,
             Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Policy(

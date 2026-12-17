@@ -17,6 +17,7 @@ use ral_core::fact::{
     ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure, Reason,
 };
 use ral_core::path::is_absolute;
+use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
 use ral_core::ty::{Binders, Row, Ty, Typed as _};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
@@ -104,15 +105,15 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     let paths: Vec<PathBuf> = boot.capabilities.iter().map(Into::into).collect();
     match ral_core::shell::load::profile::apply_session_profiles(mooring, shell, &paths) {
         Ok(()) => {}
-        Err(Break::Error(e)) => {
-            let diagnostic =
-                e.with_context("--capabilities")
-                    .render(shell.sources(), None, shell.exit_hints());
+        Err(e @ (LoadError::Compile { .. } | LoadError::Run(Break::Error(_)))) => {
+            let diagnostic = e
+                .with_context("--capabilities")
+                .render(shell.sources(), shell.exit_hints());
             return Ok(Value::from(
                 BootAnswer::CapabilitiesRefused(diagnostic).encode(),
             ));
         }
-        Err(escape @ Break::Escape(_)) => return Err(escape),
+        Err(LoadError::Run(escape @ Break::Escape(_))) => return Err(escape),
     }
     Ok(Value::from(BootAnswer::Settled(settings).encode()))
 }

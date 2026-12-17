@@ -105,6 +105,14 @@ pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
+/// A canonical map, keys sorted, for [`record!`] and struct arms of [`variant!`].
+pub fn record_map(mut entries: Vec<(String, FOValue)>) -> FOValue {
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    FOValue::Map {
+        entries: entries.into(),
+    }
+}
+
 /// A [`Datum`] for a struct that is a record, one `field: "key"` per field.
 ///
 /// Its decode refuses a missing, duplicate or unknown key, and its encoding is
@@ -126,18 +134,19 @@ macro_rules! record {
     ($ty:ty { $($field:ident: $key:literal),* $(,)? }) => {
         impl $crate::data::datum::Datum for $ty {
             fn encode(self) -> $crate::data::FOValue {
-                let mut entries = vec![$((
-                    $key.to_string(),
+                $crate::data::datum::record_map(::std::vec![$((
+                    ::std::string::String::from($key),
                     $crate::data::datum::Datum::encode(self.$field),
-                )),*];
-                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-                $crate::data::FOValue::Map { entries: entries.into() }
+                )),*])
             }
 
-            fn decode(v: &$crate::data::FOValue) -> Result<Self, $crate::fact::DecodeFailure> {
-                use $crate::data::datum::field;
+            fn decode(
+                v: &$crate::data::FOValue,
+            ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
                 $crate::data::datum::exact_keys(v, &[$($key),*])?;
-                Ok(Self { $($field: field(v, $key)?),* })
+                ::std::result::Result::Ok(Self {
+                    $($field: $crate::data::datum::field(v, $key)?),*
+                })
             }
         }
     };
@@ -178,31 +187,63 @@ macro_rules! label {
     };
 }
 
-/// A [`Datum`] for an enum whose variants are tags, each arm `Name: "label"`
-/// or `Name(Payload): "label"`.  With `typed`, also its closed variant type.
+/// A [`Datum`] for an enum whose variants are tags, each arm `Name: "label"`,
+/// `Name(Payload): "label"`, or `Name { field: "key", … }: "label"`.  With
+/// `typed`, also its closed variant type (unit and tuple arms only).
 #[macro_export]
 macro_rules! variant {
     (@bind $t:ty, $x:ident) => { $x };
     (@ty) => { $crate::ty::Ty::unit() };
     (@ty $t:ty) => { <$t as $crate::ty::Typed>::ty() };
-    (@enc) => { None };
-    (@enc $x:ident $t:ty) => { Some($crate::data::datum::Datum::encode($x)) };
-    (@dec $label:literal, $arm:path, $p:ident) => {
+    (@enc) => { ::std::option::Option::None };
+    (@enc $x:ident $t:ty) => {
+        ::std::option::Option::Some($crate::data::datum::Datum::encode($x))
+    };
+    (@enc { $($field:ident: $key:literal),* }) => {
+        ::std::option::Option::Some($crate::data::datum::record_map(::std::vec![$((
+            ::std::string::String::from($key),
+            $crate::data::datum::Datum::encode($field),
+        )),*]))
+    };
+    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident) => {
         match $p {
-            None => Ok($arm),
-            Some(x) => Err($crate::fact::DecodeFailure::new(
-                $crate::fact::DecodeCause::UnexpectedPayload($crate::fact::UnexpectedPayload {
-                    tag: $label.into(),
-                    found: $crate::fact::Found::of(x),
-                }),
-            )),
+            ::std::option::Option::None => ::std::result::Result::Ok($self_ty::$arm),
+            ::std::option::Option::Some(x) => ::std::result::Result::Err(
+                $crate::fact::DecodeFailure::new(
+                    $crate::fact::DecodeCause::UnexpectedPayload($crate::fact::UnexpectedPayload {
+                        tag: ::std::string::String::from($label),
+                        found: $crate::fact::Found::of(x),
+                    }),
+                ),
+            ),
         }
     };
-    (@dec $label:literal, $arm:path, $p:ident, $t:ty) => {
+    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident, {}) => {
+        $crate::data::datum::exact_keys(
+            $p.unwrap_or(&$crate::data::FOValue::Unit),
+            &[],
+        )
+        .map(|()| $self_ty::$arm {})
+        .map_err(|why| why.payload($label))
+    };
+    (
+        @dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident,
+        { $($field:ident: $key:literal),+ }
+    ) => {{
+        let map = $p.unwrap_or(&$crate::data::FOValue::Unit);
+        $crate::data::datum::exact_keys(map, &[$($key),+])
+            .and_then(|()| {
+                ::std::result::Result::Ok($self_ty::$arm {
+                    $($field: $crate::data::datum::field(map, $key)?),+
+                })
+            })
+            .map_err(|why| why.payload($label))
+    }};
+    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident, $t:ty) => {
         <$t as $crate::data::datum::Datum>::decode(
             $p.unwrap_or(&$crate::data::FOValue::Unit),
         )
-        .map($arm)
+        .map($self_ty::$arm)
         .map_err(|why| why.payload($label))
     };
     (typed $ty:ty { $($arm:ident $(($payload:ty))?: $label:literal),* $(,)? }) => {
@@ -216,36 +257,56 @@ macro_rules! variant {
             }
         }
     };
-    ($ty:ty { $($arm:ident $(($payload:ty))?: $label:literal),* $(,)? }) => {
+    ($ty:ty {
+        $(
+            $arm:ident
+            $(($payload:ty))?
+            $({ $($field:ident: $key:literal),* $(,)? })?
+            : $label:literal
+        ),* $(,)?
+    }) => {
         impl $crate::data::datum::Datum for $ty {
             fn encode(self) -> $crate::data::FOValue {
                 match self {
-                    $(Self::$arm $(($crate::variant!(@bind $payload, payload)))? => {
+                    $(Self::$arm
+                        $(($crate::variant!(@bind $payload, payload)))?
+                        $({ $($field),* })? =>
+                    {
                         $crate::data::datum::tag(
                             $label,
-                            $crate::variant!(@enc $(payload $payload)?),
+                            $crate::variant!(
+                                @enc $(payload $payload)? $({ $($field: $key),* })?
+                            ),
                         )
                     })*
                 }
             }
 
-            fn decode(v: &$crate::data::FOValue) -> Result<Self, $crate::fact::DecodeFailure> {
+            fn decode(
+                v: &$crate::data::FOValue,
+            ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
                 match $crate::data::datum::untag(v) {
-                    $(Some(($label, payload)) => {
-                        $crate::variant!(@dec $label, Self::$arm, payload $(, $payload)?)
-                    })*
-                    Some((other, _)) => Err($crate::fact::DecodeFailure::new(
-                        $crate::fact::DecodeCause::UnknownTag($crate::fact::UnknownTag {
-                            tag: other.into(),
-                            offered: vec![$($label.into()),*],
-                        }),
-                    )),
-                    None => Err($crate::fact::DecodeFailure::new(
-                        $crate::fact::DecodeCause::Shape($crate::fact::ShapeFailure {
-                            expected: $crate::fact::Expected::Tags(vec![$($label.into()),*]),
-                            found: $crate::fact::Found::of(v),
-                        }),
-                    )),
+                    $(::std::option::Option::Some(($label, payload)) => $crate::variant!(
+                        @dec $label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),* })?
+                    ),)*
+                    ::std::option::Option::Some((other, _)) => ::std::result::Result::Err(
+                        $crate::fact::DecodeFailure::new(
+                            $crate::fact::DecodeCause::UnknownTag($crate::fact::UnknownTag {
+                                tag: ::std::string::String::from(other),
+                                offered: ::std::vec![$(::std::string::String::from($label)),*],
+                            }),
+                        ),
+                    ),
+                    ::std::option::Option::None => ::std::result::Result::Err(
+                        $crate::fact::DecodeFailure::new(
+                            $crate::fact::DecodeCause::Shape($crate::fact::ShapeFailure {
+                                expected: $crate::fact::Expected::Tags(
+                                    ::std::vec![$(::std::string::String::from($label)),*],
+                                ),
+                                found: $crate::fact::Found::of(v),
+                            }),
+                        ),
+                    ),
                 }
             }
         }
@@ -567,7 +628,7 @@ impl<A: Datum, B: Datum> Datum for (A, B) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::Items;
+    use crate::data::{Entries, Items};
     use crate::ty::Typed;
 
     #[test]
@@ -828,5 +889,266 @@ mod tests {
             failure.path,
             vec![crate::fact::DataStep::Field("key".into())]
         );
+    }
+
+    #[test]
+    fn variant_struct_arms_mix_with_unit_and_tuple_arms_and_match_record_wire_format() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Pair {
+            z: i64,
+            a: String,
+        }
+        record!(Pair { z: "z", a: "a" });
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Mixed {
+            Struct { z: i64, a: String },
+            Unit,
+            Tuple(i64),
+            Single { payload: bool },
+            Empty {},
+        }
+        variant!(Mixed {
+            Struct {
+                z: "z",
+                a: "a",
+            }: "struct",
+            Unit: "unit",
+            Tuple(i64): "tuple",
+            Single { payload: "payload" }: "single",
+            Empty {}: "empty",
+        });
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Reversed {
+            Struct { a: String, z: i64 },
+        }
+        variant!(Reversed {
+            Struct { a: "a", z: "z" }: "struct"
+        });
+
+        let samples = [
+            Mixed::Struct {
+                z: 7,
+                a: "hi".into(),
+            },
+            Mixed::Unit,
+            Mixed::Tuple(42),
+            Mixed::Single { payload: true },
+            Mixed::Empty {},
+        ];
+        for sample in samples {
+            assert_eq!(Mixed::decode(&sample.clone().encode()), Ok(sample));
+        }
+
+        let pair = Pair {
+            z: 7,
+            a: "hi".into(),
+        };
+        let encoded = Mixed::Struct {
+            z: 7,
+            a: "hi".into(),
+        }
+        .encode();
+        assert_eq!(encoded, tag("struct", Some(pair.encode())));
+        assert_eq!(
+            encoded,
+            Reversed::Struct {
+                a: "hi".into(),
+                z: 7,
+            }
+            .encode()
+        );
+        assert_eq!(
+            encoded,
+            FOValue::Variant {
+                label: "struct".into(),
+                payload: Some(Payload::from(FOValue::Map {
+                    entries: vec![
+                        ("a".into(), String::from("hi").encode()),
+                        ("z".into(), 7_i64.encode()),
+                    ]
+                    .into(),
+                })),
+            }
+        );
+        assert_eq!(
+            Mixed::Empty {}.encode(),
+            tag(
+                "empty",
+                Some(FOValue::Map {
+                    entries: Entries::default(),
+                })
+            )
+        );
+
+        let offered = vec![
+            "struct".into(),
+            "unit".into(),
+            "tuple".into(),
+            "single".into(),
+            "empty".into(),
+        ];
+        assert_eq!(
+            Mixed::decode(&tag("other", None)),
+            Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                tag: "other".into(),
+                offered: offered.clone(),
+            })))
+        );
+        assert_eq!(
+            Mixed::decode(&true.encode()),
+            Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                expected: Expected::Tags(offered),
+                found: Found::Bool(true),
+            })))
+        );
+        assert_eq!(
+            Mixed::decode(&tag("empty", None)),
+            Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                expected: Expected::Record(vec![]),
+                found: Found::Unit,
+            }))
+            .payload("empty"))
+        );
+        assert_eq!(
+            Mixed::decode(&tag(
+                "empty",
+                Some(FOValue::Map {
+                    entries: vec![("extra".into(), true.encode())].into(),
+                })
+            )),
+            Err(DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                field: "extra".into(),
+                offered: vec![],
+            }))
+            .payload("empty"))
+        );
+    }
+
+    #[test]
+    fn variant_struct_arm_decode_refusals_match_record_wrapped_in_tuple_arm() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Fields {
+            z: i64,
+            a: String,
+        }
+        record!(Fields { z: "z", a: "a" });
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum ViaTuple {
+            Arm(Fields),
+        }
+        variant!(ViaTuple { Arm(Fields): "arm" });
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum ViaStruct {
+            Arm { z: i64, a: String },
+        }
+        variant!(ViaStruct {
+            Arm { z: "z", a: "a" }: "arm",
+        });
+
+        let ok_wire = ViaStruct::Arm {
+            z: 1,
+            a: "ok".into(),
+        }
+        .encode();
+        assert_eq!(
+            ViaTuple::decode(&ok_wire),
+            Ok(ViaTuple::Arm(Fields {
+                z: 1,
+                a: "ok".into(),
+            }))
+        );
+        assert_eq!(
+            ViaStruct::decode(&ok_wire),
+            Ok(ViaStruct::Arm {
+                z: 1,
+                a: "ok".into(),
+            })
+        );
+
+        let map_tag = |entries: Vec<(String, FOValue)>| {
+            tag(
+                "arm",
+                Some(FOValue::Map {
+                    entries: entries.into(),
+                }),
+            )
+        };
+        let offered = vec!["z".into(), "a".into()];
+        let cases = [
+            (
+                map_tag(vec![("z".into(), 1_i64.encode())]),
+                DecodeFailure::new(DecodeCause::MissingField("a".into())).payload("arm"),
+            ),
+            (
+                map_tag(vec![
+                    ("z".into(), 1_i64.encode()),
+                    ("z".into(), 2_i64.encode()),
+                    ("a".into(), String::from("ok").encode()),
+                ]),
+                DecodeFailure::new(DecodeCause::DuplicateField("z".into())).payload("arm"),
+            ),
+            (
+                map_tag(vec![
+                    ("z".into(), 1_i64.encode()),
+                    ("a".into(), String::from("ok").encode()),
+                    ("extra".into(), true.encode()),
+                ]),
+                DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                    field: "extra".into(),
+                    offered: offered.clone(),
+                }))
+                .payload("arm"),
+            ),
+            (
+                tag("arm", None),
+                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                    expected: Expected::Record(offered.clone()),
+                    found: Found::Unit,
+                }))
+                .payload("arm"),
+            ),
+            (
+                FOValue::Variant {
+                    label: "arm".into(),
+                    payload: Some(Payload::from(FOValue::Unit)),
+                },
+                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                    expected: Expected::Record(offered.clone()),
+                    found: Found::Unit,
+                }))
+                .payload("arm"),
+            ),
+            (
+                tag("arm", Some(42_i64.encode())),
+                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                    expected: Expected::Record(offered),
+                    found: Found::Int(42),
+                }))
+                .payload("arm"),
+            ),
+            (
+                map_tag(vec![
+                    ("z".into(), String::from("bad").encode()),
+                    ("a".into(), String::from("ok").encode()),
+                ]),
+                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                    expected: Expected::Shape(ValueShape::Int),
+                    found: Found::Text(crate::fact::TextPreview::new("bad")),
+                }))
+                .field("z")
+                .payload("arm"),
+            ),
+        ];
+
+        for (raw, expected) in cases {
+            let from_struct = ViaStruct::decode(&raw).unwrap_err();
+            let from_tuple = ViaTuple::decode(&raw).unwrap_err();
+            assert_eq!(from_struct, expected);
+            assert_eq!(from_struct, from_tuple);
+        }
     }
 }

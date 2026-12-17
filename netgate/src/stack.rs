@@ -15,7 +15,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpCidr, IpListenEndpoint};
 
 use guest_abi::link::{LINK, PROXY_PORT};
-use ral_core::egress::{NetPolicy, refusal};
+use ral_core::egress::NetPolicy;
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 
@@ -408,6 +408,15 @@ fn rand_seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// The refusal a `host` outside the allowlist gets.
+#[must_use]
+pub fn refusal(host: &str) -> String {
+    format!(
+        "'{host}' is not on the list of sites this assistant is allowed to reach: \
+         ask whoever administers this computer to add it if you need this site"
+    )
 }
 
 /// Ledger the refusal before returning its HTTP status.

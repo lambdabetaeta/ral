@@ -9,13 +9,14 @@
 
 use std::path::Path;
 
+use super::LoadError;
 use crate::authority::grant::freeze::FreezeCtx;
 use crate::authority::policy::{Fragment, GrantLayer};
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
 use crate::path::Reading;
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell};
+use crate::shell::runtime::{Error, Mooring, Shell};
 use crate::source::{SourceFile, SourceOrigin};
 use crate::text::quote_native;
 
@@ -34,12 +35,12 @@ pub fn load_capabilities_from_str(
     source: &str,
     origin: &SourceOrigin,
     ctx: &FreezeCtx,
-) -> Settled<GrantLayer> {
+) -> Result<GrantLayer, LoadError> {
     let options = crate::typecheck::table::declared(crate::typecheck::Form::Grant);
     let prefix = format!("capability file {origin}");
     let value = super::evaluate_closed(mooring, shell, source, origin, Some(options))
-        .map_err(|b| b.map_error(|e| e.with_context(&prefix)))?;
-    decode_capability_map(&value, &prefix, ctx).map_err(Break::from)
+        .map_err(|e| e.with_context(&prefix))?;
+    decode_capability_map(&value, &prefix, ctx).map_err(LoadError::from)
 }
 
 /// Read `path` and forward to [`load_capabilities_from_str`], identified by
@@ -57,10 +58,10 @@ pub fn load_capabilities_from_path(
     shell: &mut Shell,
     path: &Path,
     ctx: &FreezeCtx,
-) -> Settled<GrantLayer> {
+) -> Result<GrantLayer, LoadError> {
     let rp = shell.anchor(path);
     let located = (shell.locate::<Reading>(&rp))
-        .map_err(|b| b.map_error(|e| e.with_context("capability file")))?;
+        .map_err(|b| LoadError::from(b).with_context("capability file"))?;
     let file = SourceFile::new(located.real().as_path().to_path_buf()).map_err(|e| {
         invalid("load-capabilities", InvalidCause::Path((&e).into()))
             .with_context("capability file")
@@ -96,7 +97,7 @@ pub fn load_fragment_from_str(
     source: &str,
     origin: &SourceOrigin,
     ctx: &FreezeCtx,
-) -> Settled<Fragment> {
+) -> Result<Fragment, LoadError> {
     load_capabilities_from_str(mooring, shell, source, origin, ctx).map(Fragment::of)
 }
 
@@ -109,7 +110,7 @@ pub fn load_fragment_from_path(
     shell: &mut Shell,
     path: &Path,
     ctx: &FreezeCtx,
-) -> Settled<Fragment> {
+) -> Result<Fragment, LoadError> {
     load_capabilities_from_path(mooring, shell, path, ctx).map(Fragment::of)
 }
 
@@ -137,7 +138,7 @@ pub fn apply_session_profiles(
     mooring: &Mooring,
     shell: &mut Shell,
     paths: &[std::path::PathBuf],
-) -> Settled<()> {
+) -> Result<(), LoadError> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -232,13 +233,8 @@ mod tests {
             load_capabilities_from_str(&Mooring::adrift(), &mut shell, source, &origin, &ctx())
                 .unwrap_err();
         match err {
-            Break::Error(e) => {
-                assert!(matches!(e.reason, crate::fact::Reason::Compile(_)));
-                e.rejection()
-                    .expect("rich compile report is separate from reason")
-                    .render()
-            }
-            other @ Break::Escape(_) => panic!("unexpected: {other:?}"),
+            LoadError::Compile { rejection, .. } => rejection.render(),
+            other @ LoadError::Run(_) => panic!("unexpected: {other:?}"),
         }
     }
 
@@ -286,7 +282,9 @@ mod tests {
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);
             match load_capabilities_from_path(&Mooring::adrift(), shell, &path, &ctx()) {
-                Err(Break::Error(e)) => e.describe().into_owned(),
+                Err(LoadError::Run(crate::shell::runtime::Break::Error(e))) => {
+                    e.describe().into_owned()
+                }
                 other => panic!("{name} must not load, got {other:?}"),
             }
         };

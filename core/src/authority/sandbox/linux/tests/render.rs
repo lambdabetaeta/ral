@@ -1359,12 +1359,10 @@ fn only_the_death_tie_distinguishes_a_surrendered_launch() {
 fn projection_open_errors_keep_custom_io_causes_before_os_fallback() {
     use crate::fact::{IoCause, IoLeaf, PathIoLeaf, ProjectionOpenFailure};
     let cause = IoCause::new(IoLeaf::Path(PathIoLeaf::NotHeld));
-    let error = super::super::shown::OpenError::Failed {
-        name: "/fixture".into(),
-        source: std::io::Error::other(cause.clone()),
-    };
-    assert!(
-        matches!(ProjectionOpenFailure::from(error), ProjectionOpenFailure::Failed(failure)
-        if failure.path == "/fixture" && *failure.cause == cause)
+    let failure = super::super::shown::open_failure(
+        &crate::test_helper::place("/fixture"),
+        &std::io::Error::other(cause.clone()),
     );
+    assert!(matches!(failure, ProjectionOpenFailure::Failed(failure)
+        if failure.path == "/fixture" && *failure.cause == cause));
 }

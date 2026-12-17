@@ -118,15 +118,6 @@ impl NetPolicy {
     }
 }
 
-/// The refusal a `host` outside the allowlist gets.
-#[must_use]
-pub fn refusal(host: &str) -> String {
-    format!(
-        "'{host}' is not on the list of sites this assistant is allowed to reach: \
-         ask whoever administers this computer to add it if you need this site"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

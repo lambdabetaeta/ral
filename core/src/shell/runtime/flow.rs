@@ -100,10 +100,7 @@ impl Break {
     pub(crate) fn locate(self, name: &str, span: Option<Span>, shell: &Shell) -> Self {
         match span {
             Some(span) if shell.session.sources.get(span.file).is_some() => {
-                self.claimed_by(|| Prov::Live {
-                    name: name.to_owned().into(),
-                    span,
-                })
+                self.claimed_by(|| Prov::live(name.to_owned(), span))
             }
             _ => self,
         }
@@ -259,7 +256,7 @@ impl End {
         self
     }
 
-    /// Resolve local provenance and drop local witnesses before leaving.
+    /// Resolve local provenance and witnesses before leaving.
     pub(crate) fn leaving(self, sources: &SourceDb) -> Self {
         match self {
             Self::Err(error) => Self::Err(error.leaving(sources)),
@@ -347,10 +344,7 @@ mod tests {
 
     #[test]
     fn final_poll_prefers_the_join_and_keeps_a_located_equal() {
-        let sp = || Prov::Live {
-            name: "sleep".into(),
-            span: Span::new(FileId(1), 0, 4),
-        };
+        let sp = || Prov::live("sleep", Span::new(FileId(1), 0, 4));
         let node = node_under(C::Interrupted);
         let cause = |r: Settled<Value>| match r {
             Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at }))) => (cause, owner, at),
@@ -431,27 +425,38 @@ mod tests {
     /// carries either out of its shell.
     #[test]
     fn an_ending_resolves_provenance_past_the_forked_prefix() {
+        use crate::error::Place;
         use crate::source::{Source, SourceDb, SourceOrigin};
         let source = |name: &str| Source::from_text(SourceOrigin::named(name), "a\nb\n");
         let mut parent = SourceDb::default();
         let inherited = parent.register(source("parent"));
         let mut child = parent.fork();
         let own = child.register(source("own"));
-        let live = |file| Prov::Live {
-            name: "fail".into(),
-            span: Span::new(file, 2, 3),
-        };
+        let live = |file| Prov::live("fail", Span::new(file, 2, 3));
 
-        let mut raised = Error::new(Reason::raised("x"));
+        let mut raised =
+            Error::new(Reason::raised("x")).with_witness(Some(Span::new(inherited, 2, 3)));
         raised.prov = Some(live(inherited));
         let kept = End::Err(raised).leaving(&child);
         assert!(matches!(
             kept,
-            End::Err(Error {
-                prov: Some(Prov::Live { .. }),
-                ..
-            })
+            End::Err(ref error)
+                if matches!(error.prov, Some(Prov { place: Place::Live(_), .. }))
+                    && matches!(error.witness(), Some(Place::Live(_)))
         ));
+
+        let mut local = Error::new(Reason::raised("x")).with_witness(Some(Span::new(own, 2, 3)));
+        local.prov = Some(live(own));
+        let End::Err(resolved) = End::Err(local).leaving(&child) else {
+            unreachable!()
+        };
+        let Some(Place::Resolved(witness_site)) = resolved.witness() else {
+            panic!(
+                "a witness into the child's own file resolves: {:?}",
+                resolved.witness()
+            )
+        };
+        assert_eq!((&*witness_site.script, witness_site.line), ("own", 2));
 
         let End::Stopped(stop) = (End::Stopped(Stop {
             cause: C::Cancelled,
@@ -461,12 +466,13 @@ mod tests {
         .leaving(&child) else {
             unreachable!()
         };
-        let Some(Prov::Resolved(pair)) = stop.at else {
+        let Some(Prov {
+            name,
+            place: Place::Resolved(site),
+        }) = stop.at
+        else {
             panic!("a stop into the child's own file resolves: {:?}", stop.at)
         };
-        assert_eq!(
-            (pair.0.as_str(), &*pair.1.script, pair.1.line),
-            ("fail", "own", 2)
-        );
+        assert_eq!((&*name, &*site.script, site.line), ("fail", "own", 2));
     }
 }

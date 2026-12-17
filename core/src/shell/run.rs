@@ -479,7 +479,7 @@ pub(crate) fn compile_run(
 
 /// A run's root register: its origin at 1:1.
 fn resolved_base(run: &Run) -> Prov {
-    Prov::Resolved(Box::new((
+    Prov::resolved(
         match &run.program {
             Program::Source(_) | Program::Check(_) => run.origin.to_string(),
             Program::Hook { name, .. } => name.fault_label(),
@@ -489,7 +489,7 @@ fn resolved_base(run: &Run) -> Prov {
             line: 1,
             col: 1,
         },
-    )))
+    )
 }
 
 /// Install the built run state, run `body` as the run's base, and tear the

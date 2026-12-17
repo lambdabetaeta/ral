@@ -1687,10 +1687,10 @@ fn a_release_raising_the_body_record_raises_it_as_its_claim() {
     let mut runtime = crate::test_helper::core_runtime();
     let reason = crate::fact::Reason::process("false", crate::fact::Failure::Exited(1));
     let mut error = crate::error::Error::new(reason);
-    error.prov = Some(crate::error::Prov::Resolved(Box::new((
-        "original-command".into(),
+    error.prov = Some(crate::error::Prov::resolved(
+        "original-command",
         crate::test_helper::site(),
-    ))));
+    ));
     let expected = error.clone();
     install_halting_act(&mut runtime, "body-fails", move |_| error.clone().into());
     let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());

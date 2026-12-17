@@ -961,7 +961,7 @@ fn extend_session_readmits_session_data_before_its_first_phrase() {
     top_level(&mut sh, "let d = !{to-string '\"s\"' | from-json}").unwrap();
     assert!(check_errors(&sh, &source).is_empty());
 
-    let Break::Error(error) =
+    let ral_core::shell::load::LoadError::Run(Break::Error(error)) =
         ral_core::shell::load::extend_session(&Mooring::adrift(), &mut sh, &source, &origin, None)
             .expect_err("$d is not an integer")
     else {

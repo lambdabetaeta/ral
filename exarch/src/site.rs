@@ -61,6 +61,11 @@ pub(crate) enum Silent {
     /// --out`, or the argument of the TUI's `/export`.  It raises no card: no
     /// model named it, and the user's own command is nothing a grant judges.
     ExportDestination,
+    /// Each name of the cwd becomes part of the readable half of a project's
+    /// slug, read as text where it is not UTF-8.  The half is for a person
+    /// scanning a listing, and the hash beside it carries identity.  It reads
+    /// names in hand and opens no object, so it raises no card.
+    ProjectSlug,
 }
 
 impl Site for Silent {}

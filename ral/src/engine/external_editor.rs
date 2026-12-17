@@ -732,15 +732,18 @@ mod tests {
     fn cleanup_preserves_original_error_report_facts_and_escape_precedence() {
         let mut shell = shell();
         let origin = ral_core::source::SourceOrigin::named("editor-source");
-        let Err(Break::Error(original)) = ral_core::shell::load::evaluate_closed(
-            &Mooring::adrift(),
-            &mut shell,
-            "let [",
-            &origin,
-            None,
-        ) else {
-            panic!("expected compile refusal")
+        let Err(ral_core::shell::load::LoadError::Run(Break::Error(original))) =
+            ral_core::shell::load::evaluate_closed(
+                &Mooring::adrift(),
+                &mut shell,
+                "let d = from-json << '\"s\"'\nreturn $[$d + 1]",
+                &origin,
+                None,
+            )
+        else {
+            panic!("expected admission refusal")
         };
+        assert!(original.witness().is_some());
         let original = original
             .with_context("editor launch")
             .with_hints(["first", "second"]);
@@ -752,7 +755,6 @@ mod tests {
         assert_eq!(error.context(), original.context());
         assert_eq!(error.hints(), original.hints());
         assert_eq!(error.witness(), original.witness());
-        assert!(error.rejection().is_some());
         assert!(matches!(
             joined(
                 &mut shell,

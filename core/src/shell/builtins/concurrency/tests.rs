@@ -2121,14 +2121,14 @@ fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
     use crate::shell::concurrency::convert_own_stop;
     let root = DurableRoot::default();
     let parent = root.child();
-    let at = crate::shell::runtime::Prov::Resolved(Box::new((
-        "worker-op".into(),
+    let at = crate::shell::runtime::Prov::resolved(
+        "worker-op",
         crate::source::CallSite {
             script: "worker.ral".into(),
             line: 3,
             col: 4,
         },
-    )));
+    );
     let stop = |cause, owner| Stop {
         cause,
         owner,
@@ -2187,11 +2187,9 @@ fn spawn_failing_in(shell: &mut Shell, own: bool) -> Error {
             } else {
                 parent_file
             };
-            let mut error = Error::new(crate::fact::Reason::raised("inner boom"));
-            error.prov = Some(Prov::Live {
-                name: "fail".into(),
-                span: Span::new(file, 10, 10),
-            });
+            let mut error = Error::new(crate::fact::Reason::raised("inner boom"))
+                .with_witness(Some(Span::new(file, 0, 3)));
+            error.prov = Some(Prov::live("fail", Span::new(file, 10, 10)));
             Err(error.into())
         },
     )
@@ -2214,10 +2212,28 @@ fn a_worker_publishes_a_failure_in_its_own_file_resolved() {
     let error = spawn_failing_in(&mut shell, true);
     assert!(matches!(
         error.prov,
-        Some(crate::shell::runtime::Prov::Resolved(_))
+        Some(crate::shell::runtime::Prov {
+            place: crate::shell::runtime::Place::Resolved(_),
+            ..
+        })
     ));
-    let site = error.fact(&shell).site;
-    assert_eq!((&*site.script, site.line, site.col), ("mod.ral", 2, 1));
+    assert!(matches!(
+        error.witness(),
+        Some(crate::shell::runtime::Place::Resolved(_))
+    ));
+    let fact = error.fact(&shell);
+    assert_eq!(
+        (&*fact.site.script, fact.site.line, fact.site.col),
+        ("mod.ral", 2, 1)
+    );
+    assert_eq!(
+        fact.witness(),
+        Some(&crate::fact::WitnessSite::At(crate::source::CallSite {
+            script: "mod.ral".into(),
+            line: 1,
+            col: 1,
+        }))
+    );
 }
 
 /// A span into the parent's own file stays live, for its caret.
@@ -2227,9 +2243,21 @@ fn a_worker_keeps_a_failure_in_the_parents_file_live() {
     let error = spawn_failing_in(&mut shell, false);
     assert!(matches!(
         error.prov,
-        Some(crate::shell::runtime::Prov::Live { .. })
+        Some(crate::shell::runtime::Prov {
+            place: crate::shell::runtime::Place::Live(_),
+            ..
+        })
     ));
-    assert_eq!(&*error.fact(&shell).site.script, "parent.ral");
+    assert!(matches!(
+        error.witness(),
+        Some(crate::shell::runtime::Place::Live(_))
+    ));
+    let fact = error.fact(&shell);
+    assert_eq!(&*fact.site.script, "parent.ral");
+    assert_eq!(
+        fact.witness(),
+        Some(&crate::fact::WitnessSite::Line(1u64.into()))
+    );
 }
 
 // ── ownership: the cradle and the brood ──────────────────────────────

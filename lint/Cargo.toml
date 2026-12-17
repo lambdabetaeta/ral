@@ -9,4 +9,6 @@ publish = false
 workspace = true
 
 [dependencies]
-regex = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "visit-mut"] }

@@ -217,11 +217,6 @@ pub(in crate::path) enum Silent {
     /// volume is local: the handle's own answer, so no name is resolved.
     #[cfg(windows)]
     WalkVolume,
-    /// Each name of the cwd becomes part of the readable half of a project's
-    /// slug, read as text where it is not UTF-8.  The half is for a person
-    /// scanning a listing, and the hash beside it carries identity.  It reads
-    /// names in hand and opens no object, so it raises no card.
-    SlugKey,
 }
 
 impl Site for Silent {}

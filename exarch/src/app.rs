@@ -1,6 +1,8 @@
 //! The apps and their scratch and XDG directories, and the time/slug helpers
 //! those share.
 
+mod slug;
+
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::Shell;
 use ral_core::environ::EnvVars;
@@ -8,8 +10,7 @@ use ral_core::environ::EnvVars;
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir, OwnError};
 use ral_core::path::{
-    GuestPath, Kind, NotUtf8, Visibility, XdgKind, app_dir, file_name, join_slash, project_slug,
-    spelled_parent,
+    GuestPath, Kind, NotUtf8, Visibility, XdgKind, app_dir, file_name, join_slash, spelled_parent,
 };
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -469,7 +470,7 @@ impl App {
     }
 
     /// `$XDG_STATE_HOME/<app>/<project>/`, held and made where absent,
-    /// `<project>` being [`ral_core::path::project_slug`] of the absolute
+    /// `<project>` being [`slug::project_slug`] of the absolute
     /// `cwd`: a readable part plus a 16-hex identity of its exact OS bytes.
     /// Holds `provider::state`'s model selection and the per-run logs, so a
     /// project's state is one directory keyed by where it was launched, never
@@ -479,7 +480,7 @@ impl App {
     /// [`Self::own`]'s, or the make's.
     pub fn project(self, cwd: &Path) -> Result<OwnDir, OwnError> {
         let app = self.own(XdgKind::State)?;
-        let project = app.make_dir(&project_slug(cwd))?;
+        let project = app.make_dir(&slug::project_slug(cwd))?;
         app.sync()?;
         Ok(project)
     }

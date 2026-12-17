@@ -41,12 +41,6 @@ pub fn failure(error: &io::Error) -> IoCause {
     if let Some(cause) = crate::path::io_failure(error) {
         return cause;
     }
-    if let Some(cause) = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<crate::own::OwnError>())
-    {
-        return cause.into();
-    }
     if error
         .get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync>::is::<crate::sync::Torn>)

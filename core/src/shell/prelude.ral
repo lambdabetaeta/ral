@@ -166,9 +166,7 @@ let indent = { |n s|
 # Error handling — `try` itself is a control-operator keyword, not a builtin.
 ## Retry body up to n times on failure.
 let retry = { |n body|
-    try $body { |err|
-        if $[$n > 1] { retry $[$n - 1] $body } else { raise $err }
-    }
+    if $[$n <= 1] { !$body } else { try $body { |_| retry $[$n - 1] $body } }
 }
 
 # Concurrency, cleanup, observability — `spawn`, `gather` and `watch` are

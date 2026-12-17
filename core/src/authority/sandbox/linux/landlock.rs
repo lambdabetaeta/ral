@@ -27,7 +27,7 @@
 use super::super::launch::refused as launch_refused;
 use super::super::warrant::{Handoff, Slot};
 use super::Shown;
-use super::shown::{OpenError, leaf_fd, open_dir_nofollow, open_nofollow};
+use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
 use crate::authority::policy::{ExecDeny, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, RenderedFs};
 use crate::error::Error;
@@ -261,7 +261,7 @@ impl Ruleset {
     }
 
     /// Confine this process and everything it execs; the descriptor closes.
-    fn restrict_self(self) -> Result<(), RulesetError> {
+    fn restrict_self(self) -> Result<(), RulesetFailure> {
         let off = 0 as libc::c_ulong;
         // SAFETY: `prctl` and the syscall touch only this process's own state.
         let restricted = unsafe {
@@ -278,7 +278,9 @@ impl Ruleset {
         if restricted {
             Ok(())
         } else {
-            Err(RulesetError::Restrict(io::Error::last_os_error()))
+            Err(RulesetFailure::Restrict(OsFailure::from(
+                &io::Error::last_os_error(),
+            )))
         }
     }
 }
@@ -310,12 +312,13 @@ impl Landlocked {
         );
         if self.refer_root {
             let root = open_dir_nofollow(&RealPath::universal())
-                .map_err(|e| RulesetFailure::Open(e.into()))?
+                .map_err(RulesetFailure::Open)?
                 .ok_or(RulesetFailure::MissingRoot)?;
-            (ruleset.admit(root.as_fd(), Rights::REFER))
-                .map_err(|e| RulesetFailure::from(RulesetError::admit("/", e)))?;
+            ruleset
+                .admit(root.as_fd(), Rights::REFER)
+                .map_err(|e| admit_failure("/", &e))?;
         }
-        ruleset.restrict_self().map_err(RulesetFailure::from)
+        ruleset.restrict_self()
     }
 }
 
@@ -397,7 +400,8 @@ pub(crate) fn build(
     let Some(Plan { handled, scoped }) = plan(exec, landlock)? else {
         return Ok(None);
     };
-    let ruleset = Ruleset::create(handled, scoped).map_err(|e| refused(RulesetError::Create(e)))?;
+    let ruleset = Ruleset::create(handled, scoped)
+        .map_err(|e| refused(RulesetFailure::Create(OsFailure::from(&e))))?;
     if let Some(table) = kernel_table(exec) {
         admit_exec(&ruleset, table, fs, shown).map_err(refused)?;
     }
@@ -416,8 +420,15 @@ pub(crate) fn build(
 }
 
 /// `e` as the launch's refusal.
-fn refused(e: RulesetError) -> Error {
-    launch_refused(LaunchFailure::Ruleset(e.into()))
+fn refused(e: RulesetFailure) -> Error {
+    launch_refused(LaunchFailure::Ruleset(e))
+}
+
+fn admit_failure(name: &(impl fmt::Display + ?Sized), source: &io::Error) -> RulesetFailure {
+    RulesetFailure::Admit(RulesetFailureAdmit {
+        name: name.to_string(),
+        cause: Box::new(crate::io::failure(source)),
+    })
 }
 
 /// Stated writes alone admit outside sockets; denies are masked by bwrap.
@@ -425,29 +436,29 @@ fn admit_sockets(
     fs: &RenderedFs,
     roots: &[RealPath],
     sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
-) -> Result<(), RulesetError> {
+) -> Result<(), RulesetFailure> {
     let Some(lists) = fs.lists() else {
         return Ok(());
     };
     let mut dirs = Vec::new();
     for object in &lists.write {
         let path = &object.position;
-        let Some(held) = open_nofollow(path)? else {
+        let Some(held) = open_nofollow(path).map_err(RulesetFailure::Open)? else {
             continue;
         };
         if held.trace().kind() == Some(Kind::Dir) {
             dirs.push(path.clone());
         } else {
-            let fd = leaf_fd(&held).map_err(|e| RulesetError::admit(path, e))?;
-            sink(Admit { path, fd }).map_err(|e| RulesetError::admit(path, e))?;
+            let fd = leaf_fd(&held).map_err(|e| admit_failure(path, &e))?;
+            sink(Admit { path, fd }).map_err(|e| admit_failure(path, &e))?;
         }
     }
     for path in lowered(dirs, roots) {
-        let Some(held) = open_nofollow(&path)? else {
+        let Some(held) = open_nofollow(&path).map_err(RulesetFailure::Open)? else {
             continue;
         };
-        let fd = leaf_fd(&held).map_err(|e| RulesetError::admit(&path, e))?;
-        sink(Admit { path: &path, fd }).map_err(|e| RulesetError::admit(&path, e))?;
+        let fd = leaf_fd(&held).map_err(|e| admit_failure(&path, &e))?;
+        sink(Admit { path: &path, fd }).map_err(|e| admit_failure(&path, &e))?;
     }
     Ok(())
 }
@@ -459,7 +470,7 @@ fn admit_exec(
     table: &KernelRules,
     fs: &RenderedFs,
     shown: &Shown,
-) -> Result<(), RulesetError> {
+) -> Result<(), RulesetFailure> {
     let sink = &mut |admit: Admit<'_>| ruleset.admit(admit.fd, Rights::EXECUTE);
     admit_files(table, sink)?;
     let walks = vetoes_walk(table, fs);
@@ -471,9 +482,9 @@ fn admit_exec(
 fn admit_files(
     table: &KernelRules,
     sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
-) -> Result<(), RulesetError> {
+) -> Result<(), RulesetFailure> {
     for file in table.allowed_files() {
-        let Some(held) = open_nofollow(file)? else {
+        let Some(held) = open_nofollow(file).map_err(RulesetFailure::Open)? else {
             continue;
         };
         // A file admit names that file alone, never what a directory since
@@ -485,8 +496,8 @@ fn admit_files(
         {
             continue;
         }
-        let fd = leaf_fd(&held).map_err(|e| RulesetError::admit(file, e))?;
-        sink(Admit { path: file, fd }).map_err(|source| RulesetError::admit(file, source))?;
+        let fd = leaf_fd(&held).map_err(|e| admit_failure(file, &e))?;
+        sink(Admit { path: file, fd }).map_err(|source| admit_failure(file, &source))?;
     }
     Ok(())
 }
@@ -550,7 +561,7 @@ fn expand(
     walks: &dyn Fn(&RealPath) -> bool,
     masks: &[RealPath],
     sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
-) -> Result<(), RulesetError> {
+) -> Result<(), RulesetFailure> {
     let mut holding = BTreeSet::new();
     for deny in table.denies() {
         let (ExecDeny::Dir(path) | ExecDeny::File(path)) = deny else {
@@ -576,7 +587,10 @@ fn expand(
         .allowed_dirs()
         .chain(table.supports(Subject::Any).then(RealPath::universal));
     for root in lowered(dirs, roots) {
-        match open_nofollow(&root)?.map(Located::into_dir) {
+        match open_nofollow(&root)
+            .map_err(RulesetFailure::Open)?
+            .map(Located::into_dir)
+        {
             Some(Ok(dir)) => walk.dir(&dir)?,
             Some(Err(file)) => walk.file(&file)?,
             None => {}
@@ -615,7 +629,7 @@ struct Walk<'w> {
 
 impl Walk<'_> {
     /// Judge the position and inode; list every exclusion-holding directory.
-    fn dir(&mut self, d: &Dir<Installing>) -> Result<(), RulesetError> {
+    fn dir(&mut self, d: &Dir<Installing>) -> Result<(), RulesetFailure> {
         let at = crate::path::Subject::Access(d.trace());
         let id = d.trace().last_id();
         let masked = self.masks.iter().any(|m| m.contains(d.real()));
@@ -640,20 +654,20 @@ impl Walk<'_> {
     }
 
     /// Admit a regular file only where its position and inode permit it.
-    fn file(&mut self, f: &Located<Installing>) -> Result<(), RulesetError> {
+    fn file(&mut self, f: &Located<Installing>) -> Result<(), RulesetFailure> {
         let at = crate::path::Subject::Access(f.trace());
         if f.trace().kind() != Some(Kind::File)
             || !self.table.evidence(Subject::Program(at)).permits()
         {
             return Ok(());
         }
-        let fd = leaf_fd(f).map_err(|e| RulesetError::admit(f.real(), e))?;
+        let fd = leaf_fd(f).map_err(|e| admit_failure(f.real(), &e))?;
         self.admit(Admit { path: f.real(), fd })
     }
 
     /// `d`'s entries, each judged by the table.  Symlinks are nothing: a rule
     /// attaches to the inode one reaches, and the guard judges the real path.
-    fn list(&mut self, d: &Dir<Installing>) -> Result<(), RulesetError> {
+    fn list(&mut self, d: &Dir<Installing>) -> Result<(), RulesetFailure> {
         let Some(entries) = reached(d.read_dir(), d.real())? else {
             return Ok(());
         };
@@ -678,70 +692,20 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn admit(&mut self, admit: Admit<'_>) -> Result<(), RulesetError> {
-        (self.sink)(admit).map_err(|source| RulesetError::admit(admit.path, source))
+    fn admit(&mut self, admit: Admit<'_>) -> Result<(), RulesetFailure> {
+        (self.sink)(admit).map_err(|source| admit_failure(admit.path, &source))
     }
 }
 
 /// `None` where the walk cannot reach an entry: gone since it was listed,
 /// not what it was listed as, or unreadable, which admits it nowhere and
 /// fails closed.
-fn reached<T>(opened: io::Result<T>, at: &RealPath) -> Result<Option<T>, RulesetError> {
+fn reached<T>(opened: io::Result<T>, at: &RealPath) -> Result<Option<T>, RulesetFailure> {
     use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
     match opened {
         Ok(object) => Ok(Some(object)),
         Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => Ok(None),
-        Err(e) => Err(RulesetError::admit(at, e)),
-    }
-}
-
-/// Which stage refused, and what the user can do about it.
-#[derive(Debug)]
-pub(super) enum RulesetError {
-    Create(io::Error),
-    Admit { name: String, source: io::Error },
-    Open(OpenError),
-    Restrict(io::Error),
-}
-
-impl fmt::Display for RulesetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&RulesetFailure::from(self).describe())
-    }
-}
-
-impl RulesetError {
-    fn admit(name: impl fmt::Display, source: impl Into<io::Error>) -> Self {
-        Self::Admit {
-            name: name.to_string(),
-            source: source.into(),
-        }
-    }
-}
-
-impl From<OpenError> for RulesetError {
-    fn from(e: OpenError) -> Self {
-        Self::Open(e)
-    }
-}
-
-impl From<&RulesetError> for RulesetFailure {
-    fn from(e: &RulesetError) -> Self {
-        match e {
-            RulesetError::Create(e) => Self::Create(OsFailure::from(e)),
-            RulesetError::Admit { name, source } => Self::Admit(RulesetFailureAdmit {
-                name: name.clone(),
-                cause: Box::new(crate::io::failure(source)),
-            }),
-            RulesetError::Open(e) => Self::Open(e.into()),
-            RulesetError::Restrict(e) => Self::Restrict(OsFailure::from(e)),
-        }
-    }
-}
-
-impl From<RulesetError> for RulesetFailure {
-    fn from(e: RulesetError) -> Self {
-        Self::from(&e)
+        Err(e) => Err(admit_failure(at, &e)),
     }
 }
 

@@ -713,7 +713,6 @@ mod tests {
             matches!(&failure.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Uses(ral_core::fact::AdmissionUses { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview == "stale" && !preview.truncated)
         );
         assert!(e.witness().is_some());
-        assert!(e.rejection().is_none());
         assert_eq!(asked, 1, "the updater must not have run");
     }
 
@@ -836,7 +835,6 @@ mod tests {
         assert_eq!(error.reason, original.reason);
         assert_eq!(error.context(), Some("host transaction"));
         assert_eq!(error.hints(), original.hints());
-        assert!(error.rejection().is_none());
     }
 
     #[test]

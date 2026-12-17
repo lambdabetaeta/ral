@@ -100,12 +100,6 @@ pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
         Reason::State(Box::new(StateFailure::CaptureLimit(CaptureLimit {
             bytes: u64::MAX.into(),
         }))),
-        Reason::Compile(Box::new(CompileFailure {
-            source: "source.ral".into(),
-            phase: CompilePhase::Types(TypeErrorCount {
-                count: (i64::MAX as u64 + 1).into(),
-            }),
-        })),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
@@ -142,25 +136,16 @@ pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
 
 /// Report-only host state which neither carrier may import into the engine.
 pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
-    use crate::source::{FileId, Source, SourceOrigin, Span};
+    use crate::source::{FileId, Span};
     let span = Span::new(FileId::DUMMY, 0, 1);
     let mut error = Error::new(reason)
         .with_context("inner")
         .with_context("outer")
         .with_hints(["first", "second", "first", ""])
         .with_witness(Some(span))
-        .with_rejection(crate::diagnostic::Rejection {
-            source: Source::new(SourceOrigin::named("host.ral"), "x".into()),
-            reports: vec![],
-            status: std::num::NonZeroU8::MIN,
-            nested: None,
-        })
         .abandoning_tail()
         .discarded(17);
-    error.prov = Some(crate::error::Prov::Live {
-        name: "host".into(),
-        span,
-    });
+    error.prov = Some(crate::error::Prov::live("host", span));
     error
 }
 
@@ -180,7 +165,6 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.hints(), original.hints());
     assert!(received.prov.is_none());
     assert!(received.witness().is_none());
-    assert!(received.rejection().is_none());
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }
 
@@ -234,5 +218,4 @@ pub(crate) fn assert_enquiry_report(report: &Report, reason: &crate::fact::Reaso
         + first
         + 5;
     assert!(rendered[second + 6..].contains("first"));
-    assert!(!rendered.contains("host.ral"));
 }

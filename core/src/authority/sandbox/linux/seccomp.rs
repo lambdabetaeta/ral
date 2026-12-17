@@ -33,6 +33,8 @@
 //! so x32 alone needs the guard.
 
 #[cfg(seccomp)]
+use crate::fact::{FilterFailure, FilterFailureArch, FilterFailureCompile};
+#[cfg(seccomp)]
 use crate::process::seccomp::Programs;
 use std::fmt;
 
@@ -423,41 +425,16 @@ mod probe {
     }
 }
 
-/// Which stage refused to compile the deny-set.
-#[derive(Debug)]
-pub(crate) enum FilterError {
-    /// `std::env::consts::ARCH` is neither x86-64 nor aarch64; cannot happen
-    /// under this file's arch cfg, but this is a `Result`, not a panic.
-    Arch(seccompiler::BackendError),
-    Compile(seccompiler::BackendError),
-}
-
-impl fmt::Display for FilterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Arch(e) => write!(f, "seccomp: {e}"),
-            Self::Compile(e) => write!(f, "seccomp: the deny-set failed to compile: {e}"),
-        }
-    }
-}
-
-impl From<FilterError> for crate::fact::FilterFailure {
-    fn from(e: FilterError) -> Self {
-        match e {
-            FilterError::Arch(e) => Self::Arch(crate::fact::FilterFailureArch {
-                architecture: std::env::consts::ARCH.into(),
-                detail: e.to_string(),
-            }),
-            FilterError::Compile(e) => Self::Compile(crate::fact::FilterFailureCompile {
-                detail: e.to_string(),
-            }),
-        }
-    }
+#[cfg(seccomp)]
+fn compile_failure(e: &seccompiler::BackendError) -> FilterFailure {
+    FilterFailure::Compile(FilterFailureCompile {
+        detail: e.to_string(),
+    })
 }
 
 #[cfg(seccomp)]
 impl Cond {
-    fn compile(&self) -> Result<Vec<seccompiler::SeccompCondition>, FilterError> {
+    fn compile(&self) -> Result<Vec<seccompiler::SeccompCondition>, FilterFailure> {
         use seccompiler::{SeccompCmpArgLen::Dword, SeccompCmpOp, SeccompCondition};
         match *self {
             Self::FlagSet { arg, mask } => SeccompCondition::new(
@@ -467,24 +444,24 @@ impl Cond {
                 u64::from(mask),
             )
             .map(|condition| vec![condition])
-            .map_err(FilterError::Compile),
+            .map_err(|e| compile_failure(&e)),
             Self::ArgEq { arg, value } => {
                 SeccompCondition::new(arg, Dword, SeccompCmpOp::Eq, u64::from(value))
                     .map(|condition| vec![condition])
-                    .map_err(FilterError::Compile)
+                    .map_err(|e| compile_failure(&e))
             }
             Self::ArgNotIn { arg, values } => values
                 .iter()
                 .map(|&value| SeccompCondition::new(arg, Dword, SeccompCmpOp::Ne, u64::from(value)))
                 .collect::<Result<_, _>>()
-                .map_err(FilterError::Compile),
+                .map_err(|e| compile_failure(&e)),
         }
     }
 }
 
 #[cfg(seccomp)]
 impl When {
-    fn compile(&self) -> Result<Vec<seccompiler::SeccompRule>, FilterError> {
+    fn compile(&self) -> Result<Vec<seccompiler::SeccompRule>, FilterFailure> {
         match self {
             Self::Always => Ok(Vec::new()),
             Self::Any(alternatives) => alternatives
@@ -497,7 +474,7 @@ impl When {
                         .into_iter()
                         .flatten()
                         .collect();
-                    seccompiler::SeccompRule::new(conditions).map_err(FilterError::Compile)
+                    seccompiler::SeccompRule::new(conditions).map_err(|e| compile_failure(&e))
                 })
                 .collect(),
         }
@@ -523,9 +500,8 @@ impl Filter {
     /// then the x32 guard on x86-64.
     ///
     /// Compiled once per process, on success.  A failure is not cached: it is
-    /// a static bug in the deny-set, so each call recompiles and fails
-    /// again, which spares `Error` a `Clone` bound.
-    pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterError> {
+    /// a static bug in the deny-set, so each call recompiles and fails again.
+    pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterFailure> {
         static PROGRAMS: std::sync::OnceLock<Programs> = std::sync::OnceLock::new();
         if let Some(programs) = PROGRAMS.get() {
             return Ok(programs);
@@ -534,10 +510,13 @@ impl Filter {
         Ok(PROGRAMS.get_or_init(|| compiled))
     }
 
-    fn compile(&self) -> Result<Programs, FilterError> {
-        let arch: seccompiler::TargetArch = std::env::consts::ARCH
-            .try_into()
-            .map_err(FilterError::Arch)?;
+    fn compile(&self) -> Result<Programs, FilterFailure> {
+        let arch = seccompiler::TargetArch::try_from(std::env::consts::ARCH).map_err(|e| {
+            FilterFailure::Arch(FilterFailureArch {
+                architecture: std::env::consts::ARCH.into(),
+                detail: e.to_string(),
+            })
+        })?;
 
         // Grouped by verdict, in order of first appearance, each carrying the
         // per-syscall rule map a `SeccompFilter` wants.
@@ -566,7 +545,7 @@ impl Filter {
                 arch,
             )
             .and_then(seccompiler::BpfProgram::try_from)
-            .map_err(FilterError::Compile)
+            .map_err(|e| compile_failure(&e))
         });
         #[cfg(target_arch = "x86_64")]
         let programs = programs.chain(std::iter::once(Ok(x32_guard_program().to_vec())));

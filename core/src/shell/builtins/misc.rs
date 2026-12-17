@@ -59,8 +59,9 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
         frame,
         reason,
         site,
+        witness: _,
     } = claimed_fact(value)?;
-    Ok(Break::from(Error::new(reason)).claimed_by(|| Prov::Resolved(Box::new((frame, site)))))
+    Ok(Break::from(Error::new(reason)).claimed_by(|| Prov::resolved(frame, site)))
 }
 
 /// A record is plain data: whatever its origin, raising it is the program's
@@ -311,8 +312,8 @@ mod tests {
     #[test]
     fn raise_of_any_failure_record_keeps_its_frame_message_status_and_site() {
         use crate::fact::{
-            BootFailure, BootFailureProfileNotAbsolute, CompileFailure, CompilePhase, Denial,
-            HostFailure, LaunchFailure, ProtocolFailure, RalFailure, SingleOrNested, Withholding,
+            BootFailure, BootFailureProfileNotAbsolute, Denial, HostFailure, LaunchFailure,
+            ProtocolFailure, RalFailure, SingleOrNested, Withholding,
         };
         let shell = crate::test_helper::core_shell();
         for reason in [
@@ -346,10 +347,6 @@ mod tests {
                 &std::io::ErrorKind::PermissionDenied.into(),
             )
             .reason,
-            Reason::Compile(Box::new(CompileFailure {
-                source: "module.ral".into(),
-                phase: CompilePhase::Parse,
-            })),
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
             Reason::Protocol(Box::new(ProtocolFailure::RootMissingScratch)),
             Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(

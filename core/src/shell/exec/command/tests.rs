@@ -1973,14 +1973,14 @@ mod alone {
     #[test]
     fn the_record_names_the_program_and_sites_the_visible_register() {
         let (_tmp, mut shell) = on_path();
-        let wrapper = Prov::Resolved(Box::new((
-            "wrapper".into(),
+        let wrapper = Prov::resolved(
+            "wrapper",
             CallSite {
                 script: "wrapper.ral".into(),
                 line: 2,
                 col: 3,
             },
-        )));
+        );
         let _site = shell.local.audit.enter_site(wrapper);
         let scope = shell.local.audit.open(CapturePolicy::Off);
         let result = shell.run_external(
