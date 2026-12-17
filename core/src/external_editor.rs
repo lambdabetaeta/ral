@@ -4,13 +4,112 @@
 //! draft file.  Where the draft lives, and under whose authority, is each
 //! host's own.
 
-use crate::fact::{
-    DraftFailure, EditorCommandCause, EditorCommandFailure, EditorVariable, Utf8Failure,
-};
+use crate::fact::{IoCause, Utf8Failure};
+use std::fmt;
 use std::io::Read;
 
 /// The most a draft may hold, written out or read back.
 pub const MAX_DRAFT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorVariable {
+    Visual,
+    Editor,
+}
+
+impl fmt::Display for EditorVariable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Visual => "VISUAL",
+            Self::Editor => "EDITOR",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorCommandCause {
+    Nul,
+    Unbalanced,
+    NoProgram,
+}
+
+/// Why the variable chosen for an external editor names no runnable command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorCommandFailure {
+    pub variable: EditorVariable,
+    pub cause: EditorCommandCause,
+}
+
+impl EditorCommandFailure {
+    pub fn describe(&self) -> String {
+        let variable = self.variable;
+        match self.cause {
+            EditorCommandCause::Nul => format!("{variable} contains a NUL byte"),
+            EditorCommandCause::Unbalanced => {
+                format!("{variable} has an unmatched quote or a trailing backslash")
+            }
+            EditorCommandCause::NoProgram => format!("{variable} names no program"),
+        }
+    }
+
+    pub fn advice(&self) -> Vec<String> {
+        match self.cause {
+            EditorCommandCause::Nul => vec!["remove it".into()],
+            EditorCommandCause::Unbalanced => {
+                vec!["it is split into words as a POSIX shell would, with nothing expanded".into()]
+            }
+            EditorCommandCause::NoProgram => Vec::new(),
+        }
+    }
+}
+
+impl fmt::Display for EditorCommandFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe())?;
+        for advice in self.advice() {
+            write!(f, "; {advice}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for EditorCommandFailure {}
+
+/// Why a draft cannot cross the external editor's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftFailure {
+    /// Over the draft byte limit: refused whole, never truncated.
+    TooLarge {
+        limit: usize,
+    },
+    Read(IoCause),
+    Utf8(Utf8Failure),
+}
+
+impl DraftFailure {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::TooLarge { limit } => {
+                let limit = if *limit > 0 && limit.is_multiple_of(1 << 20) {
+                    format!("{} MiB", limit >> 20)
+                } else {
+                    format!("{limit} bytes")
+                };
+                format!("the draft exceeds the {limit} limit")
+            }
+            Self::Read(cause) => cause.describe(),
+            Self::Utf8(cause) => format!("the draft is not valid UTF-8: {}", cause.describe()),
+        }
+    }
+}
+
+impl fmt::Display for DraftFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe())
+    }
+}
+
+impl std::error::Error for DraftFailure {}
 
 /// A program and its arguments, none of them containing NUL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +218,7 @@ fn windows_words(spec: &str) -> Vec<String> {
 pub fn admit_draft(text: &str) -> Result<&[u8], DraftFailure> {
     if text.len() > MAX_DRAFT_BYTES {
         return Err(DraftFailure::TooLarge {
-            limit: MAX_DRAFT_BYTES.into(),
+            limit: MAX_DRAFT_BYTES,
         });
     }
     Ok(text.as_bytes())
@@ -132,8 +231,8 @@ pub fn admit_draft(text: &str) -> Result<&[u8], DraftFailure> {
 pub fn read_draft(reader: impl Read) -> Result<String, DraftFailure> {
     let bytes = crate::io::read_bounded(reader, MAX_DRAFT_BYTES)
         .map_err(|error| DraftFailure::Read(crate::io::failure(&error)))?
-        .ok_or_else(|| DraftFailure::TooLarge {
-            limit: MAX_DRAFT_BYTES.into(),
+        .ok_or(DraftFailure::TooLarge {
+            limit: MAX_DRAFT_BYTES,
         })?;
     String::from_utf8(bytes).map_err(|error| {
         let error = error.utf8_error();
@@ -269,7 +368,7 @@ mod tests {
         assert_eq!(
             over,
             DraftFailure::TooLarge {
-                limit: MAX_DRAFT_BYTES.into(),
+                limit: MAX_DRAFT_BYTES,
             }
         );
 
@@ -278,7 +377,7 @@ mod tests {
         assert_eq!(
             read_draft(&mut stream),
             Err(DraftFailure::TooLarge {
-                limit: MAX_DRAFT_BYTES.into(),
+                limit: MAX_DRAFT_BYTES,
             })
         );
         assert_eq!(stream.position(), MAX_DRAFT_BYTES as u64 + 1);
@@ -292,5 +391,80 @@ mod tests {
         );
         let error = read_draft(&[0xff][..]).unwrap_err();
         assert!(matches!(error, DraftFailure::Utf8(_)));
+    }
+
+    #[test]
+    fn editor_command_failure_separates_cause_from_advice_and_joins_them_for_display() {
+        let cases = [
+            (
+                EditorVariable::Visual,
+                EditorCommandCause::Nul,
+                "VISUAL contains a NUL byte",
+                vec!["remove it".to_owned()],
+                "VISUAL contains a NUL byte; remove it",
+            ),
+            (
+                EditorVariable::Editor,
+                EditorCommandCause::Unbalanced,
+                "EDITOR has an unmatched quote or a trailing backslash",
+                vec![
+                    "it is split into words as a POSIX shell would, with nothing expanded"
+                        .to_owned(),
+                ],
+                "EDITOR has an unmatched quote or a trailing backslash; \
+                 it is split into words as a POSIX shell would, with nothing expanded",
+            ),
+            (
+                EditorVariable::Editor,
+                EditorCommandCause::NoProgram,
+                "EDITOR names no program",
+                Vec::new(),
+                "EDITOR names no program",
+            ),
+        ];
+
+        for (variable, cause, described, advice, displayed) in cases {
+            let failure = EditorCommandFailure { variable, cause };
+            assert_eq!(failure.describe(), described);
+            assert_eq!(failure.advice(), advice);
+            assert_eq!(failure.to_string(), displayed);
+            for hint in &advice {
+                assert!(
+                    !described.contains(hint.as_str()),
+                    "describe {described:?} must not duplicate advice {hint:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn draft_failure_describes_limits_utf8_and_bare_read_causes() {
+        use crate::fact::IoLeaf;
+
+        let mib = DraftFailure::TooLarge {
+            limit: MAX_DRAFT_BYTES,
+        };
+        assert_eq!(mib.describe(), "the draft exceeds the 16 MiB limit");
+        assert_eq!(mib.to_string(), mib.describe());
+
+        let exact = DraftFailure::TooLarge { limit: 42 };
+        assert_eq!(exact.describe(), "the draft exceeds the 42 bytes limit");
+        assert_eq!(exact.to_string(), exact.describe());
+
+        let io = IoCause::new(IoLeaf::Torn);
+        let read = DraftFailure::Read(io.clone());
+        assert_eq!(read.describe(), io.describe());
+        assert!(!read.describe().contains("could not read"));
+        assert_eq!(read.to_string(), read.describe());
+
+        let utf8 = DraftFailure::Utf8(Utf8Failure {
+            valid_up_to: 3_u64.into(),
+            error_len: Some(1_u64.into()),
+        });
+        assert_eq!(
+            utf8.describe(),
+            "the draft is not valid UTF-8: invalid UTF-8 at byte 3 (1 invalid byte)"
+        );
+        assert_eq!(utf8.to_string(), utf8.describe());
     }
 }

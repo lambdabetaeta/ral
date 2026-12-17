@@ -125,7 +125,7 @@ impl HostCause for DecodeRefusal {
             Self::AgentName(name) => describe_invalid_agent_name(name),
             Self::Cron(c) => c.describe(),
             Self::Duration(c) => c.describe(),
-            Self::TurnSpan(c) => c.describe(),
+            Self::TurnSpan(c) => c.to_string(),
             Self::EmptyProviderRole => "provider role cannot be empty".into(),
             Self::Card(c) => c.describe(),
             Self::Note(c) => c.describe(),
@@ -249,13 +249,10 @@ mod agent_schedule_presentation_tests {
 
     #[test]
     fn missing_scratch_names_the_host_variable() {
-        let failure = ExarchFailure::Engine(EngineFailure {
-            step: EngineStep::Attach,
-            cause: EngineCause::MissingScratch,
-        });
+        let failure = ExarchFailure::Engine(EngineFailure::RootMissingScratch);
         check(
             &failure,
-            "exarch: engine: could not attach the helper engine: the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach",
+            "exarch: engine: the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach",
             &[],
         );
     }

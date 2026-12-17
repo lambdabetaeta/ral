@@ -40,7 +40,6 @@ pub enum InvalidCause {
     },
     MissingField(String),
     UnknownField(UnknownField),
-    DuplicateField(String),
     UnknownTag(UnknownTag),
     MissingPayload(String),
     UnexpectedPayload(UnexpectedPayload),
@@ -93,7 +92,6 @@ variant!(InvalidCause {
     Arity { expected: "expected", got: "got" }: "arity",
     MissingField(String): "missing-field",
     UnknownField(UnknownField): "unknown-field",
-    DuplicateField(String): "duplicate-field",
     UnknownTag(UnknownTag): "unknown-tag",
     MissingPayload(String): "missing-payload",
     UnexpectedPayload(UnexpectedPayload): "unexpected-payload",
@@ -490,7 +488,7 @@ variant!(CsvReadFailure {
 });
 
 impl InvalidFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         if let ([DataStep::Index(index)], InvalidCause::Argv { found, .. }) =
             (self.path.as_slice(), &self.cause)
         {
@@ -542,7 +540,6 @@ impl InvalidCause {
                         .map_or_else(String::new, |name| format!(" (did you mean '{name}'?)"))
                 )
             }
-            Self::DuplicateField(name) => format!("duplicate field {name:?}"),
             Self::UnknownTag(tag) => format!(
                 "unknown tag {:?}; offered: {}",
                 tag.tag,
@@ -1058,8 +1055,8 @@ impl JsonValueFailure {
 }
 
 impl LiteralOrRegex {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -1510,7 +1507,7 @@ impl InvalidFailure {
         Some(advice.into())
     }
 
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         if let InvalidCause::Argv { refused, .. } = &self.cause {
             return vec![refused.remedy(&self.operation)];
         }
@@ -1655,6 +1652,10 @@ impl InvalidCause {
                     .into(),
             ],
             Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
+            Self::Decode(decode) => match decode.cause.as_ref() {
+                DecodeCause::Host(host) => host.advice().to_vec(),
+                _ => Vec::new(),
+            },
             Self::Grant(cause) => cause.advice(),
             Self::Codec(cause) => cause.advice(),
             _ => Vec::new(),
@@ -2207,5 +2208,34 @@ mod presentation_tests {
             );
             projection(&failure, &failure.describe(), expected);
         }
+    }
+
+    #[test]
+    fn decode_host_cause_propagates_advice_through_invalid_failure() {
+        use super::super::host::TestCause;
+
+        let advised = InvalidFailure::new(
+            "ask".into(),
+            InvalidCause::Decode(
+                DecodeFailure::new(DecodeCause::host(&TestCause::Advised {
+                    message: "bad spelling".into(),
+                    advice: vec!["first hint".into(), "second hint".into()],
+                }))
+                .field("target"),
+            ),
+        );
+        projection(
+            &advised,
+            "ask: field \"target\": bad spelling",
+            &["first hint", "second hint"],
+        );
+
+        let plain = InvalidFailure::new(
+            "ask".into(),
+            InvalidCause::Decode(DecodeFailure::new(DecodeCause::host(&TestCause::Plain(
+                "bare refusal".into(),
+            )))),
+        );
+        projection(&plain, "ask: bare refusal", &[]);
     }
 }

@@ -244,16 +244,9 @@ pub(crate) fn commit(plugins: Vec<Plugin>, mooring: &Mooring, shell: &mut Shell)
 }
 
 /// The committing half: fails only on a shell that is not the session.
-fn settle(
-    Plugin {
-        manifest: _,
-        hooks,
-        handlers,
-    }: Plugin,
-    shell: &mut Shell,
-) -> Result<(), RegisterError> {
-    shell.set_hooks(hooks)?;
-    for entry in handlers {
+fn settle(plugin: Plugin, shell: &mut Shell) -> Result<(), RegisterError> {
+    shell.set_hooks(plugin.hooks)?;
+    for entry in plugin.handlers {
         shell.commit_handler(entry);
     }
     Ok(())
@@ -352,7 +345,7 @@ mod tests {
                 key: "shift-a".into(),
                 cause: KeyNotationFailure::ShiftedCharacter {
                     chord: "shift-a".into(),
-                    character: "a".into(),
+                    character: 'a',
                     control: false,
                     alt: false,
                 },
@@ -681,7 +674,7 @@ mod tests {
                 key: "shift-a".into(),
                 cause: KeyNotationFailure::ShiftedCharacter {
                     chord: "shift-a".into(),
-                    character: "a".into(),
+                    character: 'a',
                     control: false,
                     alt: false,
                 },

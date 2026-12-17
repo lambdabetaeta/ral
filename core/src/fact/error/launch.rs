@@ -86,11 +86,11 @@ variant!(UnavailableFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsupportedConfinement {
-    WindowsEveryPath(bool),
+    WindowsEveryPath { excluding: bool },
     WindowsAllowanceExclusion { granted: String, denied: String },
 }
 variant!(UnsupportedConfinement {
-    WindowsEveryPath(bool): "windows-every-path",
+    WindowsEveryPath { excluding: "excluding" }: "windows-every-path",
     WindowsAllowanceExclusion { granted: "granted", denied: "denied" }: "windows-allowance-exclusion",
 });
 
@@ -729,23 +729,14 @@ variant!(SidFailure {
 pub enum BudgetFailure {
     CountProcesses(BudgetCountFailure),
     SetBudget {
-        subject: BudgetSubject,
         limit: Count,
         cause: BudgetSetFailure,
     },
 }
 variant!(BudgetFailure {
     CountProcesses(BudgetCountFailure): "count-processes",
-    SetBudget { subject: "subject", limit: "limit", cause: "cause" }: "set-budget",
+    SetBudget { limit: "limit", cause: "cause" }: "set-budget",
 });
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum BudgetSubject {
-    ChildProcesses,
-    ChildJob,
-}
-label!(BudgetSubject);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetCountFailure {
@@ -998,7 +989,7 @@ variant!(DetachedPidCause {
 const PIN_UNAVAILABLE: &str = "ral could not pin its own program at startup, so it cannot vouch that the sandboxed copy is itself; refusing to launch it";
 
 impl LaunchFailure {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Unavailable(cause) => {
                 format!("sandbox confinement unavailable: {}", cause.describe())
@@ -1031,8 +1022,8 @@ impl LaunchFailure {
 }
 
 impl BinaryRole {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -1054,7 +1045,7 @@ impl UnavailableFailure {
 impl UnsupportedConfinement {
     fn describe(&self) -> String {
         match self {
-            Self::WindowsEveryPath(excluding) => format!(
+            Self::WindowsEveryPath { excluding } => format!(
                 "{}, which Windows cannot enforce: a sandboxed program reaches only folders stamped for it, and ral will not stamp every drive",
                 if *excluding {
                     "every path except some exclusions"
@@ -1211,7 +1202,7 @@ impl PrepareSubject {
     fn describe(&self) -> String {
         match self {
             Self::Program(value) => format!("program '{value}'"),
-            Self::Stream(value) => value.describe(),
+            Self::Stream(value) => value.describe().into(),
             Self::Argument(value) => format!("argv[{value}]"),
             Self::EnvironmentKey(value) => format!("environment key {value}"),
             Self::EnvironmentValue(value) => format!("the value of environment key {value}"),
@@ -1787,24 +1778,10 @@ impl BudgetFailure {
                 "cannot count your processes: {}; refusing to start the command without a process budget",
                 cause.describe()
             ),
-            Self::SetBudget {
-                subject,
-                limit,
-                cause,
-            } => format!(
-                "cannot set the {} budget to {limit}: {}; refusing to start the command without that budget",
-                subject.describe(),
+            Self::SetBudget { limit, cause } => format!(
+                "cannot set the child's Windows Job Object budget to {limit}: {}; refusing to start the command without that budget",
                 cause.describe()
             ),
-        }
-    }
-}
-
-impl BudgetSubject {
-    fn describe(self) -> &'static str {
-        match self {
-            Self::ChildProcesses => "child process",
-            Self::ChildJob => "child's Windows Job Object",
         }
     }
 }
@@ -2134,10 +2111,10 @@ impl DetachedPidCause {
     }
 }
 
-const FROZEN_ALLOWANCE_ADVICE: &str = "an allowance names what it named when granted. To allow the new target, grant it where the ceiling is set (in exarch, restart with a grant that names it)";
+const FROZEN_ALLOWANCE_ADVICE: &str = "an allowance names what it named when granted. To allow the new target, grant it where the ceiling is set";
 
 impl LaunchFailure {
-    pub fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::Unavailable(cause) => cause.advice(),
             Self::Prepare(cause) => cause.advice(),
@@ -2210,7 +2187,7 @@ impl UnavailableFailure {
 impl UnsupportedConfinement {
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::WindowsEveryPath(_) => {
+            Self::WindowsEveryPath { .. } => {
                 vec!["Grant the folders the program needs instead.".into()]
             }
             Self::WindowsAllowanceExclusion { denied, .. } => vec![format!(

@@ -83,15 +83,12 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
 
 fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
     let hint = decode_hint(operation, kind, &cause);
-    let error = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+    Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
         kind,
         operation: operation.into(),
         cause,
-    })));
-    match hint {
-        Some(hint) => error.with_hint(hint),
-        None => error,
-    }
+    })))
+    .with_hints(hint)
 }
 
 /// Enquire `request`, admitting the host's answer only in the shape owed.

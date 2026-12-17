@@ -456,7 +456,11 @@ mod tests {
             AdmissionCause, AdmissionFailure, Expected, Found, InvalidCause, InvalidFailure,
             ValueShape,
         };
-        let (db, file) = db_with("admission.ral", "bind\nuse\n");
+        let mut shell = crate::test_helper::core_shell();
+        let file = shell.session.sources.register(Source::from_text(
+            file_origin("admission.ral"),
+            "bind\nuse\n",
+        ));
         let reason = Reason::Invalid(Box::new(InvalidFailure::new(
             "ask".into(),
             InvalidCause::Admission(AdmissionFailure {
@@ -473,8 +477,11 @@ mod tests {
             .with_context("context");
         error.prov = Some(Prov::live("ask", Span::new(file, 0, 4)));
         for compact in [None, Some(file)] {
-            let rendered =
-                crate::io::ansi::strip(&error.render(&db, compact, &ExitHints::default()));
+            let rendered = crate::io::ansi::strip(&error.render(
+                shell.sources(),
+                compact,
+                &ExitHints::default(),
+            ));
             assert!(
                 rendered.contains(&format!("context: {intrinsic}, line 2")),
                 "{rendered}"
@@ -488,10 +495,14 @@ mod tests {
             );
             let end = End::Err(error.clone());
             assert_eq!(
-                end.render(&db, compact, &ExitHints::default()),
-                error.render(&db, compact, &ExitHints::default())
+                end.render(shell.sources(), compact, &ExitHints::default()),
+                error.render(shell.sources(), compact, &ExitHints::default())
             );
         }
+        let live_fact = error.fact(&shell);
+        assert_eq!(live_fact.witness(), Some(&WitnessSite::Line(2u64.into())));
+        assert_eq!(live_fact.describe(), format!("{intrinsic}, line 2"));
+        assert_eq!(live_fact.reason().describe(), intrinsic);
         assert_eq!(reason.describe(), intrinsic);
         assert_eq!(error.describe(), intrinsic);
         assert!(!error.plain().contains(", line "));
@@ -506,20 +517,35 @@ mod tests {
         assert_eq!(decoded.describe(), intrinsic);
         error.prov = Some(Prov::resolved(
             "ask",
-            db.site(Span::new(file, 0, 4)).unwrap(),
+            shell.sources().site(Span::new(file, 0, 4)).unwrap(),
         ));
-        let resolved =
-            crate::io::ansi::strip(&error.render(&db, Some(file), &ExitHints::default()));
+        let resolved = crate::io::ansi::strip(&error.render(
+            shell.sources(),
+            Some(file),
+            &ExitHints::default(),
+        ));
         assert!(
             resolved.contains(&format!(
                 "admission.ral:1:1: context: {intrinsic}, use at \"admission.ral\":2:1"
             )),
             "{resolved}"
         );
-        let record = error.fact(&crate::test_helper::core_shell());
+        let record = error.fact(&shell);
         let decoded = crate::fact::ErrorFact::decode(&record.clone().encode()).unwrap();
         assert_eq!(decoded, record);
-        assert_eq!(record.describe(), intrinsic);
+        assert_eq!(
+            record.witness(),
+            Some(&WitnessSite::At(crate::source::CallSite {
+                script: "admission.ral".into(),
+                line: 2,
+                col: 1,
+            }))
+        );
+        assert_eq!(
+            record.describe(),
+            format!("{intrinsic}, use at \"admission.ral\":2:1")
+        );
+        assert_eq!(record.reason().describe(), intrinsic);
     }
 
     #[test]

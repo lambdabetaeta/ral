@@ -818,9 +818,8 @@ impl Datum for Evict {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to", "note"])?;
         Ok(Self {
-            span: Span::new(field(v, "from")?, field(v, "to")?).map_err(|e| {
-                DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into())))
-            })?,
+            span: Span::new(field(v, "from")?, field(v, "to")?)
+                .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))?,
             note: field(v, "note")?,
         })
     }
@@ -1074,7 +1073,7 @@ impl Datum for Span {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to"])?;
         Self::new(field(v, "from")?, field(v, "to")?)
-            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into()))))
+            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
     }
 }
 

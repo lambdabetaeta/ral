@@ -259,6 +259,10 @@ fn only_an_external_failure_carries_the_exit_tip() {
                 Reason::process("tool", Failure::Exited(3)).encode(),
             ),
             ("site".into(), ral_core::test_helper::site().encode()),
+            (
+                "witness".into(),
+                None::<ral_core::fact::WitnessSite>.encode(),
+            ),
         ]
         .into(),
     };

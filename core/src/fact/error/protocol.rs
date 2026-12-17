@@ -51,16 +51,8 @@ pub enum ProtocolOperation {
     Attach,
     Detach,
     Dispatch,
-    Probe,
-    Surface,
     Enquiry,
     Answer,
-    Reading,
-    Report,
-    Session,
-    Control,
-    Ping,
-    Pong,
 }
 label!(ProtocolOperation);
 
@@ -73,14 +65,6 @@ pub enum ProtocolData {
     Parent,
 }
 label!(ProtocolData);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ProtocolWork {
-    Dispatch,
-    Probe,
-}
-label!(ProtocolWork);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolFailure {
@@ -101,7 +85,7 @@ pub enum ProtocolFailure {
     /// A shell's image cannot be written as the document its child reads.
     Marshal(JsonEncodeFailure),
     ConnectionLostDuringEnquiry,
-    Busy(ProtocolWork),
+    Busy,
 }
 variant!(ProtocolFailure {
     VersionMismatch { front: "front", engine: "engine" }: "version-mismatch",
@@ -110,7 +94,7 @@ variant!(ProtocolFailure {
     Unencodable { operation: "operation", cause: "cause" }: "unencodable",
     Marshal(JsonEncodeFailure): "marshal",
     ConnectionLostDuringEnquiry: "connection-lost-during-enquiry",
-    Busy(ProtocolWork): "busy",
+    Busy: "busy",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -290,8 +274,8 @@ variant!(ConnectionFailure {
 });
 
 impl FramePart {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -330,18 +314,12 @@ impl FrameFailure {
 }
 
 impl ProtocolOperation {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
 impl ProtocolData {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl ProtocolWork {
     fn describe(self) -> String {
         <&str>::from(self).replace('-', " ")
     }
@@ -400,20 +378,20 @@ impl ProtocolFailure {
                 }
             },
             Self::ConnectionLostDuringEnquiry => "connection lost during enquiry".to_owned(),
-            Self::Busy(value) => format!("busy: {}", value.describe()),
+            Self::Busy => "busy: dispatch".to_owned(),
         }
     }
 }
 
 impl ProtocolPeer {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
 impl FrameKind {
-    pub(crate) fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    pub(crate) fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 

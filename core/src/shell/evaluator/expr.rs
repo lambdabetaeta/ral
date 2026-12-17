@@ -3,7 +3,7 @@
 use super::assemble;
 use crate::data::Finite;
 use crate::fact::{
-    Access, ArithmeticFailure, BinaryArithmeticOp, DivOrMod, EvalFailure, Expected, FloatOverflow,
+    Access, ArithmeticFailure, BinaryArithmeticOp, DivOrMod, EvalFailure, Expected,
     IntegerOverflow, InvariantFailure, KeyOrField, Reason, Utf8Subject, ValueShape,
 };
 use crate::io;
@@ -215,11 +215,11 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
                     .ok_or_else(|| arithmetic_error(ArithmeticFailure::ModuloNeedsIntegers))?;
                 // Finite operands with a nonzero divisor can still overflow to ±∞.
                 Finite::new(v).map(Value::float).ok_or_else(|| {
-                    arithmetic_error(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary {
+                    arithmetic_error(ArithmeticFailure::FloatOverflow {
                         operator: arithmetic_op(op),
                         left: Finite::new(a).expect("finite numeric operand"),
                         right: Finite::new(b).expect("finite numeric operand"),
-                    }))
+                    })
                 })
             }
             (None, _) => Err(not_numeric(l)),
@@ -338,11 +338,11 @@ mod tests {
             eval_reason(
                 arithmetic(&Value::float(large), ArithOp::Mul, &Value::int(2)).unwrap_err()
             ),
-            EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary {
+            EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow {
                 operator: BinaryArithmeticOp::Multiply,
                 left: large,
                 right: Finite::from(2_i64),
-            }))
+            })
         );
         assert_eq!(
             eval_reason(

@@ -76,31 +76,24 @@ variant!(IntegerOverflow {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FloatOverflow {
-    Negate(Finite),
-    Binary {
+pub enum ArithmeticFailure {
+    ZeroDivisor(DivOrMod),
+    IntegerOverflow(IntegerOverflow),
+    FloatOverflow {
         operator: BinaryArithmeticOp,
         left: Finite,
         right: Finite,
     },
-}
-variant!(FloatOverflow {
-    Negate(Finite): "negate",
-    Binary { operator: "operator", left: "left", right: "right" }: "binary",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArithmeticFailure {
-    ZeroDivisor(DivOrMod),
-    IntegerOverflow(IntegerOverflow),
-    FloatOverflow(FloatOverflow),
     ModuloNeedsIntegers,
-    RoundUnrepresentable { value: Finite, places: i64 },
+    RoundUnrepresentable {
+        value: Finite,
+        places: i64,
+    },
 }
 variant!(ArithmeticFailure {
     ZeroDivisor(DivOrMod): "zero-divisor",
     IntegerOverflow(IntegerOverflow): "integer-overflow",
-    FloatOverflow(FloatOverflow): "float-overflow",
+    FloatOverflow { operator: "operator", left: "left", right: "right" }: "float-overflow",
     ModuloNeedsIntegers: "modulo-needs-integers",
     RoundUnrepresentable { value: "value", places: "places" }: "round-unrepresentable",
 });
@@ -165,8 +158,8 @@ variant!(EvalFailure {
 });
 
 impl KeyOrField {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -181,8 +174,8 @@ impl Access {
 }
 
 impl BinaryArithmeticOp {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -202,11 +195,13 @@ impl IntegerOverflow {
     }
 }
 
-impl FloatOverflow {
+impl ArithmeticFailure {
     fn describe(&self) -> String {
         match self {
-            Self::Negate(value) => format!("negating {value} overflows the Float range"),
-            Self::Binary {
+            Self::ZeroDivisor(DivOrMod::Div) => "division by zero".into(),
+            Self::ZeroDivisor(DivOrMod::Mod) => "modulo by zero".into(),
+            Self::IntegerOverflow(cause) => cause.describe(),
+            Self::FloatOverflow {
                 operator,
                 left,
                 right,
@@ -214,17 +209,6 @@ impl FloatOverflow {
                 "floating-point {} overflow for {left} and {right}",
                 operator.describe()
             ),
-        }
-    }
-}
-
-impl ArithmeticFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::ZeroDivisor(DivOrMod::Div) => "division by zero".into(),
-            Self::ZeroDivisor(DivOrMod::Mod) => "modulo by zero".into(),
-            Self::IntegerOverflow(cause) => cause.describe(),
-            Self::FloatOverflow(cause) => cause.describe(),
             Self::ModuloNeedsIntegers => "% requires Int operands".into(),
             Self::RoundUnrepresentable { value, places } => format!(
                 "rounding {value} to {places} places overflows while scaling; use fewer places"

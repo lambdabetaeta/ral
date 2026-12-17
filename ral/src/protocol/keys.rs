@@ -115,13 +115,17 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
                 if shift {
                     return Err(KeyNotationFailure::ShiftedCharacter {
                         chord: chord.into(),
-                        character: c.to_string(),
+                        character: c,
                         control: ctrl,
                         alt,
                     });
                 }
                 if ctrl && c.is_ascii_uppercase() {
-                    return Err(KeyNotationFailure::UppercaseControl(chord.into()));
+                    return Err(KeyNotationFailure::UppercaseControl {
+                        chord: chord.into(),
+                        character: c,
+                        alt,
+                    });
                 }
                 if ctrl && let Some(&(_, alias)) = ALIASED.iter().find(|&&(a, _)| a == c) {
                     return Err(KeyNotationFailure::TerminalAlias {
@@ -303,24 +307,34 @@ mod tests {
         ] {
             assert_eq!(parse_key_notation(key).unwrap_err(), expected, "{key:?}");
         }
-        for key in ["shift-a", "shift-1", "alt-shift-a", "ctrl-shift-a"] {
-            assert!(matches!(
-                parse_key_notation(key),
-                Err(KeyNotationFailure::ShiftedCharacter {
-                    chord,
+        for (key, character, control, alt) in [
+            ("shift-a", 'a', false, false),
+            ("shift-1", '1', false, false),
+            ("alt-shift-a", 'a', false, true),
+            ("ctrl-shift-a", 'a', true, false),
+        ] {
+            assert_eq!(
+                parse_key_notation(key).unwrap_err(),
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: key.into(),
                     character,
                     control,
                     alt,
-                }) if chord == key
-                    && character == key.chars().last().unwrap().to_string()
-                    && control == key.starts_with("ctrl-")
-                    && alt == key.starts_with("alt-")
-            ));
+                }
+            );
         }
-        for key in ["ctrl-C", "ctrl-alt-C"] {
+        for (key, character, alt) in [
+            ("ctrl-C", 'C', false),
+            ("ctrl-alt-C", 'C', true),
+            ("alt-ctrl-H", 'H', true),
+        ] {
             assert_eq!(
                 parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::UppercaseControl(key.into())
+                KeyNotationFailure::UppercaseControl {
+                    chord: key.into(),
+                    character,
+                    alt,
+                }
             );
         }
         for (key, alias, alt) in [

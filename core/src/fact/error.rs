@@ -5,7 +5,6 @@
 
 mod decode;
 mod denial;
-mod editor;
 mod evaluation;
 mod host;
 mod invalid;
@@ -20,10 +19,6 @@ pub use decode::{
     DecodeCause, DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure, JsonShape,
 };
 pub use denial::Denial;
-pub use editor::{
-    DraftFailure, DraftOperation, EditorCommandCause, EditorCommandFailure, EditorVariable,
-};
-pub use evaluation::EvalFailure;
 pub use host::{HostCause, HostFailure};
 pub use invalid::{
     AdmissionCause, AdmissionFailure, CodecFailure, GrantFailure, InvalidCause, InvalidFailure,
@@ -31,10 +26,9 @@ pub use invalid::{
 };
 pub use invariant::InvariantFailure;
 pub use io::{
-    IoCause, IoContext, IoFailure, IoKind, IoLeaf, IoOperation, IoSubject, OsFailure, OwnAct,
-    OwnJsonCause, PathIoLeaf,
+    IoCause, IoContext, IoKind, IoLeaf, IoOperation, IoSubject, OsFailure, OwnAct, OwnJsonCause,
+    PathIoLeaf,
 };
-pub use launch::LaunchFailure;
 pub use protocol::{
     ConnectionClosed, ConnectionFailure, ConnectionFault, Probe, ProbeFailure, ProtocolData,
     ProtocolFailure, ProtocolPeer,
@@ -57,7 +51,7 @@ pub(crate) mod internal {
     pub(crate) use super::denial::{PinnedBinary, ReadOrWrite, SingleOrNested, Withholding};
     pub(crate) use super::evaluation::{
         Access, ArithmeticFailure, BinaryArithmeticOp, CallOrForce, DivOrMod, EqualityOrOrder,
-        FloatOverflow, IntegerOverflow, KeyOrField,
+        EvalFailure, IntegerOverflow, KeyOrField,
     };
     #[cfg(test)]
     pub(crate) use super::host::TestCause;
@@ -71,7 +65,7 @@ pub(crate) mod internal {
         reason = "path I/O facts are cross-platform on the wire, while some constructors are OS-gated"
     )]
     pub(crate) use super::io::{
-        KernelReply, OwnLeaf, PathIoContext, StandardStream, WindowsInformationClass,
+        IoFailure, KernelReply, OwnLeaf, PathIoContext, StandardStream, WindowsInformationClass,
         WindowsPathOperation,
     };
     #[allow(
@@ -80,10 +74,10 @@ pub(crate) mod internal {
     )]
     pub(crate) use super::launch::{
         AccessCheckOperation, AnchorReadinessFailure, BinaryRole, BudgetCountFailure,
-        BudgetFailure, BudgetProbeOperation, BudgetSetFailure, BudgetSubject, BwrapProbeFailure,
-        CarveStep, CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause,
-        DescriptorSweepFailure, DetachedPidCause, DomainFailure, DomainStep, FilterFailure,
-        GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure,
+        BudgetFailure, BudgetProbeOperation, BudgetSetFailure, BwrapProbeFailure, CarveStep,
+        CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause, DescriptorSweepFailure,
+        DetachedPidCause, DomainFailure, DomainStep, FilterFailure, GrantLimit,
+        GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure, LaunchFailure,
         LaunchImageSubject, LauncherFailure, LauncherRole, LedgerIoFailure, MembershipStep,
         NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinCause, PinFailure,
         PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject,
@@ -93,7 +87,7 @@ pub(crate) mod internal {
     };
     pub(crate) use super::protocol::{
         ConnectionOperation, FrameEncodeFailure, FrameFailure, FrameKind, FramePart,
-        ProtocolOperation, ProtocolPhase, ProtocolWork,
+        ProtocolOperation, ProtocolPhase,
     };
     pub(crate) use super::shared::{
         DataHead, DataKind, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,
@@ -106,6 +100,7 @@ use super::FailureCode as _;
 use crate::process::CancelCause;
 use crate::source::CallSite;
 use crate::{record, variant};
+use internal::{EvalFailure, IoFailure, LaunchFailure};
 use std::borrow::Cow;
 use std::num::NonZeroU8;
 
@@ -311,7 +306,7 @@ impl Reason {
         }))
     }
 
-    pub fn host<C: HostCause + ?Sized>(cause: &C) -> Self {
+    pub fn host<C: HostCause>(cause: &C) -> Self {
         Self::Host(Box::new(HostFailure::of(cause)))
     }
 

@@ -4,8 +4,8 @@
 use super::{StdioSpec, Unlanded, Unstarted, prepare_io, refused, windows_args};
 use crate::error::Error;
 use crate::fact::{
-    BudgetFailure, BudgetSetFailure, BudgetSubject, LaunchFailure, OsFailure, PrepareCause,
-    PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject, StandardStream,
+    BudgetFailure, BudgetSetFailure, LaunchFailure, OsFailure, PrepareCause, PrepareFailure,
+    PrepareInvalid, PrepareStep, PrepareSubject, StandardStream,
 };
 use crate::process::group::Step;
 use crate::process::outcome::KILL_EXIT_CODE;
@@ -269,7 +269,6 @@ fn launched(
 
 fn budget_error(cause: BudgetSetFailure) -> Error {
     refused(LaunchFailure::Budget(BudgetFailure::SetBudget {
-        subject: BudgetSubject::ChildJob,
         limit: u64::from(crate::process::limits::ACTIVE_PROCESS_CAP).into(),
         cause,
     }))

@@ -97,8 +97,9 @@ fn commit_hits(tokens: TokenStream) -> Vec<(usize, &'static str)> {
 #[test]
 fn control_commits_belong_to_record_and_bus() {
     let src = workspace_root().join("exarch/src");
-    let mut files = production_files(&src.join("lib.rs"));
-    files.push(("lib".to_owned(), src.join("main.rs")));
+    let files = production_files(&src.join("lib.rs"))
+        .into_iter()
+        .chain(production_files(&src.join("main.rs")));
 
     let mut scanned = 0usize;
     for (module, file) in files {

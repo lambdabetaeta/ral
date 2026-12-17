@@ -20,13 +20,13 @@
 //! This test file lives under `lint/tests/`, outside every scanned `src/`
 //! tree, so it never matches itself.
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use ral_lint::{
-    parse_production, parse_production_str, production_files, production_tokens, rust_files,
-    workspace_root,
+    is_colon2, parse_production, parse_production_str, production_files, production_tokens,
+    shown_path, workspace_root,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
 /// Every 1-based line in `tokens` carrying an identifier equal to `needle`.
@@ -45,27 +45,48 @@ fn ident_lines(tokens: TokenStream, needle: &str) -> Vec<usize> {
     out
 }
 
-/// Collect `path:line` for every production identifier equal to `needle` under
-/// `<root>/<crate_src>`.
-fn scan(crate_src: &str, needle: &str) -> Vec<String> {
-    let dir = workspace_root().join(crate_src);
+/// Production source files reachable from `<crate_dir>/src/lib.rs` and/or
+/// `<crate_dir>/src/main.rs`.
+fn crate_production_files(crate_dir: &Path) -> BTreeSet<PathBuf> {
+    let mut files = BTreeSet::new();
+    let mut found_root = false;
+    for entry in ["src/lib.rs", "src/main.rs"] {
+        let crate_root = crate_dir.join(entry);
+        if crate_root.is_file() {
+            found_root = true;
+            files.extend(production_files(&crate_root).into_iter().map(|(_, f)| f));
+        }
+    }
+    assert!(
+        found_root,
+        "no crate root (`src/lib.rs` or `src/main.rs`) under {}",
+        crate_dir.display()
+    );
+    files
+}
+
+/// Collect `path:line` for every production identifier equal to `needle` in
+/// crate `<root>/<crate_name>`.
+fn scan(crate_name: &str, needle: &str) -> Vec<String> {
+    let root = workspace_root();
     let mut sites = Vec::new();
-    for file in rust_files(&dir) {
+    for file in crate_production_files(&root.join(crate_name)) {
+        let shown = shown_path(&root, &file);
         let tokens = production_tokens(&parse_production(&file));
         for line in ident_lines(tokens, needle) {
-            sites.push(format!("  {}:{line}", file.display()));
+            sites.push(format!("  {shown}:{line}"));
         }
     }
     sites
 }
 
-/// Assert no production `.rs` file under `<root>/<crate_src>` contains an
+/// Assert no production `.rs` file in crate `<root>/<crate_name>` contains an
 /// identifier equal to `needle`; on failure, list the offending sites.
-fn assert_absent(crate_src: &str, needle: &str) {
-    let sites = scan(crate_src, needle);
+fn assert_absent(crate_name: &str, needle: &str) {
+    let sites = scan(crate_name, needle);
     assert!(
         sites.is_empty(),
-        "`{needle}` must not appear in `{crate_src}` (run-turn-is-host-api cutover):\n{}",
+        "`{needle}` must not appear in `{crate_name}` (run-turn-is-host-api cutover):\n{}",
         sites.join("\n"),
     );
 }
@@ -79,8 +100,8 @@ fn assert_absent(crate_src: &str, needle: &str) {
 /// occurs in sandbox path names — neither is the async runtime.
 #[test]
 fn ral_core_names_no_async_runtime() {
-    assert_absent("core/src", "tokio");
-    assert_absent("core/src", "spawn_blocking");
+    assert_absent("core", "tokio");
+    assert_absent("core", "spawn_blocking");
 }
 
 /// Hosts are request suppliers: they build a `RunRequest`, call the run entry,
@@ -89,21 +110,14 @@ fn ral_core_names_no_async_runtime() {
 /// exports for its own use, must never be reached from a host.
 #[test]
 fn hosts_do_not_arm_process_lifetimes() {
-    for host in [
-        "ral/src",
-        "exarch/src",
-        "desktop/src",
-        "synod/src",
-        "exarch-gui/src",
-    ] {
+    for host in ["ral", "exarch", "desktop", "synod", "exarch-gui"] {
         assert_absent(host, "arm_lifetime");
     }
 }
 
 // ── Host builtins & `$EXARCH_` isolation ──────────────────────────────
 
-const HOST_BUILTIN_ROOTS: [&str; 3] =
-    ["ral/src/main.rs", "exarch/src/lib.rs", "exarch/src/main.rs"];
+const HOST_BUILTIN_CRATES: [&str; 2] = ["ral", "exarch"];
 
 const BUILTIN_CTORS: [&str; 3] = ["new", "boundary", "base_frame"];
 
@@ -218,10 +232,57 @@ fn resolve_str_expr(
     }
 }
 
+fn parse_first_arg(args: TokenStream) -> Option<syn::Expr> {
+    fn first_arg(input: syn::parse::ParseStream<'_>) -> syn::Result<syn::Expr> {
+        let expr: syn::Expr = input.parse()?;
+        if !input.is_empty() && !input.peek(syn::Token![,]) {
+            return Err(input.error("expected `,` or end of argument list"));
+        }
+        // Drain trailing arguments without parsing them as expressions so a
+        // macro body carrying `$body`-style metavariables still resolves arg 0.
+        let _ = input.parse::<TokenStream>()?;
+        Ok(expr)
+    }
+    syn::parse::Parser::parse2(first_arg, args).ok()
+}
+
 struct BuiltinExtractor<'ast> {
     scopes: Vec<BTreeMap<String, &'ast syn::Expr>>,
     names: BTreeSet<String>,
     unresolved_lines: Vec<usize>,
+}
+
+impl BuiltinExtractor<'_> {
+    fn scan_macro_tokens(&mut self, tokens: TokenStream) {
+        let tts: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut i = 0;
+        while i < tts.len() {
+            if let TokenTree::Ident(ty) = &tts[i]
+                && ty == "BuiltinEntry"
+                && is_colon2(&tts, i + 1)
+                && let Some(TokenTree::Ident(ctor)) = tts.get(i + 3)
+                && BUILTIN_CTORS.iter().any(|&name| ctor == name)
+                && let Some(TokenTree::Group(args)) = tts.get(i + 4)
+                && args.delimiter() == Delimiter::Parenthesis
+            {
+                let line = ctor.span().start().line;
+                let resolved = parse_first_arg(args.stream())
+                    .and_then(|arg| resolve_str_expr(&arg, &self.scopes, MAX_CONST_DEPTH));
+                if let Some(name) = resolved {
+                    self.names.insert(name);
+                } else {
+                    self.unresolved_lines.push(line);
+                }
+                self.scan_macro_tokens(args.stream());
+                i += 5;
+                continue;
+            }
+            if let TokenTree::Group(g) = &tts[i] {
+                self.scan_macro_tokens(g.stream());
+            }
+            i += 1;
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for BuiltinExtractor<'ast> {
@@ -268,6 +329,11 @@ impl<'ast> Visit<'ast> for BuiltinExtractor<'ast> {
             }
         }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.scan_macro_tokens(mac.tokens.clone());
+        syn::visit::visit_macro(self, mac);
     }
 }
 
@@ -320,13 +386,6 @@ fn forbidden_core_literals(
         .collect()
 }
 
-fn shown_path(root: &Path, file: &Path) -> String {
-    file.strip_prefix(root)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
 /// Host builtins live in `ral` and `exarch` and carry their own hints via
 /// `Error::with_hint`; `ral_core` must never string-match a host builtin name
 /// or mention `$EXARCH_*` variables in production code.
@@ -335,11 +394,8 @@ fn ral_core_names_no_host_builtin() {
     let root = workspace_root();
     let mut host_builtins = BTreeSet::new();
     let mut unresolved = Vec::new();
-    for crate_root in HOST_BUILTIN_ROOTS {
-        for (_, file) in production_files(&root.join(crate_root)) {
-            if file.file_name().is_some_and(|name| name == "testkit.rs") {
-                continue;
-            }
+    for host in HOST_BUILTIN_CRATES {
+        for file in crate_production_files(&root.join(host)) {
             let (names, lines) = host_builtins_in_file(&parse_production(&file));
             host_builtins.extend(names);
             let shown = shown_path(&root, &file);
@@ -361,7 +417,7 @@ fn ral_core_names_no_host_builtin() {
 
     let mut scanned = 0usize;
     let mut violations = Vec::new();
-    for (_, file) in production_files(&root.join("core/src/lib.rs")) {
+    for file in crate_production_files(&root.join("core")) {
         scanned += 1;
         let shown = shown_path(&root, &file);
         violations.extend(
@@ -440,6 +496,54 @@ fn host_builtin_extractor_resolves_literals_cow_and_consts() {
     let (dyn_names, dyn_unresolved) = host_builtins_in_file(&parse_production_str(dynamic));
     assert!(dyn_names.is_empty());
     assert_eq!(dyn_unresolved, [2]);
+}
+
+#[test]
+fn host_builtin_extractor_inspects_macro_bodies_and_fails_closed() {
+    let src = r#"
+        const FILE_CONST: &str = "_vec-const";
+
+        fn entries() -> Vec<BuiltinEntry> {
+            const LOCAL_CONST: &str = "_vec-local";
+            let a = vec![
+                BuiltinEntry::new("vec-lit", s, "", b),
+                BuiltinEntry::boundary(Cow::Borrowed(FILE_CONST), s, "", b),
+                ral_core::builtin::BuiltinEntry::base_frame(Cow::Borrowed(LOCAL_CONST), "", b),
+            ];
+            let _ = wrapper!(vec![BuiltinEntry::new(Cow::Borrowed("nested-macro"), s, "", b)]);
+            a
+        }
+
+        #[cfg(test)]
+        fn ignored(name: &'static str) -> Vec<BuiltinEntry> {
+            vec![BuiltinEntry::new(Cow::Borrowed(name), s, "", b)]
+        }
+    "#;
+    let (names, unresolved) = host_builtins_in_file(&parse_production_str(src));
+    assert!(
+        unresolved.is_empty(),
+        "unexpected unresolved: {unresolved:?}"
+    );
+    let expected: BTreeSet<String> = ["vec-lit", "_vec-const", "_vec-local", "nested-macro"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(names, expected);
+
+    let unresolvable = r#"fn f(name: &'static str) -> Vec<BuiltinEntry> {
+    vec![
+        BuiltinEntry::new("vec-ok", s, "", b),
+        BuiltinEntry::new(Cow::Borrowed(name), s, "", b),
+    ]
+}
+macro_rules! mk {
+    ($n:expr) => {
+        BuiltinEntry::new($n, s, "", b)
+    };
+}"#;
+    let (u_names, u_unresolved) = host_builtins_in_file(&parse_production_str(unresolvable));
+    assert_eq!(u_names, BTreeSet::from(["vec-ok".to_owned()]));
+    assert_eq!(u_unresolved, [4, 9]);
 }
 
 #[test]

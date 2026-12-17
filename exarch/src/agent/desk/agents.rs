@@ -96,7 +96,7 @@ impl ExarchDesk {
             )))
         })?;
         let stream = factory.engine().map_err(|cause| {
-            super::failure(&ExarchFailure::Engine(EngineFailure {
+            super::failure(&ExarchFailure::Engine(EngineFailure::Helper {
                 step: EngineStep::Factory,
                 cause: EngineCause::Factory(cause),
             }))
@@ -106,7 +106,7 @@ impl ExarchDesk {
             ral_core::protocol::channel::Liveness::default(),
         )
         .map_err(|e| {
-            super::failure(&ExarchFailure::Engine(EngineFailure {
+            super::failure(&ExarchFailure::Engine(EngineFailure::Helper {
                 step: EngineStep::Adopt,
                 cause: EngineCause::Io(ral_core::io::failure(&e)),
             }))

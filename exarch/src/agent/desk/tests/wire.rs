@@ -135,14 +135,16 @@ fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
             .expect_err("a refused factory must be refused");
         assert_eq!(
             err.reason,
-            Reason::host(&ExarchFailure::Engine(crate::failure::EngineFailure {
-                step: crate::failure::EngineStep::Factory,
-                cause: crate::failure::EngineCause::Factory(
-                    crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(
-                        &std::io::Error::from(std::io::ErrorKind::ConnectionReset)
-                    ))
-                ),
-            }))
+            Reason::host(&ExarchFailure::Engine(
+                crate::failure::EngineFailure::Helper {
+                    step: crate::failure::EngineStep::Factory,
+                    cause: crate::failure::EngineCause::Factory(
+                        crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(
+                            &std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+                        ))
+                    ),
+                }
+            ))
         );
     });
 }

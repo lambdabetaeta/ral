@@ -130,8 +130,7 @@ struct DraftFile {
 impl DraftFile {
     /// Written whole, or removed again before the error returns.
     fn create(dir: OwnDir, text: &str) -> Result<Self, String> {
-        let bytes = admit_draft(text)
-            .map_err(|e| format!("could not write editor draft: {}", e.describe()))?;
+        let bytes = admit_draft(text).map_err(|e| format!("could not write editor draft: {e}"))?;
         let (name, mut file) = dir
             .create_fresh("prompt-", ".md", Visibility::Secret)
             .map_err(|e| format!("could not create secret editor draft: {e}"))?;
@@ -155,7 +154,7 @@ impl DraftFile {
             .dir
             .open(&self.name)
             .map_err(|e| format!("could not read editor draft: {e}"))?;
-        read_draft(file).map_err(|e| format!("could not read editor draft: {}", e.describe()))
+        read_draft_from(file)
     }
 
     fn remove(self) -> Result<(), String> {
@@ -191,6 +190,10 @@ impl DraftFile {
             }
         }
     }
+}
+
+fn read_draft_from(reader: impl io::Read) -> Result<String, String> {
+    read_draft(reader).map_err(|e| format!("could not read editor draft: {e}"))
 }
 
 fn joined(first: String, second: String) -> String {
@@ -581,6 +584,19 @@ mod tests {
                 .unwrap()
                 .contains("16 MiB limit")
         );
+    }
+
+    #[test]
+    fn read_failure_does_not_double_could_not_read() {
+        struct BrokenReader;
+        impl std::io::Read for BrokenReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk fault"))
+            }
+        }
+        let error = super::read_draft_from(BrokenReader).unwrap_err();
+        assert_eq!(error, "could not read editor draft: disk fault");
+        assert_eq!(error.matches("could not read").count(), 1);
     }
 
     #[cfg(unix)]

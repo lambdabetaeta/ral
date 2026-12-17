@@ -775,11 +775,9 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
                     "{shown} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
                 )
             });
-        let err = Error::io(IoOperation::Open, IoSubject::Path(shown), &error).with_context(tool);
-        match hint {
-            Some(hint) => err.with_hint(hint),
-            None => err,
-        }
+        Error::io(IoOperation::Open, IoSubject::Path(shown), &error)
+            .with_context(tool)
+            .with_hints(hint)
     })?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|error| {

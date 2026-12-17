@@ -187,7 +187,7 @@ impl ExarchDesk {
                 |index| Ok(index.encode()),
             ),
             Request::Transcript(Transcript::Read(read)) => self.locate_then_read(
-                Some("exarch-transcript `read"),
+                Some(context::TranscriptOp::Read),
                 |log| log.context().locate_read(&read.turns),
                 |read| {
                     read.turns()
@@ -195,7 +195,7 @@ impl ExarchDesk {
                 },
             ),
             Request::Transcript(Transcript::Grep(grep)) => self.locate_then_read(
-                Some("exarch-transcript `grep"),
+                Some(context::TranscriptOp::Grep),
                 |log| log.context().locate_grep(grep.turns.only()),
                 |read| {
                     read.grep(&grep.pattern)

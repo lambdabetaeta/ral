@@ -392,7 +392,7 @@ pub(crate) fn denial_hint(
 /// Where a widening is written: `block` is the ral `grant` that makes it.
 fn written_as(block: &str) -> String {
     format!(
-        "In ral that is the {} block, or `--extend` for exarch.",
+        "Widen the grant where the host configures its ceiling (in ral, the {} block).",
         code(block)
     )
 }
@@ -829,8 +829,8 @@ mod tests {
             Some(format!(
                 "its interpreter {shown} lies outside the grant's fs read set, and a confined \
                  command cannot start what it cannot read: add it (or a parent directory) to \
-                 the grant's fs `read` list. In ral that is the `` grant [ fs: [read: [`absolute {shown}]] ] \
-                 {{ … }} `` block, or `--extend` for exarch."
+                 the grant's fs `read` list. Widen the grant where the host configures its ceiling \
+                 (in ral, the `` grant [ fs: [read: [`absolute {shown}]] ] {{ … }} `` block)."
             ))
         );
         assert_eq!(

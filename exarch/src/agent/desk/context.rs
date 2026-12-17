@@ -11,6 +11,36 @@ use ral_core::shell::runtime::no_desk;
 
 use super::{DeskAct, ExarchDesk};
 
+#[derive(Clone, Copy)]
+pub(super) enum TranscriptOp {
+    Read,
+    Grep,
+}
+
+impl TranscriptOp {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Read => "exarch-transcript `read",
+            Self::Grep => "exarch-transcript `grep",
+        }
+    }
+
+    fn hint_for(self, cause: &ContextFailure) -> Option<&'static str> {
+        match (self, cause) {
+            (Self::Read, ContextFailure::EmptySelection) => {
+                Some("`!{range a b}` builds a run of ids")
+            }
+            (Self::Grep, ContextFailure::EmptySelection) => {
+                Some("omit turns to search the whole transcript")
+            }
+            (Self::Read | Self::Grep, ContextFailure::CurrentlyWritten(_)) => {
+                Some("it is the one turn the transcript cannot read back yet")
+            }
+            _ => None,
+        }
+    }
+}
+
 impl ExarchDesk {
     pub(super) fn context_survey(&self) -> Result<ContextSurvey, Error> {
         let body = self.loan.get().ok_or_else(no_desk)?;
@@ -20,7 +50,7 @@ impl ExarchDesk {
     /// Locate against the loan, then release it before reading files.
     pub(super) fn locate_then_read<P>(
         &self,
-        context: Option<&str>,
+        op: Option<TranscriptOp>,
         locate: impl FnOnce(&mut AgentLog) -> Result<P, ContextFailure>,
         read: impl FnOnce(P) -> Result<FOValue, ContextFailure>,
     ) -> Result<FOValue, Error> {
@@ -29,27 +59,12 @@ impl ExarchDesk {
             locate(&mut body.log)
         };
         located.and_then(read).map_err(|cause| {
-            let hint = match (&cause, context) {
-                (ContextFailure::EmptySelection, Some("exarch-transcript `read")) => {
-                    Some("`!{range a b}` builds a run of ids")
-                }
-                (ContextFailure::EmptySelection, Some("exarch-transcript `grep")) => {
-                    Some("omit turns to search the whole transcript")
-                }
-                (
-                    ContextFailure::CurrentlyWritten(_),
-                    Some("exarch-transcript `read" | "exarch-transcript `grep"),
-                ) => Some("it is the one turn the transcript cannot read back yet"),
-                _ => None,
-            };
-            let mut error = super::failure(&ExarchFailure::Context(cause));
-            if let Some(context) = context {
-                error = error.with_context(context);
+            let hint = op.and_then(|op| op.hint_for(&cause));
+            let error = super::failure(&ExarchFailure::Context(cause)).with_hints(hint);
+            match op {
+                Some(op) => error.with_context(op.label()),
+                None => error,
             }
-            if let Some(hint) = hint {
-                error = error.with_hint(hint);
-            }
-            error
         })
     }
 
@@ -67,14 +82,11 @@ impl ExarchDesk {
             .evict(span, Some(note), EditAuthority::Model)
             .map_err(|why| match why {
                 Uncommitted::Refused(cause) => {
-                    let current = matches!(cause, ContextFailure::CurrentlyWritten(_));
-                    let error = super::failure(&ExarchFailure::Context(cause))
-                        .with_context("exarch-context `evict");
-                    if current {
-                        error.with_hint("an eviction keeps the work in hand")
-                    } else {
-                        error
-                    }
+                    let hint = matches!(cause, ContextFailure::CurrentlyWritten(_))
+                        .then_some("an eviction keeps the work in hand");
+                    super::failure(&ExarchFailure::Context(cause))
+                        .with_context("exarch-context `evict")
+                        .with_hints(hint)
                 }
                 Uncommitted::Unavailable(why) => {
                     super::failure(&ExarchFailure::Recording(why.failure()))

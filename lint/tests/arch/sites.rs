@@ -76,10 +76,13 @@
 //! including aliases and function-item references. Legitimate reads and
 //! `own`'s crate-private writes require documented typed sites, not text counts.
 
-use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
-use ral_lint::{cfg_is_test_only, parse_production, production_tokens, rust_files, workspace_root};
-use std::collections::BTreeMap;
+use ral_lint::{
+    cfg_is_test_only, is_colon2, parse_production, production_files, production_tokens, rust_files,
+    shown_path, workspace_root,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
@@ -109,24 +112,6 @@ const NON_PRODUCTION_ROOTS: &[&str] = &["ral-guest/src/main.rs", "lint/src/lib.r
 
 /// The typed-site vocabulary, exempt by rule (a).
 const SITE_FILE: &str = "lint/site.rs";
-
-/// Production source roots, crate-relative to the workspace root.  The
-/// vendored `ral-ripgrep-core` opts out of the workspace clippy lints (it
-/// stays upstream-diffable) so it is *not* governed by this discipline.
-const SRC_ROOTS: &[&str] = &[
-    "core/src",
-    "desktop/src",
-    "exarch/src",
-    "exarch-gui/src",
-    "netgate/src",
-    "ral/src",
-    "synod/src",
-];
-
-/// The build scripts.  Each carries a blanket under rule (b), since
-/// `ral/build.rs` spawns `git`, so the bans do not govern them; they count as
-/// production only for the pinned caller set below.
-const BUILD_SCRIPTS: &[&str] = &["core/build.rs", "ral/build.rs", "exarch/build.rs"];
 
 /// The string containment helpers, which `path/` exports for the sandbox
 /// renderers that still hold names as strings: each file outside `path/` that
@@ -196,11 +181,7 @@ fn workspace_sources() -> Vec<SourceFile> {
     let mut sources = Vec::new();
     for member in members(&root) {
         for path in rust_files(&root.join(&member)) {
-            let rel = path
-                .strip_prefix(&root)
-                .expect("file is under the workspace root")
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = shown_path(&root, &path);
             if rel == SITE_FILE {
                 continue;
             }
@@ -214,24 +195,29 @@ fn workspace_sources() -> Vec<SourceFile> {
     sources
 }
 
-/// Whether `rel` is production code: below a production source root but not in
-/// a unit-test module, which lives out of line as `tests.rs` or under a
-/// `tests/` directory and is scaffolding; or a build script.
-fn is_production(rel: &str) -> bool {
-    BUILD_SCRIPTS.contains(&rel)
-        || SRC_ROOTS.iter().any(|root| {
-            rel.strip_prefix(root)
-                .and_then(|below| below.strip_prefix('/'))
-                .is_some_and(|below| !below.split('/').any(|p| p == "tests" || p == "tests.rs"))
-        })
-}
-
-/// The production sources, the ones whose callers are pinned.
-fn production_sources() -> Vec<SourceFile> {
-    workspace_sources()
-        .into_iter()
-        .filter(|source| is_production(&source.rel))
-        .collect()
+/// Production source files reachable from each workspace member's crate
+/// entrypoints (`src/lib.rs`, `src/main.rs`, `build.rs`), paired with their
+/// workspace-relative `/`-separated path.
+fn production_sources() -> Vec<(String, PathBuf)> {
+    let root = workspace_root();
+    let mut seen = BTreeSet::new();
+    let mut sources = Vec::new();
+    for member in members(&root) {
+        let member_dir = root.join(&member);
+        for entry in ["src/lib.rs", "src/main.rs", "build.rs"] {
+            let crate_root = member_dir.join(entry);
+            if !crate_root.is_file() {
+                continue;
+            }
+            for (_, path) in production_files(&crate_root) {
+                if seen.insert(path.clone()) {
+                    sources.push((shown_path(&root, &path), path));
+                }
+            }
+        }
+    }
+    assert!(!sources.is_empty(), "no production sources found");
+    sources
 }
 
 fn parse_file(path: &Path, rel: &str) -> syn::File {
@@ -247,14 +233,6 @@ fn path_string(path: &syn::Path) -> String {
         .map(|seg| seg.ident.to_string())
         .collect::<Vec<_>>()
         .join("::")
-}
-
-fn is_colon2(tts: &[TokenTree], at: usize) -> bool {
-    matches!(
-        (tts.get(at), tts.get(at + 1)),
-        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
-            if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':'
-    )
 }
 
 /// First `(line, "clippy::<name>")` occurrence in `tokens` matching `targets`.
@@ -750,15 +728,15 @@ fn count_containment_helpers(tokens: TokenStream, counts: &mut BTreeMap<&'static
 fn the_string_containment_helpers_gain_no_caller() {
     let mut counted: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
 
-    for source in production_sources() {
-        if source.rel.starts_with("core/src/path/") || source.rel == "core/src/path.rs" {
+    for (rel, path) in production_sources() {
+        if rel.starts_with("core/src/path/") || rel == "core/src/path.rs" {
             continue;
         }
-        let tokens = production_tokens(&parse_production(&source.path));
+        let tokens = production_tokens(&parse_production(&path));
         let mut per_file = BTreeMap::new();
         count_containment_helpers(tokens, &mut per_file);
         for (name, n) in per_file {
-            counted.insert((source.rel.clone(), name), n);
+            counted.insert((rel.clone(), name), n);
         }
     }
 

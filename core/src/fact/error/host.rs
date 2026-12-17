@@ -12,18 +12,6 @@ pub trait HostCause {
     }
 }
 
-impl<C: HostCause + ?Sized> HostCause for &C {
-    const HOST: &'static str = C::HOST;
-
-    fn describe(&self) -> String {
-        C::describe(self)
-    }
-
-    fn advice(&self) -> Vec<String> {
-        C::advice(self)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostFailure {
     host: String,
@@ -38,7 +26,7 @@ record!(HostFailure {
 });
 
 impl HostFailure {
-    pub fn of<C: HostCause + ?Sized>(cause: &C) -> Self {
+    pub fn of<C: HostCause>(cause: &C) -> Self {
         Self {
             host: C::HOST.into(),
             message: cause.describe(),
@@ -58,7 +46,7 @@ impl HostFailure {
         &self.advice
     }
 
-    pub(crate) fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         format!("{}: {}", self.host, self.message)
     }
 }

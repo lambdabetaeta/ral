@@ -3,7 +3,7 @@
 //! [`crate::record::AgentLog`].
 
 use crate::app::SCRATCH_VAR;
-use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
+use crate::failure::{EngineFailure, ExarchFailure};
 use crate::shell_eval;
 use crate::shell_eval::builtins;
 use ral_core::data::FOValue;
@@ -62,13 +62,10 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 /// Panics if the embedded agent library fails to load.
 pub fn engine_root(root: &Root, shell: &mut Shell) -> Result<(), Error> {
     let Some(scratch) = root.env.get(SCRATCH_VAR) else {
-        return Err(
-            Error::new(Reason::host(&ExarchFailure::Engine(EngineFailure {
-                step: EngineStep::Attach,
-                cause: EngineCause::MissingScratch,
-            })))
-            .with_context("exarch engine"),
-        );
+        return Err(Error::new(Reason::host(&ExarchFailure::Engine(
+            EngineFailure::RootMissingScratch,
+        )))
+        .with_context("exarch engine"));
     };
     shell.set_scratch(scratch.as_str());
     if !matches!(root.config, FOValue::Unit) {
@@ -431,11 +428,11 @@ mod tests {
         };
         assert_eq!(
             why.reason,
-            super::Reason::host(&super::ExarchFailure::Engine(super::EngineFailure {
-                step: super::EngineStep::Attach,
-                cause: super::EngineCause::MissingScratch,
-            }))
+            super::Reason::host(&super::ExarchFailure::Engine(
+                super::EngineFailure::RootMissingScratch,
+            ))
         );
         assert!(why.describe().contains(SCRATCH_VAR), "{why}");
+        assert!(!why.describe().contains("helper engine"), "{why}");
     }
 }

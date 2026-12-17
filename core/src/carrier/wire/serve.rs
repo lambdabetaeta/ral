@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
     ConnectionFault, FrameFailure, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
-    ProtocolPhase, ProtocolWork, Reason,
+    ProtocolPhase, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_sever};
@@ -217,7 +217,7 @@ fn refusal(probing: bool) -> Event {
         Event::Reading(Err(ProbeFailure::Busy))
     } else {
         Event::Report(Report::refused(Reason::Protocol(Box::new(
-            ProtocolFailure::Busy(ProtocolWork::Dispatch),
+            ProtocolFailure::Busy,
         ))))
     }
 }
@@ -949,7 +949,7 @@ mod engine_session_tests {
     }
 
     fn is_engine_busy(report: &Report) -> bool {
-        matches!(report, Report::Static { rendered, .. } if rendered.contains(&ProtocolFailure::Busy(ProtocolWork::Dispatch).describe()))
+        matches!(report, Report::Static { rendered, .. } if rendered.contains(&ProtocolFailure::Busy.describe()))
     }
 
     #[test]

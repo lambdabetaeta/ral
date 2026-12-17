@@ -4,6 +4,7 @@ use super::provider::ProviderMessageRole;
 use super::record::RecordReadFailure;
 use ral_core::fact::Count;
 use ral_core::{label, record, variant};
+use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,20 +17,16 @@ record!(TurnSpan {
     to: "to"
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A turn span named last turn first (`from > to`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvertedTurnSpan {
     pub from: Count,
     pub to: Count,
 }
-record!(InvertedTurnSpan {
-    from: "from",
-    to: "to"
-});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextFailure {
     EmptySelection,
-    InvertedSpan(InvertedTurnSpan),
     TurnNotRecorded {
         turn: Count,
         reach: Option<Count>,
@@ -64,7 +61,6 @@ pub enum ContextFailure {
 }
 variant!(ContextFailure {
     EmptySelection: "empty-selection",
-    InvertedSpan(InvertedTurnSpan): "inverted-span",
     TurnNotRecorded { turn: "turn", reach: "reach" }: "turn-not-recorded",
     Withdrawn { turn: "turn", evidence: "evidence" }: "withdrawn",
     CurrentlyWritten(Count): "currently-written",
@@ -128,20 +124,22 @@ impl TurnSpan {
     }
 }
 
-impl InvertedTurnSpan {
-    pub(super) fn describe(&self) -> String {
-        format!(
+impl fmt::Display for InvertedTurnSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
             "turn span starts at {} after its end {}",
             self.from, self.to
         )
     }
 }
 
+impl std::error::Error for InvertedTurnSpan {}
+
 impl ContextFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::EmptySelection => "`turns` names no turn".into(),
-            Self::InvertedSpan(value) => value.describe(),
             Self::TurnNotRecorded { turn, reach } => match reach {
                 Some(reach) => format!("turn {turn} is not recorded: the latest is {reach}"),
                 None => format!("turn {turn} is not recorded: nothing has been recorded yet"),
@@ -256,7 +254,6 @@ impl ContextFailure {
                 "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?".into(),
             ],
             Self::EmptySelection
-            | Self::InvertedSpan(_)
             | Self::TurnNotRecorded { .. }
             | Self::Withdrawn { .. }
             | Self::CurrentlyWritten(_)

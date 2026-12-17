@@ -195,11 +195,11 @@ macro_rules! variant {
     (@enc $x:ident $t:ty) => {
         ::std::option::Option::Some($crate::data::datum::Datum::encode($x))
     };
-    (@enc { $($field:ident: $key:literal),* }) => {
+    (@enc { $($field:ident: $key:literal),+ }) => {
         ::std::option::Option::Some($crate::data::datum::record_map(::std::vec![$((
             ::std::string::String::from($key),
             $crate::data::datum::Datum::encode($field),
-        )),*]))
+        )),+]))
     };
     (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident) => {
         match $p {
@@ -213,14 +213,6 @@ macro_rules! variant {
                 ),
             ),
         }
-    };
-    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident, {}) => {
-        $crate::data::datum::exact_keys(
-            $p.unwrap_or(&$crate::data::FOValue::Unit),
-            &[],
-        )
-        .map(|()| $self_ty::$arm {})
-        .map_err(|why| why.payload($label))
     };
     (
         @dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident,
@@ -257,7 +249,7 @@ macro_rules! variant {
         $(
             $arm:ident
             $(($payload:ty))?
-            $({ $($field:ident: $key:literal),* $(,)? })?
+            $({ $($field:ident: $key:literal),+ $(,)? })?
             : $label:literal
         ),* $(,)?
     }) => {
@@ -266,12 +258,12 @@ macro_rules! variant {
                 match self {
                     $(Self::$arm
                         $(($crate::variant!(@bind $payload, payload)))?
-                        $({ $($field),* })? =>
+                        $({ $($field),+ })? =>
                     {
                         $crate::data::datum::tag(
                             $label,
                             $crate::variant!(
-                                @enc $(payload $payload)? $({ $($field: $key),* })?
+                                @enc $(payload $payload)? $({ $($field: $key),+ })?
                             ),
                         )
                     })*
@@ -283,7 +275,7 @@ macro_rules! variant {
             ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
                 match $crate::data::datum::untag(v) {
                     $(::std::option::Option::Some(($label, payload)) => $crate::variant!(
-                        @dec $label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),* })?
+                        @dec $label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),+ })?
                     ),)*
                     ::std::option::Option::Some((other, _)) => ::std::result::Result::Err(
                         $crate::fact::DecodeFailure::new(
@@ -624,7 +616,7 @@ impl<A: Datum, B: Datum> Datum for (A, B) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{Entries, Items};
+    use crate::data::Items;
     use crate::ty::Typed;
 
     #[test]
@@ -902,7 +894,6 @@ mod tests {
             Unit,
             Tuple(i64),
             Single { payload: bool },
-            Empty {},
         }
         variant!(Mixed {
             Struct {
@@ -912,7 +903,6 @@ mod tests {
             Unit: "unit",
             Tuple(i64): "tuple",
             Single { payload: "payload" }: "single",
-            Empty {}: "empty",
         });
 
         #[derive(Debug, PartialEq, Eq)]
@@ -931,7 +921,6 @@ mod tests {
             Mixed::Unit,
             Mixed::Tuple(42),
             Mixed::Single { payload: true },
-            Mixed::Empty {},
         ];
         for sample in samples {
             assert_eq!(Mixed::decode(&sample.clone().encode()), Ok(sample));
@@ -968,22 +957,12 @@ mod tests {
                 })),
             }
         );
-        assert_eq!(
-            Mixed::Empty {}.encode(),
-            tag(
-                "empty",
-                Some(FOValue::Map {
-                    entries: Entries::default(),
-                })
-            )
-        );
 
         let offered = vec![
             "struct".into(),
             "unit".into(),
             "tuple".into(),
             "single".into(),
-            "empty".into(),
         ];
         assert_eq!(
             Mixed::decode(&tag("other", None)),
@@ -998,27 +977,6 @@ mod tests {
                 expected: Expected::Tags(offered),
                 found: Found::Bool(true),
             })))
-        );
-        assert_eq!(
-            Mixed::decode(&tag("empty", None)),
-            Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Record(vec![]),
-                found: Found::Unit,
-            }))
-            .payload("empty"))
-        );
-        assert_eq!(
-            Mixed::decode(&tag(
-                "empty",
-                Some(FOValue::Map {
-                    entries: vec![("extra".into(), true.encode())].into(),
-                })
-            )),
-            Err(DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
-                field: "extra".into(),
-                offered: vec![],
-            }))
-            .payload("empty"))
         );
     }
 

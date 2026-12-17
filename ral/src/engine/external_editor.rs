@@ -9,7 +9,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
 use ral_core::external_editor::{EditorCommand, admit_draft, after_cleanup, read_draft};
 use ral_core::fact::{
-    DraftOperation, InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf, Reason,
+    InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf, Reason,
 };
 use ral_core::path::{Dir, EntryName, Kind, LeafMode, Reading, ScopedDir, Visibility, Writing};
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
@@ -18,7 +18,7 @@ use ral_core::{RegisterError, Shell, Value};
 
 use crate::protocol::EDITOR_HOOK;
 use crate::protocol::failure::{
-    EditorFailure, EditorWorkspaceFailure, EditorWorkspaceStep, RalFailure,
+    DraftOperation, EditorFailure, EditorWorkspaceFailure, EditorWorkspaceStep, RalFailure,
 };
 
 const NAME: &str = "_external-editor";
@@ -326,8 +326,8 @@ mod tests {
             error.reason,
             Reason::host(&RalFailure::Editor(EditorFailure::Draft {
                 operation: DraftOperation::Write,
-                cause: ral_core::fact::DraftFailure::TooLarge {
-                    limit: ral_core::external_editor::MAX_DRAFT_BYTES.into(),
+                cause: ral_core::external_editor::DraftFailure::TooLarge {
+                    limit: ral_core::external_editor::MAX_DRAFT_BYTES,
                 },
             }))
         );
@@ -528,7 +528,7 @@ mod tests {
             error.reason,
             Reason::host(&RalFailure::Editor(EditorFailure::Draft {
                 operation: DraftOperation::Read,
-                cause: ral_core::fact::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
+                cause: ral_core::external_editor::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
                     valid_up_to: 0_usize.into(),
                     error_len: Some(1_usize.into()),
                 }),
@@ -674,7 +674,7 @@ mod tests {
     }
     #[test]
     fn editor_command_refusals_keep_variable_and_cause() {
-        use ral_core::fact::{EditorCommandCause, EditorCommandFailure, EditorVariable};
+        use ral_core::external_editor::{EditorCommandCause, EditorCommandFailure, EditorVariable};
         for (variable, spec, cause) in [
             (
                 EditorVariable::Visual,

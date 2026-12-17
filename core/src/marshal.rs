@@ -5,7 +5,7 @@ use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Rea
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Error, Image, Runtime};
 
-pub use crate::protocol::Marshalled;
+use crate::protocol::Marshalled;
 
 mod read;
 mod wire;

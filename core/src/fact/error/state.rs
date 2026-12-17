@@ -9,7 +9,6 @@ use strum::{IntoStaticStr, VariantArray};
 pub enum AmbientSetting {
     Home,
     User,
-    Scratch,
 }
 label!(AmbientSetting);
 
@@ -102,12 +101,6 @@ variant!(StateFailure {
     NoChildEngines: "no-child-engines",
 });
 
-impl AmbientSetting {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
 impl HookRef {
     fn describe(&self) -> String {
         match self {
@@ -175,9 +168,6 @@ impl StateFailure {
             }
             Self::MissingAmbient(AmbientSetting::User) => {
                 "`user` needs USER (or USERNAME on Windows), and neither is set".into()
-            }
-            Self::MissingAmbient(setting) => {
-                format!("no ambient {} is available", setting.describe())
             }
             Self::Depth {
                 kind: DepthKind::EvalStack,

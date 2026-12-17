@@ -1,8 +1,7 @@
 //! Failure facts owned by the `ral` host binary.
 
-use ral_core::fact::{
-    DraftFailure, DraftOperation, EditorCommandFailure, HostCause, IoCause, RegexCause,
-};
+use ral_core::external_editor::{DraftFailure, EditorCommandFailure};
+use ral_core::fact::{HostCause, IoCause, RegexCause};
 use ral_core::path::Kind as EntryKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +56,12 @@ pub(crate) enum EditorFailure {
         path: Option<String>,
         cause: EditorWorkspaceFailure,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftOperation {
+    Write,
+    Read,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,11 +122,15 @@ pub(crate) enum KeyNotationFailure {
     ControlCharacter(String),
     ShiftedCharacter {
         chord: String,
-        character: String,
+        character: char,
         control: bool,
         alt: bool,
     },
-    UppercaseControl(String),
+    UppercaseControl {
+        chord: String,
+        character: char,
+        alt: bool,
+    },
     TerminalAlias {
         chord: String,
         alt: bool,
@@ -333,7 +342,7 @@ impl KeyNotationFailure {
                 "'{}' shifts a character, and the shifted character is itself the key",
                 chord.escape_debug()
             ),
-            Self::UppercaseControl(chord) => format!(
+            Self::UppercaseControl { chord, .. } => format!(
                 "'{}' is the same key to a terminal as its lowercase form",
                 chord.escape_debug()
             ),
@@ -361,47 +370,23 @@ impl KeyNotationFailure {
                 alt,
                 ..
             } => {
-                let mut chars = character.chars();
-                let Some(character) = chars.next().filter(|c| c.is_alphabetic()) else {
-                    return Vec::new();
-                };
-                if chars.next().is_some() {
+                if !character.is_alphabetic() {
                     return Vec::new();
                 }
-                let converted = if *control {
-                    character.to_lowercase().collect::<String>()
+                let suggested = if *control {
+                    single_char(character.to_lowercase())
                 } else {
-                    character.to_uppercase().collect()
+                    single_char(character.to_uppercase())
                 };
-                let mut chars = converted.chars();
-                match (chars.next(), chars.next()) {
-                    (Some(character), None) => {
-                        let key = control_key_suggestion(character, *control, *alt);
-                        vec![format!("did you mean '{key}'?")]
-                    }
-                    _ => Vec::new(),
-                }
+                let Some(suggested) = suggested else {
+                    return Vec::new();
+                };
+                let key = control_key_suggestion(suggested, *control, *alt);
+                vec![format!("did you mean '{key}'?")]
             }
-            Self::UppercaseControl(chord) => {
-                let mut rest = chord.as_str();
-                let (mut control, mut alt) = (false, false);
-                while let Some(tail) = rest
-                    .strip_prefix("ctrl-")
-                    .or_else(|| rest.strip_prefix("alt-"))
-                {
-                    control |= rest.starts_with("ctrl-");
-                    alt |= rest.starts_with("alt-");
-                    rest = tail;
-                }
-                let mut chars = rest.chars();
-                match (chars.next(), chars.next()) {
-                    (Some(character), None) if control && character.is_ascii_uppercase() => {
-                        let key =
-                            control_key_suggestion(character.to_ascii_lowercase(), true, alt);
-                        vec![format!("did you mean '{key}'?")]
-                    }
-                    _ => Vec::new(),
-                }
+            Self::UppercaseControl { character, alt, .. } => {
+                let key = control_key_suggestion(character.to_ascii_lowercase(), true, *alt);
+                vec![format!("did you mean '{key}'?")]
             }
             Self::TerminalAlias { alt, alias, .. } => vec![format!(
                 "did you mean '{}{}'?",
@@ -409,6 +394,13 @@ impl KeyNotationFailure {
                 alias.describe()
             )],
         }
+    }
+}
+
+fn single_char(mut chars: impl Iterator<Item = char>) -> Option<char> {
+    match (chars.next(), chars.next()) {
+        (Some(character), None) => Some(character),
+        _ => None,
     }
 }
 
@@ -488,7 +480,8 @@ mod presentation_tests {
     use ral_core::data::FOValue;
     use ral_core::data::datum::{Datum, tag};
     use ral_core::error::Error;
-    use ral_core::fact::{Denial, EditorCommandCause, EditorVariable, Failure, Reason};
+    use ral_core::external_editor::{EditorCommandCause, EditorVariable};
+    use ral_core::fact::{Denial, Failure, HostFailure, IoLeaf, Reason};
 
     #[test]
     fn editor_buffer_advice_does_not_leak_to_process_or_authority_refusals() {
@@ -532,12 +525,10 @@ mod presentation_tests {
         )));
         let decoded = Reason::decode(&command.clone().encode()).unwrap();
         assert_eq!(decoded, command);
-        assert!(decoded.describe().starts_with("ral: VISUAL"));
-        assert!(
-            decoded
-                .advice()
-                .iter()
-                .any(|advice| advice == "the input buffer was not changed")
+        assert_eq!(decoded.describe(), "ral: VISUAL contains a NUL byte");
+        assert_eq!(
+            decoded.advice().as_slice(),
+            &["remove it", "the input buffer was not changed"][..]
         );
 
         let no_ctx = Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext));
@@ -546,5 +537,151 @@ mod presentation_tests {
             "ral: no plugin context (not inside a plugin handler)"
         );
         assert_eq!(no_ctx.advice(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn editor_command_failures_do_not_duplicate_remedy_in_message() {
+        for (variable, cause, expected_message, expected_advice) in [
+            (
+                EditorVariable::Visual,
+                EditorCommandCause::Nul,
+                "VISUAL contains a NUL byte",
+                &["remove it", "the input buffer was not changed"][..],
+            ),
+            (
+                EditorVariable::Editor,
+                EditorCommandCause::Unbalanced,
+                "EDITOR has an unmatched quote or a trailing backslash",
+                &[
+                    "it is split into words as a POSIX shell would, with nothing expanded",
+                    "the input buffer was not changed",
+                ][..],
+            ),
+            (
+                EditorVariable::Editor,
+                EditorCommandCause::NoProgram,
+                "EDITOR names no program",
+                &["the input buffer was not changed"][..],
+            ),
+        ] {
+            let host = HostFailure::of(&RalFailure::Editor(EditorFailure::Command(
+                EditorCommandFailure { variable, cause },
+            )));
+            if cause == EditorCommandCause::NoProgram {
+                assert!(
+                    host.message().starts_with(expected_message),
+                    "expected {:?} to start with {expected_message:?}",
+                    host.message()
+                );
+            } else {
+                assert_eq!(host.message(), expected_message);
+            }
+            assert_eq!(host.advice(), expected_advice);
+            for advice in host.advice() {
+                assert!(
+                    !host.message().contains(advice.as_str()),
+                    "message {:?} duplicates advice {advice:?}",
+                    host.message()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn editor_draft_read_failure_does_not_double_could_not_read() {
+        let io = IoCause::new(IoLeaf::Torn);
+        let host = HostFailure::of(&RalFailure::Editor(EditorFailure::Draft {
+            operation: DraftOperation::Read,
+            cause: DraftFailure::Read(io.clone()),
+        }));
+        assert_eq!(host.message(), format!("read draft: {}", io.describe()));
+        assert!(!host.message().contains("could not read"));
+        assert_eq!(host.advice(), &["the input buffer was not changed"][..]);
+    }
+
+    #[test]
+    fn key_notation_failures_suggest_canonical_spellings() {
+        for (cause, expected_message, expected_advice) in [
+            (
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: "shift-a".into(),
+                    character: 'a',
+                    control: false,
+                    alt: false,
+                },
+                "'shift-a' shifts a character, and the shifted character is itself the key",
+                &["did you mean 'A'?"][..],
+            ),
+            (
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: "shift-1".into(),
+                    character: '1',
+                    control: false,
+                    alt: false,
+                },
+                "'shift-1' shifts a character, and the shifted character is itself the key",
+                &[][..],
+            ),
+            (
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: "alt-shift-a".into(),
+                    character: 'a',
+                    control: false,
+                    alt: true,
+                },
+                "'alt-shift-a' shifts a character, and the shifted character is itself the key",
+                &["did you mean 'alt-A'?"][..],
+            ),
+            (
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: "ctrl-shift-h".into(),
+                    character: 'h',
+                    control: true,
+                    alt: false,
+                },
+                "'ctrl-shift-h' shifts a character, and the shifted character is itself the key",
+                &["did you mean 'backspace'?"][..],
+            ),
+            (
+                KeyNotationFailure::ShiftedCharacter {
+                    chord: "shift-ß".into(),
+                    character: 'ß',
+                    control: false,
+                    alt: false,
+                },
+                "'shift-ß' shifts a character, and the shifted character is itself the key",
+                &[][..],
+            ),
+            (
+                KeyNotationFailure::UppercaseControl {
+                    chord: "ctrl-C".into(),
+                    character: 'C',
+                    alt: false,
+                },
+                "'ctrl-C' is the same key to a terminal as its lowercase form",
+                &["did you mean 'ctrl-c'?"][..],
+            ),
+            (
+                KeyNotationFailure::UppercaseControl {
+                    chord: "ctrl-alt-C".into(),
+                    character: 'C',
+                    alt: true,
+                },
+                "'ctrl-alt-C' is the same key to a terminal as its lowercase form",
+                &["did you mean 'ctrl-alt-c'?"][..],
+            ),
+            (
+                KeyNotationFailure::UppercaseControl {
+                    chord: "alt-ctrl-H".into(),
+                    character: 'H',
+                    alt: true,
+                },
+                "'alt-ctrl-H' is the same key to a terminal as its lowercase form",
+                &["did you mean 'alt-backspace'?"][..],
+            ),
+        ] {
+            assert_eq!(cause.describe(), expected_message);
+            assert_eq!(cause.advice().as_slice(), expected_advice);
+        }
     }
 }

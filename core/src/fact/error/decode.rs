@@ -425,7 +425,7 @@ variant!(DecodeCause {
 });
 
 impl DecodeCause {
-    pub fn host<C: HostCause + ?Sized>(cause: &C) -> Self {
+    pub fn host<C: HostCause>(cause: &C) -> Self {
         Self::Host(Box::new(HostFailure::of(cause)))
     }
 

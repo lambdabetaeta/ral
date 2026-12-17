@@ -312,7 +312,6 @@ pub enum Expected {
     Tags(Vec<String>),
     StringLiterals(Vec<String>),
     Kind(DataKind),
-    Type(String),
     /// A block where a bare builtin was given.
     BlockNotBuiltin(String),
     /// A block where a partially applied builtin was given.
@@ -321,7 +320,7 @@ pub enum Expected {
 variant!(Expected {
     Shape(ValueShape): "shape", AnyOf(Vec<ValueShape>): "any-of", Record(Vec<String>): "record",
     Tags(Vec<String>): "tags", StringLiterals(Vec<String>): "string-literals",
-    Kind(DataKind): "kind", Type(String): "type",
+    Kind(DataKind): "kind",
     BlockNotBuiltin(String): "block-not-builtin",
     BlockNotPartialBuiltin(String): "block-not-partial-builtin",
 });
@@ -362,7 +361,6 @@ impl Expected {
                     .join(", ")
             ),
             Self::Kind(kind) => kind.describe(),
-            Self::Type(ty) => ty.clone(),
             Self::BlockNotBuiltin(name) => format!(
                 "a block, not the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
             ),
@@ -649,7 +647,6 @@ mod tests {
                 heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
                 deep: true,
             }),
-            Expected::Type("a → b".into()),
             Expected::BlockNotBuiltin("length".into()),
             Expected::BlockNotPartialBuiltin("nth".into()),
         ];

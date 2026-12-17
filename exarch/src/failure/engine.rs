@@ -3,9 +3,12 @@
 use ral_core::fact::{ConnectionFailure, DurationFact, IoCause};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EngineFailure {
-    pub step: EngineStep,
-    pub cause: EngineCause,
+pub(crate) enum EngineFailure {
+    Helper {
+        step: EngineStep,
+        cause: EngineCause,
+    },
+    RootMissingScratch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +24,6 @@ pub(crate) enum EngineCause {
     Factory(EngineFactoryFailure),
     Io(IoCause),
     Connection(ConnectionFailure),
-    MissingScratch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,13 +55,20 @@ pub enum FactoryBackend {
 
 impl EngineFailure {
     pub(super) fn describe(&self) -> String {
-        let headline = match self.step {
-            EngineStep::Factory => "could not make a helper engine",
-            EngineStep::Adopt => "could not adopt the helper engine's wire",
-            EngineStep::Attach => "could not attach the helper engine",
-            EngineStep::Starting => "could not start the agent's engine",
-        };
-        format!("{headline}: {}", self.cause.describe())
+        match self {
+            Self::Helper { step, cause } => {
+                let headline = match step {
+                    EngineStep::Factory => "could not make a helper engine",
+                    EngineStep::Adopt => "could not adopt the helper engine's wire",
+                    EngineStep::Attach => "could not attach the helper engine",
+                    EngineStep::Starting => "could not start the agent's engine",
+                };
+                format!("{headline}: {}", cause.describe())
+            }
+            Self::RootMissingScratch => {
+                "the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach".into()
+            }
+        }
     }
 }
 
@@ -69,7 +78,6 @@ impl EngineCause {
             Self::Factory(value) => value.describe(),
             Self::Io(value) => value.describe(),
             Self::Connection(value) => value.describe(),
-            Self::MissingScratch => "the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach".into(),
         }
     }
 }

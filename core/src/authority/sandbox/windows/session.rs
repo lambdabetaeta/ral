@@ -409,7 +409,7 @@ fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Erro
     let positions: Option<Vec<_>> = region.iter().map(FsAllow::real).collect();
     positions.ok_or_else(|| {
         refused(LaunchFailure::Unavailable(UnavailableFailure::Unsupported(
-            UnsupportedConfinement::WindowsEveryPath(excluding),
+            UnsupportedConfinement::WindowsEveryPath { excluding },
         )))
     })
 }

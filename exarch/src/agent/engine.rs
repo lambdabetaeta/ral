@@ -178,13 +178,15 @@ impl Body {
 pub(crate) fn failure(step: EngineStep, lost: &Severed) -> Error {
     match lost {
         Severed::Refused(wire) => wire.to_error(),
-        lost => Error::new(Reason::host(&ExarchFailure::Engine(EngineFailure {
-            step,
-            cause: EngineCause::Connection(
-                lost.connection_failure()
-                    .expect("only Refused has no connection failure"),
-            ),
-        }))),
+        lost => Error::new(Reason::host(&ExarchFailure::Engine(
+            EngineFailure::Helper {
+                step,
+                cause: EngineCause::Connection(
+                    lost.connection_failure()
+                        .expect("only Refused has no connection failure"),
+                ),
+            },
+        ))),
     }
 }
 

@@ -25,7 +25,6 @@ pub enum IoOperation {
     Open,
     Read,
     Write,
-    Append,
     Stage,
     Sync,
     List,
@@ -390,7 +389,7 @@ impl IoSubject {
         match self {
             Self::Path(path) => path.clone(),
             Self::HostFile(path) => format!("{path:?}"),
-            Self::Stream(stream) => stream.describe(),
+            Self::Stream(stream) => stream.describe().into(),
             Self::Terminal => "the terminal".into(),
             Self::Pipe => "a pipe".into(),
             Self::PipelineAnchor => "the pipeline anchor".into(),
@@ -401,8 +400,8 @@ impl IoSubject {
 }
 
 impl StandardStream {
-    pub(super) fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    pub(super) fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 
@@ -423,8 +422,8 @@ impl IoKind {
 }
 
 impl OwnAct {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        <&str>::from(self)
     }
 }
 

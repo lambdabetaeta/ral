@@ -109,10 +109,7 @@ fn prelude_schemes_carry_their_grades() {
         scheme.to_string()
     };
     // Fresh grades print only where unit is possible (SPEC §17.3).
-    assert_eq!(
-        shown("retry"),
-        "∀α ν. Integer → {Command[ν] α} → Command[ν] α"
-    );
+    assert_eq!(shown("retry"), "∀ϕ. Integer → {ϕ} → ϕ");
     assert_eq!(shown("attempt"), "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit");
     assert_eq!(shown("succeeds"), "∀α ν. {Command[ν] α} → Returns Bool");
     assert_eq!(shown("is-empty"), "∀α. [α] → Returns Bool");

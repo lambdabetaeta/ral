@@ -2294,3 +2294,43 @@ fn missing_hook_dispatch_retains_its_namespace_as_a_state_fact() {
         );
     }
 }
+
+#[test]
+fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
+    use crate::fact::{ArithmeticFailure, DivOrMod, EvalFailure, Reason};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (attempts_allowed, expected_runs) in [(2, 2), (0, 1)] {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let observed = runs.clone();
+        let mut runtime = crate::test_helper::core_runtime();
+        crate::shell::boot::BakedPrelude::runtime().seat(&mut runtime);
+        install_act(&mut runtime, "tick", move |_, _| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+        let file = shell.sources().next_id();
+        let src = format!("retry {attempts_allowed} {{\n    tick\n    return $[1 / 0]\n}}");
+        let ending = shell.run(Run::captured(src, test_origin())).expect_ran();
+        let End::Err(error) = ending else {
+            panic!("retry {attempts_allowed} must fail");
+        };
+        assert_eq!(runs.load(Ordering::Relaxed), expected_runs);
+        assert_eq!(
+            error.reason,
+            Reason::Evaluation(Box::new(EvalFailure::Arithmetic(
+                ArithmeticFailure::ZeroDivisor(DivOrMod::Div),
+            )))
+        );
+        let prov = error
+            .prov
+            .as_ref()
+            .expect("exhausted retry must keep provenance");
+        assert_eq!(prov.name(), "/");
+        let span = prov
+            .span()
+            .expect("exhausted retry must keep a live span, not resolved coordinates");
+        assert_eq!(span.file, file);
+        assert_eq!(shell.sources().site(span).unwrap().line, 3);
+    }
+}

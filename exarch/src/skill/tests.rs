@@ -276,7 +276,8 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
         panic!("host failure")
     };
     assert_eq!(host.host(), "exarch");
-    let prefix = "could not load skill 'broken' from built into exarch: invalid YAML frontmatter: ";
+    let prefix =
+        "skill: could not load skill 'broken' from built into exarch: invalid YAML frontmatter: ";
     let detail = host
         .message()
         .strip_prefix(prefix)

@@ -44,7 +44,7 @@ impl Mirror for RawSpan {
     fn check(&self) -> Result<(), DecodeFailure> {
         Span::new(self.from, self.to)
             .map(drop)
-            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into()))))
+            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
     }
     fn hydrate(&self) -> Span {
         Span::new(self.from, self.to).expect("span checked before hydration")

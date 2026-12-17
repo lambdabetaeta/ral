@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 21dcee55
+generated_at_commit: 403ba93c
 generated_at_date: 2026-12-17
 covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs, ral/src/testkit.rs]
 ---

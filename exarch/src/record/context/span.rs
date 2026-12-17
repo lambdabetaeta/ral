@@ -1,6 +1,7 @@
 //! A span of turn ids: what an eviction stands for, what an item is named by,
 //! and what an eviction takes.
 
+use crate::failure::{InvertedTurnSpan, TurnSpan};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -22,23 +23,7 @@ struct Ends {
     to: u64,
 }
 
-/// A run named last turn first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvertedSpan {
-    from: u64,
-    to: u64,
-}
-
-impl From<InvertedSpan> for crate::failure::InvertedTurnSpan {
-    fn from(InvertedSpan { from, to }: InvertedSpan) -> Self {
-        Self {
-            from: from.into(),
-            to: to.into(),
-        }
-    }
-}
-
-impl From<Span> for crate::failure::TurnSpan {
+impl From<Span> for TurnSpan {
     fn from(span: Span) -> Self {
         Self {
             from: span.from.into(),
@@ -47,20 +32,10 @@ impl From<Span> for crate::failure::TurnSpan {
     }
 }
 
-impl fmt::Display for InvertedSpan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { from, to } = self;
-        write!(
-            f,
-            "`from` is {from} and `to` is {to}: a run names its first turn, then its last"
-        )
-    }
-}
-
 impl TryFrom<Ends> for Span {
-    type Error = InvertedSpan;
+    type Error = InvertedTurnSpan;
 
-    fn try_from(Ends { from, to }: Ends) -> Result<Self, InvertedSpan> {
+    fn try_from(Ends { from, to }: Ends) -> Result<Self, InvertedTurnSpan> {
         Self::new(from, to)
     }
 }
@@ -70,11 +45,14 @@ impl Span {
     ///
     /// # Errors
     /// Refuses `from > to`.
-    pub fn new(from: u64, to: u64) -> Result<Self, InvertedSpan> {
+    pub fn new(from: u64, to: u64) -> Result<Self, InvertedTurnSpan> {
         if from <= to {
             Ok(Self { from, to })
         } else {
-            Err(InvertedSpan { from, to })
+            Err(InvertedTurnSpan {
+                from: from.into(),
+                to: to.into(),
+            })
         }
     }
 

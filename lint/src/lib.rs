@@ -15,6 +15,12 @@ use syn::visit_mut::VisitMut;
 
 /// A crate's module graph: each top-level module (`lib` for the crate root),
 /// mapping every depended-on top-level module to a witness `file:line`.
+///
+/// The crate root (`lib`, depth 0) is top-of-DAG orchestration and re-export
+/// wiring: bare relative module paths in `lib.rs` / `main.rs` are not recorded
+/// as `lib -> submodule` edges, so submodules can reference root items
+/// (`crate::PRELUDE`, `crate::INSTALLERS`, etc.) as `submodule -> lib` without
+/// creating cycles through `lib`.
 pub type Graph = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The workspace root: the parent of this crate's directory.
@@ -421,9 +427,16 @@ struct LoadedUnit {
     tokens: TokenStream,
 }
 
+enum RootRef {
+    Name(String, usize),
+    Glob(usize),
+    Alias(usize),
+}
+
 struct CrateWalk {
     modules: BTreeSet<String>,
     root_names: BTreeMap<String, String>,
+    root_faults: Vec<RootRef>,
     files: Vec<(String, PathBuf)>,
     seen_files: BTreeSet<PathBuf>,
     units: Vec<LoadedUnit>,
@@ -476,42 +489,54 @@ fn root_item_ident(item: &syn::Item) -> Option<String> {
 fn collect_root_reexports(
     tree: &syn::UseTree,
     leading_colon: bool,
-    target_mod: Option<&str>,
-    prev_ident: Option<&str>,
+    target: Option<(&str, &str)>,
     known: &BTreeMap<String, String>,
     out: &mut BTreeMap<String, String>,
+    faults: &mut Vec<RootRef>,
 ) {
     match tree {
         syn::UseTree::Path(p) => {
             let seg = p.ident.to_string();
-            match target_mod {
+            match target {
                 None if !leading_colon && (seg == "crate" || seg == "self") => {
-                    collect_root_reexports(&p.tree, false, None, None, known, out);
+                    collect_root_reexports(&p.tree, false, None, known, out, faults);
                 }
                 None => {
-                    let target = if leading_colon {
+                    let target_mod = if leading_colon {
                         "lib"
                     } else {
                         known.get(&seg).map_or("lib", String::as_str)
                     };
-                    collect_root_reexports(&p.tree, false, Some(target), Some(&seg), known, out);
+                    collect_root_reexports(
+                        &p.tree,
+                        false,
+                        Some((target_mod, seg.as_str())),
+                        known,
+                        out,
+                        faults,
+                    );
                 }
-                Some(m) => {
-                    collect_root_reexports(&p.tree, false, Some(m), Some(&seg), known, out);
+                Some((m, _)) => {
+                    collect_root_reexports(
+                        &p.tree,
+                        false,
+                        Some((m, seg.as_str())),
+                        known,
+                        out,
+                        faults,
+                    );
                 }
             }
         }
         syn::UseTree::Name(n) => {
             let name = n.ident.to_string();
-            if let Some(m) = target_mod {
+            if let Some((m, prev)) = target {
                 let exported = if name == "self" {
-                    prev_ident.map(str::to_owned)
+                    prev.to_owned()
                 } else {
-                    Some(name)
+                    name
                 };
-                if let Some(exported) = exported {
-                    out.insert(exported, m.to_owned());
-                }
+                out.insert(exported, m.to_owned());
             } else if !leading_colon && let Some(m) = known.get(&name) {
                 out.insert(name, m.clone());
             } else {
@@ -523,24 +548,30 @@ fn collect_root_reexports(
             if rename == "_" {
                 return;
             }
-            if let Some(m) = target_mod {
+            if let Some((m, _)) = target {
                 out.insert(rename, m.to_owned());
+            } else if !leading_colon && (r.ident == "self" || r.ident == "crate") {
+                faults.push(RootRef::Alias(r.ident.span().start().line));
             } else {
                 let orig = r.ident.to_string();
-                let target = if leading_colon {
+                let target_mod = if leading_colon {
                     "lib"
                 } else {
                     known.get(&orig).map_or("lib", String::as_str)
                 };
-                out.insert(rename, target.to_owned());
+                out.insert(rename, target_mod.to_owned());
             }
         }
         syn::UseTree::Group(g) => {
             for item in &g.items {
-                collect_root_reexports(item, leading_colon, target_mod, prev_ident, known, out);
+                collect_root_reexports(item, leading_colon, target, known, out, faults);
             }
         }
-        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Glob(g) => {
+            if target.is_none() && !leading_colon {
+                faults.push(RootRef::Glob(g.star_token.span.start().line));
+            }
+        }
     }
 }
 
@@ -556,6 +587,7 @@ impl CrateWalk {
         let mut walk = Self {
             modules: BTreeSet::from(["lib".to_owned()]),
             root_names: BTreeMap::new(),
+            root_faults: Vec::new(),
             files: vec![("lib".to_owned(), crate_root.to_path_buf())],
             seen_files: BTreeSet::from([crate_root.to_path_buf()]),
             units: Vec::new(),
@@ -571,9 +603,9 @@ impl CrateWalk {
                     &u.tree,
                     u.leading_colon.is_some(),
                     None,
-                    None,
                     &walk.root_names,
                     &mut reexports,
+                    &mut walk.root_faults,
                 );
             }
         }
@@ -698,12 +730,17 @@ fn resolve_external_mod(
     );
 }
 
-fn is_colon2(tts: &[TokenTree], at: usize) -> bool {
+/// Whether `tts[at]` and `tts[at + 1]` form a joint `::` path separator.
+pub fn is_colon2(tts: &[TokenTree], at: usize) -> bool {
     matches!(
         (tts.get(at), tts.get(at + 1)),
         (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
             if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':'
     )
+}
+
+fn is_ident(tts: &[TokenTree], at: usize, expected: &str) -> bool {
+    matches!(tts.get(at), Some(TokenTree::Ident(id)) if id == expected)
 }
 
 fn count_supers(tts: &[TokenTree], start: usize) -> (usize, usize) {
@@ -719,22 +756,33 @@ fn count_supers(tts: &[TokenTree], start: usize) -> (usize, usize) {
     (count, pos)
 }
 
-fn consume_root_target(tts: &[TokenTree], at: usize, out: &mut Vec<(String, usize)>) -> usize {
+fn consume_root_target(tts: &[TokenTree], at: usize, out: &mut Vec<RootRef>) -> usize {
     match tts.get(at) {
+        Some(TokenTree::Ident(name)) if name == "self" && is_ident(tts, at + 1, "as") => {
+            out.push(RootRef::Alias(name.span().start().line));
+            at + 2
+        }
+        Some(TokenTree::Ident(name)) if name == "self" && is_colon2(tts, at + 1) => {
+            consume_root_target(tts, at + 3, out)
+        }
         Some(TokenTree::Ident(name)) => {
-            out.push((name.to_string(), name.span().start().line));
+            out.push(RootRef::Name(name.to_string(), name.span().start().line));
             at + 1
         }
         Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
             collect_use_group(g.stream(), 0, out);
             at + 1
         }
-        Some(TokenTree::Punct(p)) if matches!(p.as_char(), '$' | '*') => at + 1,
+        Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
+            out.push(RootRef::Glob(p.span().start().line));
+            at + 1
+        }
+        Some(TokenTree::Punct(p)) if p.as_char() == '$' => at + 1,
         _ => at,
     }
 }
 
-fn collect_use_group(tokens: TokenStream, remaining_hops: usize, out: &mut Vec<(String, usize)>) {
+fn collect_use_group(tokens: TokenStream, remaining_hops: usize, out: &mut Vec<RootRef>) {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     for chunk in tts.split(|tt| matches!(tt, TokenTree::Punct(p) if p.as_char() == ',')) {
         if chunk.is_empty() {
@@ -747,6 +795,11 @@ fn collect_use_group(tokens: TokenStream, remaining_hops: usize, out: &mut Vec<(
         let (count, pos) = count_supers(chunk, 0);
         if count == remaining_hops {
             let _ = consume_root_target(chunk, pos, out);
+        } else if count + 1 == remaining_hops
+            && is_ident(chunk, pos, "super")
+            && is_ident(chunk, pos + 1, "as")
+        {
+            out.push(RootRef::Alias(chunk[pos].span().start().line));
         } else if count > 0
             && count < remaining_hops
             && let Some(TokenTree::Group(g)) = chunk.get(pos)
@@ -757,7 +810,7 @@ fn collect_use_group(tokens: TokenStream, remaining_hops: usize, out: &mut Vec<(
     }
 }
 
-fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<(String, usize)>) {
+fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<RootRef>) {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < tts.len() {
@@ -765,19 +818,42 @@ fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<(String, usiz
             TokenTree::Ident(id) if id == "crate" && is_colon2(&tts, i + 1) => {
                 i = consume_root_target(&tts, i + 3, out);
             }
-            TokenTree::Ident(id) if id == "super" && is_colon2(&tts, i + 1) => {
+            TokenTree::Ident(id) if id == "crate" && is_ident(&tts, i + 1, "as") => {
+                out.push(RootRef::Alias(id.span().start().line));
+                i += 2;
+            }
+            TokenTree::Ident(id)
+                if id == "extern"
+                    && is_ident(&tts, i + 1, "crate")
+                    && is_ident(&tts, i + 2, "self")
+                    && is_ident(&tts, i + 3, "as") =>
+            {
+                out.push(RootRef::Alias(id.span().start().line));
+                i += 4;
+            }
+            TokenTree::Ident(id) if id == "super" => {
                 let (count, pos) = count_supers(&tts, i);
                 if depth > 0 && count == depth {
                     i = consume_root_target(&tts, pos, out);
                 } else if depth > 0
+                    && count + 1 == depth
+                    && is_ident(&tts, pos, "super")
+                    && is_ident(&tts, pos + 1, "as")
+                {
+                    out.push(RootRef::Alias(id.span().start().line));
+                    i = pos + 2;
+                } else if depth > 0
+                    && count > 0
                     && count < depth
                     && let Some(TokenTree::Group(g)) = tts.get(pos)
                     && g.delimiter() == Delimiter::Brace
                 {
                     collect_use_group(g.stream(), depth - count, out);
                     i = pos + 1;
+                } else if is_ident(&tts, pos, "super") {
+                    i = pos + 1;
                 } else {
-                    i = pos;
+                    i = pos.max(i + 1);
                 }
             }
             TokenTree::Group(g) => {
@@ -789,11 +865,54 @@ fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<(String, usiz
     }
 }
 
-fn shown_file(src_dir: &Path, file: &Path) -> String {
-    file.strip_prefix(src_dir)
-        .unwrap_or(file)
+/// `path` relative to `base` (falling back to `path`), formatted with `/`
+/// separators.
+pub fn shown_path(base: &Path, path: &Path) -> String {
+    path.strip_prefix(base)
+        .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+fn record_root_ref(
+    root_names: &BTreeMap<String, String>,
+    graph: &mut Graph,
+    top_module: &str,
+    shown: &str,
+    r: &RootRef,
+) {
+    match r {
+        RootRef::Glob(line) => panic!(
+            "root-reaching glob import at {shown}:{line}: `use crate::*` and \
+             root-reaching `super::*` obscure the module dependency graph; \
+             import explicit modules or items instead"
+        ),
+        RootRef::Alias(line) => panic!(
+            "crate root alias at {shown}:{line}: `use crate as …`, root-reaching \
+             `super as …`, and `crate::{{self as …}}` obscure the module dependency \
+             graph; name `crate::…` directly instead"
+        ),
+        RootRef::Name(name, line) => {
+            let target = if name == "self" {
+                "lib"
+            } else if let Some(m) = root_names.get(name) {
+                m.as_str()
+            } else {
+                panic!(
+                    "unresolvable root path `crate::{name}` at {shown}:{line} \
+                     (not a top-level module, root item, root `pub use`, or \
+                     `#[macro_export]` macro)"
+                );
+            };
+            if target != top_module {
+                graph
+                    .entry(top_module.to_owned())
+                    .or_default()
+                    .entry(target.to_owned())
+                    .or_insert_with(|| format!("{shown}:{line}"));
+            }
+        }
+    }
 }
 
 /// Every production source file reached through the `mod` tree of `crate_root`
@@ -817,43 +936,44 @@ pub fn production_files(crate_root: &Path) -> Vec<(String, PathBuf)> {
 /// `pub use` re-exports, and `#[macro_export]` macros to top-level modules
 /// (`lib` for root items).
 ///
+/// Bare relative module paths in the crate root (`lib.rs` / `main.rs`, depth 0)
+/// are intentionally not recorded as `lib -> submodule` edges: the crate root
+/// is top-of-DAG orchestration and re-export wiring, while submodules may
+/// reference root items (`crate::PRELUDE`, `crate::INSTALLERS`, etc.) as
+/// `submodule -> lib` without introducing cycles through `lib`. Root `pub use`
+/// items instead populate `root_names` so submodule `crate::Reexported` paths
+/// resolve directly to the defining module.
+///
 /// # Panics
-/// If any reachable source file is missing, unreadable, or fails to parse, or
-/// if a production `crate::` / root-reaching `super::` path cannot be resolved.
+/// If any reachable source file is missing, unreadable, or fails to parse; if a
+/// production `crate::` or root-reaching `super::` path cannot be resolved; or
+/// if production code uses a root-reaching glob (`crate::*`, root-reaching
+/// `super::*`) or crate root alias (`crate as …`, root-reaching `super as …`,
+/// `crate::{self as …}`, `extern crate self as …`).
 pub fn crate_graph(crate_root: &Path) -> Graph {
     let src_dir = crate_root
         .parent()
         .unwrap_or_else(|| panic!("crate root {} has no parent", crate_root.display()));
-    let walk = CrateWalk::load(crate_root);
-    let mut graph: Graph = walk
-        .modules
-        .into_iter()
-        .map(|m| (m, BTreeMap::new()))
-        .collect();
+    let CrateWalk {
+        modules,
+        root_names,
+        root_faults,
+        units,
+        ..
+    } = CrateWalk::load(crate_root);
+    let mut graph: Graph = modules.into_iter().map(|m| (m, BTreeMap::new())).collect();
 
-    for unit in walk.units {
+    let root_shown = shown_path(src_dir, crate_root);
+    for fault in &root_faults {
+        record_root_ref(&root_names, &mut graph, "lib", &root_shown, fault);
+    }
+
+    for unit in units {
         let mut refs = Vec::new();
         scan_root_refs(unit.tokens, unit.depth, &mut refs);
-        let shown = shown_file(src_dir, &unit.file);
-        for (name, line) in refs {
-            let target = if name == "self" {
-                "lib"
-            } else if let Some(m) = walk.root_names.get(&name) {
-                m.as_str()
-            } else {
-                panic!(
-                    "unresolvable root path `crate::{name}` at {shown}:{line} \
-                     (not a top-level module, root item, root `pub use`, or \
-                     `#[macro_export]` macro)"
-                );
-            };
-            if target != unit.top_module {
-                graph
-                    .entry(unit.top_module.clone())
-                    .or_default()
-                    .entry(target.to_owned())
-                    .or_insert_with(|| format!("{shown}:{line}"));
-            }
+        let shown = shown_path(src_dir, &unit.file);
+        for r in &refs {
+            record_root_ref(&root_names, &mut graph, &unit.top_module, &shown, r);
         }
     }
     graph
@@ -930,38 +1050,18 @@ pub fn assert_layered(g: &Graph, layered: &[(&str, &str)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use tempfile::TempDir;
 
-    struct TempCrate(PathBuf);
-
-    impl TempCrate {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("ral-lint-{}-{id}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp crate dir");
-            Self(dir)
-        }
-
-        fn write(&self, rel: &str, body: &str) -> PathBuf {
-            let full = self.0.join(rel);
+    fn temp_crate(files: &[(&str, &str)]) -> TempDir {
+        let dir = tempfile::tempdir().expect("create temp crate dir");
+        for &(rel, body) in files {
+            let full = dir.path().join(rel);
             if let Some(parent) = full.parent() {
                 std::fs::create_dir_all(parent).expect("create parent dirs");
             }
             std::fs::write(&full, body).expect("write fixture file");
-            full
         }
-
-        fn root(&self, rel: &str) -> PathBuf {
-            self.0.join(rel)
-        }
-    }
-
-    impl Drop for TempCrate {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        dir
     }
 
     fn idents_of(tokens: TokenStream) -> Vec<(usize, String)> {
@@ -1095,23 +1195,24 @@ mod tests {
 
     #[test]
     fn production_items_after_inline_cfg_test_mod_are_preserved() {
-        let tmp = TempCrate::new();
-        tmp.write("src/lib.rs", "pub mod a;\npub mod b;\n");
-        tmp.write("src/b.rs", "pub fn target() {}\n");
-        tmp.write(
-            "src/a.rs",
-            r"
-            #[cfg(test)]
-            mod tests {
-                use crate::nope_in_test;
-            }
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", "pub fn target() {}\n"),
+            (
+                "src/a.rs",
+                r"
+                #[cfg(test)]
+                mod tests {
+                    use crate::nope_in_test;
+                }
 
-            pub fn after_tests() {
-                crate::b::target();
-            }
-            ",
-        );
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+                pub fn after_tests() {
+                    crate::b::target();
+                }
+                ",
+            ),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
     }
 
@@ -1142,51 +1243,53 @@ mod tests {
         );
 
         // Old `split_once("//")` truncated code after `"https://..."` on the same line.
-        let tmp = TempCrate::new();
-        tmp.write("src/lib.rs", "pub mod a;\npub mod b;\n");
-        tmp.write("src/b.rs", "pub fn target() {}\n");
-        tmp.write(
-            "src/a.rs",
-            r#"
-            pub fn f() {
-                let _ = "https://example.com"; crate::b::target(); // crate::nope
-                /* crate::nope */
-                let _ = "crate::nope";
-            }
-            "#,
-        );
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", "pub fn target() {}\n"),
+            (
+                "src/a.rs",
+                r#"
+                pub fn f() {
+                    let _ = "https://example.com"; crate::b::target(); // crate::nope
+                    /* crate::nope */
+                    let _ = "crate::nope";
+                }
+                "#,
+            ),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
     }
 
     #[test]
     fn super_depth_resolution() {
-        let tmp = TempCrate::new();
-        tmp.write("src/lib.rs", "pub mod a;\npub mod b;\npub mod c;\n");
-        tmp.write("src/b.rs", "pub fn from_b() {}\n");
-        tmp.write("src/c.rs", "pub fn from_c() {}\n");
-        tmp.write(
-            "src/a.rs",
-            r"
-            mod mid;
-            pub fn sibling_in_a() {}
-            mod inline_child {
-                // depth 2: single `super::` stays in `a`, double reaches root `c`
-                use super::sibling_in_a;
-                use super::super::c::from_c;
-            }
-            ",
-        );
-        tmp.write(
-            "src/a/mid.rs",
-            r"
-            mod leaf {
-                // depth 3: triple `super::` reaches root `b`
-                use super::super::super::b::from_b;
-            }
-            ",
-        );
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\npub mod c;\n"),
+            ("src/b.rs", "pub fn from_b() {}\n"),
+            ("src/c.rs", "pub fn from_c() {}\n"),
+            (
+                "src/a.rs",
+                r"
+                mod mid;
+                pub fn sibling_in_a() {}
+                mod inline_child {
+                    // depth 2: single `super::` stays in `a`, double reaches root `c`
+                    use super::sibling_in_a;
+                    use super::super::c::from_c;
+                }
+                ",
+            ),
+            (
+                "src/a/mid.rs",
+                r"
+                mod leaf {
+                    // depth 3: triple `super::` reaches root `b`
+                    use super::super::super::b::from_b;
+                }
+                ",
+            ),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
         assert!(g["a"].contains_key("c"), "graph: {g:?}");
         assert!(!g["a"].contains_key("a"), "self-edge in graph: {g:?}");
@@ -1194,81 +1297,84 @@ mod tests {
 
     #[test]
     fn root_pub_use_reexports_resolve_to_defining_module() {
-        let tmp = TempCrate::new();
-        tmp.write(
-            "src/lib.rs",
-            r"
-            pub mod lower;
-            pub mod upper;
-            pub use upper::inner::{Thing, Other as Renamed};
-            ",
-        );
-        tmp.write(
-            "src/upper.rs",
-            "pub mod inner { pub struct Thing; pub struct Other; }\n",
-        );
-        tmp.write(
-            "src/lower.rs",
-            r"
-            use crate::Thing;
-            use crate::{Renamed};
-            ",
-        );
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            (
+                "src/lib.rs",
+                r"
+                pub mod lower;
+                pub mod upper;
+                pub use upper::inner::{Thing, Other as Renamed};
+                ",
+            ),
+            (
+                "src/upper.rs",
+                "pub mod inner { pub struct Thing; pub struct Other; }\n",
+            ),
+            (
+                "src/lower.rs",
+                r"
+                use crate::Thing;
+                use crate::{Renamed};
+                ",
+            ),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["lower"].contains_key("upper"), "graph: {g:?}");
     }
 
     #[test]
     fn macro_export_and_dollar_crate_resolve_to_defining_module() {
-        let tmp = TempCrate::new();
-        tmp.write("src/lib.rs", "pub mod caller;\npub mod macros;\n");
-        tmp.write(
-            "src/macros.rs",
-            r"
-            #[macro_export]
-            macro_rules! exported {
-                ($x:ident) => {
-                    let _ = $crate::macros::helper();
-                    let _ = $crate::$x;
-                };
-            }
-            pub fn helper() {}
-            ",
-        );
-        tmp.write(
-            "src/caller.rs",
-            "pub fn f() { crate::exported!(helper); }\n",
-        );
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod caller;\npub mod macros;\n"),
+            (
+                "src/macros.rs",
+                r"
+                #[macro_export]
+                macro_rules! exported {
+                    ($x:ident) => {
+                        let _ = $crate::macros::helper();
+                        let _ = $crate::$x;
+                    };
+                }
+                pub fn helper() {}
+                ",
+            ),
+            (
+                "src/caller.rs",
+                "pub fn f() { crate::exported!(helper); }\n",
+            ),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["caller"].contains_key("macros"), "graph: {g:?}");
         assert!(g["macros"].is_empty(), "graph: {g:?}");
     }
 
     #[test]
     fn path_attr_skipped_test_mod_and_include_ignored() {
-        let tmp = TempCrate::new();
-        tmp.write(
-            "src/lib.rs",
-            r#"
-            pub mod a;
-            pub mod b;
-            #[cfg(test)]
-            mod nonexistent_test_mod;
-            pub mod generated {
-                include!(concat!(env!("OUT_DIR"), "/missing.rs"));
-            }
-            "#,
-        );
-        tmp.write("src/b.rs", "pub fn f() {}\n");
-        tmp.write(
-            "src/a.rs",
-            r#"
-            #[path = "custom_sub.rs"]
-            mod sub;
-            "#,
-        );
-        tmp.write("src/custom_sub.rs", "use crate::b::f;\n");
-        let g = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            (
+                "src/lib.rs",
+                r#"
+                pub mod a;
+                pub mod b;
+                #[cfg(test)]
+                mod nonexistent_test_mod;
+                pub mod generated {
+                    include!(concat!(env!("OUT_DIR"), "/missing.rs"));
+                }
+                "#,
+            ),
+            ("src/b.rs", "pub fn f() {}\n"),
+            (
+                "src/a.rs",
+                r#"
+                #[path = "custom_sub.rs"]
+                mod sub;
+                "#,
+            ),
+            ("src/custom_sub.rs", "use crate::b::f;\n"),
+        ]);
+        let g = crate_graph(&tmp.path().join("src/lib.rs"));
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
         assert!(g.contains_key("generated"), "graph: {g:?}");
         assert!(!g.contains_key("nonexistent_test_mod"), "graph: {g:?}");
@@ -1277,9 +1383,150 @@ mod tests {
     #[test]
     #[should_panic(expected = "unresolvable root path `crate::nope`")]
     fn unresolvable_crate_path_panics() {
-        let tmp = TempCrate::new();
-        tmp.write("src/lib.rs", "pub mod a;\n");
-        tmp.write("src/a.rs", "use crate::nope::Missing;\n");
-        let _ = crate_graph(&tmp.root("src/lib.rs"));
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\n"),
+            ("src/a.rs", "use crate::nope::Missing;\n"),
+        ]);
+        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
+    }
+
+    #[test]
+    #[should_panic(expected = "root-reaching glob import at a.rs:1")]
+    fn crate_glob_panics() {
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", ""),
+            ("src/a.rs", "use crate::*;\n"),
+        ]);
+        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
+    }
+
+    #[test]
+    #[should_panic(expected = "crate root alias at a.rs:1")]
+    fn crate_alias_panics() {
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", ""),
+            ("src/a.rs", "use crate as root;\n"),
+        ]);
+        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
+    }
+
+    #[test]
+    #[should_panic(expected = "root-reaching glob import at a.rs:1")]
+    fn root_reaching_super_glob_panics() {
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", ""),
+            ("src/a.rs", "use super::*;\n"),
+        ]);
+        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
+    }
+
+    #[test]
+    #[should_panic(expected = "crate root alias at a.rs:1")]
+    fn root_reaching_super_alias_panics() {
+        let tmp = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", ""),
+            ("src/a.rs", "use super as root;\n"),
+        ]);
+        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
+    }
+
+    #[test]
+    fn nested_root_globs_and_aliases_panic_while_non_root_super_is_allowed() {
+        let rejected = [
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "use crate::{b, *};\n",
+                "root-reaching glob import at a.rs:1",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "use crate::{self as root};\n",
+                "crate root alias at a.rs:1",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "mod child {\n    use super::super::*;\n}\n",
+                "root-reaching glob import at a.rs:2",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "mod child {\n    use super::super as root;\n}\n",
+                "crate root alias at a.rs:2",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "mod child {\n    use super::{super::*};\n}\n",
+                "root-reaching glob import at a.rs:2",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "mod child {\n    use super::{super as root};\n}\n",
+                "crate root alias at a.rs:2",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\n",
+                "extern crate self as root;\n",
+                "crate root alias at a.rs:1",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\npub use self as root;\n",
+                "",
+                "crate root alias at lib.rs:3",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\npub use self::*;\n",
+                "",
+                "root-reaching glob import at lib.rs:3",
+            ),
+        ];
+
+        for (root_rel, lib_src, a_src, expected) in rejected {
+            let tmp = temp_crate(&[(root_rel, lib_src), ("src/b.rs", ""), ("src/a.rs", a_src)]);
+            let root = tmp.path().join(root_rel);
+            let err = std::panic::catch_unwind(|| crate_graph(&root))
+                .expect_err("expected crate_graph to fail closed");
+            let msg = err
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| err.downcast_ref::<&str>().copied())
+                .unwrap_or("<non-string panic>");
+            assert!(
+                msg.contains(expected),
+                "expected panic containing `{expected}`, got `{msg}`"
+            );
+        }
+
+        // Single-hop `super::*` and `super as` inside depth-2 submodules stay
+        // within top-level module `a` and must not trip the root-reaching guard.
+        let ok = temp_crate(&[
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", "pub fn f() {}\n"),
+            (
+                "src/a.rs",
+                r"
+                pub fn helper() {}
+                mod child {
+                    use super::*;
+                    use super as parent;
+                    use crate::b::{self as b_mod, f};
+                }
+                ",
+            ),
+        ]);
+        let g = crate_graph(&ok.path().join("src/lib.rs"));
+        assert!(g["a"].contains_key("b"), "graph: {g:?}");
     }
 }

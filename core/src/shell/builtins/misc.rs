@@ -442,11 +442,11 @@ mod tests {
     fn raised_admission_record_carries_no_report_only_witness() {
         use crate::fact::{
             AdmissionCause, AdmissionFailure, Expected, Found, InvalidFailure, ValueShape,
+            WitnessSite,
         };
-        use crate::source::{Source, SourceDb, SourceFile, SourceOrigin, Span};
-        let shell = crate::test_helper::core_shell();
-        let mut db = SourceDb::default();
-        let file = db.register(Source::from_text(
+        use crate::source::{CallSite, Source, SourceFile, SourceOrigin, Span};
+        let mut shell = crate::test_helper::core_shell();
+        let file = shell.session.sources.register(Source::from_text(
             SourceOrigin::File(SourceFile::new("admission.ral").unwrap()),
             "bind\nuse\n",
         ));
@@ -463,18 +463,37 @@ mod tests {
         let error = Error::new(reason).with_witness(Some(Span::new(file, 5, 8)));
         assert!(
             error
-                .render(&db, Some(file), shell.exit_hints())
+                .render(shell.sources(), Some(file), shell.exit_hints())
                 .contains(", use at \"admission.ral\":2:1")
         );
-        let record = error.fact(&shell).record();
+        let fact = error.fact(&shell);
+        assert_eq!(
+            fact.witness(),
+            Some(&WitnessSite::At(CallSite {
+                script: "admission.ral".into(),
+                line: 2,
+                col: 1,
+            }))
+        );
+        let record = fact.record();
+        assert_eq!(
+            record
+                .message
+                .matches(", use at \"admission.ral\":2:1")
+                .count(),
+            1,
+            "{}",
+            record.message
+        );
         let raised = raise_record(Value::from_datum(record.clone()));
         assert_eq!(raised.fact(&shell), record.claim());
         assert!(raised.witness().is_none());
         assert_eq!(raised.hints(), []);
-        assert!(
-            !raised
-                .render(&db, Some(file), shell.exit_hints())
-                .contains(", use at ")
+        let rendered = raised.render(shell.sources(), Some(file), shell.exit_hints());
+        assert_eq!(
+            rendered.matches(", use at \"admission.ral\":2:1").count(),
+            1,
+            "{rendered}"
         );
     }
 
