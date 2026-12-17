@@ -2,15 +2,14 @@
 
 use crate::error::Error;
 use crate::fact::{ErrorFact, tag};
-use crate::ir::ValClos;
-use crate::shell::runtime::Shell;
+use crate::shell::runtime::{Shell, Value};
 
 /// `` `ok v | `err record ``: how `poll`'s settled arm and the report
 /// envelope read a body's end.
-pub fn outcome_value(outcome: Result<ValClos, ErrorFact>) -> ValClos {
+pub fn outcome_value(outcome: Result<Value, ErrorFact>) -> Value {
     match outcome {
-        Ok(v) => ValClos::variant(tag::OK, Some(v)),
-        Err(fact) => ValClos::variant(tag::ERR, Some(ValClos::from_datum(fact.record()))),
+        Ok(v) => Value::variant(tag::OK, Some(v)),
+        Err(fact) => Value::variant(tag::ERR, Some(Value::from_datum(fact.record()))),
     }
 }
 

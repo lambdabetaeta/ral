@@ -2,22 +2,18 @@
 //! the one value printer.
 
 use crate::data::print::{Printable, Shape};
-use crate::ir::{VClosRef, View};
-use std::borrow::Cow;
+use crate::shell::runtime::{Value, View};
 
 /// A leaf that is not data prints as its `Display`, a handle as `<handle>`.
-impl Printable for VClosRef<'_> {
-    type Child<'a>
-        = Cow<'a, Self>
-    where
-        Self: 'a;
+impl Printable for Value {
+    type Child<'a> = &'a Self;
 
     fn shape(&self) -> Shape<'_, Self> {
         let (labels, terminal) = self.peel_variants();
         if !labels.is_empty() {
             return Shape::Variant {
                 labels: labels.into_iter().map(AsRef::as_ref).collect(),
-                payload: (!terminal.is_unit()).then_some(Cow::Owned(terminal)),
+                payload: (!terminal.is_unit()).then_some(terminal),
             };
         }
         match self.view() {
@@ -25,11 +21,11 @@ impl Printable for VClosRef<'_> {
             View::Bytes(b) => Shape::Bytes(b),
             View::List(items) => Shape::List {
                 len: items.len(),
-                items: Box::new(items.iter().map(Cow::Owned)),
+                items: Box::new(items.iter()),
             },
             View::Map(pairs) => Shape::Map {
                 len: pairs.len(),
-                entries: Box::new(pairs.iter().map(|(key, value)| (key, Cow::Owned(value)))),
+                entries: Box::new(pairs.iter()),
             },
             View::Variant { .. } => unreachable!("consecutive tags were peeled above"),
             View::Handle(_) => Shape::Atom("<handle>".into()),
@@ -42,7 +38,6 @@ impl Printable for VClosRef<'_> {
 mod tests {
     use super::*;
     use crate::data::print::{PrintParams, pretty_print};
-    use crate::ir::ValClos;
 
     const PARAMS: PrintParams = PrintParams {
         max_width: 80,
@@ -53,21 +48,20 @@ mod tests {
         max_bytes: 64 * 1024,
     };
 
-    fn record(fields: &[(&str, ValClos)]) -> ValClos {
-        ValClos::map(fields.iter().map(|(k, v)| ((*k).to_string(), v.clone())))
+    fn record(fields: &[(&str, Value)]) -> Value {
+        Value::map(fields.iter().map(|(k, v)| ((*k).to_string(), v.clone())))
     }
 
-    fn print(v: &ValClos) -> String {
-        pretty_print(&VClosRef::from(v), 0, &PARAMS)
+    fn print(v: &Value) -> String {
+        pretty_print(v, 0, &PARAMS)
     }
 
     #[test]
     fn uniform_records_print_as_rows() {
-        let row = |id, title: &str| {
-            record(&[("id", ValClos::int(id)), ("title", ValClos::string(title))])
-        };
+        let row =
+            |id, title: &str| record(&[("id", Value::int(id)), ("title", Value::string(title))]);
         assert_eq!(
-            print(&ValClos::list(vec![
+            print(&Value::list(vec![
                 row(7, "build"),
                 row(12, "lint the tree")
             ])),
@@ -82,30 +76,30 @@ mod tests {
             crate::shell::evaluator::run_source("let u = (); return [`none $u]", &mut shell)
                 .expect("a variant over a captured unit");
         assert_eq!(print(&literal), "[`none]");
-        assert_eq!(print(&ValClos::variant("none", None)), "`none");
+        assert_eq!(print(&Value::variant("none", None)), "`none");
         for (payload, full, shallow) in [
-            (Some(ValClos::UNIT), "`some", "`some"),
-            (Some(ValClos::int(7)), "`some 7", "`some 7"),
+            (Some(Value::UNIT), "`some", "`some"),
+            (Some(Value::int(7)), "`some 7", "`some 7"),
             (
-                Some(ValClos::string("a#'b")),
+                Some(Value::string("a#'b")),
                 "`some ##'a#'b'##",
                 "`some ##'a#'b'##",
             ),
             (
-                Some(ValClos::list(vec![ValClos::int(7)])),
+                Some(Value::list(vec![Value::int(7)])),
                 "`some [7]",
                 "`some [...1 item]",
             ),
         ] {
-            let value = ValClos::variant("some", payload);
+            let value = Value::variant("some", payload);
             assert_eq!(print(&value), full);
             let value =
-                (0..10_000).fold(value, |payload, _| ValClos::variant("outer", Some(payload)));
+                (0..10_000).fold(value, |payload, _| Value::variant("outer", Some(payload)));
             let prefix = "`outer ".repeat(10_000);
             assert_eq!(print(&value), format!("{prefix}{full}"));
             assert_eq!(
                 pretty_print(
-                    &VClosRef::from(&ValClos::list(vec![value])),
+                    &Value::list(vec![value]),
                     0,
                     &PrintParams {
                         max_depth: 0,
@@ -116,14 +110,14 @@ mod tests {
             );
         }
         let tagged = || {
-            ValClos::variant(
+            Value::variant(
                 "row",
-                Some(record(&[("id", ValClos::int(7)), ("n", ValClos::int(12))])),
+                Some(record(&[("id", Value::int(7)), ("n", Value::int(12))])),
             )
         };
         assert_eq!(
             pretty_print(
-                &VClosRef::from(&ValClos::list(vec![tagged(), tagged()])),
+                &Value::list(vec![tagged(), tagged()]),
                 0,
                 &PrintParams {
                     max_width: 17,
@@ -138,16 +132,13 @@ mod tests {
     /// keep the ordinary layout.
     #[test]
     fn mixed_records_print_as_before() {
-        let a = record(&[("a", ValClos::int(1))]);
-        let b = record(&[("b", ValClos::int(2))]);
+        let a = record(&[("a", Value::int(1))]);
+        let b = record(&[("b", Value::int(2))]);
+        assert_eq!(print(&Value::list(vec![a.clone(), b])), "[[a: 1], [b: 2]]");
+        assert_eq!(print(&Value::list(vec![a])), "[[a: 1]]");
+        let s = |text: &str| record(&[("s", Value::string(text))]);
         assert_eq!(
-            print(&ValClos::list(vec![a.clone(), b])),
-            "[[a: 1], [b: 2]]"
-        );
-        assert_eq!(print(&ValClos::list(vec![a])), "[[a: 1]]");
-        let s = |text: &str| record(&[("s", ValClos::string(text))]);
-        assert_eq!(
-            print(&ValClos::list(vec![s("a\nb"), s("c")])),
+            print(&Value::list(vec![s("a\nb"), s("c")])),
             "[\n  [\n    s: 'a\nb'\n  ],\n  [s: 'c']\n]"
         );
     }

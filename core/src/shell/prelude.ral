@@ -47,7 +47,7 @@ let sort-list = { |xs| map { |i| nth $i $xs } !{sort-indices $xs} }
 # (`join` itself is the coreutils command for joining lines from two
 # files; ral's list-of-strings join is `intercalate` — interpose a
 # separator between every pair.)  Use `$name` to obtain a first-class
-# value (a synthesised thunk pinned to the primitive).
+# builtin value.
 ## Split a string into its Unicode-whitespace-delimited words.
 let words = { |s| re-find-matches '\S+' $s }
 ## Decode stdin as a list of words.
@@ -81,11 +81,11 @@ let reverse = { |items|
 
 ## Last element of a non-empty list; fails on empty.
 let last = { |items|
-    if !{is-empty $items} {
+    let n = !{length $items}
+    if $[$n == 0] {
         fail "last: empty list has no last element"
     } else {
-        let [head, ...rest] = $items
-        if !{is-empty $rest} { return $head } else { last $rest }
+        nth $[$n - 1] $items
     }
 }
 
@@ -467,7 +467,3 @@ let succeeded = { |report|
         `err: { |_| return false }
     ]
 }
-
-## Decode `Bytes`, such as a `poll` result's `stdout`, into a String.
-## Usage: `bytes-to-string $s[stdout]`.
-let bytes-to-string = { |bytes| to-bytes $bytes | from-string }

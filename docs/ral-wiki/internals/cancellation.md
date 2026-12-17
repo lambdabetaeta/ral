@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 47cdda56
+verified_at_commit: f0f06629
 verified_at_date: 2026-12-17
 anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
 ---
@@ -61,7 +61,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 - pipeline launch, before and between stage spawns;
 - a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll.
 
-Settlement is not a new boundary: a produced value passes through frames at once, and the successful acquiring guard restores its scope and installs release before its body's first poll ([[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]]).
+Returning a value is not a poll boundary: `Focus::Ret` steps through frames without polling, and a successful acquiring guard restores its scope and installs release before its body's first poll ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]).
 
 **One base frame.** `Shell::base` is every base: the body under `catch_unwind`, the closing poll on `home`, and an unlocated failure or stop claimed for the last call site, so a stop that passes a worker keeps its caret as an error does. A thread that never reported is a panic with one wording, which a collector re-raises as it does a panicked stage.
 

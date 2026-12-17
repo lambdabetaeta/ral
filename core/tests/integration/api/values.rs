@@ -2,14 +2,14 @@
 //! and what a `race` returns.
 
 use crate::common::must_succeed;
-use ral_core::{VClosRef, ValClos, View};
+use ral_core::{Value, View};
 
 /// `$upper` is a plain env hit on the native — the entry *is* the value.
 #[test]
 fn return_deref_name_is_bound_value() {
     let v = must_succeed("return $upper");
     match v.view() {
-        View::Builtin(entry) => {
+        View::Builtin { entry, .. } => {
             assert_eq!(entry.decl.name, "upper");
         }
         other => panic!("expected the native itself, got {other:?}"),
@@ -32,7 +32,7 @@ fn list_position_deref_gives_thunk() {
     match v.view() {
         View::List(items) => {
             assert!(
-                matches!(items.get(0).map(VClosRef::view), Some(View::Thunk { .. })),
+                matches!(items.get(0).map(Value::view), Some(View::Thunk { .. })),
                 "expected thunk, got {:?}",
                 items.get(0)
             );
@@ -53,6 +53,6 @@ fn race_first_wins() {
             return $r
         "
         ),
-        ValClos::string("winner")
+        Value::string("winner")
     );
 }

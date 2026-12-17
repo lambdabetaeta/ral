@@ -16,7 +16,7 @@ use ral_core::process::{CancelCause, DurableRoot};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
-use ral_core::{Shell, ValClos};
+use ral_core::{Shell, Value};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -223,14 +223,14 @@ thread_local! {
 
 #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
 fn builtin_t2_cancel_now(
-    _args: &[ValClos],
+    _args: &[Value],
     _mooring: &Mooring,
     _shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     if let Some(cancel) = T2_CANCEL.take() {
         cancel();
     }
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 fn scheme_t2_cancel_now(_: &mut Binders) -> Ty {
@@ -239,42 +239,38 @@ fn scheme_t2_cancel_now(_: &mut Binders) -> Ty {
 
 #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
 fn builtin_t2_queue_prompt(
-    _args: &[ValClos],
+    _args: &[Value],
     _mooring: &Mooring,
     _shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     T2_QUEUE.with(|cell| {
         if let Some(handle) = cell.borrow().as_ref() {
             handle.steer("queued prompt".into(), None).unwrap();
         }
     });
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
 fn builtin_t2_queue_read(
-    _args: &[ValClos],
+    _args: &[Value],
     _mooring: &Mooring,
     _shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     T2_QUEUE.with(|cell| {
         if let Some(handle) = cell.borrow().as_ref() {
             let _posted = handle.command(Command::Read(crate::bus::Read::Resources));
         }
     });
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
-fn builtin_t2_arrive(
-    _args: &[ValClos],
-    _mooring: &Mooring,
-    _shell: &mut Shell,
-) -> Settled<ValClos> {
+fn builtin_t2_arrive(_args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
     if let Some(arrive) = T2_ARRIVAL.take() {
         arrive();
     }
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 static T2_CANCEL_BUILTINS_ARR: [BuiltinEntry; 4] = [
@@ -1012,16 +1008,16 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
         std::sync::Mutex::new(None);
     #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
     fn builtin_arm_sever(
-        _args: &[ValClos],
+        _args: &[Value],
         _mooring: &Mooring,
         _shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         use ral_core::sync::LockExt as _;
         let armed = ARM_SEVER.lock_ignore_poison().take();
         if let Some((recorder, sink)) = armed {
             recorder.attach(Box::new(sink));
         }
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     }
     static ARM_SEVER_BUILTINS: [BuiltinEntry; 1] = [BuiltinEntry::new(
         Cow::Borrowed("test-arm-sever-on-card"),

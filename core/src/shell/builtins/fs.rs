@@ -10,21 +10,19 @@
 use crate::error::Error;
 use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{InvalidCause, IoOperation, IoSubject, PathFailure, PathFailureGlob};
-use crate::ir::ValClos;
 use crate::path::tree::Glob;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, Located, Reading, Visibility, Writing, file_name, shown,
     to_text,
 };
 use crate::shell::exec::command::would_run;
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Mooring, Settled, Shell};
+use crate::shell::runtime::{Mooring, Settled, Shell, Value, invalid};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
-pub(super) fn builtin_list_dir(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let rp = shell.resolve(args[0].as_str("list-dir")?);
     let dir = shell.locate_dir::<Reading>(&rp)?;
     let region = shell.context.grants.read_region(shell.baseline());
@@ -43,8 +41,8 @@ pub(super) fn builtin_list_dir(args: &[ValClos], shell: &mut Shell) -> Settled<V
         }
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
-    Ok(ValClos::list(
-        entries.into_iter().map(ValClos::from_datum).collect(),
+    Ok(Value::list(
+        entries.into_iter().map(Value::from_datum).collect(),
     ))
 }
 
@@ -72,7 +70,7 @@ fn made_in(
     shell: &mut Shell,
     parent: &Dir<Writing>,
     make: impl Fn(Located<Writing>) -> io::Result<String>,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     loop {
         let name = EntryName::fresh("ral-tmp-").map_err(|e| {
             Error::io(
@@ -86,7 +84,7 @@ fn made_in(
         let target = shell.judge::<Writing>(target)?;
         let subject = IoSubject::Path(quote_native(target.real().as_path().as_os_str()));
         match make(target) {
-            Ok(made) => return Ok(ValClos::string(made)),
+            Ok(made) => return Ok(Value::string(made)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(Error::io(operation, subject, &e).with_context(ctx).into()),
         }
@@ -104,26 +102,26 @@ fn require_rm(ctx: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
 }
 
 pub(super) fn builtin_temp_dir(
-    _args: &[ValClos],
+    _args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     require_rm("temp-dir", mooring, shell)?;
     let parent = writable_temp_dir("temp-dir", shell)?;
     temp_dir_in(shell, &parent)
 }
 
 pub(super) fn builtin_temp_file(
-    _args: &[ValClos],
+    _args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     require_rm("temp-file", mooring, shell)?;
     let parent = writable_temp_dir("temp-file", shell)?;
     temp_file_in(shell, &parent)
 }
 
-fn temp_dir_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<ValClos> {
+fn temp_dir_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
     made_in(
         "temp-dir",
         IoOperation::CreateDirectory,
@@ -137,7 +135,7 @@ fn temp_dir_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<ValClos> {
     )
 }
 
-fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<ValClos> {
+fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
     made_in(
         "temp-file",
         IoOperation::CreateFile,
@@ -153,7 +151,7 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<ValClos> {
 
 /// Glob, preserving the pattern's shape: a cwd-relative pattern yields
 /// cwd-relative matches, a sigil-rooted or absolute one absolute matches.
-pub(super) fn builtin_glob(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("glob")?;
     let glob = Glob::parse(raw).map_err(|cause| {
         let failure = PathFailureGlob {
@@ -178,9 +176,7 @@ pub(super) fn builtin_glob(args: &[ValClos], shell: &mut Shell) -> Settled<ValCl
         }
     }
     hits.sort();
-    Ok(ValClos::list(
-        hits.into_iter().map(ValClos::string).collect(),
-    ))
+    Ok(Value::list(hits.into_iter().map(Value::string).collect()))
 }
 
 /// `path` as the string a builtin returns.
@@ -202,7 +198,7 @@ fn io_err(ctx: &str, path: &Path, e: &std::io::Error) -> Error {
 /// everywhere — mode bits, uid/gid, nlink and inode would want a `cfg(unix)`
 /// companion.  Stats the link itself, not its target; compose with
 /// `resolve-path` for the latter.
-pub(super) fn builtin_file_info(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_file_info(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("file-info")?;
     let rp = shell.resolve(raw);
     let path = rp.as_path().to_path_buf();
@@ -224,10 +220,10 @@ pub(super) fn builtin_file_info(args: &[ValClos], shell: &mut Shell) -> Settled<
         .map(|p| text("file-info", &p))
         .transpose()?;
     let name = file_name(&path).unwrap_or(path.as_os_str());
-    Ok(ValClos::from_datum(FileInfo::of(name, stat, target)))
+    Ok(Value::from_datum(FileInfo::of(name, stat, target)))
 }
 
-pub(super) fn builtin_resolve_path(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_resolve_path(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let s = args[0].as_str("resolve-path")?;
     let rp = shell.resolve(s);
     let located = shell
@@ -240,7 +236,7 @@ pub(super) fn builtin_resolve_path(args: &[ValClos], shell: &mut Shell) -> Settl
             )
             .with_context("resolve-path")
         })?;
-    Ok(ValClos::string(text(
+    Ok(Value::string(text(
         "resolve-path",
         located.real().as_path(),
     )?))
@@ -250,13 +246,13 @@ pub(super) fn builtin_resolve_path(args: &[ValClos], shell: &mut Shell) -> Settl
 /// where `resolve-path` reads the disk, so symlinks stand and the path need
 /// not exist — and no grant is asked, since that guard covers a stat this
 /// never does.
-pub(super) fn builtin_absolute_path(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_absolute_path(args: &[Value], shell: &Shell) -> Settled<Value> {
     let resolved = shell.resolve(args[0].as_str("absolute-path")?).folded();
-    Ok(ValClos::string(text("absolute-path", resolved.as_path())?))
+    Ok(Value::string(text("absolute-path", resolved.as_path())?))
 }
 
-pub(super) fn builtin_abbreviate_home(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
-    Ok(ValClos::string(crate::path::abbreviate_home(
+pub(super) fn builtin_abbreviate_home(args: &[Value], shell: &Shell) -> Settled<Value> {
+    Ok(Value::string(crate::path::abbreviate_home(
         args[0].as_str("abbreviate-home")?,
         shell.context.home().as_deref(),
     )))
@@ -270,14 +266,14 @@ pub(super) fn builtin_abbreviate_home(args: &[ValClos], shell: &Shell) -> Settle
 /// name rather than raising.
 fn fs_probe(
     name: &str,
-    args: &[ValClos],
+    args: &[Value],
     shell: &mut Shell,
     leaf: LeafMode,
     probe: impl FnOnce(&Located<Reading>) -> bool,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let rp = shell.resolve(args[0].as_str(name)?);
     let held = shell.locate_existing::<Reading>(&rp, leaf)?;
-    Ok(ValClos::bool(held.is_some_and(|located| probe(&located))))
+    Ok(Value::bool(held.is_some_and(|located| probe(&located))))
 }
 
 /// A predicate on the kind the probe stated.
@@ -285,11 +281,11 @@ fn is_kind(kind: Kind) -> impl FnOnce(&Located<Reading>) -> bool {
     move |located| located.stat().is_some_and(|stat| stat.kind == kind)
 }
 
-pub(super) fn builtin_exists(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_exists(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe("exists", args, shell, LeafMode::NoFollow, |_| true)
 }
 
-pub(super) fn builtin_is_file(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_is_file(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe(
         "is-file",
         args,
@@ -299,11 +295,11 @@ pub(super) fn builtin_is_file(args: &[ValClos], shell: &mut Shell) -> Settled<Va
     )
 }
 
-pub(super) fn builtin_is_dir(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_is_dir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe("is-dir", args, shell, LeafMode::Follow, is_kind(Kind::Dir))
 }
 
-pub(super) fn builtin_is_link(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_is_link(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe(
         "is-link",
         args,
@@ -313,13 +309,13 @@ pub(super) fn builtin_is_link(args: &[ValClos], shell: &mut Shell) -> Settled<Va
     )
 }
 
-pub(super) fn builtin_is_readable(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_is_readable(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe("is-readable", args, shell, LeafMode::Follow, |located| {
         located.may_read().is_ok()
     })
 }
 
-pub(super) fn builtin_is_writable(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_is_writable(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     fs_probe("is-writable", args, shell, LeafMode::Follow, |located| {
         located.may_write().is_ok()
     })
@@ -365,7 +361,7 @@ mod tests {
 
     /// `pattern` globbed by `shell`, as text.
     fn glob(shell: &mut Shell, pattern: &str) -> Vec<String> {
-        let found = builtin_glob(&[ValClos::string(pattern)], shell).unwrap();
+        let found = builtin_glob(&[Value::string(pattern)], shell).unwrap();
         let items = found.as_list("glob").expect("a glob is a list");
         items
             .iter()
@@ -467,7 +463,7 @@ mod tests {
             ..Capabilities::default()
         });
         let denied = shell.with_layer(grant, |shell| {
-            builtin_glob(&[ValClos::string("secret/*")], shell)
+            builtin_glob(&[Value::string("secret/*")], shell)
         });
         assert!(matches!(
             denied,
@@ -491,7 +487,7 @@ mod tests {
         let file = temp_file_in(&mut shell, &parent);
         unsafe { libc::umask(before) };
 
-        let mode = |made: Settled<ValClos>| {
+        let mode = |made: Settled<Value>| {
             let made = made.unwrap();
             let meta = std::fs::metadata(made.as_str("test").unwrap()).unwrap();
             meta.permissions().mode() & 0o777
@@ -513,11 +509,11 @@ mod tests {
         let file = tmp.path().join("f");
         std::fs::write(&file, "").unwrap();
         let mut shell = crate::test_helper::core_shell();
-        let arg = [ValClos::string(shown(&file))];
+        let arg = [Value::string(shown(&file))];
         let mut ask = |mode: u32| {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-            let truth = |v: Settled<ValClos>| {
-                v.is_ok_and(|v| matches!(v.view(), crate::ir::View::Bool(true)))
+            let truth = |v: Settled<Value>| {
+                v.is_ok_and(|v| matches!(v.view(), crate::shell::runtime::View::Bool(true)))
             };
             [
                 truth(builtin_exists(&arg, &mut shell)),
@@ -542,11 +538,11 @@ mod typed_failure_tests {
         let path = shown(dir.path().join("missing"));
         for (result, operation) in [
             (
-                builtin_file_info(&[ValClos::string(path.clone())], &mut shell),
+                builtin_file_info(&[Value::string(path.clone())], &mut shell),
                 "file-info",
             ),
             (
-                builtin_resolve_path(&[ValClos::string(path.clone())], &mut shell),
+                builtin_resolve_path(&[Value::string(path.clone())], &mut shell),
                 "resolve-path",
             ),
         ] {
@@ -559,7 +555,7 @@ mod typed_failure_tests {
             );
         }
         let Err(crate::shell::runtime::Break::Error(error)) =
-            builtin_glob(&[ValClos::string("*/..")], &mut shell)
+            builtin_glob(&[Value::string("*/..")], &mut shell)
         else {
             panic!("invalid glob")
         };

@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: decc891c
-verified_at_date: 2026-12-14
-anchors: [StageEval, machine::evaluate, ValClos::close_argv, PipeNode, Resolution, RedirectState]
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
+anchors: [StageEval, machine::evaluate, Value::close_argv, PipeNode, Resolution, RedirectState]
 ---
 
 # The evaluator is the calculus; exec is the plumbing
@@ -28,4 +28,4 @@ The machine is the part that is theory: computation closures, application, case,
 
 - `core/src/shell/exec.rs`: the seam statement. `core/src/shell/exec/pipeline.rs`: `StageEval`, `PipeNode`.
 - `core/src/shell/evaluator/machine.rs`: `evaluate`, passed at the pipeline rule; under `exec` only unit tests name it, to build a stage runner.
-- `core/src/shell/runtime/close.rs`: `ValClos::close_argv`.
+- `core/src/shell/runtime/close.rs`: `Value::close_argv`.

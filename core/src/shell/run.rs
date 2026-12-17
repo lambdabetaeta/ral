@@ -14,13 +14,12 @@
 use crate::diagnostic::Rejection;
 use crate::fact::{FailureCode as _, IoOperation, IoSubject, Reason, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
-use crate::ir::ValClos;
 use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
 use crate::protocol::{Program, Run};
 use crate::shell::runtime::{
     DeferredSink, Desk, DisplacedSite, End, Error, Mooring, Notice, Observation, Prov, Settled,
-    Shell, SurfaceSink, TrailScope, panic_text,
+    Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
 use crate::source::FileId;
 use crate::typecheck::Unit;
@@ -282,7 +281,7 @@ impl Shell {
 
                 // `FOValue` makes hook args first-order; the dispatching host
                 // supplies the hook's payload, unchecked here.
-                let args: Vec<ValClos> = args.iter().cloned().map(ValClos::from).collect();
+                let args: Vec<Value> = args.iter().cloned().map(Value::from).collect();
 
                 // Capture, terminal authority and aside are the registered
                 // hook's to decide, not the dispatching host's.
@@ -318,7 +317,7 @@ impl Shell {
         wall: Option<Deadline>,
         root: Option<Prov>,
         compact: Option<FileId>,
-        body: impl FnOnce(&Mooring, &mut Self) -> Settled<ValClos>,
+        body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
         let base = resolved_base(&req.run);
         let site = root.unwrap_or_else(|| base.clone());
@@ -503,7 +502,7 @@ pub(crate) fn run_framed(
     run: &Run,
     wall: Option<Deadline>,
     site: Prov,
-    body: impl FnOnce(&Mooring, &mut Shell) -> Settled<ValClos>,
+    body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
     let boundary = site.span().is_some();
     let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), site);

@@ -7,13 +7,12 @@ use crate::fact::{
     ValueShape,
 };
 use crate::io::Source;
-use crate::ir::{ValClos, View};
 use crate::process::Scope;
-use crate::shell::runtime::{Settled, Shell};
+use crate::shell::runtime::{Settled, Shell, Value, View};
 
-/// Bytes written by number, one `Int` per byte — [`ValClos::as_bytes`] is the
+/// Bytes written by number, one `Int` per byte — [`Value::as_bytes`] is the
 /// other spelling, for a `Bytes` value already in hand.
-pub(crate) fn as_byte_list(val: &ValClos, ctx: &str) -> Settled<Vec<u8>> {
+pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
     let items = val.as_list(ctx)?;
     items
         .iter()
@@ -141,15 +140,15 @@ pub(crate) fn stdin_lines(
 ///
 /// # Errors
 /// The first failed read.
-pub(crate) fn lossy_line_list(lines: impl Iterator<Item = Settled<Vec<u8>>>) -> Settled<ValClos> {
+pub(crate) fn lossy_line_list(lines: impl Iterator<Item = Settled<Vec<u8>>>) -> Settled<Value> {
     let lines = lines
         .map(|line| {
             let line = String::from_utf8(line?)
                 .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            Ok(ValClos::string(line))
+            Ok(Value::string(line))
         })
         .collect::<Settled<Vec<_>>>()?;
-    Ok(ValClos::list(lines))
+    Ok(Value::list(lines))
 }
 
 /// Classify the regex compiler's refusal before rendering it.

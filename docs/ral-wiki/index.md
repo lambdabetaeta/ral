@@ -136,7 +136,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]] — A bare command head resolves to its lexical binding, else its handler, else a PATH program; a binding is chosen lexically and reads no host state.
 - [[invariants/a-boundary-returns-data|a-boundary-returns-data]] — Every boundary builtin declares a result that is first-order data at every depth and weak, so decoded data is never a function or handle.
-- [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]] — A thunk value's environment is restricted at formation to the names its body mentions; a value derived from a closed one shares its parent's environment.
+- [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]] — Only a thunk carries an environment, restricted at formation to the names its body mentions; containers hold evaluated values directly and retain no parent environment.
 - [[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]] — A ral record decoded into a fixed host shape has exactly that shape's keys; a missing, duplicate or unknown key is refused.
 - [[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]] — A value whose result is thrown away, a non-tail part of a sequence or the program itself, must be a computation ready to run, not a function.
 - [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]] — Dropping a persistent collection releases a shared node or chunk by reference count without walking its contents.
@@ -162,7 +162,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]] — Every path value and ordinary path display is `/`-separated on every host: `C:/blah/bleh`, `//server/share/x`, `src/x/f`.
 - [[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]] — A redirect names one of the three standard streams, and its type admits nothing else at any tier.
 - [[invariants/schemes-leave-closed|schemes-leave-closed]] — A scheme leaves its minting unifier only as a graph accepted by `Graph::new`, so an open scheme is unrepresentable.
-- [[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]] — Marshalling or dropping a runtime value, and every walk over first-order data, uses host stack constant in its depth; no walk recurses through a closure's captured environment.
+- [[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]] — Marshalling, cloning or dropping a runtime value, and every walk over first-order data, uses host stack constant in its depth; no walk recurses through a closure's captured environment.
 
 ### Failure, endings and scoped cleanup
 
@@ -345,8 +345,8 @@ Chronological within a topic.
 - [[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]] — The checked IR has the CBPV partition: control is syntax, value operations are primitives, and shell interpretation is a separate layer.
 - [[decisions/261105_the-error-record|the-error-record]] — A failure is one reason and one provenance; its message and code are projections, and a program reads only the projection.
 - [[decisions/261111_a-guard-acquires|a-guard-acquires]] — `guard ACQUIRE BODY RELEASE` owns acquisition and release as one shielded extent; release observes the body's ending but cannot consume it.
-- [[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]] — A runtime value is a pair ⟨V, ρ⟩ of `ir::Val` syntax and the environment closing it, and nothing else.
 - [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] — Type inference is one syntax-directed pass over a ranked first-order union-find graph, with plain CBPV application and eager binding-mode selection.
+- [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]] — A runtime value is evaluated semantic data where only thunks carry an environment, partial builtins hold their supplied arguments directly, and the CEK machine steps one focus.
 
 ### Core and hosting
 
@@ -424,11 +424,11 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core|core]] — `core/` is the `ral-core` crate, the language engine that `ral` and exarch embed; this hub names its crate-root seams and links one page per subsystem.
 - [[map/core/syntax|core/syntax]] — `core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.
 - [[map/core/elaboration|core/elaboration]] — The elaborator lowers the flat surface AST to CBPV IR and is the only phase that knows surface sugar.
-- [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one `Val`/`Comp` call-by-push-value grammar, parameterised only by representation (`D: IrData = RuntimeData`).
+- [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar, parameterised only by representation (`D: IrData = RuntimeData`).
 - [[map/core/ty|core/ty]] — `ty.rs` and `ty/` are the type language as data, below the IR and the checker: finite declaration types and the one checked `Graph`.
 - [[map/core/typecheck|core/typecheck]] — `core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.
-- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a computation closure as focus, a stack of frames as continuation, the live `Shell` as store.
-- [[map/core/shell-state|core/shell-state]] — `shell/runtime/` holds a shell's state partitioned by lifetime, with a run's fixed half beside it as the mooring; this page points at its files.
+- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a `Focus` (`Comp`, `Native`, `Ret`) or break as focus, a stack of frames as continuation, the live `Shell` as store.
+- [[map/core/shell-state|core/shell-state]] — `shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and the mooring; `shell/concurrency/` holds workers.
 - [[map/core/builtins|core/builtins]] — A builtin is a manifest row binding a declared scheme to a Rust body; the page points at the row type, manifest, body modules and bundled-tool table.
 - [[map/core/prelude|core/prelude]] — `core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.
 - [[map/core/exec|core/exec]] — `shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.

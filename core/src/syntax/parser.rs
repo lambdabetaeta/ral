@@ -293,11 +293,21 @@ impl Parser {
         leftover: fn(&Token) -> String,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
+        Self::run_complete_at(0, tokens, at, leftover, body)
+    }
+
+    fn run_complete_at<T>(
+        depth: usize,
+        tokens: Vec<Lexeme>,
+        at: Span,
+        leftover: fn(&Token) -> String,
+        body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
         let mut parser = Self {
             tokens,
             pos: 0,
             at,
-            depth: 0,
+            depth,
         };
         let value = body(&mut parser)?;
         if parser.peek() != &Token::Eof {
@@ -1721,7 +1731,7 @@ impl Parser {
             Token::DoubleQuoted(parts) => {
                 let at = self.span();
                 self.advance();
-                Self::parse_interpolation_parts(&parts, at)
+                self.parse_interpolation_parts(&parts, at)
             }
             Token::Variable { name, .. } => {
                 self.advance();
@@ -1730,7 +1740,7 @@ impl Parser {
             Token::Expr(tokens) => {
                 let at = self.span();
                 self.advance();
-                parse_expr_block(tokens, at)
+                self.parse_expr_block(tokens, at)
             }
             Token::Bang => self.parse_bang(),
             Token::Tag(label) => {
@@ -2009,6 +2019,7 @@ impl Parser {
     /// it would be outside the string, and parses as the same atom; their
     /// spans still address the outer source.
     fn parse_interpolation_parts(
+        &self,
         parts: &[Spanned<StringPart>],
         at: Span,
     ) -> Result<Ast, ParseError> {
@@ -2020,7 +2031,8 @@ impl Parser {
         for part in parts {
             let segment = match &part.item {
                 StringPart::Literal(s) => Ast::Literal(s.clone()),
-                StringPart::Splice(tokens) => Self::run_complete(
+                StringPart::Splice(tokens) => Self::run_complete_at(
+                    self.depth,
                     tokens.clone(),
                     part.span.unwrap_or(at),
                     trailing_input,
@@ -2034,6 +2046,24 @@ impl Parser {
     }
 
     // ── Expression blocks (Pratt parser) ────────────────────────────
+
+    /// Parse the pre-lexed body of `$[…]` as one expression.  `at` is the `$[…]`
+    /// token itself, the only span an empty body can be reported against.
+    fn parse_expr_block(&self, tokens: Vec<Lexeme>, at: Span) -> Result<Ast, ParseError> {
+        if tokens.is_empty() {
+            return Err(ParseError::new(
+                Some(at),
+                "`$[…]` holds an expression: `$[1 + 2]`, `$[$n > 0]`",
+            ));
+        }
+        Self::run_complete_at(
+            self.depth,
+            tokens,
+            at,
+            |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
+            |p| Ok(*p.parse_expr_prec(0)?.item),
+        )
+    }
 
     /// Precedence-climbing loop over [`Token::Op`]s, the tokens the lexer emits
     /// for operators inside `$[…]` and nowhere else.  It needs no depth guard
@@ -2387,23 +2417,6 @@ fn trailing_input(found: &Token) -> String {
         return "unmatched `}`: no enclosing block is open".into();
     }
     format!("trailing input: unexpected {found} after the parse completed")
-}
-
-/// Parse the pre-lexed body of `$[…]` as one expression.  `at` is the `$[…]`
-/// token itself, the only span an empty body can be reported against.
-fn parse_expr_block(tokens: Vec<Lexeme>, at: Span) -> Result<Ast, ParseError> {
-    if tokens.is_empty() {
-        return Err(ParseError::new(
-            Some(at),
-            "`$[…]` holds an expression: `$[1 + 2]`, `$[$n > 0]`",
-        ));
-    }
-    Parser::run_complete(
-        tokens,
-        at,
-        |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
-        |p| Ok(*p.parse_expr_prec(0)?.item),
-    )
 }
 
 /// A connective spelled as a word, and the operator `$[…]` writes for it.

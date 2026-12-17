@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 

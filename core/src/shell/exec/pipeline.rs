@@ -14,9 +14,9 @@ mod sentinel;
 mod stage;
 mod thread;
 
-use crate::ir::{Comp, Env, ValClos};
+use crate::ir::Comp;
 use crate::process::{GroupOwner, PreparedTerminalLoan, TerminalHold, TerminalInput};
-use crate::shell::runtime::{Mooring, Settled, Shell};
+use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -32,7 +32,7 @@ use route::open_stage_routes;
 
 /// How a ral stage is evaluated, handed in by the evaluator so the runtime
 /// never names it: the one re-entry a stage thread makes.
-pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<ValClos>;
+pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
 
 /// A multi-stage pipeline from its launch to its join, its stages running in
 /// their own process group.
@@ -56,7 +56,7 @@ impl PipeNode {
         eval: StageEval,
         mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         shell.poll()?;
         let launches = resolve_pipeline(stages, env, shell)?;
 
@@ -115,7 +115,7 @@ impl PipeNode {
         launched: Result<(), StartFailure>,
         mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         if launched.is_err() {
             self.collect.roll_back();
         }
@@ -130,7 +130,7 @@ impl PipeNode {
     /// Wait on every stage and fold their observations into one value.  The
     /// anchor ends before the fold, so every key it heard is on the channel
     /// and struck before the terminal returns.
-    fn join(self, mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+    fn join(self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
         let Self {
             mut collect,
             mut group,

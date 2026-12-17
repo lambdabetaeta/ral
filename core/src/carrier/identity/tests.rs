@@ -352,10 +352,10 @@ mod durability_tests {
     use super::*;
 
     fn builtin_panic_now(
-        _args: &[crate::ir::ValClos],
+        _args: &[crate::shell::runtime::Value],
         _mooring: &crate::shell::runtime::Mooring,
         _shell: &mut Shell,
-    ) -> crate::shell::runtime::Settled<crate::ir::ValClos> {
+    ) -> crate::shell::runtime::Settled<crate::shell::runtime::Value> {
         panic!("transport test: deliberate mid-eval panic");
     }
 
@@ -707,8 +707,7 @@ mod probe_tests {
 
     #[test]
     fn identity_child_and_boot_read_the_same_parent() {
-        use crate::ir::ValClos;
-        use crate::shell::runtime::HandlerEntry;
+        use crate::shell::runtime::{HandlerEntry, Value, View};
 
         let transport = fresh();
         let mut shell = crate::test_helper::core_shell();
@@ -741,9 +740,13 @@ mod probe_tests {
         let identity = child.engine.lock();
         let (a, b) = (&identity.shell, &booted.shell);
 
-        fn assert_arm(a: &ValClos, b: &ValClos) {
-            let (ac, ae) = a.block().expect("an arm");
-            let (bc, be) = b.block().expect("an arm");
+        fn assert_arm(a: &Value, b: &Value) {
+            let View::Thunk { comp: ac, env: ae } = a.view() else {
+                panic!("an arm");
+            };
+            let View::Thunk { comp: bc, env: be } = b.view() else {
+                panic!("an arm");
+            };
             assert_eq!(ac, bc);
             assert_eq!(
                 ae.names().collect::<Vec<_>>(),

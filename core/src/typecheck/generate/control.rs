@@ -20,10 +20,6 @@ pub(super) struct JoinArm<'a> {
 }
 
 impl<'a> JoinArm<'a> {
-    pub(super) fn new(value: &'a Spanned<Val>, params: Vec<TyId>, why: Reason) -> Self {
-        Self::in_hand(&value.item, value.span, params, why)
-    }
-
     pub(super) fn in_hand(
         value: &'a Val,
         span: Option<Span>,
@@ -58,28 +54,21 @@ impl<'a> JoinArm<'a> {
 }
 
 impl Generator {
-    /// Each arm meets the target, the context's expectation or else a fresh
-    /// computation. If the context fixed the head of the target's value, every
-    /// arm answers to the context; otherwise the first arm shapes the target
-    /// and each later arm answers to its peers, under `join`.
-    pub(super) fn join_arms(
+    /// Target computation and per-arm blame for a join: if the context fixed
+    /// the target's value head, every arm answers to the context; otherwise
+    /// the first shapes the target and later arms answer to their peers.
+    fn join_target<'r>(
         &mut self,
-        arms: &[JoinArm<'_>],
-        expected: Expected<'_>,
-        join: &Reason,
-    ) -> (CompId, Vec<Val>) {
+        expected: Expected<'r>,
+        join: &'r Reason,
+    ) -> (CompId, &'r Reason, &'r Reason) {
         let (target, first) = expected.unwrap_or_else(|| (self.u.fresh_comp(), join));
         let fixed = matches!(
             self.u.inspect_comp(target),
             CompHead::Return(_, value) if self.u.inspect_ty_head(value).is_some()
         );
         let later = if fixed { first } else { join };
-        let nodes = arms
-            .iter()
-            .enumerate()
-            .map(|(i, arm)| self.check_arm(arm, target, if i == 0 { first } else { later }))
-            .collect();
-        (target, nodes)
+        (target, first, later)
     }
 
     /// `arm` as a block of its parameters whose tail meets `target` under `why`.
@@ -97,33 +86,39 @@ impl Generator {
                 });
                 Val::thunk(Arc::new(node))
             }
-            held => {
-                let (ty, node) = this.val(held, arm.span);
-                if this.u.inspect_ty_head(ty).is_some_and(|h| h != Head::Thunk) {
-                    let tail = this.u.fresh_comp();
-                    let shape = this.u.arrows(arm.params.iter().copied(), tail);
-                    let thunk = this.u.thunk(shape);
-                    this.equate(ty, thunk, arm.thunk_why.clone());
+            _ => this.check_held(arm, target, why),
+        })
+    }
+
+    /// A non-literal value checked as a thunk of `arm.params → tail`, meeting
+    /// `tail` with `target` under `why`.
+    fn check_held(&mut self, arm: &JoinArm<'_>, target: CompId, why: &Reason) -> Val {
+        self.with_span(arm.span, |this| {
+            let (ty, node) = this.val(arm.value, arm.span);
+            if this.u.inspect_ty_head(ty).is_some_and(|h| h != Head::Thunk) {
+                let tail = this.u.fresh_comp();
+                let shape = this.u.arrows(arm.params.iter().copied(), tail);
+                let thunk = this.u.thunk(shape);
+                this.equate(ty, thunk, arm.thunk_why.clone());
+            } else {
+                let got = this.u.fresh_comp();
+                let got_thunk = this.u.thunk(got);
+                this.equate(ty, got_thunk, arm.thunk_why.clone());
+                let tail = if arm.params_why.is_some()
+                    && matches!(this.u.inspect_comp(target), CompHead::Return(..))
+                {
+                    let payload = this.u.fresh_ty();
+                    this.produces(payload)
                 } else {
-                    let got = this.u.fresh_comp();
-                    let got_thunk = this.u.thunk(got);
-                    this.equate(ty, got_thunk, arm.thunk_why.clone());
-                    let tail = if arm.params_why.is_some()
-                        && matches!(this.u.inspect_comp(target), CompHead::Return(..))
-                    {
-                        let payload = this.u.fresh_ty();
-                        this.produces(payload)
-                    } else {
-                        this.u.fresh_comp()
-                    };
-                    let shape = this.u.arrows(arm.params.iter().copied(), tail);
-                    let shape_why = arm.params_why.as_ref().unwrap_or(why);
-                    if this.equate_comp(shape, got, shape_why.clone()) {
-                        this.equate_comp_as(target, tail, why);
-                    }
+                    this.u.fresh_comp()
+                };
+                let shape = this.u.arrows(arm.params.iter().copied(), tail);
+                let shape_why = arm.params_why.as_ref().unwrap_or(why);
+                if this.equate_comp(shape, got, shape_why.clone()) {
+                    this.equate_comp_as(target, tail, why);
                 }
-                node
             }
+            node
         })
     }
 
@@ -161,8 +156,8 @@ impl Generator {
     pub(in crate::typecheck) fn if_(
         &mut self,
         cond: &Spanned<Val>,
-        then: &Spanned<Val>,
-        else_: &Spanned<Val>,
+        then: &Comp,
+        else_: &Comp,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let cond_node = self.with_span(cond.span, |this| {
@@ -171,17 +166,33 @@ impl Generator {
             this.equate(cond_ty, bool_, Reason::IfCond);
             cond_node
         });
-        let arms = [then, else_].map(|arm| JoinArm::new(arm, vec![], Reason::IfBranches));
-        let (cty, nodes) = self.join_arms(&arms, expected, &Reason::IfBranches);
-        let mut nodes = nodes.into_iter();
+        let (target, first, later) = self.join_target(expected, &Reason::IfBranches);
+        let surface = cond.span.is_some();
+        let then = Arc::new(self.check_if_arm(then, target, first, surface));
+        let else_ = Arc::new(self.check_if_arm(else_, target, later, surface));
         (
-            cty,
+            target,
             CompKind::If {
                 cond: Spanned::with_span(cond.span, cond_node),
-                then: Spanned::with_span(then.span, nodes.next().expect("then arm")),
-                else_: Spanned::with_span(else_.span, nodes.next().expect("else arm")),
+                then,
+                else_,
             },
         )
+    }
+
+    fn check_if_arm(&mut self, arm: &Comp, target: CompId, why: &Reason, surface: bool) -> Comp {
+        self.scope(|this| match &arm.item {
+            CompKind::Force(Val::Thunk(node)) if surface => {
+                this.with_span(arm.span, |this| this.check(node.shape(), target, why))
+            }
+            CompKind::Force(held) if surface => this.with_span(arm.span, |this| {
+                let (ty, node) = this.val(held, arm.span);
+                let got = this.forced(held, ty, Reason::IfBranches);
+                this.meet(arm, got, Some((target, why)));
+                Spanned::with_span(arm.span, CompKind::Force(node))
+            }),
+            _ => this.check(arm, target, why),
+        })
     }
 
     pub(in crate::typecheck) fn case(
@@ -219,32 +230,49 @@ impl Generator {
                 arms: labels,
             }
         });
-        let join_arms: Vec<_> = arms
+        let (target, first, later) = self.join_target(expected, &Reason::CaseArms);
+        let checked_arms = arms
             .iter()
             .zip(payloads)
-            .map(|(arm, payload)| {
-                let why = match arm.body.item {
-                    Val::Thunk(_) => Reason::CaseArms,
-                    _ => Reason::CaseArmHandler,
-                };
-                JoinArm::new(&arm.body, vec![payload], why)
+            .enumerate()
+            .map(|(i, (arm, payload))| {
+                let why = if i == 0 { first } else { later };
+                let body = Arc::new(self.check_case_arm(&arm.body, payload, target, why));
+                CaseArm {
+                    tag: arm.tag.clone(),
+                    body,
+                }
             })
             .collect();
-        let (joined, nodes) = self.join_arms(&join_arms, expected, &Reason::CaseArms);
         (
-            joined,
+            target,
             CompKind::Case {
                 scrutinee: Spanned::with_span(scrutinee.span, scrut_node),
-                arms: arms
-                    .iter()
-                    .zip(nodes)
-                    .map(|(arm, body)| CaseArm {
-                        tag: arm.tag.clone(),
-                        body: Spanned::with_span(arm.body.span, body),
-                    })
-                    .collect(),
+                arms: checked_arms,
             },
         )
+    }
+
+    fn check_case_arm(&mut self, arm: &Comp, payload: TyId, target: CompId, why: &Reason) -> Comp {
+        self.scope(|this| match &arm.item {
+            CompKind::Force(Val::Thunk(node)) => this.with_span(arm.span, |this| {
+                this.check_block(
+                    node.shape(),
+                    &[payload],
+                    Some(&Reason::CaseArms),
+                    target,
+                    why,
+                )
+            }),
+            CompKind::Force(held) => {
+                let join = JoinArm::in_hand(held, arm.span, vec![payload], Reason::CaseArmHandler);
+                let node = this.check_held(&join, target, why);
+                Spanned::with_span(arm.span, CompKind::Force(node))
+            }
+            _ => this.with_span(arm.span, |this| {
+                this.check_block(arm, &[payload], Some(&Reason::CaseArms), target, why)
+            }),
+        })
     }
 
     pub(in crate::typecheck) fn try_(
@@ -254,19 +282,18 @@ impl Generator {
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let err_ty = self.u.embed_ty(&ErrorRecord::ty());
-        let arms = [
-            JoinArm::in_hand(body, None, vec![], Reason::ScopeBody),
-            JoinArm::in_hand(handler, None, vec![err_ty], Reason::TryHandler),
-        ];
-        let (cty, nodes) = self.join_arms(&arms, expected, &Reason::TryArms);
-        let mut nodes = nodes.into_iter();
-        (
-            cty,
-            CompKind::Try {
-                body: nodes.next().expect("try body"),
-                handler: nodes.next().expect("try handler"),
-            },
-        )
+        let (target, first, later) = self.join_target(expected, &Reason::TryArms);
+        let body = self.check_arm(
+            &JoinArm::in_hand(body, None, vec![], Reason::ScopeBody),
+            target,
+            first,
+        );
+        let handler = self.check_arm(
+            &JoinArm::in_hand(handler, None, vec![err_ty], Reason::TryHandler),
+            target,
+            later,
+        );
+        (target, CompKind::Try { body, handler })
     }
 
     pub(in crate::typecheck) fn guard(
@@ -474,7 +501,7 @@ mod tests {
     fn case_arm(tag: &str, body: Comp) -> CaseArm {
         CaseArm {
             tag: Spanned::synthetic(tag.into()),
-            body: block(node(
+            body: Arc::new(node(
                 2,
                 CompKind::Lam {
                     param: "payload".into(),
@@ -499,8 +526,8 @@ mod tests {
             1,
             CompKind::If {
                 cond: Spanned::new(at(1), Val::Bool(true)),
-                then: block(returning(2, Val::Int(1))),
-                else_: block(returning(3, Val::String("s".into()))),
+                then: Arc::new(returning(2, Val::Int(1))),
+                else_: Arc::new(returning(3, Val::String("s".into()))),
             },
         ));
         let (pos, why) = blame(generator);
@@ -529,7 +556,7 @@ mod tests {
             },
         );
         let cond = Spanned::new(at(1), Val::Bool(true));
-        generator.if_(&cond, &block(returning(2, Val::Int(1))), &block(case), None);
+        generator.if_(&cond, &returning(2, Val::Int(1)), &case, None);
         let (pos, why) = blame(generator);
         assert_eq!(pos, Some(at(6)));
         assert!(matches!(why, Some(Reason::IfBranches)), "{why:?}");
@@ -542,8 +569,8 @@ mod tests {
         let thunk = generator.u.thunk(unknown);
         generator.bind_mono("f".into(), thunk);
         let cond = Spanned::new(at(1), Val::Bool(true));
-        let then = block(node(2, CompKind::Force(Val::Variable("f".into()))));
-        let else_ = block(command(3));
+        let then = node(2, CompKind::Force(Val::Variable("f".into())));
+        let else_ = command(3);
         let (cty, item) = generator.if_(&cond, &then, &else_, None);
         let (bound, mode) = generator.bind_rhs(cty, None);
         assert!(matches!(item, CompKind::If { .. }));
@@ -551,6 +578,71 @@ mod tests {
         assert_eq!(producer(&u, cty), "Command");
         assert_eq!(u.shown_ty(bound), "String");
         assert_eq!(mode, BindMode::Capture);
+    }
+
+    #[test]
+    fn if_force_arms_distinguish_literals_names_and_short_circuits() {
+        let mut generator = generator();
+        let cond = Spanned::new(at(1), Val::Bool(true));
+        generator.if_(
+            &cond,
+            &node(2, CompKind::Force(Val::Int(3))),
+            &returning(3, Val::Int(4)),
+            None,
+        );
+        let errors = refused(generator).1;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind.code(), "T0010");
+        assert!(matches!(errors[0].reason, Some(Reason::IfBranches)));
+
+        let mut generator = self::generator();
+        let int = generator.u.int();
+        generator.bind_mono("n".into(), int);
+        generator.if_(
+            &cond,
+            &node(2, CompKind::Force(Val::Variable("n".into()))),
+            &returning(3, Val::Int(4)),
+            None,
+        );
+        let errors = refused(generator).1;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind.code(), "T0072");
+
+        let mut generator = self::generator();
+        generator.if_(
+            &Spanned::synthetic(Val::Bool(true)),
+            &node(2, CompKind::Force(Val::Int(3))),
+            &returning(3, Val::Bool(false)),
+            None,
+        );
+        let errors = refused(generator).1;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(matches!(errors[0].reason, Some(Reason::ForceOperand)));
+    }
+
+    #[test]
+    fn case_forced_non_function_arms_blame_case_arm_handler() {
+        for held in [Val::Int(7), Val::Variable("n".into())] {
+            let mut generator = generator();
+            let int = generator.u.int();
+            generator.bind_mono("n".into(), int);
+            let scrutinee = Spanned::new(
+                at(1),
+                Val::Variant {
+                    label: "a".into(),
+                    payload: Box::new(Val::Unit),
+                },
+            );
+            let arm = CaseArm {
+                tag: Spanned::synthetic("a".into()),
+                body: Arc::new(node(2, CompKind::Force(held))),
+            };
+            generator.case(&scrutinee, &[arm], None);
+            let errors = refused(generator).1;
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].kind.code(), "T0010");
+            assert!(matches!(errors[0].reason, Some(Reason::CaseArmHandler)));
+        }
     }
 
     #[test]
@@ -890,5 +982,107 @@ mod tests {
         assert!(matches!(decoded.item, CompKind::Prim(Prim::Decode(_))));
         let u = solved(generator);
         assert_eq!(producer(&u, cty), "Returns Bytes");
+    }
+
+    #[test]
+    fn literal_force_arms_report_the_force_error_and_unwrap_in_checked_ir() {
+        let type_error = |source: &str| {
+            let err = crate::compile::compile_and_typecheck(
+                source,
+                crate::test_helper::core_schemes(),
+                FileId::DUMMY,
+                None,
+                crate::typecheck::Unit::Script,
+                &mut crate::compile::no_modules,
+            )
+            .expect_err(source);
+            let crate::compile::CompileError::Types(mut errors) = err else {
+                panic!("{source}: expected type error, got {err:?}")
+            };
+            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+            errors.remove(0)
+        };
+
+        let error = type_error("if true { !'ls' } else { return () }");
+        assert!(
+            matches!(error.reason, Some(Reason::ForceOperand)),
+            "{error:?}"
+        );
+        let hint = error.hint().unwrap_or_default();
+        assert!(!hint.contains("an `if` arm is a block"), "{hint}");
+        assert!(hint.contains("the `!` operator runs a block"), "{hint}");
+
+        let error = type_error("let s = 'ls'; if true { !$s } else { return () }");
+        assert_eq!(error.kind.code(), "T0072");
+        assert!(
+            !error
+                .hint()
+                .unwrap_or_default()
+                .contains("an `if` arm is a block")
+        );
+
+        let error = type_error("let x = `a (); case $x [`a: $[{ !'ls' }]]");
+        assert!(
+            matches!(error.reason, Some(Reason::ForceOperand)),
+            "{error:?}"
+        );
+        let hint = error.hint().unwrap_or_default();
+        assert!(!hint.contains("write the arm out"), "{hint}");
+        assert!(hint.contains("the `!` operator runs a block"), "{hint}");
+
+        // Valid `{ !$f }` arms unwrap their sentinel `Force(Thunk)` in checked IR.
+        let mut generator = generator();
+        let int = generator.u.int();
+        let ret_int = generator.produces(int);
+        let thunk_ret = generator.u.thunk(ret_int);
+        generator.bind_mono("f".into(), thunk_ret);
+        let wrapped = node(
+            2,
+            CompKind::Force(block(node(3, CompKind::Force(Val::Variable("f".into())))).item),
+        );
+        let (_, CompKind::If { then, .. }) = generator.if_(
+            &Spanned::new(at(1), Val::Bool(true)),
+            &wrapped,
+            &returning(4, Val::Int(1)),
+            None,
+        ) else {
+            panic!("expected CompKind::If");
+        };
+        assert!(
+            matches!(&then.item, CompKind::Force(Val::Variable(name)) if name.as_ref() == "f"),
+            "checked if arm must unwrap sentinel Force(Thunk): {:?}",
+            then.item
+        );
+        solved(generator);
+
+        let mut generator = self::generator();
+        let unit = generator.u.unit();
+        let ret_unit = generator.produces(unit);
+        let handler = generator.u.fun(unit, ret_unit);
+        let thunk_handler = generator.u.thunk(handler);
+        generator.bind_mono("h".into(), thunk_handler);
+        let arm = CaseArm {
+            tag: Spanned::synthetic("a".into()),
+            body: Arc::new(node(
+                2,
+                CompKind::Force(block(node(3, CompKind::Force(Val::Variable("h".into())))).item),
+            )),
+        };
+        let scrutinee = Spanned::new(
+            at(1),
+            Val::Variant {
+                label: "a".into(),
+                payload: Box::new(Val::Unit),
+            },
+        );
+        let (_, CompKind::Case { arms, .. }) = generator.case(&scrutinee, &[arm], None) else {
+            panic!("expected CompKind::Case");
+        };
+        assert!(
+            matches!(&arms[0].body.item, CompKind::Force(Val::Variable(name)) if name.as_ref() == "h"),
+            "checked case arm must unwrap sentinel Force(Thunk): {:?}",
+            arms[0].body.item
+        );
+        solved(generator);
     }
 }

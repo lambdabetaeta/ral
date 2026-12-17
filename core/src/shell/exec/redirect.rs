@@ -14,13 +14,13 @@
 use crate::authority::policy::FsOp;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
-use crate::ir::{Redirects, StderrTarget, StdinSource, ValClos, WriteMode};
+use crate::ir::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
     open_discard,
 };
 use crate::shell::runtime::{
-    Bytes, Error, Mooring, Observed, Settled, Shell, WriteOutcome, invalid,
+    Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome, invalid,
 };
 use crate::source::Span;
 use crate::text::quote_native;
@@ -40,8 +40,8 @@ pub(crate) fn with_redirects(
     span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
-    body: impl FnOnce(&mut Shell) -> Settled<ValClos>,
-) -> Settled<ValClos> {
+    body: impl FnOnce(&mut Shell) -> Settled<Value>,
+) -> Settled<Value> {
     if redirects.is_empty() {
         return body(shell);
     }
@@ -163,18 +163,20 @@ fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell)
 
 /// Open the targets of `redirects` as the streams to install, in the order
 /// stdin, stdout, stderr, so the audit trail is the same for a block and an
-/// external.  Each write opened is pushed onto `writes`, including those
-/// opened before a later open fails.
+/// external.  Paired outputs are checked before any stream is opened, so a
+/// refused pair neither opens stdin nor touches either file.  Each write
+/// opened is pushed onto `writes`, including those opened before a later open
+/// fails.
 fn open_targets(
     redirects: &Redirects<String>,
     mooring: &Mooring,
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
 ) -> Settled<IoPatch> {
+    check_outputs(redirects, mooring, shell)?;
     let stdin = (redirects.stdin.as_ref())
         .map(|stdin| open_stdin_source(stdin, mooring, shell))
         .transpose()?;
-    check_outputs(redirects, mooring, shell)?;
     let stdout = (redirects.stdout.as_ref())
         .map(|(mode, path)| open_output_sink(path, *mode, mooring, shell, writes))
         .transpose()?;

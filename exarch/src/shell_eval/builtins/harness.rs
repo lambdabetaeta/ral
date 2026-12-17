@@ -30,14 +30,14 @@ use ral_core::shell::runtime::{Mooring, Settled, no_desk};
 use ral_core::ty::Site;
 use ral_core::ty::{Binders, Kind, Row, RowVar, Ty, Typed as _, closed_record, open_variant};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{Shell, ValClos};
+use ral_core::{Shell, Value};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 const AGENTS: &str = "exarch-agents";
 
 /// The model's argument as first-order data, the only kind that crosses.
-fn first_order(verb: &str, arg: &ValClos) -> Settled<FOValue> {
+fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
     Ok(FOValue::try_from(arg).map_err(|cause| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             verb.into(),
@@ -57,19 +57,19 @@ fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Er
 }
 
 /// Enquire `request`, admitting the host's answer only in the shape owed.
-fn ask(verb: &str, request: Request, mooring: &Mooring, shell: &Shell) -> Settled<ValClos> {
+fn ask(verb: &str, request: Request, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     let owed = request.owed();
     let answer = shell.enquire(mooring, request.encode())?;
     owed(&answer).map_err(|why| decode_error(verb, ProtocolData::Answer, why))?;
-    Ok(ValClos::from(answer))
+    Ok(Value::from(answer))
 }
 
 /// `exarch-<class>` for every family but the fleet: one enquiry per call.
 fn builtin_family<F: Family>(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let verb = format!("exarch-{}", F::CLASS);
     let request = family::<F>(&first_order(&verb, &args[0])?)
         .map_err(|cause| decode_error(&verb, ProtocolData::Request, cause))?;
@@ -78,11 +78,11 @@ fn builtin_family<F: Family>(
 
 /// [`builtin_family`] for a family whose answer is the script's to decide.
 fn boundary_family<F: Family>(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let answer = builtin_family::<F>(args, mooring, shell)?;
     site.admitted(&format!("exarch-{}", F::CLASS), answer, shell)
 }
@@ -90,16 +90,16 @@ fn boundary_family<F: Family>(
 /// `exarch-agents <tag>`: `` `start `` marshals before it enquires, every other
 /// tag is one enquiry.
 fn builtin_agents(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let answer = agents(args, mooring, shell)?;
     site.admitted(AGENTS, answer, shell)
 }
 
-fn agents(args: &[ValClos], mooring: &Mooring, shell: &Shell) -> Settled<ValClos> {
+fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     match Word::decode(&first_order(AGENTS, &args[0])?)
         .map_err(|cause| decode_error(AGENTS, ProtocolData::Request, cause))?
     {

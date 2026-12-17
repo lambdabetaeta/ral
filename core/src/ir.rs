@@ -7,30 +7,21 @@
 //! onto, so a span rides with the value rather than the parent; `None`
 //! means the node is synthetic — a builtin, the prelude, generated code.
 
-mod env;
 mod op;
 mod pattern;
 mod redirect;
-mod value;
-
-pub use env::{Binding, Env};
-pub use value::{ListRef, MapRef, VClosRef, ValClos, View};
-#[cfg(test)]
-pub(crate) use value::{block_over, captured, deep_block_chain};
 
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
 pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
-use crate::builtin::BuiltinEntry;
-use crate::data::{Bytes, Finite, Str};
+use crate::data::{Finite, Str};
 use crate::path::TildePath;
-use crate::shell::concurrency::Handle;
 use crate::source::{SourceOrigin, Span, Spanned};
 use crate::ty::Site;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
@@ -38,43 +29,16 @@ use std::sync::{Arc, OnceLock};
 
 /// The leaves an IR tree carries.
 pub trait IrData: Debug + Clone + PartialEq {
-    type Bytes: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     type Scheme: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     /// The type solved at a boundary call.
     type Site: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     /// A record or map node's fields: sorted and distinct at run time, the
     /// pairs as written on the wire, where admission checks them.
     type Fields: FieldMap<Data = Self>
-        + FromIterator<(Name, Element<Self>)>
+        + FromIterator<(Name, Spanned<Val<Self>>)>
         + Debug
         + Clone
         + PartialEq;
-    /// Leave the value in place for Rust to drop unless the representation defers it.
-    fn release(_: &mut Val<Self>) {}
-}
-
-/// A list, record or map element. `imbl` drops it with the last reference to its chunk.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent, bound = "")]
-pub struct Element<D: IrData = RuntimeData>(Spanned<Val<D>>);
-
-impl<D: IrData> std::ops::Deref for Element<D> {
-    type Target = Spanned<Val<D>>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<D: IrData> From<Spanned<Val<D>>> for Element<D> {
-    fn from(value: Spanned<Val<D>>) -> Self {
-        Self(value)
-    }
-}
-
-impl<D: IrData> Drop for Element<D> {
-    fn drop(&mut self) {
-        D::release(&mut self.0.item);
-    }
 }
 
 /// The fields of a record or map node, as its representation reads them.
@@ -84,33 +48,28 @@ pub trait FieldMap {
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<Self::Data>>)>;
 }
 
-impl<D: IrData> FieldMap for imbl::OrdMap<Name, Element<D>> {
+impl<D: IrData> FieldMap for BTreeMap<Name, Spanned<Val<D>>> {
     type Data = D;
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter().map(|(name, elem)| (name, &**elem))
+        self.iter()
     }
 }
 
-impl<D: IrData> FieldMap for Vec<(Name, Element<D>)> {
+impl<D: IrData> FieldMap for Vec<(Name, Spanned<Val<D>>)> {
     type Data = D;
     fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter().map(|(name, elem)| (name, &**elem))
+        self.iter().map(|(name, elem)| (name, elem))
     }
 }
 
-/// Runtime byte strings, closed definition schemes, checked sites and persistent
-/// field maps.
+/// Closed definition schemes, checked sites, and sorted field maps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeData {}
 
 impl IrData for RuntimeData {
-    type Bytes = Bytes;
     type Scheme = std::sync::Arc<crate::ty::Scheme>;
     type Site = Arc<Site>;
-    type Fields = imbl::OrdMap<Name, Element>;
-    fn release(val: &mut Val) {
-        value::release(val);
-    }
+    type Fields = BTreeMap<Name, Spanned<Val>>;
 }
 
 // ── Values ──────────────────────────────────────────────────────────────
@@ -134,7 +93,7 @@ pub(crate) fn is_synthetic(name: &str) -> bool {
 pub struct Occ(Arc<[Name]>);
 
 impl Occ {
-    pub(crate) fn of(shape: &impl Mentions) -> Self {
+    pub(crate) fn of(shape: &(impl Mentions + ?Sized)) -> Self {
         let mut refs = Vec::new();
         shape.mentions(&mut refs);
         refs.sort_unstable();
@@ -144,10 +103,6 @@ impl Occ {
 
     pub(crate) fn len(&self) -> usize {
         self.0.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
@@ -225,7 +180,6 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for Node<S> {
 
 pub type ThunkNode<D = RuntimeData> = Node<Arc<Comp<D>>>;
 pub type GroupNode<D = RuntimeData> = Node<Box<[(Name, Arc<Comp<D>>)]>>;
-pub type ListNode<D = RuntimeData> = Node<imbl::Vector<Element<D>>>;
 /// A node's fields under `D`'s representation. Derives see no projection of
 /// `D` through the alias, so none adds a bound that recurses through `Val`.
 pub type FieldsOf<D> = <D as IrData>::Fields;
@@ -250,15 +204,7 @@ impl<D: IrData> Mentions for Box<[(Name, Arc<Comp<D>>)]> {
     }
 }
 
-impl<D: IrData> Mentions for Box<[Spanned<Val<D>>]> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for elem in self {
-            elem.item.mentions(out);
-        }
-    }
-}
-
-impl<D: IrData> Mentions for imbl::Vector<Element<D>> {
+impl<D: IrData> Mentions for [Spanned<Val<D>>] {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         for elem in self {
             elem.item.mentions(out);
@@ -314,7 +260,7 @@ impl CommandName {
 /// The CBPV value category: inert data, requiring no evaluation.  The typed
 /// literals exist so that `$[…]` lowers into plain `Bind` sequences rather
 /// than round-tripping through string parsing.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub enum Val<D: IrData = RuntimeData> {
     Unit,
@@ -327,7 +273,7 @@ pub enum Val<D: IrData = RuntimeData> {
     /// ρ|occ(M)⟩`.
     Thunk(Arc<ThunkNode<D>>),
     /// A plain list literal: no spread, so every element is here already.
-    List(Arc<ListNode<D>>),
+    List(Box<[Spanned<Self>]>),
     /// `[key: val, …]`: static labels, no spread.
     Record(#[serde(with = "pairs")] Arc<Node<FieldsOf<D>>>),
     /// `[:, key: val, …]`: keys written out, no spread.
@@ -337,14 +283,6 @@ pub enum Val<D: IrData = RuntimeData> {
         label: Name,
         payload: Box<Self>,
     },
-    /// A byte string; the elaborator writes none.
-    Bytes(D::Bytes),
-    /// A builtin; only at a value closure's root.
-    #[serde(skip)]
-    Builtin(Arc<BuiltinEntry>),
-    /// A handle; only at a value closure's root.
-    #[serde(skip)]
-    Handle(Handle),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -363,99 +301,7 @@ impl<D: IrData> Val<D> {
 
     /// A plain list literal with no spread.
     pub(crate) fn list(items: impl IntoIterator<Item = Spanned<Self>>) -> Self {
-        Self::List(Node::new(items.into_iter().map(Element::from).collect()))
-    }
-
-    /// The value under its tag spine.
-    pub(crate) fn terminal(&self) -> &Self {
-        let mut val = self;
-        while let Self::Variant { payload, .. } = val {
-            val = payload;
-        }
-        val
-    }
-
-    /// Mentions no name, so no environment can change what it means. Stops at
-    /// the first name met, so a built node answers at its first variable
-    /// without computing its occurrences.
-    pub(crate) fn mentions_nothing(&self) -> bool {
-        /// Queues `children`, refusing at the first variable among them.
-        fn defer<'v, D: IrData>(
-            children: impl Iterator<Item = &'v Val<D>>,
-            pending: &mut Vec<&'v Val<D>>,
-        ) -> bool {
-            for child in children {
-                if matches!(child.terminal(), Val::Variable(_)) {
-                    return false;
-                }
-                pending.push(child);
-            }
-            true
-        }
-        let mut pending = vec![self];
-        while let Some(val) = pending.pop() {
-            match val.terminal() {
-                Self::Variable(_) => return false,
-                Self::Thunk(node) if !node.occ().is_empty() => return false,
-                Self::List(node) => {
-                    if !defer(node.shape().iter().map(|elem| &elem.item), &mut pending) {
-                        return false;
-                    }
-                }
-                Self::Record(node) | Self::Map(node) => {
-                    if !defer(
-                        node.shape().entries().map(|(_, elem)| &elem.item),
-                        &mut pending,
-                    ) {
-                        return false;
-                    }
-                }
-                Self::Thunk(_)
-                | Self::Unit
-                | Self::String(_)
-                | Self::Int(_)
-                | Self::Float(_)
-                | Self::Bool(_)
-                | Self::Bytes(_)
-                | Self::Builtin(_)
-                | Self::Handle(_) => {}
-                Self::Variant { .. } => unreachable!("the tag spine was peeled above"),
-            }
-        }
-        true
-    }
-
-    /// Visit the names a closure over this value must bind, in syntax order:
-    /// those outside thunks.
-    pub(crate) fn for_each_direct<E>(
-        &self,
-        f: &mut impl FnMut(&Name) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let mut pending = Vec::new();
-        let mut val = self;
-        loop {
-            match val.terminal() {
-                Self::Variable(name) => f(name)?,
-                Self::List(node) => pending.extend(node.shape().iter().rev().map(|e| &e.item)),
-                Self::Record(node) | Self::Map(node) => {
-                    pending.extend(node.shape().entries().rev().map(|(_, e)| &e.item));
-                }
-                Self::Variant { .. } => unreachable!("the tag spine was peeled above"),
-                Self::Unit
-                | Self::Bool(_)
-                | Self::Int(_)
-                | Self::Float(_)
-                | Self::String(_)
-                | Self::Bytes(_)
-                | Self::Builtin(_)
-                | Self::Handle(_)
-                | Self::Thunk(_) => {}
-            }
-            let Some(next) = pending.pop() else {
-                return Ok(());
-            };
-            val = next;
-        }
+        Self::List(items.into_iter().collect())
     }
 }
 
@@ -463,12 +309,7 @@ impl FieldsNode {
     pub(crate) fn from_entries(
         entries: impl IntoIterator<Item = (Name, Spanned<Val>)>,
     ) -> Arc<Self> {
-        Self::new(
-            entries
-                .into_iter()
-                .map(|(key, value)| (key, Element::from(value)))
-                .collect(),
-        )
+        Self::new(entries.into_iter().collect())
     }
 }
 
@@ -484,45 +325,10 @@ impl Val<RuntimeData> {
     }
 }
 
-/// Iterative along the tag spine, which can be arbitrarily deep.
-impl<D: IrData> Clone for Val<D> {
-    fn clone(&self) -> Self {
-        let mut labels = Vec::new();
-        let mut val = self;
-        while let Self::Variant { label, payload } = val {
-            labels.push(label);
-            val = payload;
-        }
-        let terminal = match val {
-            Self::Unit => Self::Unit,
-            Self::String(s) => Self::String(s.clone()),
-            Self::Int(n) => Self::Int(*n),
-            Self::Float(f) => Self::Float(*f),
-            Self::Bool(b) => Self::Bool(*b),
-            Self::Variable(name) => Self::Variable(name.clone()),
-            Self::Thunk(node) => Self::Thunk(Arc::clone(node)),
-            Self::List(node) => Self::List(Arc::clone(node)),
-            Self::Record(node) => Self::Record(Arc::clone(node)),
-            Self::Map(node) => Self::Map(Arc::clone(node)),
-            Self::Bytes(b) => Self::Bytes(b.clone()),
-            Self::Builtin(entry) => Self::Builtin(Arc::clone(entry)),
-            Self::Handle(handle) => Self::Handle(handle.clone()),
-            Self::Variant { .. } => unreachable!("the tag spine was peeled above"),
-        };
-        labels
-            .into_iter()
-            .rev()
-            .fold(terminal, |payload, label| Self::Variant {
-                label: label.clone(),
-                payload: Box::new(payload),
-            })
-    }
-}
-
 /// A node's fields on the wire: a sequence of pairs, collected as written (a
 /// run-time map keeps the last of a repeated key; the raw form keeps them all).
 mod pairs {
-    use super::{Element, FieldMap, Name, Node};
+    use super::{FieldMap, Name, Node, Spanned, Val};
     use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::Arc;
 
@@ -535,10 +341,10 @@ mod pairs {
 
     pub fn deserialize<'de, F, De>(deserializer: De) -> Result<Arc<Node<F>>, De::Error>
     where
-        F: FieldMap + FromIterator<(Name, Element<F::Data>)>,
+        F: FieldMap + FromIterator<(Name, Spanned<Val<F::Data>>)>,
         De: Deserializer<'de>,
     {
-        Vec::<(Name, Element<F::Data>)>::deserialize(deserializer)
+        Vec::<(Name, Spanned<Val<F::Data>>)>::deserialize(deserializer)
             .map(|pairs| Node::new(pairs.into_iter().collect()))
     }
 }
@@ -773,19 +579,6 @@ impl<D: IrData> Toplevel<D> {
 /// evaluator interprets.
 pub type Comp<D = RuntimeData> = Spanned<CompKind<D>>;
 
-impl<D: IrData> Comp<D> {
-    /// The λ this code opens with, through a `Rec` projection.  Syntax, not
-    /// type: a block of function type need not open with one, so only a
-    /// description of a value reads it.
-    pub(crate) fn lam(&self) -> Option<(&Name, &Arc<Self>)> {
-        match &self.item {
-            CompKind::Lam { param, body } => Some((param, body)),
-            CompKind::Rec { group, index } => group.shape()[*index].1.lam(),
-            _ => None,
-        }
-    }
-}
-
 impl<D: IrData> Mentions for Comp<D> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match &self.item {
@@ -823,21 +616,17 @@ impl<D: IrData> Mentions for Comp<D> {
             }
             // The group is a nested node: its own occ, not a walk.
             CompKind::Rec { group, index: _ } => out.extend(group.occ().names()),
-            CompKind::Builtin { builtin, args } => {
-                out.push(builtin);
-                out.extend(args.iter());
-            }
             // A linked module is closed under the prelude, not the importer.
             CompKind::Tilde(_) | CompKind::Use(_) => {}
             CompKind::If { cond, then, else_ } => {
                 cond.item.mentions(out);
-                then.item.mentions(out);
-                else_.item.mentions(out);
+                then.mentions(out);
+                else_.mentions(out);
             }
             CompKind::Case { scrutinee, arms } => {
                 scrutinee.item.mentions(out);
                 for arm in arms {
-                    arm.body.item.mentions(out);
+                    arm.body.mentions(out);
                 }
             }
             CompKind::Try { body, handler } => {
@@ -879,17 +668,10 @@ impl<D: IrData> Mentions for Comp<D> {
 impl<D: IrData> Mentions for Val<D> {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match self {
-            Self::Unit
-            | Self::String(_)
-            | Self::Int(_)
-            | Self::Float(_)
-            | Self::Bool(_)
-            | Self::Bytes(_)
-            | Self::Builtin(_)
-            | Self::Handle(_) => {}
+            Self::Unit | Self::String(_) | Self::Int(_) | Self::Float(_) | Self::Bool(_) => {}
             Self::Variable(name) => out.push(name),
             Self::Thunk(node) => out.extend(node.occ().names()),
-            Self::List(node) => out.extend(node.occ().names()),
+            Self::List(items) => items.mentions(out),
             Self::Record(node) | Self::Map(node) => out.extend(node.occ().names()),
             Self::Variant { payload, .. } => payload.mentions(out),
         });
@@ -964,16 +746,14 @@ pub enum CompKind<D: IrData = RuntimeData> {
         group: Arc<GroupNode<D>>,
         index: usize,
     },
-    /// `if V T E` with `V : Bool` and `T, E : U C`; the chosen arm is forced.
-    /// Every form that suspends a command takes a thunk, so an arm is a literal
-    /// block or a thunk in hand.
+    /// `if V then M₁ else M₂` with `V : Bool` and `M₁, M₂ : C`.
     If {
         cond: Spanned<Val<D>>,
-        then: Spanned<Val<D>>,
-        else_: Spanned<Val<D>>,
+        then: Arc<Comp<D>>,
+        else_: Arc<Comp<D>>,
     },
-    /// Levy's sum eliminator: one arm per tag, each a thunk of a function of
-    /// the payload.  The alternatives are a finite list fixed at parse time, so
+    /// Levy's sum eliminator: one arm per tag, each a computation `Aᵢ → C`
+    /// of the payload.  The alternatives are a finite list fixed at parse time, so
     /// exhaustiveness is always decided statically.
     Case {
         scrutinee: Spanned<Val<D>>,
@@ -1048,13 +828,6 @@ pub enum CompKind<D: IrData = RuntimeData> {
     Tilde(TildePath),
     /// A module linked at check time, run under the prelude alone.
     Use(Arc<Module<D>>),
-    // Skipped variant stays last so it never shifts a wire index.
-    /// δ: run the builtin bound to `builtin` on the values its η's λs bind to `args`.
-    #[serde(skip)]
-    Builtin {
-        builtin: Name,
-        args: Box<[Name]>,
-    },
 }
 
 /// A fixed operation on values: no name is looked up and nothing runs inside it;
@@ -1117,8 +890,8 @@ impl<D: IrData> Prim<D> {
     }
 }
 
-/// One arm of a [`CompKind::Case`]: a tag and a thunk of a function of its
-/// payload — a literal `{ |p| … }`, or a thunk in hand.
+/// One arm of a [`CompKind::Case`]: a tag and a computation `Aᵢ → C` of its
+/// payload — an unwrapped literal `{ |p| … }`, or a `Force` of a held value.
 ///
 /// The label is stored bare, as [`Val::Variant`] stores it, so matching is a
 /// string comparison and not a row-label round trip.
@@ -1126,7 +899,7 @@ impl<D: IrData> Prim<D> {
 #[serde(bound = "")]
 pub struct CaseArm<D: IrData = RuntimeData> {
     pub tag: Spanned<String>,
-    pub(crate) body: Spanned<Val<D>>,
+    pub(crate) body: Arc<Comp<D>>,
 }
 
 /// Body of a [`CompKind::Exec`].
@@ -1218,8 +991,8 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                 },
                 CompKind::If { cond, then, else_ } => CompKind::If {
                     cond: self.spanned(cond),
-                    then: self.spanned(then),
-                    else_: self.spanned(else_),
+                    then: self.arc(then),
+                    else_: self.arc(else_),
                 },
                 CompKind::Case { scrutinee, arms } => CompKind::Case {
                     scrutinee: self.spanned(scrutinee),
@@ -1227,7 +1000,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                         .iter()
                         .map(|arm| CaseArm {
                             tag: arm.tag.clone(),
-                            body: self.spanned(&arm.body),
+                            body: self.arc(&arm.body),
                         })
                         .collect(),
                 },
@@ -1279,10 +1052,6 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                 },
                 CompKind::Tilde(path) => CompKind::Tilde(path.clone()),
                 CompKind::Use(module) => CompKind::Use(Arc::clone(module)),
-                CompKind::Builtin { builtin, args } => CompKind::Builtin {
-                    builtin: builtin.clone(),
-                    args: args.clone(),
-                },
             };
             Spanned::with_span(comp.span, item)
         })
@@ -1312,7 +1081,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
     fn val(&mut self, val: &Val<D>) -> Val<D> {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match val {
             Val::Thunk(node) => Val::thunk(self.arc(node.shape())),
-            Val::List(node) => Val::list(node.shape().iter().map(|v| self.spanned(v))),
+            Val::List(items) => Val::list(items.iter().map(|v| self.spanned(v))),
             Val::Record(node) => Val::Record(self.fields(node)),
             Val::Map(node) => Val::Map(self.fields(node)),
             Val::Variant { label, payload } => Val::Variant {
@@ -1324,10 +1093,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
             | Val::Int(_)
             | Val::Float(_)
             | Val::Bool(_)
-            | Val::Bytes(_)
-            | Val::Variable(_)
-            | Val::Builtin(_)
-            | Val::Handle(_) => val.clone(),
+            | Val::Variable(_) => val.clone(),
         })
     }
 
@@ -1346,7 +1112,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
         Node::new(
             node.shape()
                 .entries()
-                .map(|(name, value)| (name.clone(), Element::from(self.spanned(value))))
+                .map(|(name, value)| (name.clone(), self.spanned(value)))
                 .collect(),
         )
     }
@@ -1394,15 +1160,14 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
 }
 
 /// An `Occ` naming exactly `names`, for tests elsewhere in the crate that
-/// need one without elaborating a program: a list node's occ *is* its
-/// sorted, distinct set of mentioned variables.
+/// need one without elaborating a program.
 #[cfg(test)]
 pub(crate) fn test_occ(names: &[&str]) -> Occ {
-    let elems: imbl::Vector<Element> = names
+    let elems: Vec<Spanned<Val>> = names
         .iter()
-        .map(|n| Element::from(Spanned::synthetic(Val::Variable(Arc::from(*n)))))
+        .map(|n| Spanned::synthetic(Val::Variable(Arc::from(*n))))
         .collect();
-    ListNode::new(elems).occ().clone()
+    Occ::of(elems.as_slice())
 }
 
 #[cfg(test)]

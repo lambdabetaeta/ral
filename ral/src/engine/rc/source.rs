@@ -7,7 +7,7 @@ use ral_core::path::shown;
 use ral_core::shell::load::Staged;
 use ral_core::shell::runtime::{Break, Escape, Mooring, Settled};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Shell, ValClos, View, io::terminal};
+use ral_core::{Shell, Value, View, io::terminal};
 use std::path::Path;
 
 use super::super::install;
@@ -75,7 +75,7 @@ fn apply_rc(
     };
     let plan =
         RcPlan::decode(pairs).map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
-    let Some(View::List(manifests)) = pairs.get("plugins").map(ral_core::VClosRef::view) else {
+    let Some(View::List(manifests)) = pairs.get("plugins").map(Value::view) else {
         unreachable!("the rc's type holds a list of manifests (SPEC §15.3)")
     };
     let plugins = install::vet(manifests, &plan.handlers, shell)
@@ -95,7 +95,7 @@ fn rc_config(
     text: String,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Result<(Staged, ValClos), Stop> {
+) -> Result<(Staged, Value), Stop> {
     let options = ral_core::typecheck::table::declared(ral_core::typecheck::Form::Rc);
     let file = SourceFile::new(path).map_err(|e| Stop::Failed(e.to_string()))?;
     let src = ral_core::source::normalize_source_text(text);

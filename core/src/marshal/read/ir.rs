@@ -1,21 +1,33 @@
 //! Admit structural IR leaves while rebuilding the runtime tree.
 
 use super::super::wire::RawData;
-use crate::data::Bytes;
 use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure, RecIndex, SchemeNames};
 use crate::ir::{
-    Argv, CaseArm, Comp, CompKind, DefineSchemes, Element, Exec, FieldMap, Fields, FieldsOf, Key,
-    MapEntryV, Module, Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource,
-    Toplevel, UpdateFields, Val, ValListElem,
+    Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsOf, Key, MapEntryV, Module,
+    Name, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource, Toplevel,
+    UpdateFields, Val, ValListElem,
 };
 use crate::source::Spanned;
+use crate::syntax::NESTING_DEPTH_LIMIT;
 use crate::ty::{RawGraph, RawSite, Scheme, Site};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub(super) fn admit_val(value: &Val<RawData>) -> Result<Val, DecodeFailure> {
+/// Positive syntactic values are closed recursively by `Value::close`; keep
+/// wire-admitted trees within the parser's own nesting cap.
+fn nested(depth: usize) -> Result<usize, DecodeFailure> {
+    let next = depth + 1;
+    if next > NESTING_DEPTH_LIMIT {
+        return Err(DecodeFailure::new(DecodeCause::TooDeep(
+            NESTING_DEPTH_LIMIT.into(),
+        )));
+    }
+    Ok(next)
+}
+
+fn admit_val(value: &Val<RawData>, depth: usize) -> Result<Val, DecodeFailure> {
     on_json_stack(|| match value {
         Val::Unit => Ok(Val::Unit),
         Val::String(value) => Ok(Val::String(value.clone())),
@@ -26,61 +38,68 @@ pub(super) fn admit_val(value: &Val<RawData>) -> Result<Val, DecodeFailure> {
         Val::Thunk(node) => admit_comp(node.shape())
             .map(|comp| Val::thunk(Arc::new(comp)))
             .map_err(|error| error.payload("Thunk")),
-        Val::List(node) => node
-            .shape()
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                admit_spanned_val(value)
-                    .map(Element::from)
-                    .map_err(|error| error.index(index.into()))
+        Val::List(items) => nested(depth)
+            .and_then(|next| {
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| {
+                        admit_spanned_val(value, next).map_err(|error| error.index(index.into()))
+                    })
+                    .collect::<Result<_, _>>()
+                    .map(Val::List)
             })
-            .collect::<Result<_, _>>()
-            .map(|items| Val::List(Node::new(items)))
             .map_err(|error| error.payload("List")),
-        Val::Record(node) => admit_sorted_fields(node.shape())
+        Val::Record(node) => nested(depth)
+            .and_then(|next| admit_sorted_fields(node.shape(), next))
             .map(|fields| Val::Record(Node::new(fields)))
             .map_err(|error| error.payload("Record")),
-        Val::Map(node) => admit_sorted_fields(node.shape())
+        Val::Map(node) => nested(depth)
+            .and_then(|next| admit_sorted_fields(node.shape(), next))
             .map(|fields| Val::Map(Node::new(fields)))
             .map_err(|error| error.payload("Map")),
-        Val::Variant { label, payload } => Ok(Val::Variant {
-            label: label.clone(),
-            payload: Box::new(
-                admit_val(payload).map_err(|error| error.field("payload").payload("Variant"))?,
-            ),
-        }),
-        Val::Bytes(value) => Bytes::from_base64(value)
-            .map(Val::Bytes)
-            .map_err(|error| error.payload("Bytes")),
-        Val::Builtin(entry) => Ok(Val::Builtin(Arc::clone(entry))),
-        Val::Handle(handle) => Ok(Val::Handle(handle.clone())),
+        Val::Variant { label, payload } => nested(depth)
+            .and_then(|next| admit_val(payload, next).map_err(|error| error.field("payload")))
+            .map(|payload| Val::Variant {
+                label: label.clone(),
+                payload: Box::new(payload),
+            })
+            .map_err(|error| error.payload("Variant")),
     })
 }
 
-fn admit_spanned_val(value: &Spanned<Val<RawData>>) -> Result<Spanned<Val>, DecodeFailure> {
+fn admit_spanned_val(
+    value: &Spanned<Val<RawData>>,
+    depth: usize,
+) -> Result<Spanned<Val>, DecodeFailure> {
     on_json_stack(|| {
-        admit_val(&value.item)
+        admit_val(&value.item, depth)
             .map(|item| Spanned::with_span(value.span, item))
             .map_err(|error| error.field("item"))
     })
 }
 
-/// The fields of a record, map, `within` or `grant`: strictly ascending, as
-/// the persistent map they become is searched by key.
-fn admit_sorted_fields(fields: &FieldsOf<RawData>) -> Result<Fields, DecodeFailure> {
-    let keys = fields.iter().map(|(key, _)| key);
+/// Strictly ascending, distinct keys — shared by IR field nodes and `Row::Map`.
+pub(super) fn check_sorted_keys<K: AsRef<str>, V>(entries: &[(K, V)]) -> Result<(), DecodeFailure> {
+    let keys = entries.iter().map(|(key, _)| key.as_ref());
     for (index, (before, key)) in keys.clone().zip(keys.skip(1)).enumerate() {
         let cause = match before.cmp(key) {
             Ordering::Less => continue,
-            Ordering::Equal => DecodeCause::DuplicateField(key.to_string()),
-            Ordering::Greater => DecodeCause::UnorderedField(key.to_string()),
+            Ordering::Equal => DecodeCause::DuplicateField(key.to_owned()),
+            Ordering::Greater => DecodeCause::UnorderedField(key.to_owned()),
         };
         return Err(DecodeFailure::new(cause)
             .index(0usize.into())
             .index((index + 1).into()));
     }
-    admit_entries::<Element, _>(fields.entries())
+    Ok(())
+}
+
+/// The fields of a record, map, `within` or `grant`: strictly ascending, as
+/// the map they become is searched by key.
+fn admit_sorted_fields(fields: &FieldsOf<RawData>, depth: usize) -> Result<Fields, DecodeFailure> {
+    check_sorted_keys(fields)?;
+    admit_entries(fields.iter().map(|(key, value)| (key, value)), depth)
 }
 
 /// The fields of a record update: written order, each key once.
@@ -97,25 +116,26 @@ fn admit_update_fields(
             );
         }
     }
-    admit_entries(fields.iter().map(|(key, value)| (key, value)))
+    admit_entries(fields.iter().map(|(key, value)| (key, value)), 0)
 }
 
-fn admit_entries<'a, V: From<Spanned<Val>>, C: FromIterator<(Name, V)>>(
+fn admit_entries<'a, C: FromIterator<(Name, Spanned<Val>)>>(
     entries: impl Iterator<Item = (&'a Name, &'a Spanned<Val<RawData>>)>,
+    depth: usize,
 ) -> Result<C, DecodeFailure> {
     on_json_stack(|| {
         entries
             .enumerate()
             .map(|(index, (name, value))| {
-                admit_spanned_val(value)
-                    .map(|value| (name.clone(), V::from(value)))
+                admit_spanned_val(value, depth)
+                    .map(|value| (name.clone(), value))
                     .map_err(|error| error.index(1usize.into()).index(index.into()))
             })
             .collect()
     })
 }
 
-fn admit_comp(comp: &Comp<RawData>) -> Result<Comp, DecodeFailure> {
+pub(super) fn admit_comp(comp: &Comp<RawData>) -> Result<Comp, DecodeFailure> {
     on_json_stack(|| {
         admit_kind(&comp.item)
             .map(|item| Spanned::with_span(comp.span, item))
@@ -125,10 +145,10 @@ fn admit_comp(comp: &Comp<RawData>) -> Result<Comp, DecodeFailure> {
 
 fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
     on_json_stack(|| match kind {
-        CompKind::Return(value) => admit_val(value)
+        CompKind::Return(value) => admit_val(value, 0)
             .map(CompKind::Return)
             .map_err(|error| error.payload("Return")),
-        CompKind::Force(value) => admit_val(value)
+        CompKind::Force(value) => admit_val(value, 0)
             .map(CompKind::Force)
             .map_err(|error| error.payload("Force")),
         CompKind::Lam { param, body } => Ok(CompKind::Lam {
@@ -141,7 +161,7 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    admit_spanned_val(value).map_err(|error| error.index(index.into()))
+                    admit_spanned_val(value, 0).map_err(|error| error.index(index.into()))
                 })
                 .collect::<Result<_, _>>()
                 .map_err(|error| error.field("args").payload("App"))?,
@@ -188,12 +208,12 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
             })
         }
         CompKind::If { cond, then, else_ } => Ok(CompKind::If {
-            cond: admit_spanned_val(cond).map_err(|error| error.field("cond").payload("If"))?,
-            then: admit_spanned_val(then).map_err(|error| error.field("then").payload("If"))?,
-            else_: admit_spanned_val(else_).map_err(|error| error.field("else_").payload("If"))?,
+            cond: admit_spanned_val(cond, 0).map_err(|error| error.field("cond").payload("If"))?,
+            then: Arc::new(admit_comp(then).map_err(|error| error.field("then").payload("If"))?),
+            else_: Arc::new(admit_comp(else_).map_err(|error| error.field("else_").payload("If"))?),
         }),
         CompKind::Case { scrutinee, arms } => Ok(CompKind::Case {
-            scrutinee: admit_spanned_val(scrutinee)
+            scrutinee: admit_spanned_val(scrutinee, 0)
                 .map_err(|error| error.field("scrutinee").payload("Case"))?,
             arms: arms
                 .iter()
@@ -203,17 +223,20 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 .map_err(|error| error.field("arms").payload("Case"))?,
         }),
         CompKind::Try { body, handler } => Ok(CompKind::Try {
-            body: admit_val(body).map_err(|error| error.field("body").payload("Try"))?,
-            handler: admit_val(handler).map_err(|error| error.field("handler").payload("Try"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Try"))?,
+            handler: admit_val(handler, 0)
+                .map_err(|error| error.field("handler").payload("Try"))?,
         }),
         CompKind::Guard {
             acquire,
             body,
             release,
         } => Ok(CompKind::Guard {
-            acquire: admit_val(acquire).map_err(|error| error.field("acquire").payload("Guard"))?,
-            body: admit_val(body).map_err(|error| error.field("body").payload("Guard"))?,
-            release: admit_val(release).map_err(|error| error.field("release").payload("Guard"))?,
+            acquire: admit_val(acquire, 0)
+                .map_err(|error| error.field("acquire").payload("Guard"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Guard"))?,
+            release: admit_val(release, 0)
+                .map_err(|error| error.field("release").payload("Guard"))?,
         }),
         CompKind::Capture(body) => admit_comp(body)
             .map(|body| CompKind::Capture(Arc::new(body)))
@@ -245,40 +268,36 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
         }),
         CompKind::Within { opts, body } => Ok(CompKind::Within {
             opts: Node::new(
-                admit_sorted_fields(opts.shape())
+                admit_sorted_fields(opts.shape(), 0)
                     .map_err(|error| error.field("opts").payload("Within"))?,
             ),
-            body: admit_val(body).map_err(|error| error.field("body").payload("Within"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Within"))?,
         }),
         CompKind::Grant { caps, body } => Ok(CompKind::Grant {
             caps: Node::new(
-                admit_sorted_fields(caps.shape())
+                admit_sorted_fields(caps.shape(), 0)
                     .map_err(|error| error.field("caps").payload("Grant"))?,
             ),
-            body: admit_val(body).map_err(|error| error.field("body").payload("Grant"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Grant"))?,
         }),
         CompKind::Spawn { title, body } => Ok(CompKind::Spawn {
             title: title
                 .as_ref()
-                .map(admit_spanned_val)
+                .map(|title| admit_spanned_val(title, 0))
                 .transpose()
                 .map_err(|error| error.field("title").payload("Spawn"))?,
-            body: admit_val(body).map_err(|error| error.field("body").payload("Spawn"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Spawn"))?,
         }),
         CompKind::Gather { body } => Ok(CompKind::Gather {
-            body: admit_val(body).map_err(|error| error.field("body").payload("Gather"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Gather"))?,
         }),
         CompKind::Audit { body } => Ok(CompKind::Audit {
-            body: admit_val(body).map_err(|error| error.field("body").payload("Audit"))?,
+            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Audit"))?,
         }),
         CompKind::Tilde(path) => Ok(CompKind::Tilde(path.clone())),
         CompKind::Use(module) => admit_module(module)
             .map(|module| CompKind::Use(Arc::new(module)))
             .map_err(|error| error.payload("Use")),
-        CompKind::Builtin { builtin, args } => Ok(CompKind::Builtin {
-            builtin: builtin.clone(),
-            args: args.clone(),
-        }),
     })
 }
 
@@ -287,7 +306,7 @@ fn admit_arm(arm: &CaseArm<RawData>) -> Result<CaseArm, DecodeFailure> {
         let CaseArm { tag, body } = arm;
         Ok(CaseArm {
             tag: tag.clone(),
-            body: admit_spanned_val(body).map_err(|error| error.field("body"))?,
+            body: Arc::new(admit_comp(body).map_err(|error| error.field("body"))?),
         })
     })
 }
@@ -330,36 +349,37 @@ fn admit_prim(prim: &Prim<RawData>) -> Result<Prim, DecodeFailure> {
     on_json_stack(|| match prim {
         Prim::Binary(op, lhs, rhs) => Ok(Prim::Binary(
             *op,
-            admit_val(lhs).map_err(|error| error.index(1usize.into()).payload("Binary"))?,
-            admit_val(rhs).map_err(|error| error.index(2usize.into()).payload("Binary"))?,
+            admit_val(lhs, 0).map_err(|error| error.index(1usize.into()).payload("Binary"))?,
+            admit_val(rhs, 0).map_err(|error| error.index(2usize.into()).payload("Binary"))?,
         )),
-        Prim::Negate(value) => admit_val(value)
+        Prim::Negate(value) => admit_val(value, 0)
             .map(Prim::Negate)
             .map_err(|error| error.payload("Negate")),
-        Prim::Not(value) => admit_val(value)
+        Prim::Not(value) => admit_val(value, 0)
             .map(Prim::Not)
             .map_err(|error| error.payload("Not")),
-        Prim::Render(value) => admit_val(value)
+        Prim::Render(value) => admit_val(value, 0)
             .map(Prim::Render)
             .map_err(|error| error.payload("Render")),
         Prim::Concat(parts) => parts
             .iter()
             .enumerate()
-            .map(|(index, value)| admit_val(value).map_err(|error| error.index(index.into())))
+            .map(|(index, value)| admit_val(value, 0).map_err(|error| error.index(index.into())))
             .collect::<Result<_, _>>()
             .map(Prim::Concat)
             .map_err(|error| error.payload("Concat")),
-        Prim::Decode(value) => admit_val(value)
+        Prim::Decode(value) => admit_val(value, 0)
             .map(Prim::Decode)
             .map_err(|error| error.payload("Decode")),
         Prim::Index { target, key } => Ok(Prim::Index {
-            target: admit_val(target).map_err(|error| error.field("target").payload("Index"))?,
+            target: admit_val(target, 0).map_err(|error| error.field("target").payload("Index"))?,
             key: admit_key(&key.item)
                 .map(|item| Spanned::with_span(key.span, item))
                 .map_err(|error| error.field("item").field("key").payload("Index"))?,
         }),
         Prim::Update { base, fields } => Ok(Prim::Update {
-            base: admit_spanned_val(base).map_err(|error| error.field("base").payload("Update"))?,
+            base: admit_spanned_val(base, 0)
+                .map_err(|error| error.field("base").payload("Update"))?,
             fields: admit_update_fields(fields)
                 .map_err(|error| error.field("fields").payload("Update"))?,
         }),
@@ -384,7 +404,7 @@ fn admit_key(key: &Key<RawData>) -> Result<Key, DecodeFailure> {
     on_json_stack(|| match key {
         Key::Label(label) => Ok(Key::Label(label.clone())),
         Key::Position(index) => Ok(Key::Position(*index)),
-        Key::Data(value) => admit_val(value)
+        Key::Data(value) => admit_val(value, 0)
             .map(Key::Data)
             .map_err(|error| error.payload("Data")),
     })
@@ -392,10 +412,10 @@ fn admit_key(key: &Key<RawData>) -> Result<Key, DecodeFailure> {
 
 fn admit_list_elem(elem: &ValListElem<RawData>) -> Result<ValListElem, DecodeFailure> {
     on_json_stack(|| match elem {
-        ValListElem::Single(value) => admit_spanned_val(value)
+        ValListElem::Single(value) => admit_spanned_val(value, 0)
             .map(ValListElem::Single)
             .map_err(|error| error.payload("Single")),
-        ValListElem::Spread(value) => admit_spanned_val(value)
+        ValListElem::Spread(value) => admit_spanned_val(value, 0)
             .map(ValListElem::Spread)
             .map_err(|error| error.payload("Spread")),
     })
@@ -404,11 +424,12 @@ fn admit_list_elem(elem: &ValListElem<RawData>) -> Result<ValListElem, DecodeFai
 fn admit_map_entry(entry: &MapEntryV<RawData>) -> Result<MapEntryV, DecodeFailure> {
     on_json_stack(|| match entry {
         MapEntryV::Entry(key, value) => Ok(MapEntryV::Entry(
-            admit_spanned_val(key).map_err(|error| error.index(0usize.into()).payload("Entry"))?,
-            admit_spanned_val(value)
+            admit_spanned_val(key, 0)
+                .map_err(|error| error.index(0usize.into()).payload("Entry"))?,
+            admit_spanned_val(value, 0)
                 .map_err(|error| error.index(1usize.into()).payload("Entry"))?,
         )),
-        MapEntryV::Spread(value) => admit_spanned_val(value)
+        MapEntryV::Spread(value) => admit_spanned_val(value, 0)
             .map(MapEntryV::Spread)
             .map_err(|error| error.payload("Spread")),
     })
@@ -424,24 +445,25 @@ fn admit_redirects(redirects: &Redirects<Val<RawData>>) -> Result<Redirects<Val>
         Ok(Redirects {
             stdin: match stdin {
                 Some(StdinSource::File(value)) => Some(StdinSource::File(
-                    admit_val(value).map_err(|error| error.payload("File").field("stdin"))?,
+                    admit_val(value, 0).map_err(|error| error.payload("File").field("stdin"))?,
                 )),
                 Some(StdinSource::Here(value)) => Some(StdinSource::Here(
-                    admit_val(value).map_err(|error| error.payload("Here").field("stdin"))?,
+                    admit_val(value, 0).map_err(|error| error.payload("Here").field("stdin"))?,
                 )),
                 None => None,
             },
             stdout: match stdout {
                 Some((mode, value)) => Some((
                     *mode,
-                    admit_val(value).map_err(|error| error.index(1usize.into()).field("stdout"))?,
+                    admit_val(value, 0)
+                        .map_err(|error| error.index(1usize.into()).field("stdout"))?,
                 )),
                 None => None,
             },
             stderr: match stderr {
                 Some(StderrTarget::File(mode, value)) => Some(StderrTarget::File(
                     *mode,
-                    admit_val(value).map_err(|error| {
+                    admit_val(value, 0).map_err(|error| {
                         error.index(1usize.into()).payload("File").field("stderr")
                     })?,
                 )),

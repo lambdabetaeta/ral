@@ -1,10 +1,9 @@
 use super::*;
 use crate::fact::ExitCode as _;
-use crate::ir::View;
 use crate::process::CancelCause;
 use crate::process::cancel::TestClock;
 use crate::protocol::Ran;
-use crate::shell::runtime::{Break, Escape};
+use crate::shell::runtime::{Break, Escape, Value, View};
 use crate::source::SourceOrigin;
 use crate::test_helper::SLEEP;
 use std::sync::{Arc, Mutex};
@@ -24,7 +23,7 @@ pub(crate) fn install_act(
 ) {
     install_body(runtime, name, move |mooring, shell| {
         act(mooring, shell);
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     });
 }
 
@@ -40,7 +39,7 @@ fn install_halting_act(
 fn install_body(
     runtime: &mut crate::Runtime,
     name: &'static str,
-    body: impl Fn(&Mooring, &mut Shell) -> Settled<ValClos> + Send + Sync + 'static,
+    body: impl Fn(&Mooring, &mut Shell) -> Settled<Value> + Send + Sync + 'static,
 ) {
     use crate::typecheck::builtins::{pure, thunk};
     let entry = crate::builtin::BuiltinEntry::new(
@@ -787,10 +786,10 @@ fn inherit_leaves_session_streams_untouched() {
 
 /// Stands in for any Rust panic the evaluator can raise mid-run.
 fn builtin_panic_now(
-    _args: &[crate::ir::ValClos],
+    _args: &[crate::shell::runtime::Value],
     _mooring: &Mooring,
     _shell: &mut Shell,
-) -> crate::shell::runtime::Settled<crate::ir::ValClos> {
+) -> crate::shell::runtime::Settled<crate::shell::runtime::Value> {
     panic!("run test: deliberate mid-eval panic");
 }
 
@@ -1002,7 +1001,7 @@ fn narrowing_shell() -> Shell {
                     net: Some(crate::authority::policy::Net::Offline),
                     ..Capabilities::default()
                 }));
-                Ok(ValClos::bool(true))
+                Ok(Value::bool(true))
             })),
         ),
         BuiltinEntry::new(
@@ -1010,7 +1009,7 @@ fn narrowing_shell() -> Shell {
             crate::typecheck::builtins::scheme::pure_bool,
             "",
             BuiltinBody::Captured(Arc::new(|_, _, s: &mut Shell| {
-                Ok(ValClos::bool(s.has_active_capabilities()))
+                Ok(Value::bool(s.has_active_capabilities()))
             })),
         ),
     ]
@@ -1770,6 +1769,29 @@ fn an_acquire_struck_within_grace_installs_release_before_the_body_polls() {
 }
 
 #[test]
+fn an_acquire_struck_within_grace_stops_before_a_partial_native_body_runs() {
+    let _clock = TestClock::enter(std::time::Instant::now());
+    let (mut runtime, marked) = marking_runtime();
+    install_act(&mut runtime, "finish-acquire", |_, shell| {
+        TestClock::advance(std::time::Duration::from_millis(900));
+        assert_eq!(shell.scope.poll(), Ok(()));
+    });
+    let (ending, out) = ran(
+        runtime,
+        captured_with_grace(
+            "let first = nth 0\n\
+             guard { strike; finish-acquire; return [1] } $first { |_ end|\n\
+             case $end [`stopped: { |_| mark }, `ok: { |_| fail unexpected },\n\
+             `err: { |_| fail unexpected }, `exited: { |_| fail unexpected }] }",
+            std::time::Duration::from_secs(1),
+        ),
+    );
+    assert!(is_stopped(&ending, CancelCause::Interrupted), "{ending:?}");
+    assert!(*marked.lock().unwrap(), "release must observe `stopped");
+    assert_eq!(out, "", "the partial native body must not run");
+}
+
+#[test]
 fn would_run_preserves_a_missing_names_not_found_error_and_status() {
     use crate::fact::FailureCode as _;
     let mut shell = crate::test_helper::core_shell();
@@ -2103,7 +2125,7 @@ fn an_acquire_shields_a_worker_only_when_its_gather_is_opened_inside() {
                 .expect("the acquisition must resume its worker after the strike");
             let _clock = TestClock::enter(now);
             shell.poll()?;
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         });
         install_act(&mut runtime, "wait-worker", move |_, _| {
             ready_rx

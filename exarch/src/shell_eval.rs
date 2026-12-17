@@ -36,7 +36,7 @@ pub(crate) const SETTLED_WORKER_RETENTION: u64 = 256;
 /// ral-call clock, two ledgers reading it for their own idle policy.
 pub(crate) const BINDING_IDLE_CALLS: u64 = 256;
 
-/// Soft threshold on a session-scope install's `ValClos::shallow_size`: meeting
+/// Soft threshold on a session-scope install's `Value::shallow_size`: meeting
 /// it queues a `LargeBindingNotice`, a nudge toward a file path over captured
 /// bytes, never an eviction.
 pub(crate) const LARGE_BINDING_BYTES: u64 = 1024 * 1024;

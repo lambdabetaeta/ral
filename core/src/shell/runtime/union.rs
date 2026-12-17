@@ -1,7 +1,7 @@
 //! ρ seen together with Σ's prelude.
 
 use super::signature::Signature;
-use crate::ir::{Binding, Env, ValClos};
+use super::{Binding, Env, Value};
 
 impl Env {
     /// ρ then Σ's prelude, projecting each name on first sight.
@@ -34,7 +34,7 @@ impl Env {
             .map(|b| b.value.shallow_size());
         session.chain(prelude).max().unwrap_or(0)
     }
-    pub(crate) fn all_bindings(&self, sig: &Signature) -> Vec<(String, ValClos)> {
+    pub(crate) fn all_bindings(&self, sig: &Signature) -> Vec<(String, Value)> {
         self.fold_union(sig, |b| b.value.clone())
     }
     pub(crate) fn distinct_name_count(&self, sig: &Signature) -> usize {
@@ -50,7 +50,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn binding(value: ValClos) -> Binding {
+    fn binding(value: Value) -> Binding {
         Binding {
             value,
             scheme: None,
@@ -60,19 +60,19 @@ mod tests {
     fn shadowed_prelude_name_round_trips_then_unset_reveals_it() {
         let mut sig = Signature::default();
         sig.install_prelude(Arc::new(
-            std::iter::once(("map".to_string(), binding(ValClos::string("prelude-map")))).collect(),
+            std::iter::once(("map".to_string(), binding(Value::string("prelude-map")))).collect(),
         ));
         let mut env = Env::EMPTY;
         assert_eq!(
             lookup("map", &env, &sig),
-            Some(&ValClos::string("prelude-map"))
+            Some(&Value::string("prelude-map"))
         );
-        env.bind("map".into(), binding(ValClos::int(3)));
-        assert_eq!(lookup("map", &env, &sig), Some(&ValClos::int(3)));
+        env.bind("map".into(), binding(Value::int(3)));
+        assert_eq!(lookup("map", &env, &sig), Some(&Value::int(3)));
         env.unset("map");
         assert_eq!(
             lookup("map", &env, &sig),
-            Some(&ValClos::string("prelude-map"))
+            Some(&Value::string("prelude-map"))
         );
     }
 }

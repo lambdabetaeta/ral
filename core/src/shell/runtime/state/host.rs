@@ -375,9 +375,8 @@ mod tests {
     #[test]
     fn worker_row_is_coherent_across_running_stopping_ready_and_consumed() {
         use crate::io::Streams;
-        use crate::ir::ValClos;
         use crate::shell::concurrency::HandleInner;
-        use crate::shell::runtime::{Done, End, Owner, WorkerId};
+        use crate::shell::runtime::{Done, End, Owner, Value, WorkerId};
 
         let mut shell = crate::test_helper::core_shell();
         shell.arm_worker_retention(4);
@@ -404,7 +403,7 @@ mod tests {
         assert_eq!(row.state, WorkerState::Running);
         assert_eq!(row.settled, None);
         assert_eq!(row.retention_left, None);
-        let _ = running_permit.finish(End::Ok(ValClos::UNIT));
+        let _ = running_permit.finish(End::Ok(Value::UNIT));
 
         // 2. Stopping: settled is None, retention_left is None even if settled_epoch is Some.
         let (stopping_h, stopping_permit) = make(2, "stopping");
@@ -422,12 +421,12 @@ mod tests {
         assert_eq!(row.retention_left, None);
 
         // Once stopping finishes, it becomes Consumed and worker_row returns None.
-        let _ = stopping_permit.finish(End::Ok(ValClos::UNIT));
+        let _ = stopping_permit.finish(End::Ok(Value::UNIT));
         assert!(shell.worker_row(&stopping_entry).is_none());
 
         // 3. Ready: settled is Some, retention_left reflects settled_epoch countdown.
         let (ready_h, ready_permit) = make(3, "ready");
-        let _ = ready_permit.finish(End::Ok(ValClos::int(7)));
+        let _ = ready_permit.finish(End::Ok(Value::int(7)));
         let ready_entry = WorkerEntry {
             handle: ready_h.clone(),
             owner: Owner::Session,

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 5921eff0
-generated_at_date: 2026-12-15
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
 

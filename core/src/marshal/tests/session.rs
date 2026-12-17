@@ -6,13 +6,13 @@ use crate::fact::{
     Count, DataStep, DecodeCause, DecodeFailure, JsonEncodeCause, ProtocolData, ProtocolFailure,
     Reason, ReservedVar,
 };
-use crate::ir::{Comp, CompKind, Env, Module, Phrase, Toplevel, Val, ValClos, View};
+use crate::ir::{Comp, CompKind, Module, Phrase, Toplevel, Val};
 use crate::marshal::{self, Marshalled, wire};
 use crate::shell::boot::BakedPrelude;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
-    BindingLease, Context, DefaultPolicy, FrameKind, HandlerEntry, HandlerFrame, HookName, HookSig,
-    Image, RawContext, Runtime, Shell, Terms,
+    BindingLease, Context, DefaultPolicy, Env, FrameKind, HandlerEntry, HandlerFrame, HookName,
+    HookSig, Image, RawContext, Runtime, Shell, Terms, Value, View,
 };
 use crate::source::{SourceFile, SourceOrigin, Spanned};
 use crate::sync::LockExt as _;
@@ -34,7 +34,7 @@ fn no_base(_: &str, _: &FreezeCtx) -> Result<GrantLayer, crate::Error> {
     panic!("only a Base grant consults the narrower")
 }
 
-fn run(shell: &mut Shell, source: impl Into<String>) -> ValClos {
+fn run(shell: &mut Shell, source: impl Into<String>) -> Value {
     shell
         .run(crate::protocol::Run::captured(
             source.into(),
@@ -43,6 +43,13 @@ fn run(shell: &mut Shell, source: impl Into<String>) -> ValClos {
         .expect_ran()
         .into_settled()
         .unwrap()
+}
+
+fn thunk_comp(value: &Value) -> &Arc<Comp> {
+    let View::Thunk { comp, .. } = value.view() else {
+        panic!("expected a block");
+    };
+    comp
 }
 
 fn parent() -> Shell {
@@ -139,7 +146,7 @@ fn assert_env(sent: &Env, received: &Env) {
     }
 }
 
-fn assert_value(sent: &ValClos, received: &ValClos) {
+fn assert_value(sent: &Value, received: &Value) {
     match (sent.view(), received.view()) {
         (View::Thunk { comp: a, env: ae }, View::Thunk { comp: b, env: be }) => {
             assert_eq!(a, b);
@@ -169,11 +176,11 @@ fn assert_frames(sent: &[HandlerFrame], received: &[HandlerFrame]) {
 
 fn cwd_grant() -> SpawnGrant {
     SpawnGrant::Restrict(
-        FOValue::try_from(&ValClos::map(vec![(
+        FOValue::try_from(&Value::map(vec![(
             "fs".into(),
-            ValClos::map(vec![(
+            Value::map(vec![(
                 "read".into(),
-                ValClos::list(vec![ValClos::variant("cwd", Some(ValClos::string(".")))]),
+                Value::list(vec![Value::variant("cwd", Some(Value::string(".")))]),
             )]),
         )]))
         .unwrap(),
@@ -222,7 +229,7 @@ fn the_whole_image_and_each_unfrozen_spawn_grant_round_trip() {
             grant, back_grant,
             "the codec does not freeze or resolve grants"
         );
-        let (comp, _) = back.env.get("blk").unwrap().block().unwrap();
+        let comp = thunk_comp(back.env.get("blk").unwrap());
         let span = comp.span.expect("the closure keeps its source span");
         assert_eq!(back.sources.get(span.file), sent.sources.get(span.file));
         assert!(back.sources.get(span.file).is_some());
@@ -350,15 +357,15 @@ fn a_linked_module_keeps_its_checked_top_and_origin_without_loading_again() {
     let bytes = parent.marshal(&SpawnGrant::Inherit).unwrap();
     std::fs::write(&file, "fail 'must not read this source'").unwrap();
     let mut child = Shell::child_of(runtime().into(), &bytes, no_base).unwrap();
-    let (before, _) = parent.env.get("linked").unwrap().block().unwrap();
-    let (after, _) = child.env.get("linked").unwrap().block().unwrap();
+    let before = thunk_comp(parent.env.get("linked").unwrap());
+    let after = thunk_comp(child.env.get("linked").unwrap());
     assert_eq!(
         before, after,
         "Use carries its checked module, including origin"
     );
     assert_eq!(
         run(&mut child, "let m = linked; return $m[n]"),
-        ValClos::int(7)
+        Value::int(7)
     );
 }
 
@@ -397,12 +404,12 @@ fn nested_linked_modules_round_trip_as_ir() {
     });
     parent.set_var(
         "nested".into(),
-        ValClos::thunk(comp.clone(), &Env::EMPTY),
+        Value::thunk(comp.clone(), &Env::EMPTY),
         scheme,
     );
     let (back, _) =
         marshal::read(&runtime(), &parent.marshal(&SpawnGrant::Inherit).unwrap()).unwrap();
-    assert_eq!(back.env.get("nested").unwrap().block().unwrap().0, &comp);
+    assert_eq!(thunk_comp(back.env.get("nested").unwrap()), &comp);
 }
 
 fn walk_comp(comp: &Comp, visit: &mut impl FnMut(&Comp)) {
@@ -412,6 +419,15 @@ fn walk_comp(comp: &Comp, visit: &mut impl FnMut(&Comp)) {
         CompKind::Bind { comp, rest, .. } | CompKind::Seq { first: comp, rest } => {
             walk_comp(comp, visit);
             walk_comp(rest, visit);
+        }
+        CompKind::If { then, else_, .. } => {
+            walk_comp(then, visit);
+            walk_comp(else_, visit);
+        }
+        CompKind::Case { arms, .. } => {
+            for arm in arms {
+                walk_comp(&arm.body, visit);
+            }
         }
         CompKind::Pipeline { stages } => {
             for stage in stages {
@@ -441,10 +457,10 @@ fn checker_written_capture_and_boundary_sites_keep_their_unit() {
     ] {
         let mut parent = parent();
         run(&mut parent, source);
-        let (before, _) = parent.env.get("f").unwrap().block().unwrap();
+        let before = thunk_comp(parent.env.get("f").unwrap());
         let bytes = parent.marshal(&SpawnGrant::Inherit).unwrap();
         let (back, _) = marshal::read(&runtime(), &bytes).unwrap();
-        let (after, _) = back.env.get("f").unwrap().block().unwrap();
+        let after = thunk_comp(back.env.get("f").unwrap());
         assert_eq!(before, after);
         let mut capture = false;
         let mut sites = Vec::new();
@@ -516,8 +532,10 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
     );
     assert!(matches!(*error.cause, DecodeCause::JsonShape(_)));
     let mut value = envelope();
-    value["context"]["handlers"] =
-        json!([{"entries": [["bad", {"not-a-value": null}]], "kind": "Within"}]);
+    value["context"]["handlers"] = json!([{
+        "entries": [["bad", {"tags": [], "foot": {"not-a-foot": null}}]],
+        "kind": "Within"
+    }]);
     let error = value_failure(&value);
     assert_eq!(
         error.path,
@@ -528,6 +546,7 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
             DataStep::Field("entries".into()),
             DataStep::Index(0usize.into()),
             DataStep::Index(1usize.into()),
+            DataStep::Field("foot".into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::UnknownTag(_)));
@@ -571,7 +590,7 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
     .unwrap();
     // Only the session root's bindings must carry schemes.
     let mut optional = value.clone();
-    optional["rows"] = json!([{"Env": [["bound", {"value": {"Closure": {"tags": [], "val": "Unit", "env": null}}}]]}]);
+    optional["rows"] = json!([{"Env": [["bound", {"value": {"tags": [], "foot": "Unit"}}]]}]);
     optional["env"] = json!(null);
     marshal::read(
         &crate::test_helper::core_runtime(),
@@ -734,15 +753,11 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
     raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
     value["handlers"] = json!([{"entries": [], "kind": "Within"}]);
     raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
-    for catch_all in [
-        json!({"Closure": {"tags": [], "val": "Unit", "env": null}}),
-        json!(null),
-    ] {
+    for catch_all in [json!({"tags": [], "foot": "Unit"}), json!(null)] {
         value["handlers"][0]["catch_all"] = catch_all;
         raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
     }
-    value["handlers"][0]["catch_all"] =
-        json!({"Closure": {"tags": [], "val": {"Float": f64::NAN.to_bits()}, "env": null}});
+    value["handlers"][0]["catch_all"] = json!({"tags": [], "foot": {"Float": f64::NAN.to_bits()}});
     let error = context_failure(&value);
     assert_eq!(
         error.path,
@@ -750,14 +765,14 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
             DataStep::Field("handlers".into()),
             DataStep::Index(0usize.into()),
             DataStep::Field("catch_all".into()),
-            DataStep::Payload("Closure".into()),
-            DataStep::Field("val".into()),
+            DataStep::Field("foot".into()),
             DataStep::Payload("Float".into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::FiniteBits(_)));
     value["handlers"][0]["catch_all"] = json!(null);
-    value["handlers"][0]["entries"] = json!([["handler", {"Closure": {"tags": [], "val": {"Float": f64::INFINITY.to_bits()}, "env": u32::MAX}}]]);
+    value["handlers"][0]["entries"] =
+        json!([["handler", {"tags": [], "foot": {"Float": f64::INFINITY.to_bits()}}]]);
     let error = context_failure(&value);
     assert_eq!(
         error.path,
@@ -767,15 +782,16 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
             DataStep::Field("entries".into()),
             DataStep::Index(0usize.into()),
             DataStep::Index(1usize.into()),
-            DataStep::Payload("Closure".into()),
-            DataStep::Field("val".into()),
+            DataStep::Field("foot".into()),
             DataStep::Payload("Float".into()),
         ]
     );
     assert!(
         matches!(*error.cause, DecodeCause::FiniteBits(cause) if cause.bits == Count::from_u64(f64::INFINITY.to_bits()))
     );
-    value["handlers"][0]["entries"][0][1]["Closure"]["val"] = json!({"Float": (-0.0f64).to_bits()});
+    value["handlers"][0]["entries"][0][1]["foot"] = json!({"Float": (-0.0f64).to_bits()});
+    raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
+    value["handlers"][0]["entries"][0][1]["foot"] = json!({"List": u32::MAX});
     raw_context(&serde_json::to_vec(&value).unwrap()).unwrap();
     assert!(
         matches!(
@@ -795,7 +811,7 @@ fn raw_context_frames_keep_tuple_payload_optional_and_containing_record_paths() 
 fn handler_and_spawn_grant_validation_keep_first_order_payload_paths() {
     for slot in ["entries", "catch_all"] {
         let mut value = envelope();
-        let invalid = json!({"Closure": {"tags": [], "val": {"Bytes": "!"}, "env": null}});
+        let invalid = json!({"tags": [], "foot": {"Bytes": "!"}});
         value["context"]["handlers"] = json!([{"entries": [], "kind": "Within"}]);
         let mut path = vec![
             DataStep::Field("context".into()),
@@ -813,8 +829,7 @@ fn handler_and_spawn_grant_validation_keep_first_order_payload_paths() {
             value["context"]["handlers"][0][slot] = invalid;
         }
         path.extend([
-            DataStep::Payload("Closure".into()),
-            DataStep::Field("val".into()),
+            DataStep::Field("foot".into()),
             DataStep::Payload("Bytes".into()),
         ]);
         let error = value_failure(&value);

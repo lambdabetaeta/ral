@@ -4,12 +4,12 @@
 //! `^name` and a path are always externals.
 
 use super::command::{Command, Request};
-use crate::ir::{CommandName, CommandWord, Env, ValClos};
-use crate::shell::runtime::{HandlerLookup, Shell, lookup};
+use crate::ir::{CommandName, CommandWord};
+use crate::shell::runtime::{Env, HandlerLookup, Shell, Value, lookup};
 
 /// What a command head names.
 pub(crate) enum Resolution {
-    Env(ValClos),
+    Env(Value),
     Handler(HandlerLookup),
     /// A program, not yet looked up.
     External(Command<Request>),

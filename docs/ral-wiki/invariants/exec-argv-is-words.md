@@ -2,7 +2,7 @@
 
 **Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that one declaration.**
 
-At the boundary `()`, a list, a map or record, a block, lambda or native, a handle and bytes are refused; a tagged value renders. Inside the shell every value but `()` renders, so a base frame, a handler arm and the trail take every shape (`echo [a: 1]` prints a map).
+At the boundary `()`, a list, a map or record, a block or native, a handle and bytes are refused; a tagged value renders. Inside the shell every value but `()` renders, so a base frame, a handler arm and the trail take every shape (`echo [a: 1]` prints a map).
 
 ## Why
 
@@ -11,7 +11,7 @@ A second statement of the refused set would drift until a user met one refusal a
 ## Where
 
 - `RefusedArg::of_head` (`core/src/ty/exec_arg.rs`), a wildcard-free match on a `Head`, is the declaration.
-- The spawn reads it in `check_argv` (`core/src/shell/exec/command.rs`) through `ValClos::heads`; the checker in `check_gates_and_errors` (`core/src/typecheck/generate.rs`) through `inspect_ty_head`.
+- The spawn reads it in `check_argv` (`core/src/shell/exec/command.rs`) through `Value::heads`; the checker in `check_gates_and_errors` (`core/src/typecheck/generate.rs`) through `inspect_ty_head`.
 - Pinned by `handled_external_keeps_its_gate_and_hint_after_scope_exit` (`core/src/typecheck/generate/call.rs`): a handled external keeps its gate, and the hint names the handler.
 
 ## See also

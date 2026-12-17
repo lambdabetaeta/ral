@@ -1,31 +1,30 @@
 //! Pure collection assembly.
 
 use crate::fact::{EvalFailure, Expected, Reason, ValueShape};
-use crate::ir::{Env, MapEntryV, Name, Val, ValClos, ValListElem, View};
-use crate::shell::runtime::{Break, Error, Settled, Signature};
+use crate::ir::{MapEntryV, Name, Val, ValListElem};
+use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
-/// Evaluated left to right; a spread shares its persistent node ([`crate::ir::ListRef::concat`]).
-pub(super) fn eval_list(
-    elems: &[ValListElem],
-    env: &Env,
-    sig: &Signature,
-) -> Result<ValClos, Error> {
+/// Evaluated left to right; `[head, ...$tail]` conses directly and spreads share persistent nodes.
+pub(super) fn eval_list(elems: &[ValListElem], env: &Env, sig: &Signature) -> Result<Value, Error> {
     use ValListElem::{Single, Spread};
 
-    let close = |elem: &Spanned<Val>| ValClos::close(&elem.item, env, sig);
-    elems
-        .iter()
-        .try_fold(ValClos::list(Vec::new()), |acc, elem| {
-            let View::List(items) = acc.view() else {
-                unreachable!("the accumulator is a list")
-            };
-            Ok(match elem {
-                Single(x) => items.snoc(close(x)?),
-                Spread(xs) => items.concat(close(xs)?.as_list("spread")?),
-            })
+    let close = |elem: &Spanned<Val>| Value::close(&elem.item, env, sig);
+    if let [Single(head), Spread(tail)] = elems {
+        let head = close(head)?;
+        let tail = close(tail)?;
+        return Ok(tail.as_list("spread")?.cons(head));
+    }
+    elems.iter().try_fold(Value::EMPTY_LIST, |acc, elem| {
+        let View::List(items) = acc.view() else {
+            unreachable!("the accumulator is a list")
+        };
+        Ok(match elem {
+            Single(x) => items.snoc(close(x)?),
+            Spread(xs) => items.concat(close(xs)?.as_list("spread")?),
         })
+    })
 }
 
 pub(super) fn eval_update(
@@ -33,35 +32,29 @@ pub(super) fn eval_update(
     fields: &[(Name, Spanned<Val>)],
     env: &Env,
     sig: &Signature,
-) -> Result<ValClos, Error> {
-    let mut result = BTreeMap::new();
+) -> Result<Value, Error> {
+    let mut seen = HashSet::with_capacity(fields.len());
+    let mut updates = Vec::with_capacity(fields.len());
     for (key, value) in fields {
-        if result.contains_key(key.as_ref()) {
+        if !seen.insert(key.as_ref()) {
             return Err(duplicate_key(key));
         }
-        result.insert(key.to_string(), ValClos::close(&value.item, env, sig)?);
+        updates.push((key.clone(), Value::close(&value.item, env, sig)?));
     }
-    let base = ValClos::close(&base.item, env, sig)?;
-    for (key, value) in base.as_map("spread")?.iter() {
-        result
-            .entry(key.to_string())
-            .or_insert_with(|| value.into_owned());
-    }
-    Ok(ValClos::map(result))
+    let base = Value::close(&base.item, env, sig)?;
+    Ok(base.as_map("spread")?.insert_many(updates))
 }
 
-pub(super) fn eval_map(
-    entries: &[MapEntryV],
-    env: &Env,
-    shell: &crate::shell::runtime::Shell,
-) -> Settled<ValClos> {
+pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settled<Value> {
     let sig = shell.sig();
-    let mut explicit = std::collections::HashSet::new();
-    let mut result = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut duplicate = None;
+    let mut explicit = Vec::new();
+    let mut spreads = Vec::new();
     for entry in entries {
         match entry {
             MapEntryV::Entry(key, value) => {
-                let formed = ValClos::close(&key.item, env, sig)
+                let formed = Value::close(&key.item, env, sig)
                     .map_err(|error| Break::from(error).locate("map", key.span, shell))?;
                 let View::String(label) = formed.view() else {
                     return Err(Break::from(
@@ -69,29 +62,41 @@ pub(super) fn eval_map(
                     )
                     .locate("map", key.span, shell));
                 };
-                let label = label.to_string();
-                if !explicit.insert(label.clone()) {
-                    return Err(Break::from(duplicate_key(&label)).locate("map", key.span, shell));
+                let label: Name = label.as_str().into();
+                if !seen.insert(label.clone()) && duplicate.is_none() {
+                    duplicate = Some((label.clone(), key.span));
                 }
-                let value = ValClos::close(&value.item, env, sig)
+                let value = Value::close(&value.item, env, sig)
                     .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                result.insert(label, value);
+                explicit.push((label, value));
             }
             MapEntryV::Spread(value) => {
-                let formed = ValClos::close(&value.item, env, sig)
+                let formed = Value::close(&value.item, env, sig)
                     .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                let map = formed
+                formed
                     .as_map("spread")
                     .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                for (key, value) in map.iter() {
-                    result
-                        .entry(key.to_string())
-                        .or_insert_with(|| value.into_owned());
-                }
+                spreads.push(formed);
             }
         }
     }
-    Ok(ValClos::map(result))
+    if let Some((label, span)) = duplicate {
+        return Err(Break::from(duplicate_key(&label)).locate("map", span, shell));
+    }
+    let mut result = spreads
+        .into_iter()
+        .reduce(|acc, extra| match (acc.view(), extra.view()) {
+            (View::Map(left), View::Map(right)) => left.union(right),
+            _ => unreachable!("spreads were validated as maps above"),
+        })
+        .unwrap_or(Value::EMPTY_MAP);
+    if !explicit.is_empty() {
+        let View::Map(map) = result.view() else {
+            unreachable!("the accumulator is a map")
+        };
+        result = map.insert_many(explicit);
+    }
+    Ok(result)
 }
 
 fn duplicate_key(key: &str) -> Error {

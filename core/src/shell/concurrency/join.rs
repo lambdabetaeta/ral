@@ -13,8 +13,7 @@ use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
 use crate::fact::{OperationState, Reason, StateFailure};
 use crate::io::{Retained, Streams};
-use crate::ir::ValClos;
-use crate::shell::runtime::{Owner, Settled, Shell};
+use crate::shell::runtime::{Owner, Settled, Shell, Value};
 use std::time::Duration;
 
 /// Replay what the worker wrote, in the awaiter's own sinks: stdout, then
@@ -52,7 +51,7 @@ fn already_claimed(verb: &str) -> Error {
 }
 
 /// Exact await of a claimed result: replay, then conclude.
-fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Settled<ValClos> {
+fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Settled<Value> {
     replay(handle, &settle.written, shell)?;
     settle.end.into_settled()
 }
@@ -95,7 +94,7 @@ fn claim_first(
 /// Block until `handle` finishes, then, if this caller claims it, behave as if
 /// its block had run here.  `None` if another claimer has it: the owner's
 /// join, which skips such a child.
-pub(crate) fn join(handle: &HandleInner, shell: &mut Shell) -> Settled<Option<ValClos>> {
+pub(crate) fn join(handle: &HandleInner, shell: &mut Shell) -> Settled<Option<Value>> {
     claim_first(std::slice::from_ref(handle), shell)?
         .map(|(_, settle)| exact(handle, settle, shell))
         .transpose()
@@ -117,11 +116,7 @@ pub(crate) fn outlive(shell: &mut Shell) -> Settled<()> {
 }
 
 /// [`join`], for a caller to whom another claimer is `verb`'s failure.
-pub(crate) fn await_handle(
-    handle: &HandleInner,
-    verb: &str,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub(crate) fn await_handle(handle: &HandleInner, verb: &str, shell: &mut Shell) -> Settled<Value> {
     join(handle, shell)?.ok_or_else(|| already_claimed(verb).into())
 }
 
@@ -130,11 +125,7 @@ pub(crate) fn await_handle(
 /// returns, nothing it was given still runs on (within the grace).  A handle
 /// claimed by another is skipped for the result; with every one claimed, it
 /// fails.
-pub(crate) fn race(
-    handles: &[HandleInner],
-    grace: Duration,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub(crate) fn race(handles: &[HandleInner], grace: Duration, shell: &mut Shell) -> Settled<Value> {
     let first = claim_first(handles, shell);
     // Whatever ends the wait, nothing given to `race` runs on past it.
     stop_and_drain(handles, grace);

@@ -12,8 +12,7 @@
 //! `[String] → Command`, with no type rule to supply.
 
 use crate::builtin::{BuiltinBody, BuiltinEntry};
-use crate::ir::ValClos;
-use crate::shell::runtime::{Break, Mooring, Settled, Shell};
+use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
 use crate::typecheck::builtins::{BuiltinDiagnostic, scheme};
 use std::borrow::Cow;
 
@@ -84,11 +83,11 @@ macro_rules! builtin_registry {
                 $(#[$meta])*
                 #[allow(non_snake_case)]
                 pub(super) fn $variant(
-                    args: &[ValClos],
+                    args: &[Value],
                     mooring: &Mooring,
                     shell: &mut Shell,
-                ) -> Settled<ValClos> {
-                    let inner: fn(&[ValClos], &Mooring, &mut Shell) -> Settled<ValClos> = $call;
+                ) -> Settled<Value> {
+                    let inner: fn(&[Value], &Mooring, &mut Shell) -> Settled<Value> = $call;
                     inner(args, mooring, shell)
                 }
             )+
@@ -245,6 +244,9 @@ builtin_registry! {
         doc: "from-lines  — decode the channel to a list of lines, lossy on invalid UTF-8: a line ends at `\\n` or `\\r\\n`, the last need not end, and a lone `\\r` is text.",
         diagnostic: BuiltinDiagnostic::Decoder,
         call: |args, _mooring, shell| codecs::builtin_from_lines(args, shell), },
+    BytesToString { names: ["bytes-to-string"], ty: scheme::bytes_to_string,
+        doc: "bytes-to-string <bytes>  — decode `Bytes`, such as a `poll` result's `stdout`, into a String. Usage: `bytes-to-string $s[stdout]`.",
+        call: |args, _mooring, _shell| codecs::builtin_bytes_to_string(args), },
     ToBytes { names: ["to-bytes"], ty: scheme::to_bytes,
         doc: "to-bytes <bytes>  — pass a Bytes value through to the byte channel; the inverse of from-bytes.",
         call: |args, _mooring, shell| codecs::builtin_to_bytes(args, shell), },
@@ -377,7 +379,7 @@ builtin_registry! {
     // `ral::repl::plugin::ed_builtins::ED_BUILTINS`.
     AnsiOk { names: ["_ansi-ok"], ty: scheme::pure_bool,
         doc: "_ansi-ok  — true if stdout supports ANSI colour (respects NO_COLOR / non-tty).",
-        call: |_args, _mooring, _shell| Ok(ValClos::bool(crate::io::terminal::ui_color())), },
+        call: |_args, _mooring, _shell| Ok(Value::bool(crate::io::terminal::ui_color())), },
 }
 
 /// The argv half of core's manifest: names that take an argv rather than

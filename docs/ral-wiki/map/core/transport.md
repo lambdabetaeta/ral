@@ -1,7 +1,7 @@
 ---
-generated_at_commit: f9b643be
-generated_at_date: 2026-12-15
-covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/, core/src/ir/value/first_order.rs]
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
+covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
 # Map: core / transport
@@ -21,14 +21,14 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
   - `Structural<T>` — a plain serde representation, decoded and encoded as it stands: naming it is the caller's audit that it has no semantic validator, which would panic the decoder, and a total `Serialize`.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed value pastes back as itself ([[map/core/syntax|syntax]]).
-- `ir/value/first_order.rs` — between `ValClos` and `FOValue`: `FOValue::walk` is a value closure's token source fed to `assemble`, so `TryFrom<&ValClos>` refuses a block, function or handle with `NotData` and `FOValue::scrubbed` writes it as an opaque placeholder; `Assemble for Val` makes `From<FOValue> for ValClos`, where a map's repeated key keeps its last value.
+- Conversion between `Value` and `FOValue` lives in `shell/runtime/value/first_order.rs` ([[map/core/shell-state|shell-state]]).
 
 ## Marshalled parent
 
 - `marshal.rs` — `Marshalled`, one JSON document over a parent's `Image` and a spawn's `SpawnGrant`; `write` and `read`; the host relays it unread. `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
-- `marshal/wire.rs` — the row family `Wire`, generic over a leaf representation: the writer emits runtime leaves, the reader decodes raw leaves, with one spelling.
-- `marshal/write.rs` — one borrowed walk emits rows dependencies-first; writing refuses only a non-Unicode cwd ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
-- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs in one pass: `admit_val`, `admit_comp` and `admit_module` rebuild each node through its constructor, schemes and sites through their own checks. Row `i` refers only to rows `j < i`; builtins resolve through Σ; handles arrive withheld.
+- `marshal/wire.rs` — flat-DAG `Wire` (`Row::{Env, List, Map}`, `WireValue { tags, foot }`, `Foot`), generic over `D: IrData`: the writer emits `RuntimeData`, the reader decodes `RawData`, with one spelling.
+- `marshal/write.rs` — one borrowed iterative walk (`NodeKey::{Env, List, Map, Supplied}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines; writing refuses only a non-Unicode cwd ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
+- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs rows in wire order: `admit_val`, `admit_comp` and `admit_module` rebuild pure-syntax IR through its constructors, schemes and sites through their own checks. Row `i` refers only to rows `j < i` of the expected `RowKind`; map rows validate ascending distinct keys; builtins resolve through Σ (refusing empty or saturated `supplied` rows as `SaturatedBuiltin`); handles arrive withheld.
 
 ## Spawn grant
 

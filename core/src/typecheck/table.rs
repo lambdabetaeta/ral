@@ -828,30 +828,30 @@ mod tests {
 
     #[test]
     fn contracts_reach_decoder_sites_before_freezing() {
-        use crate::ir::ValClos;
         use crate::ir::{CompKind, Phrase};
+        use crate::shell::runtime::Value;
         use crate::ty::Fixings;
         for (form, returned, accepted, (refused, pointer), use_text) in [
             (
                 Form::Rc,
                 rc_source(&[("umask", "$d")]),
-                ValClos::variant("set", Some(ValClos::string("022"))),
-                (ValClos::int(5), ""),
+                Value::variant("set", Some(Value::string("022"))),
+                (Value::int(5), ""),
                 "$d",
             ),
             (
                 Form::Rc,
                 rc_source(&[("handlers", "[:, foo: { |a| return $d }]")]),
-                ValClos::UNIT,
-                (ValClos::int(5), ""),
+                Value::UNIT,
+                (Value::int(5), ""),
                 "return $d",
             ),
             (
                 Form::Rc,
                 rc_source(&[("env", "$d")]),
-                ValClos::map([("A".into(), ValClos::string("1"))]),
+                Value::map([("A".into(), Value::string("1"))]),
                 // An outer-map check alone would let this entry through.
-                (ValClos::map([("A".into(), ValClos::int(1))]), "/A"),
+                (Value::map([("A".into(), Value::int(1))]), "/A"),
                 "$d",
             ),
             (
@@ -860,8 +860,8 @@ mod tests {
                     "plugins",
                     "[[name: $d, handlers: [:], hooks: [], keybindings: []]]",
                 )]),
-                ValClos::string("p"),
-                (ValClos::int(5), ""),
+                Value::string("p"),
+                (Value::int(5), ""),
                 "$d",
             ),
         ] {

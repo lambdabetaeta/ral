@@ -448,7 +448,7 @@ impl EvalFailure {
             ],
             Self::Apply(cause) => vec![
                 match cause.operation {
-                    CallOrForce::Call => "only Blocks, Lambdas, and natives can be called",
+                    CallOrForce::Call => "only blocks and natives can be called",
                     CallOrForce::Force => "wrap in a block: !{ expr }",
                 }
                 .into(),

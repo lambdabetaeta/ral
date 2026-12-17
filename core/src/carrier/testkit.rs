@@ -187,7 +187,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
 /// A real engine-side enquiry builtin, for provenance/report fixtures.
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
-    use crate::ir::ValClos;
+    use crate::shell::runtime::Value;
     use crate::typecheck::builtins::{pure, thunk};
     let mut runtime = crate::HostSurface::default().runtime(spec.terminal)?;
     let entry = BuiltinEntry::new(
@@ -196,7 +196,7 @@ pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
         "test-only: ask the host",
         BuiltinBody::Captured(std::sync::Arc::new(|_, mooring, shell| {
             shell.enquire(mooring, crate::data::FOValue::Unit)?;
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })),
     );
     runtime.install_captured_builtins(&vec![entry].into());

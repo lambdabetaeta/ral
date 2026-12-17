@@ -119,14 +119,14 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     let tilde = Spanned::synthetic(CompKind::Tilde(TildePath { suffix: None }));
     let if_ = Spanned::synthetic(CompKind::If {
         cond: Spanned::synthetic(var("r_if_cond")),
-        then: svar("r_if_then"),
-        else_: svar("r_if_else"),
+        then: ret("r_if_then"),
+        else_: ret("r_if_else"),
     });
     let case = Spanned::synthetic(CompKind::Case {
         scrutinee: Spanned::synthetic(var("r_case_scrutinee")),
         arms: vec![CaseArm {
             tag: Spanned::synthetic("some".into()),
-            body: svar("r_case_arm_body"),
+            body: ret("r_case_arm_body"),
         }],
     });
 
@@ -179,7 +179,6 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         Spanned::synthetic(Val::Int(1)),
         Spanned::synthetic(Val::Float(Finite::new(1.0).expect("finite"))),
         Spanned::synthetic(Val::Bool(true)),
-        Spanned::synthetic(Val::Bytes(vec![0, 128, 255].into())),
         svar("r_list_single"),
     ])));
     let val_record = Spanned::synthetic(CompKind::Return(Val::record(vec![(
@@ -219,11 +218,6 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         top: toplevel(vec![run(ret("module_own_reference"))]),
         origin: SourceOrigin::named("linked module"),
     })));
-
-    let builtin = Spanned::synthetic(CompKind::Builtin {
-        builtin: "r_builtin".into(),
-        args: vec!["r_builtin_arg_first".into(), "r_builtin_arg_second".into()].into(),
-    });
 
     // No single `CompKind` holds an arbitrary list of sub-`Comp`s to
     // wrap all of the above in one tree, so each is walked on its own
@@ -270,21 +264,15 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         Arc::new(capture),
         Arc::new(decode),
         Arc::new(use_module),
-        Arc::new(builtin),
     ]
 }
 
 #[test]
-fn wire_variants_round_trip_and_delta_does_not_serialize() {
+fn wire_variants_round_trip() {
     for node in &every_variant() {
-        let bytes = postcard::to_allocvec(node);
-        if matches!(node.item, CompKind::Builtin { .. }) {
-            assert!(bytes.is_err(), "δ is not wire syntax");
-        } else {
-            let decoded: Arc<Comp> =
-                postcard::from_bytes(&bytes.expect("serialize IR")).expect("deserialize IR");
-            assert_eq!(node, &decoded);
-        }
+        let bytes = postcard::to_allocvec(node).expect("serialize IR");
+        let decoded: Arc<Comp> = postcard::from_bytes(&bytes).expect("deserialize IR");
+        assert_eq!(node, &decoded);
     }
 }
 
@@ -365,9 +353,6 @@ fn referenced_names_walks_every_variant() {
         "r_thunk_body",
         "r_capture_body",
         "r_decode_body",
-        "r_builtin",
-        "r_builtin_arg_first",
-        "r_builtin_arg_second",
     ];
 
     for name in expected {
@@ -405,17 +390,19 @@ fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
     )
 }
 
-/// A list node serialises to its shape alone, and decodes with the same
+/// A node serialises to its shape alone, and decodes with the same
 /// occ it was built with.
 #[test]
 fn a_node_crosses_the_wire_as_its_shape() {
-    let items = [svar("a"), svar("a"), svar("b")];
-    let shape_wire = serde_json::to_string(&items).expect("serialize shape");
-    let node = ListNode::new(items.map(Element::from).into());
+    let body = Arc::new(Spanned::synthetic(CompKind::Prim(Prim::Concat(
+        vec![var("a"), var("a"), var("b")].into(),
+    ))));
+    let shape_wire = serde_json::to_string(&body).expect("serialize shape");
+    let node = ThunkNode::new(body);
     let wire = serde_json::to_string(&node).expect("serialize node");
     assert_eq!(wire, shape_wire, "the wire carries the shape alone");
 
-    let decoded: Arc<ListNode> = serde_json::from_str(&wire).expect("deserialize node");
+    let decoded: Arc<ThunkNode> = serde_json::from_str(&wire).expect("deserialize node");
     assert_eq!(decoded.occ(), node.occ());
 }
 

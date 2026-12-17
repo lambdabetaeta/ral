@@ -33,11 +33,11 @@ fn variant_with(u: &mut Unifier, cases: &[(&str, TyId)], tail: RowId) -> TyId {
     u.variant(row)
 }
 
-fn map(entries: &[(&str, ValClos)]) -> ValClos {
-    ValClos::map(entries.iter().map(|(k, v)| ((*k).to_owned(), v.clone())))
+fn map(entries: &[(&str, Value)]) -> Value {
+    Value::map(entries.iter().map(|(k, v)| ((*k).to_owned(), v.clone())))
 }
 
-fn refusal(site: &Site, value: &ValClos) -> String {
+fn refusal(site: &Site, value: &Value) -> String {
     site.admit(value, &Fixings::default())
         .expect_err("the value must be refused")
         .to_string()
@@ -45,7 +45,7 @@ fn refusal(site: &Site, value: &ValClos) -> String {
 
 #[test]
 fn a_withheld_handle_keeps_its_type_but_is_not_data() {
-    let handle = ValClos::withheld("child job");
+    let handle = Value::withheld("child job");
     assert!(
         ground(&Ty::handle(crate::ty::Grade::Value, Ty::int()))
             .admit(&handle, &Fixings::default())
@@ -53,7 +53,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
     );
     let mut u = Unifier::new();
     let data = u.fresh_kinded(Kind::Data);
-    let value = ValClos::list(vec![ValClos::variant("job", Some(handle))]);
+    let value = Value::list(vec![Value::variant("job", Some(handle))]);
     let mismatch = site(&u, data)
         .admit(&value, &Fixings::default())
         .expect_err("a withheld handle is still not data");
@@ -61,7 +61,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
     assert_eq!(
         mismatch.failure.cause,
         AdmissionCause::Uses(AdmissionUses {
-            found: ValClos::withheld("child job").found(),
+            found: Value::withheld("child job").found(),
             expected: Expected::Kind(Kind::Data.into()),
         })
     );
@@ -74,14 +74,12 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
             let s = site(&u, data);
             let depth = 10_000;
             let tagged = |terminal| {
-                (0..depth).fold(terminal, |payload, _| {
-                    ValClos::variant("job", Some(payload))
-                })
+                (0..depth).fold(terminal, |payload, _| Value::variant("job", Some(payload)))
             };
-            let value = ValClos::list(vec![
-                tagged(ValClos::UNIT),
-                tagged(ValClos::withheld("first job")),
-                ValClos::withheld("later job"),
+            let value = Value::list(vec![
+                tagged(Value::UNIT),
+                tagged(Value::withheld("first job")),
+                Value::withheld("later job"),
             ]);
             let mismatch = s.admit(&value, &Fixings::default()).unwrap_err();
             assert_eq!(
@@ -91,7 +89,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
             assert_eq!(
                 mismatch.failure.cause,
                 AdmissionCause::Uses(AdmissionUses {
-                    found: ValClos::withheld("first job").found(),
+                    found: Value::withheld("first job").found(),
                     expected: Expected::Kind(Kind::Data.into()),
                 })
             );
@@ -104,7 +102,7 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
 #[test]
 fn a_key_with_a_slash_or_a_tilde_is_escaped_in_its_pointer() {
     let ty = Ty::map(Ty::int());
-    let value = map(&[("a/b~c", ValClos::string("x"))]);
+    let value = map(&[("a/b~c", Value::string("x"))]);
     assert!(refusal(&ground(&ty), &value).contains("`/a~1b~0c`"));
 }
 
@@ -113,7 +111,7 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
     let mut u = Unifier::new();
     let tail = u.fresh_row();
     let int = u.int();
-    let value = map(&[("a", ValClos::int(1)), ("extra", ValClos::bool(true))]);
+    let value = map(&[("a", Value::int(1)), ("extra", Value::bool(true))]);
     let open = record_with(&mut u, &[("a", int)], tail);
     assert!(site(&u, open).admit(&value, &Fixings::default()).is_ok());
     let closed = closed_record(&[("a", Ty::int())]);
@@ -132,18 +130,18 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
                 let unit = u.unit();
                 let row = record_with(&mut u, &[("a", int)], tail);
                 let tags = variant_with(&mut u, &[("known", unit)], tail);
-                for terminal in [ValClos::UNIT, ValClos::withheld("hidden job")] {
+                for terminal in [Value::UNIT, Value::withheld("hidden job")] {
                     let is_unit = matches!(terminal.view(), View::Unit);
                     let payload = (0..depth).fold(terminal, |payload, _| {
-                        ValClos::variant("unknown", Some(payload))
+                        Value::variant("unknown", Some(payload))
                     });
                     for (ty, value, prefix) in [
                         (
                             row,
-                            map(&[("a", ValClos::int(1)), ("extra/~", payload.clone())]),
+                            map(&[("a", Value::int(1)), ("extra/~", payload.clone())]),
                             "/extra~1~0",
                         ),
-                        (tags, ValClos::variant("other", Some(payload)), "/payload"),
+                        (tags, Value::variant("other", Some(payload)), "/payload"),
                     ] {
                         let root = u.fresh_ty();
                         u.unify_ty(root, ty).unwrap();
@@ -158,7 +156,7 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
                             assert_eq!(
                                 mismatch.failure.cause,
                                 AdmissionCause::Uses(AdmissionUses {
-                                    found: ValClos::withheld("hidden job").found(),
+                                    found: Value::withheld("hidden job").found(),
                                     expected: Expected::Kind(Kind::Data.into()),
                                 })
                             );
@@ -182,25 +180,22 @@ fn a_kinded_variable_admits_only_its_heads() {
     let s = site(&u, list);
     assert!(
         s.admit(
-            &ValClos::list(vec![
-                ValClos::int(1),
-                ValClos::float(crate::data::Finite::new(2.5).expect("finite"))
+            &Value::list(vec![
+                Value::int(1),
+                Value::float(crate::data::Finite::new(2.5).expect("finite"))
             ]),
             &Fixings::default()
         )
         .is_ok()
     );
     let mismatch = s
-        .admit(
-            &ValClos::list(vec![ValClos::string("x")]),
-            &Fixings::default(),
-        )
+        .admit(&Value::list(vec![Value::string("x")]), &Fixings::default())
         .unwrap_err();
     assert_eq!(mismatch.failure.pointer, "/0");
     assert_eq!(
         mismatch.failure.cause,
         AdmissionCause::Uses(AdmissionUses {
-            found: ValClos::string("x").found(),
+            found: Value::string("x").found(),
             expected: Expected::Kind(Kind::Number.into())
         })
     );
@@ -214,7 +209,7 @@ fn a_free_variable_admits_anything_a_parametric_use_could_hold() {
     let s = site(&u, list);
     assert!(
         s.admit(
-            &ValClos::list(vec![ValClos::int(1), ValClos::string("a")]),
+            &Value::list(vec![Value::int(1), Value::string("a")]),
             &Fixings::default()
         )
         .is_ok()
@@ -231,17 +226,17 @@ fn a_comparable_variable_is_fixed_to_numbers_or_to_text() {
     assert!(
         s.admit(
             &map(&[
-                ("a", ValClos::int(1)),
+                ("a", Value::int(1)),
                 (
                     "c",
-                    ValClos::float(crate::data::Finite::new(2.5).expect("finite"))
+                    Value::float(crate::data::Finite::new(2.5).expect("finite"))
                 )
             ]),
             &Fixings::default()
         )
         .is_ok()
     );
-    let mixed = map(&[("a", ValClos::int(1)), ("c", ValClos::string("x"))]);
+    let mixed = map(&[("a", Value::int(1)), ("c", Value::string("x"))]);
     let mismatch = s.admit(&mixed, &Fixings::default()).unwrap_err();
     assert_eq!(mismatch.failure.pointer, "/c");
     assert_eq!(
@@ -261,9 +256,9 @@ fn fixings_are_shared_by_every_site_of_a_unit() {
     let (unit, fixings) = (UnitId::fresh(), Fixings::default());
     let first = u.snapshot_site(v, unit);
     let second = u.snapshot_site(v, unit);
-    assert!(first.admit(&ValClos::int(1), &fixings).is_ok());
+    assert!(first.admit(&Value::int(1), &fixings).is_ok());
     let refused = second
-        .admit(&ValClos::string("x"), &fixings)
+        .admit(&Value::string("x"), &fixings)
         .expect_err("the unit's variable is fixed to numbers");
     assert!(refused.to_string().contains("compares them"));
 }
@@ -274,8 +269,8 @@ fn a_unit_fixes_independently_in_two_stores() {
     let v = weak_comparable(&mut u);
     let s = site(&u, v);
     let (one, other) = (Fixings::default(), Fixings::default());
-    assert!(s.admit(&ValClos::int(1), &one).is_ok());
-    assert!(s.admit(&ValClos::string("x"), &other).is_ok());
+    assert!(s.admit(&Value::int(1), &one).is_ok());
+    assert!(s.admit(&Value::string("x"), &other).is_ok());
 }
 
 #[test]
@@ -287,7 +282,7 @@ fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
     let s = site(&u, v);
     let nested = map(&[("a", map(&[("b", map(&[]))]))]);
     assert!(s.admit(&nested, &Fixings::default()).is_ok());
-    let leaf = map(&[("a", map(&[("b", ValClos::int(1))]))]);
+    let leaf = map(&[("a", map(&[("b", Value::int(1))]))]);
     let mismatch = s.admit(&leaf, &Fixings::default()).unwrap_err();
     assert_eq!(mismatch.failure.pointer, "/a/b");
     assert_eq!(
@@ -301,11 +296,11 @@ fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
 
 #[test]
 fn a_json_number_keeps_its_kind_at_a_ground_site() {
-    let float = refusal(&ground(&Ty::float()), &ValClos::int(3));
+    let float = refusal(&ground(&Ty::float()), &Value::int(3));
     assert!(float.contains("the integer 3") && float.contains("a float"));
     let int = ground(&Ty::int())
         .admit(
-            &ValClos::float(crate::data::Finite::new(2.5).expect("finite")),
+            &Value::float(crate::data::Finite::new(2.5).expect("finite")),
             &Fixings::default(),
         )
         .expect_err("a fraction is not an Int");
@@ -319,11 +314,11 @@ fn a_json_number_keeps_its_kind_at_a_ground_site() {
 fn a_variant_site_needs_a_tag_of_its_row() {
     let ty = closed_variant(&[("none", Ty::unit()), ("some", Ty::int())]);
     let s = ground(&ty);
-    let some = ValClos::variant("some", Some(ValClos::int(1)));
+    let some = Value::variant("some", Some(Value::int(1)));
     assert!(s.admit(&some, &Fixings::default()).is_ok());
-    let none = ValClos::variant("none", None);
+    let none = Value::variant("none", None);
     assert!(s.admit(&none, &Fixings::default()).is_ok());
-    let other = ValClos::variant("other", None);
+    let other = Value::variant("other", None);
     assert!(
         matches!(s.admit(&other, &Fixings::default()).unwrap_err().failure.cause, AdmissionCause::Uses(AdmissionUses { expected: Expected::Tags(tags), found: Found::Variant(label) }) if tags == ["none", "some"] && label == "other")
     );
@@ -353,9 +348,9 @@ fn a_variant_site_needs_a_tag_of_its_row() {
             let s = site(&u, recursive);
             let depth = 10_000;
             for (terminal, expected_failure) in [
-                (ValClos::variant("stop", None), None),
+                (Value::variant("stop", None), None),
                 (
-                    ValClos::variant("other", None),
+                    Value::variant("other", None),
                     Some((
                         depth,
                         Found::Variant("other".into()),
@@ -363,11 +358,11 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                     )),
                 ),
                 (
-                    ValClos::variant("more", None),
+                    Value::variant("more", None),
                     Some((depth + 1, Found::Unit, Expected::Shape(ValueShape::Variant))),
                 ),
                 (
-                    ValClos::variant("stop", Some(ValClos::variant("other", None))),
+                    Value::variant("stop", Some(Value::variant("other", None))),
                     Some((
                         depth + 1,
                         Found::Variant("other".into()),
@@ -375,9 +370,8 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                     )),
                 ),
             ] {
-                let value = (0..depth).fold(terminal, |payload, _| {
-                    ValClos::variant("more", Some(payload))
-                });
+                let value =
+                    (0..depth).fold(terminal, |payload, _| Value::variant("more", Some(payload)));
                 let result = s.admit(&value, &Fixings::default());
                 if let Some((steps, found, expected)) = expected_failure {
                     let mismatch = result.unwrap_err();
@@ -401,10 +395,10 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 let empty = u.empty_row();
                 let var_ty = variant_with(&mut u, &[("some", payload_ty)], empty);
                 u.unify_ty(root, var_ty).unwrap();
-                let payload = (0..depth).fold(ValClos::withheld("hidden job"), |payload, _| {
-                    ValClos::variant("more", Some(payload))
+                let payload = (0..depth).fold(Value::withheld("hidden job"), |payload, _| {
+                    Value::variant("more", Some(payload))
                 });
-                let value = ValClos::variant("some", Some(payload));
+                let value = Value::variant("some", Some(payload));
                 let result = site(&u, root).admit(&value, &Fixings::default());
                 if kind == Kind::Any {
                     result.unwrap();
@@ -412,7 +406,7 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 }
                 let mismatch = result.unwrap_err();
                 let (steps, found) = if kind == Kind::Data {
-                    (depth + 1, ValClos::withheld("hidden job").found())
+                    (depth + 1, Value::withheld("hidden job").found())
                 } else {
                     (1, Found::Variant("more".into()))
                 };
@@ -433,11 +427,11 @@ fn a_variant_site_needs_a_tag_of_its_row() {
             let var_ty = variant_with(&mut u, &[("more", recursive), ("value", comparable)], empty);
             u.unify_ty(recursive, var_ty).unwrap();
             let tagged = |terminal| {
-                (0..depth).fold(ValClos::variant("value", Some(terminal)), |payload, _| {
-                    ValClos::variant("more", Some(payload))
+                (0..depth).fold(Value::variant("value", Some(terminal)), |payload, _| {
+                    Value::variant("more", Some(payload))
                 })
             };
-            let value = ValClos::list(vec![tagged(ValClos::int(1)), tagged(ValClos::string("x"))]);
+            let value = Value::list(vec![tagged(Value::int(1)), tagged(Value::string("x"))]);
             let list = u.list(recursive);
             let mismatch = site(&u, list)
                 .admit(&value, &Fixings::default())
@@ -467,7 +461,7 @@ fn the_witness_is_the_use_that_fixed_the_structure() {
     let int = u.int();
     u.unify_ty(v, int).expect("a free variable meets Int");
     let mismatch = site(&u, v)
-        .admit(&ValClos::string("x"), &Fixings::default())
+        .admit(&Value::string("x"), &Fixings::default())
         .expect_err("text is not an Int");
     assert_eq!(mismatch.witness(), Some(at));
     let Break::Error(error) = mismatch.refusal("from-json") else {
@@ -499,34 +493,37 @@ fn a_site_round_trips_with_its_unit() {
     assert_eq!(a2.graph, a.graph);
     assert_eq!((a2.unit, b2.unit), (unit, unit));
     let fixings = Fixings::default();
-    assert!(a2.admit(&ValClos::int(1), &fixings).is_ok());
-    assert!(b2.admit(&ValClos::string("x"), &fixings).is_err());
+    assert!(a2.admit(&Value::int(1), &fixings).is_ok());
+    assert!(b2.admit(&Value::string("x"), &fixings).is_err());
 }
 
 #[test]
 fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
     use crate::data::datum::Datum as _;
     use crate::fact::Reason;
-    use crate::ir::{Binding, Env, Val};
-    use crate::shell::runtime::Signature;
+    use crate::ir::{Node, Val};
+    use crate::shell::runtime::{Binding, Env, Signature};
     use crate::source::Spanned;
+    use std::collections::BTreeMap;
 
     let mut env = Env::EMPTY;
     env.bind(
         "size".into(),
         Binding {
-            value: ValClos::string("wrong"),
+            value: Value::string("wrong"),
             scheme: None,
         },
     );
-    let literal = Val::list(vec![Spanned::synthetic(Val::record(vec![(
-        "size".into(),
-        Spanned::synthetic(Val::Variable("size".into())),
-    )]))]);
+    let literal = Val::List(Box::new([Spanned::synthetic(Val::Record(Node::new(
+        BTreeMap::from([(
+            "size".into(),
+            Spanned::synthetic(Val::Variable("size".into())),
+        )]),
+    )))]));
     let ty = Ty::list(closed_record(&[("size", Ty::int())]));
     for value in [
-        ValClos::list(vec![map(&[("size", ValClos::string("wrong"))])]),
-        ValClos::close(&literal, &env, &Signature::default()).unwrap(),
+        Value::list(vec![map(&[("size", Value::string("wrong"))])]),
+        Value::close(&literal, &env, &Signature::default()).unwrap(),
     ] {
         let mismatch = ground(&ty).admit(&value, &Fixings::default()).unwrap_err();
         let failure = mismatch.failure().clone();
@@ -534,7 +531,7 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         assert_eq!(
             failure.cause,
             AdmissionCause::Uses(AdmissionUses {
-                found: ValClos::string("wrong").found(),
+                found: Value::string("wrong").found(),
                 expected: Expected::Shape(ValueShape::Int),
             })
         );
@@ -557,7 +554,7 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
     assert_eq!(missing.failure.cause, AdmissionCause::NoField("a".into()));
     assert_eq!(missing.failure.pointer, "");
     let extra = ground(&closed_record(&[]))
-        .admit(&map(&[("a", ValClos::int(1))]), &Fixings::default())
+        .admit(&map(&[("a", Value::int(1))]), &Fixings::default())
         .unwrap_err();
     assert_eq!(
         extra.failure.cause,
@@ -571,10 +568,10 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
 
 #[test]
 fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
-    use crate::ir::{Env, block_over};
+    use crate::shell::runtime::{Env, block_over};
     use crate::test_helper::deep::{deep_list, deep_map};
 
-    fn block() -> ValClos {
+    fn block() -> Value {
         block_over(&Env::EMPTY)
     }
 
@@ -586,13 +583,13 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
             let s = site(&u, data);
             let depth = 50_000;
 
-            let list = ValClos::from(deep_list(depth));
+            let list = Value::from(deep_list(depth));
             assert!(s.admit(&list, &Fixings::default()).is_ok());
 
-            let deep_record = ValClos::from(deep_map(depth));
+            let deep_record = Value::from(deep_map(depth));
             assert!(s.admit(&deep_record, &Fixings::default()).is_ok());
 
-            let deep_thunk = (0..depth).fold(block(), |acc, _| ValClos::list(vec![acc]));
+            let deep_thunk = (0..depth).fold(block(), |acc, _| Value::list(vec![acc]));
             let mismatch = s.admit(&deep_thunk, &Fixings::default()).unwrap_err();
             assert_eq!(mismatch.failure.pointer, "/0".repeat(depth));
             assert_eq!(
@@ -613,10 +610,10 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
     let nested = map(&[
         (
             "a",
-            ValClos::list(vec![
-                ValClos::int(1),
-                map(&[("ok", ValClos::list(vec![ValClos::string("yes")]))]),
-                ValClos::variant("tag", Some(block())),
+            Value::list(vec![
+                Value::int(1),
+                map(&[("ok", Value::list(vec![Value::string("yes")]))]),
+                Value::variant("tag", Some(block())),
             ]),
         ),
         ("b", block()),
@@ -633,7 +630,7 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
 
     let escaped = map(&[(
         "k/0",
-        ValClos::list(vec![ValClos::int(1), map(&[("x~y", block())])]),
+        Value::list(vec![Value::int(1), map(&[("x~y", block())])]),
     )]);
     let mismatch = s.admit(&escaped, &Fixings::default()).unwrap_err();
     assert_eq!(mismatch.failure.pointer, "/k~10/1/x~0y");

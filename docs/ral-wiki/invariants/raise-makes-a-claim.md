@@ -15,4 +15,4 @@
 
 ## See also
 
-[[decisions/261105_the-error-record|the error record]], [[decisions/261112_runtime-values-are-value-closures|runtime values are value closures]], [[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]].
+[[decisions/261105_the-error-record|the error record]], [[decisions/261216_runtime-values-are-evaluated-data|runtime values are evaluated data]], [[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]].

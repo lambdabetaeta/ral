@@ -68,11 +68,11 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn repl_root(_: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_interactive(true);
-    let terminal = ral_core::ValClos::from(&shell.terminal());
+    let terminal = ral_core::Value::from(shell.terminal().record());
     shell.set_var(
         "TERMINAL".into(),
         terminal,
-        ral_core::ValClos::terminal_scheme(),
+        ral_core::io::terminal::TerminalState::scheme(),
     );
     external_editor::register(shell)?;
     boot::register(shell)

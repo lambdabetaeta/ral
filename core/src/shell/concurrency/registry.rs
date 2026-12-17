@@ -526,9 +526,8 @@ mod tests {
     use super::super::compacting::MIN_SWEEP_AT;
     use super::*;
     use crate::io::Streams;
-    use crate::ir::ValClos;
     use crate::process::DurableRoot;
-    use crate::shell::runtime::End;
+    use crate::shell::runtime::{End, Value};
 
     fn test_handle(id: u64, title: &str) -> (HandleInner, impl FnOnce()) {
         let (handle, permit) = HandleInner::new(
@@ -538,7 +537,7 @@ mod tests {
             Streams::default(),
         );
         (handle, move || {
-            let _ = permit.finish(End::Ok(ValClos::UNIT));
+            let _ = permit.finish(End::Ok(Value::UNIT));
         })
     }
 

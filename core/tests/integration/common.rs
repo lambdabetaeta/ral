@@ -10,7 +10,7 @@ use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_runtime};
 use ral_core::shell::run::{RunReport, RunRequest};
 use ral_core::shell::runtime::{Observation, Settled, Shell};
 use ral_core::source::SourceOrigin;
-use ral_core::{EventSink, SurfaceSink, VClosRef, ValClos, View};
+use ral_core::{EventSink, SurfaceSink, Value, View};
 use std::sync::{Arc, Mutex};
 
 const HOST: &str = "a test host resolves its baseline";
@@ -33,7 +33,7 @@ pub fn prelude_shell() -> Shell {
 
 /// One top-level run of `source` through the public `run` entry, settled.
 /// Callers pick source that compiles: a static diagnostic is a test bug.
-pub fn top_level(shell: &mut Shell, source: &str) -> Settled<ValClos> {
+pub fn top_level(shell: &mut Shell, source: &str) -> Settled<Value> {
     shell
         .run(Run::foreground(source, SourceOrigin::named("<test>")))
         .expect_ran()
@@ -81,12 +81,12 @@ pub fn walk_comp(comp: &Comp, visit: &mut impl FnMut(&Comp)) {
         CompKind::Exec(_) => walk_args(comp, visit),
         CompKind::Prim(prim) => prim.operands().for_each(|value| walk_val(value, visit)),
         CompKind::If { then, else_, .. } => {
-            walk_val(&then.item, visit);
-            walk_val(&else_.item, visit);
+            sub(then);
+            sub(else_);
         }
         CompKind::Case { arms, .. } => arms
             .iter()
-            .for_each(|arm| walk_val(ral_core::test_access::case_arm_val(arm), visit)),
+            .for_each(|arm| walk_comp(ral_core::test_access::case_arm_comp(arm), visit)),
         CompKind::Rec { group, .. } => group.shape().iter().for_each(|(_, m)| sub(m)),
         CompKind::Force(value) | CompKind::Return(value) => walk_val(value, visit),
         CompKind::Capture(c) | CompKind::Redirect { body: c, .. } => {
@@ -108,7 +108,7 @@ pub fn walk_comp(comp: &Comp, visit: &mut impl FnMut(&Comp)) {
             }
         }
         CompKind::Grant { caps: opts, body } | CompKind::Within { opts, body } => {
-            for (_, v) in opts.shape() {
+            for v in opts.shape().values() {
                 walk_val(&v.item, visit);
             }
             walk_val(body, visit);
@@ -145,13 +145,13 @@ fn walk_val(val: &ral_core::ir::Val, visit: &mut impl FnMut(&Comp)) {
     use ral_core::ir::Val;
     match val {
         Val::Thunk(node) => walk_comp(node.shape(), visit),
-        Val::List(node) => {
-            for value in node.shape() {
+        Val::List(items) => {
+            for value in items {
                 walk_val(&value.item, visit);
             }
         }
         Val::Record(node) | Val::Map(node) => {
-            for (_, value) in node.shape() {
+            for value in node.shape().values() {
                 walk_val(&value.item, visit);
             }
         }
@@ -161,33 +161,26 @@ fn walk_val(val: &ral_core::ir::Val, visit: &mut impl FnMut(&Comp)) {
         | Val::Int(_)
         | Val::Float(_)
         | Val::Bool(_)
-        | Val::Variable(_)
-        | Val::Bytes(_)
-        | Val::Builtin(_)
-        | Val::Handle(_) => {}
+        | Val::Variable(_) => {}
     }
 }
 
 /// A sink that records every surfaced observation as the record a trail
 /// carries.
-pub struct Recorder(pub Arc<Mutex<Vec<ValClos>>>);
+pub struct Recorder(pub Arc<Mutex<Vec<Value>>>);
 
 impl EventSink for Recorder {
     fn emit(&self, ev: &ral_core::data::FOValue) {
         if let Some(obs) = Observation::from_surface(ev) {
-            self.0.lock().unwrap().push(ValClos::from_datum(obs));
+            self.0.lock().unwrap().push(Value::from_datum(obs));
         }
     }
 }
 
 /// Run `source` on `shell`, with a recording surface sink installed or not,
 /// returning the settled value and whatever reached the sink.
-pub fn run_recorded(
-    shell: &mut Shell,
-    source: &str,
-    sink: bool,
-) -> (Settled<ValClos>, Vec<ValClos>) {
-    let log: Arc<Mutex<Vec<ValClos>>> = Arc::new(Mutex::new(Vec::new()));
+pub fn run_recorded(shell: &mut Shell, source: &str, sink: bool) -> (Settled<Value>, Vec<Value>) {
+    let log: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let recorder: SurfaceSink = Arc::new(Recorder(Arc::clone(&log)));
     let result = shell
         .run(RunRequest {
@@ -202,16 +195,16 @@ pub fn run_recorded(
 
 /// The field `key` of the record or map `value`, owned; `None` when `value`
 /// is not a record or lacks the field.
-pub fn field(value: &ValClos, key: &str) -> Option<ValClos> {
+pub fn field(value: &Value, key: &str) -> Option<Value> {
     match value.view() {
-        View::Map(m) => m.get(key).map(VClosRef::into_owned),
+        View::Map(m) => m.get(key).cloned(),
         _ => None,
     }
 }
 
 /// The `label` facts among a stream of observation records, in order, each
 /// with the site its observation carries.
-pub fn facts(observations: &[ValClos], label: &str) -> Vec<(ValClos, Option<ValClos>)> {
+pub fn facts(observations: &[Value], label: &str) -> Vec<(Value, Option<Value>)> {
     observations
         .iter()
         .filter_map(|v| {
@@ -224,13 +217,13 @@ pub fn facts(observations: &[ValClos], label: &str) -> Vec<(ValClos, Option<ValC
                 return None;
             };
             (kind.as_ref() == label && matches!(fact.view(), View::Map(_)))
-                .then(|| (fact.into_owned(), field(v, "site")))
+                .then(|| (fact.clone(), field(v, "site")))
         })
         .collect()
 }
 
 /// The `Command` facts among a stream of observation records, in order.
-pub fn commands(observations: &[ValClos]) -> Vec<ral_core::fact::Command> {
+pub fn commands(observations: &[Value]) -> Vec<ral_core::fact::Command> {
     use ral_core::data::FOValue;
     use ral_core::data::datum::Datum as _;
     observations
@@ -244,7 +237,7 @@ pub fn commands(observations: &[ValClos]) -> Vec<ral_core::fact::Command> {
 }
 
 /// The `fields` of a check fact's payload, `{resource, decision, fields}`.
-pub fn check_fields(payload: &ValClos) -> ValClos {
+pub fn check_fields(payload: &Value) -> Value {
     match field(payload, "fields") {
         Some(fields) if matches!(fields.view(), View::Map(_)) => fields,
         other => panic!("a check fact carries a fields map, got {other:?}"),
@@ -259,7 +252,7 @@ pub fn under_grant(body: &str) -> String {
 /// Evaluate `input` through the public run entry on an already-configured
 /// `shell` — parse, elaborate, typecheck against the prelude schemes, run
 /// the phrases.
-pub fn run_on(shell: &mut Shell, input: &str) -> Settled<ValClos> {
+pub fn run_on(shell: &mut Shell, input: &str) -> Settled<Value> {
     match shell.run(Run::foreground(input, SourceOrigin::named("<test>"))) {
         RunReport::Ran { ending, .. } => ending.into_settled(),
         RunReport::Checked { .. } => panic!("source fixture must run, not only check"),
@@ -273,7 +266,7 @@ pub fn run_on(shell: &mut Shell, input: &str) -> Settled<ValClos> {
 }
 
 /// [`run_on`] against a fresh shell seeded with `path` on `PATH`.
-pub fn eval_on_path(input: &str, path: &str) -> Settled<ValClos> {
+pub fn eval_on_path(input: &str, path: &str) -> Settled<Value> {
     let mut shell = prelude_shell();
     shell.set_env_var("PATH", path).unwrap();
     run_on(&mut shell, input)
@@ -281,7 +274,7 @@ pub fn eval_on_path(input: &str, path: &str) -> Settled<ValClos> {
 
 /// Evaluate independently of whichever tools happen to be installed on the
 /// test host. Individual process tests supply an explicit path when needed.
-pub fn eval(input: &str) -> Settled<ValClos> {
+pub fn eval(input: &str) -> Settled<Value> {
     #[cfg(unix)]
     let path = "/bin:/usr/bin".to_string();
     #[cfg(windows)]
@@ -300,6 +293,6 @@ pub fn eval(input: &str) -> Settled<ValClos> {
     eval_on_path(input, &path)
 }
 
-pub fn must_succeed(input: &str) -> ValClos {
+pub fn must_succeed(input: &str) -> Value {
     eval(input).unwrap_or_else(|e| panic!("should succeed: {input:?}\n  error: {e:?}"))
 }

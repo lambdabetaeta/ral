@@ -2,12 +2,10 @@
 
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::fact::{Expected, InvalidCause, ValueShape};
-use crate::ir::{ValClos, View};
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Settled, Shell};
+use crate::shell::runtime::{Settled, Shell, Value, View, invalid};
 
 /// `cd <path>` — move the shell's logical cwd, never the OS process cwd.
-pub(super) fn builtin_chdir(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_chdir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     // The checker guarantees one String, but not a non-empty one, and
     // `resolve_path` would read "" as the cwd: making `cd $d` a silent
     // success that moved nowhere.
@@ -25,5 +23,5 @@ pub(super) fn builtin_chdir(args: &[ValClos], shell: &mut Shell) -> Settled<ValC
 
     shell.check(Flag::Shell(ShellVerb::Chdir), "cd")?;
     shell.apply_chdir(path)?;
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }

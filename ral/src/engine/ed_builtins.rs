@@ -23,15 +23,15 @@ use ral_core::ty::{
     Binders, CompTy, Grade, Kind, Ty, Typed, closed_record, closed_variant, open_record,
 };
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{Shell, VClosRef, ValClos, View};
+use ral_core::{Shell, Value, View};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::protocol::enquiry::{ClipboardReq, EditorOp, EditorSnapshot, Gated, HighlightReq};
 
 /// Put `op` to the host, which `name` may do under `op`'s grant only.
-fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated) -> Settled<ValClos> {
-    answer::<FOValue>(shell, mooring, name, op).map(ValClos::from)
+fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated) -> Settled<Value> {
+    answer::<FOValue>(shell, mooring, name, op).map(Value::from)
 }
 
 /// `op`'s answer, decoded as a `T`.
@@ -63,7 +63,7 @@ fn offset(n: i64) -> usize {
 // ─── State read ──────────────────────────────────────────────────────────────
 
 /// `_ed-get` → `[text: Str, cursor: Int, keymap: Str]`
-pub fn builtin_ed_get(_args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+pub fn builtin_ed_get(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(shell, mooring, "_ed-get", EditorOp::Get)
 }
 
@@ -77,7 +77,7 @@ fn invalid(operation: &str, path: Vec<DataStep>, cause: InvalidCause) -> Error {
     })))
 }
 
-fn shape(operation: &str, path: Vec<DataStep>, value: VClosRef<'_>, expected: Expected) -> Error {
+fn shape(operation: &str, path: Vec<DataStep>, value: &Value, expected: Expected) -> Error {
     invalid(
         operation,
         path,
@@ -89,7 +89,7 @@ fn shape(operation: &str, path: Vec<DataStep>, value: VClosRef<'_>, expected: Ex
 }
 
 /// `_ed-set`'s request: each field is `` `keep `` or `` `set v ``.
-fn set_op(arg: &ValClos) -> Settled<EditorOp> {
+fn set_op(arg: &Value) -> Settled<EditorOp> {
     let map = arg.as_map("_ed-set")?;
     let choice = |key: &str| {
         let path = vec![DataStep::Field(key.into())];
@@ -168,16 +168,16 @@ fn set_op(arg: &ValClos) -> Settled<EditorOp> {
 }
 
 /// `_ed-set [text: `keep|`set Str, cursor: `keep|`set Int]` — partial write.
-pub fn builtin_ed_set(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+pub fn builtin_ed_set(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(shell, mooring, "_ed-set", set_op(&args[0])?)
 }
 
 /// `_ed-set-lbuffer <l>` — replace text left of cursor; right side preserved.
 pub fn builtin_ed_set_lbuffer(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     ask(
         shell,
         mooring,
@@ -187,11 +187,7 @@ pub fn builtin_ed_set_lbuffer(
 }
 
 /// `_ed-insert <str>` — insert at cursor; cursor advances to end of insertion.
-pub fn builtin_ed_insert(
-    args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_insert(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(
         shell,
         mooring,
@@ -201,20 +197,12 @@ pub fn builtin_ed_insert(
 }
 
 /// `_ed-push` — save buffer to stack, clear.
-pub fn builtin_ed_push(
-    _args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_push(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(shell, mooring, "_ed-push", EditorOp::Push)
 }
 
 /// `_ed-accept` — mark buffer for immediate execution.
-pub fn builtin_ed_accept(
-    _args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_accept(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(shell, mooring, "_ed-accept", EditorOp::Accept)
 }
 
@@ -227,10 +215,10 @@ fn captured_line(bytes: &[u8]) -> String {
 }
 
 /// Build the `[output: .., status: Int]` record returned by `_ed-tui`.
-fn tui_result(output: ValClos, status: i64) -> ValClos {
-    ValClos::map(vec![
+fn tui_result(output: Value, status: i64) -> Value {
+    Value::map(vec![
         ("output".into(), output),
-        ("status".into(), ValClos::int(status)),
+        ("status".into(), Value::int(status)),
     ])
 }
 
@@ -254,11 +242,11 @@ fn tui_result(output: ValClos, status: i64) -> ValClos {
 /// loaned mooring dies with the call — nothing to restore.  The loan exists
 /// only in a run holding the terminal, once, so `_ed-tui` reports status 1
 /// anywhere else or nested.
-pub fn builtin_ed_tui(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.check(Flag::Editor(EditorVerb::Tui), "_ed-tui")?;
     let Some(loaned) = mooring.lend_terminal() else {
         return Ok(tui_result(
-            ValClos::string(
+            Value::string(
                 "_ed-tui: this run holds no terminal to lend (a TUI opens from a keybinding handler, and not inside another)",
             ),
             1,
@@ -270,12 +258,9 @@ pub fn builtin_ed_tui(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) ->
         ral_core::shell::evaluator::apply(&args[0], Vec::new(), &loaned, shell)
     });
     match result {
-        Ok(_) => Ok(tui_result(
-            ValClos::string(captured_line(&retained.bytes)),
-            0,
-        )),
+        Ok(_) => Ok(tui_result(Value::string(captured_line(&retained.bytes)), 0)),
         Err(Break::Error(e)) => Ok(tui_result(
-            ValClos::string(e.describe().into_owned()),
+            Value::string(e.describe().into_owned()),
             i64::from(e.failure_code().get()),
         )),
         Err(other) => Err(other),
@@ -285,11 +270,7 @@ pub fn builtin_ed_tui(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) ->
 // ─── Queries ─────────────────────────────────────────────────────────────────
 
 /// `_ed-history <prefix> <limit>` — prefix search over history; `limit=0` for unbounded.
-pub fn builtin_ed_history(
-    args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let prefix = args[0].as_str("_ed-history")?;
     let limit = match args[1].view() {
         View::Int(n) => offset(n),
@@ -297,45 +278,37 @@ pub fn builtin_ed_history(
             return Err(shape(
                 "_ed-history",
                 vec![DataStep::Index(1_usize.into())],
-                VClosRef::from(&args[1]),
+                &args[1],
                 Expected::Shape(ValueShape::Int),
             )
             .into());
         }
     };
     let history: Vec<String> = answer(shell, mooring, "_ed-history", EditorOp::History)?;
-    let mut results: Vec<ValClos> = Vec::new();
+    let mut results: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in history {
         if !entry.starts_with(prefix) || !seen.insert(entry.clone()) {
             continue;
         }
-        results.push(ValClos::string(entry));
+        results.push(Value::string(entry));
         if limit > 0 && results.len() >= limit {
             break;
         }
     }
-    Ok(ValClos::list(results))
+    Ok(Value::list(results))
 }
 
 /// `_ed-parse` → `[words: [Str], current: Int, offset: Int]` — the simple
 /// command at the cursor.  `words` is empty exactly when the buffer does not lex.
-pub fn builtin_ed_parse(
-    _args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_parse(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     answer::<CommandAt>(shell, mooring, "_ed-parse", EditorOp::Parse).map(|at| at.encode().into())
 }
 
 // ─── Output channels ─────────────────────────────────────────────────────────
 
 /// `_ed-ghost <text>` — set ghost text (empty string clears).
-pub fn builtin_ed_ghost(
-    args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_ed_ghost(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     ask(
         shell,
         mooring,
@@ -356,10 +329,10 @@ pub fn builtin_ed_ghost(
 /// No `editor.write` check: this is a string-shaping operation, not a
 /// side effect on editor or system state.
 pub fn builtin_ed_hyperlink(
-    args: &[ValClos],
+    args: &[Value],
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let uri = args[0].as_str("_ed-hyperlink")?;
     let text = args[1].as_str("_ed-hyperlink")?;
     let rendered = if shell.terminal().ui_hyperlinks_ok() {
@@ -367,7 +340,7 @@ pub fn builtin_ed_hyperlink(
     } else {
         text.to_owned()
     };
-    Ok(ValClos::string(rendered))
+    Ok(Value::string(rendered))
 }
 
 /// `_ed-clipboard <text>` — copy `text` to the system clipboard.
@@ -377,23 +350,23 @@ pub fn builtin_ed_hyperlink(
 /// `ui_clipboard_write_ok` capability surfaced by `$TERMINAL`).  Gated on
 /// `editor.write`.
 pub fn builtin_ed_clipboard(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let req = ClipboardReq {
         text: args[0].as_str("_ed-clipboard")?.to_owned(),
         osc52: shell.terminal().ui_clipboard_write_ok(),
     };
-    answer(shell, mooring, "_ed-clipboard", req).map(ValClos::bool)
+    answer(shell, mooring, "_ed-clipboard", req).map(Value::bool)
 }
 
 /// `_ed-highlight <spans>` — set highlight spans (empty list clears).
 pub fn builtin_ed_highlight(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let spans = args[0]
         .as_list("_ed-highlight")?
         .iter()
@@ -404,8 +377,8 @@ pub fn builtin_ed_highlight(
 }
 
 /// One `_ed-highlight` span: row-polymorphic; the host checks its style.
-fn highlight_req(index: usize, v: VClosRef<'_>) -> Settled<HighlightReq> {
-    let int_field = |v: VClosRef<'_>, field: &'static str| match v.view() {
+fn highlight_req(index: usize, v: &Value) -> Settled<HighlightReq> {
+    let int_field = |v: &Value, field: &'static str| match v.view() {
         View::Int(n) => Ok(offset(n)),
         _ => Err(shape(
             "_ed-highlight",
@@ -451,17 +424,17 @@ fn highlight_req(index: usize, v: VClosRef<'_>) -> Settled<HighlightReq> {
 /// this call's type before the updater runs.  The updater's own result was
 /// produced by typed code and is stored as it is.
 pub fn builtin_ed_state(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     // Write is checked before the updater runs, not after it.
     shell.check(Flag::Editor(EditorVerb::Write), "_ed-state")?;
     let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", EditorOp::StateGet)?
     {
         Some(stored) => {
-            let stored = ValClos::from(stored);
+            let stored = Value::from(stored);
             // The cell outlives each run, so what it holds was decided by
             // whichever run last wrote it.
             site.admit(&stored, shell.fixings())
@@ -697,7 +670,7 @@ mod tests {
 
     /// Run `run` against a cell holding `stored`; its result and how many
     /// requests the cell was asked.
-    fn run_with_cell(stored: FOValue, run: Run) -> (Result<ValClos, Break>, usize) {
+    fn run_with_cell(stored: FOValue, run: Run) -> (Result<Value, Break>, usize) {
         let cell = std::sync::Arc::new(Cell {
             stored,
             asked: std::sync::atomic::AtomicUsize::new(0),
@@ -748,7 +721,7 @@ mod tests {
     fn a_state_cell_of_the_right_type_reaches_the_updater() {
         let (result, asked) = run_with_cell(FOValue::Int { value: 4 }, line_run(BUMP));
         assert!(
-            matches!(result.as_ref().map(ValClos::view), Ok(View::Int(5))),
+            matches!(result.as_ref().map(Value::view), Ok(View::Int(5))),
             "{result:?}"
         );
         assert_eq!(asked, 2, "the read, then the write");
@@ -783,7 +756,7 @@ mod tests {
         let value = result.expect("_ed-tui reports rather than raises");
         let m = value.as_map("_ed-tui").expect("a result record");
         assert!(matches!(
-            m.get("status").map(VClosRef::view),
+            m.get("status").map(Value::view),
             Some(View::Int(1))
         ));
         assert_eq!(asked, 0);
@@ -805,12 +778,9 @@ mod tests {
     /// A negative cursor floors at zero; the host clamps the rest.
     #[test]
     fn ed_set_floors_a_negative_cursor() {
-        let arg = ValClos::map(vec![
-            ("text".into(), ValClos::variant("keep", None)),
-            (
-                "cursor".into(),
-                ValClos::variant("set", Some(ValClos::int(-4))),
-            ),
+        let arg = Value::map(vec![
+            ("text".into(), Value::variant("keep", None)),
+            ("cursor".into(), Value::variant("set", Some(Value::int(-4)))),
         ]);
         assert!(matches!(
             set_op(&arg),
@@ -871,11 +841,11 @@ mod tests {
 
     #[test]
     fn editor_shape_failures_keep_field_payload_and_index_paths() {
-        let arg = ValClos::map(vec![
-            ("text".into(), ValClos::variant("keep", None)),
+        let arg = Value::map(vec![
+            ("text".into(), Value::variant("keep", None)),
             (
                 "cursor".into(),
-                ValClos::variant("set", Some(ValClos::string("3"))),
+                Value::variant("set", Some(Value::string("3"))),
             ),
         ]);
         let Err(Break::Error(error)) = set_op(&arg) else {
@@ -895,11 +865,11 @@ mod tests {
             failure.cause,
             InvalidCause::Shape(ShapeFailure {
                 expected: Expected::Shape(ValueShape::Int),
-                found: ValClos::string("3").found()
+                found: Value::string("3").found()
             })
         );
-        let span = ValClos::map(vec![("end".into(), ValClos::bool(false))]);
-        let Err(Break::Error(error)) = highlight_req(2, VClosRef::from(&span)) else {
+        let span = Value::map(vec![("end".into(), Value::bool(false))]);
+        let Err(Break::Error(error)) = highlight_req(2, &span) else {
             panic!("expected invalid end")
         };
         let Reason::Invalid(failure) = error.reason else {

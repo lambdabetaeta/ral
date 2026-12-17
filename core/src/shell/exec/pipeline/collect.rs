@@ -9,13 +9,14 @@ use super::super::command::{self, Started};
 use super::stage::{Drain, ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, LaunchFailure};
 use crate::io::child::Drains;
-use crate::ir::ValClos;
 use crate::process::domain::{Domain, Session};
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
     TerminalHold, WaitOutcome, Watch, grace_signal,
 };
-use crate::shell::runtime::{AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED};
+use crate::shell::runtime::{
+    AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -103,7 +104,7 @@ impl Settlement {
                 AuditFragment::from_observations(vec![observation])
             });
         StageObservation {
-            end: End::settled(settled.map(|()| ValClos::UNIT)),
+            end: End::settled(settled.map(|()| Value::UNIT)),
             audit: fragment,
         }
     }
@@ -397,7 +398,7 @@ impl StageObservation {
     #[cfg(test)]
     pub(super) fn ok() -> Self {
         Self {
-            end: End::Ok(ValClos::UNIT),
+            end: End::Ok(Value::UNIT),
             audit: AuditFragment::empty(),
         }
     }
@@ -438,7 +439,7 @@ impl StageObservation {
     /// happened and is kept.
     pub(super) fn forgiven(self) -> Self {
         Self {
-            end: End::Ok(ValClos::UNIT),
+            end: End::Ok(Value::UNIT),
             audit: self.audit,
         }
     }
@@ -825,11 +826,11 @@ impl CollectState {
     /// value whenever that stage is `Ok` and unread otherwise.  The audit is
     /// merged before the verdict is ranked, so a failing stage still
     /// contributes what it observed.
-    pub(super) fn fold(mut self, mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+    pub(super) fn fold(mut self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
         let observed = self.vacate();
         let mut verdict: Option<Break> = None;
         let mut panic: Option<String> = None;
-        let mut last = ValClos::UNIT;
+        let mut last = Value::UNIT;
         for end in observed {
             // Thread stages already published their facts.
             let surface = matches!(&end, Some(StageEnd::External { .. })).then_some(mooring);

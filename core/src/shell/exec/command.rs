@@ -17,13 +17,13 @@ use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
-use crate::ir::{CommandName, Redirects, ValClos, View};
+use crate::ir::{CommandName, Redirects};
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
 use crate::process::launch::nul_free;
 use crate::process::{
     CancelCause, Group, Ownership, Placement, Scope, Spawned, Unstarted, WaitOutcome,
 };
-use crate::shell::runtime::{Break, CommandOrigin, Context, Mooring, Settled, Shell};
+use crate::shell::runtime::{Break, CommandOrigin, Context, Mooring, Settled, Shell, Value, View};
 use crate::source::Span;
 use crate::ty::RefusedArg;
 use std::borrow::Cow;
@@ -435,7 +435,7 @@ impl Command<Result<Admitted, Error>> {
     /// session keeps the child. Cancellation is checked later, at start.
     pub(crate) fn prepare(
         self,
-        args: &[ValClos],
+        args: &[Value],
         ownership: Ownership,
         shell: &Shell,
     ) -> Settled<Prepared> {
@@ -488,7 +488,7 @@ impl Command<Result<Admitted, Error>> {
 
 /// Turn the arguments into strings. Refuse values an external cannot take;
 /// the type checker does the same, but cannot always know the type.
-fn check_argv<'a>(cmd: &str, args: &'a [ValClos]) -> Result<Vec<Cow<'a, str>>, Error> {
+fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Error> {
     args.iter()
         .enumerate()
         .map(|(index, arg)| {
@@ -542,7 +542,7 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     /// Run the command on the shell's streams and wait for it.
-    pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<ValClos> {
+    pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
         let placement = Placement::command(shell.group_owner(mooring));
         let io = Connection::new(
             shell.io.stdin.offered(placement.input()),
@@ -558,7 +558,7 @@ impl Prepared {
         self.start(io, placement, &shell.scope)
             .map_err(|failure| failure.settle(&shell.scope))?
             .collect(since, shell)
-            .map(|()| ValClos::UNIT)
+            .map(|()| Value::UNIT)
     }
 
     /// Connect the streams, start the output drains, then spawn. If a drain
@@ -771,12 +771,12 @@ impl Command<Result<Admitted, Error>> {
     /// recorded, under `redirects`, on the shell's streams, and waited for.
     pub(crate) fn run(
         self,
-        args: &[ValClos],
+        args: &[Value],
         redirects: &Redirects<String>,
         span: Option<Span>,
         mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         let origin = CommandOrigin::External;
         self.with_record(args, origin, span, mooring, shell, |command, shell| {
             with_redirects(redirects, span, mooring, shell, |shell| {
@@ -797,9 +797,9 @@ impl Shell {
     pub fn run_external(
         &mut self,
         program: &str,
-        args: &[ValClos],
+        args: &[Value],
         mooring: &Mooring,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         Command::from_name(&CommandName::of(program), &self.context)
             .lookup(&self.context.grants, self.baseline())
             .admit(mooring, self)?

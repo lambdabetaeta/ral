@@ -1,12 +1,20 @@
 ---
-generated_at_commit: a75f09f6
-generated_at_date: 2026-12-15
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
 # Map: core / shell / runtime
 
-**`shell/runtime/` holds a shell's state partitioned by lifetime, with a run's fixed half beside it as the mooring, and `shell/concurrency/` holds a worker from birth to claim; this page points at their files.** `shell/runtime.rs` is the re-export facade. The value types (`ValClos`, `Env`) are in `core/src/ir/` ([[map/core/ir|ir]], [[decisions/261112_runtime-values-are-value-closures|runtime-values-are-value-closures]]); the machine that steps over them is [[map/core/evaluator|evaluator]].
+**`shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and a run's fixed half beside it as the mooring, while `shell/concurrency/` holds a worker from birth to claim; this page points at their files.** `shell/runtime.rs` is the re-export facade (`Value`, `View`, `ListRef`, `MapRef`, `Env`, `Binding`; [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]); the machine that steps over them is [[map/core/evaluator|evaluator]], the compiler IR [[map/core/ir|ir]].
+
+## Values
+
+- `value.rs` — `Value` (evaluated data, `≤ 48` bytes, derives `Clone` in O(1) time and stack; only `Thunk` carries an `Env`; `Repr::Variant` holds `Option<Arc<Value>>` so bare tags allocate nothing; `Repr::Builtin` holds `Option<Arc<[Value]>>`), `View`, `Value::{thunk, thunk_node, builtin, partial_builtin, withheld}`, and thread-local `DISMANTLE_QUEUE` `Drop` queuing `Handle::Live` alongside other nesting representations with refcount-aware iterative spine peeling ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]], [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]]).
+- `value/list.rs` — `ListRef` over `Option<Arc<imbl::Vector<Value>>>` (`EMPTY_LIST` refcount-free; `cons`, `snoc`, small-side-push `concat` up to `SMALL_CONCAT = 64`, `prefix`, `suffix`, `alloc_addr`).
+- `value/map.rs` — `MapRef` over `Option<Arc<imbl::OrdMap<Name, Value>>>` (`EMPTY_MAP` refcount-free; `insert_many` in `O(k log M)`, `alloc_addr`).
+- `value/first_order.rs` — between `Value` and `FOValue`: iterative `FOValue::walk` and `FOValue::scrubbed`, `TryFrom<&Value>` refusing blocks and handles with `NotData`, and `Assemble for Value` (`From<FOValue> for Value`, last duplicate key wins; [[map/core/transport|transport]]).
+- `env.rs` — `Env` (`≤ 16` bytes, `ThinArc` up to `SMALL = 8` else `imbl::GenericHashMap`, `Env::EMPTY` refcount-free), `Binding`, `Env::restrict` ([[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]).
 
 ## The shell
 
@@ -40,8 +48,8 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 ## Beside the shell
 
 - `signature.rs` — Σ, the natives and frozen prelude as typed bindings; `lookup` resolves ρ, then the prelude, then the natives. `union.rs` reads ρ together with the prelude.
-- `close.rs` — `ValClos::close`, which restricts ρ at formation ([[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]), and `ValClos::close_argv`, which closes an argv, a spread contributing its list's elements.
-- `coerce.rs`, `compare.rs` — argument decoders on `VClosRef`, including `EnvVars::decode`; structural `equals` and `compare`.
+- `close.rs` — `Value::close`, which denotes value syntax recursively into evaluated `Value`s (restricting ρ on thunks at formation; [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]), and `Value::close_argv`, which closes an argv, a spread contributing its list's elements.
+- `coerce.rs`, `compare.rs` — argument decoders on `Value`, including `EnvVars::decode`; structural `equals` and `compare`.
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerStack`, `HandlerFrame`, `HandlerEntry` ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).

@@ -6,7 +6,7 @@
 
 ```text
 Ending<V, F, S> = Ok(V) | Err(F) | Exited(u8) | Stopped(S) | Panic(String)
-End             = Ending<ValClos, Error, Stop>          the machine's own
+End             = Ending<Value, Error, Stop>            the machine's own
 Done            = Ending<(), ErrorRecord, CancelCause>  worker events and listings
 wire Ending     = Ending<FOValue, ErrorFact, CancelCause>
 ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
@@ -17,7 +17,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data, checker labels and serde.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
-- A failure appears as `ErrorFact` on the wire, whose `message` and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle, block or function) ends `Err` with status 1.
+- A failure appears as `ErrorFact` on the wire, whose `message` and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle or block) ends `Err` with status 1.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
 - The wire and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 

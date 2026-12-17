@@ -6,7 +6,8 @@ use super::{
 impl Elaborator<'_> {
     /// Nest `if`/`elsif`/`else` into `CompKind::If`, elaborating in source
     /// order.  The first cond always runs, so its hoists join the caller's
-    /// `binds`; every later cond's are wrapped inside the thunk that guards it.
+    /// `binds`; every later cond's are wrapped inside the `else_` computation
+    /// that guards it.
     pub(super) fn elab_if(
         &mut self,
         branches: &[IfBranch],
@@ -29,7 +30,7 @@ impl Elaborator<'_> {
             .collect();
         let else_arm = match else_ {
             Some(e) => self.elab_arm(e),
-            None => Self::thunk_of(comp!(self, CompKind::Return(Val::Unit))),
+            None => Arc::new(comp!(self, CompKind::Return(Val::Unit))),
         };
 
         let mut arms = arms.into_iter();
@@ -43,7 +44,7 @@ impl Elaborator<'_> {
                     else_: rest
                 }
             );
-            Self::thunk_of(wrap_binds(self.current_span, cond_binds, nested))
+            Arc::new(wrap_binds(self.current_span, cond_binds, nested))
         });
         binds.extend(first_binds);
         comp!(
@@ -56,43 +57,52 @@ impl Elaborator<'_> {
         )
     }
 
-    /// `comp` as the literal thunk a branching form forces.
-    fn thunk_of(comp: Comp) -> Spanned<Val> {
-        Spanned::with_span(comp.span, Val::thunk(Arc::new(comp)))
-    }
-
-    /// One branch of an `if` or a `case`: a literal `{ … }` or `{ |p| … }`, or
-    /// a name in hand — the thunk the form forces.  Anything else would be
-    /// hoisted, and so run before the form chose.
-    pub(super) fn elab_arm(&mut self, arm: &Spanned<Box<Ast>>) -> Spanned<Val> {
+    /// Elaborate an arm expression as a plain value without hoisting;
+    /// anything effectful would run before the form chose.
+    fn elab_arm_val(&mut self, arm: &Spanned<Box<Ast>>) -> Option<Val> {
         let mut hoisted = Vec::new();
         let comp = self.with_span(arm.span, |this| this.elab_expr(&arm.item, &mut hoisted));
-        let val = match comp.item {
-            CompKind::Return(val) if hoisted.is_empty() => val,
+        match comp.item {
+            CompKind::Return(val) if hoisted.is_empty() => Some(val),
             _ => {
                 self.refuse(ParseError::new(
                     arm.span.or(self.current_span),
                     "an arm is a block, or a name holding one; to compute the block first, \
                      bind it: `let arm = $arms[a]`",
                 ));
-                Val::Unit
+                None
             }
-        };
-        Spanned::with_span(arm.span, val)
+        }
+    }
+
+    /// One branch of an `if` or a `case`: a literal `{ … }` or `{ |p| … }`
+    /// unwrapped to its computation, or a held value forced. A literal block
+    /// whose body is itself a `Force` keeps `Force(Thunk)` so the checker can
+    /// tell `{ !x }` from a bare non-block arm `x`.
+    pub(super) fn elab_arm(&mut self, arm: &Spanned<Box<Ast>>) -> Arc<Comp> {
+        match self.elab_arm_val(arm) {
+            Some(Val::Thunk(node)) if !matches!(node.shape().item, CompKind::Force(_)) => {
+                Arc::clone(node.shape())
+            }
+            Some(val) => Arc::new(Spanned::with_span(arm.span, CompKind::Force(val))),
+            None => Arc::new(Spanned::with_span(arm.span, CompKind::Return(Val::Unit))),
+        }
     }
 
     /// [`Self::elab_arm`] for an arm of an `else`-less `if`, whose result
     /// is discarded so that the form types as `F Unit`: `{ body; () }`, forcing
-    /// a thunk in hand under the wrapper.  A value that is no block is left
-    /// for the checker to refuse.
-    fn elab_arm_unit(&mut self, arm: &Spanned<Box<Ast>>) -> Spanned<Val> {
-        let arm = self.elab_arm(arm);
-        let body = match &arm.item {
-            Val::Thunk(node) => Arc::clone(node.shape()),
-            Val::Variable(_) => Arc::new(comp!(self, CompKind::Force(arm.item.clone()))),
-            _ => return arm,
+    /// a thunk in hand under the wrapper.  A non-block literal is left as
+    /// `Force(val)` for the checker to refuse.
+    fn elab_arm_unit(&mut self, arm: &Spanned<Box<Ast>>) -> Arc<Comp> {
+        let body = match self.elab_arm_val(arm) {
+            Some(Val::Thunk(node)) => Arc::clone(node.shape()),
+            Some(val @ Val::Variable(_)) => {
+                Arc::new(Spanned::with_span(arm.span, CompKind::Force(val)))
+            }
+            Some(val) => return Arc::new(Spanned::with_span(arm.span, CompKind::Force(val))),
+            None => return Arc::new(Spanned::with_span(arm.span, CompKind::Return(Val::Unit))),
         };
-        Self::thunk_of(comp!(
+        Arc::new(comp!(
             self,
             CompKind::Seq {
                 first: body,
@@ -145,9 +155,8 @@ impl Elaborator<'_> {
         let cond = self.with_span(l.span, |this| this.to_val(&l.item, binds));
         let mut r_binds = Vec::new();
         let r_comp = self.with_span(r.span, |this| this.elab_expr(&r.item, &mut r_binds));
-        let r_comp = wrap_binds(self.current_span, r_binds, r_comp);
-        let rhs = Self::thunk_of(r_comp);
-        let short = Self::thunk_of(comp!(
+        let rhs = Arc::new(wrap_binds(self.current_span, r_binds, r_comp));
+        let short = Arc::new(comp!(
             self,
             CompKind::Return(Val::Bool(junction == Junction::Or))
         ));

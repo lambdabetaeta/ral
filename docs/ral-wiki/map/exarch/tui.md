@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 

@@ -233,7 +233,7 @@ mod tests {
                     |_, _, _, child| {
                         child.write_stdout(b"out-tail").unwrap();
                         child.write_stderr(b"err-tail").unwrap();
-                        Ok(crate::ir::ValClos::UNIT)
+                        Ok(crate::shell::runtime::Value::UNIT)
                     }
                 },
                 group: &group,
@@ -342,7 +342,7 @@ mod tests {
             env: &env,
             eval: |_, _, mooring, _| {
                 mooring.home.cancel(CancelCause::ReaderGone);
-                Ok(crate::ir::ValClos::UNIT)
+                Ok(crate::shell::runtime::Value::UNIT)
             },
             group: &group,
             input: crate::process::TerminalInput::Withheld,
@@ -384,11 +384,11 @@ mod tests {
             "shell::exec::pipeline::thread::tests::a_nested_pipeline_retains_its_owners_input_decision",
             || {
                 fn nested(
-                    env: &crate::ir::Env,
+                    env: &crate::shell::runtime::Env,
                     mooring: &Mooring,
                     shell: &mut crate::shell::runtime::Shell,
                     readable: bool,
-                ) -> Settled<crate::ir::ValClos> {
+                ) -> Settled<crate::shell::runtime::Value> {
                     assert!(matches!(
                         (readable, &shell.io.stdin),
                         (true, crate::io::Source::Terminal) | (false, crate::io::Source::Empty)
@@ -401,12 +401,12 @@ mod tests {
                     let eval: super::super::StageEval = if readable {
                         |_, _, _, child| {
                             assert!(matches!(child.io.stdin, crate::io::Source::Terminal));
-                            Ok(crate::ir::ValClos::UNIT)
+                            Ok(crate::shell::runtime::Value::UNIT)
                         }
                     } else {
                         |_, _, _, child| {
                             assert!(matches!(child.io.stdin, crate::io::Source::Empty));
-                            Ok(crate::ir::ValClos::UNIT)
+                            Ok(crate::shell::runtime::Value::UNIT)
                         }
                     };
                     super::super::PipeNode::run(

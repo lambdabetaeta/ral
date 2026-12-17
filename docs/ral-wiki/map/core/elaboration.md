@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 ---
 
@@ -13,7 +13,7 @@ Entry: `elaborate(ast, bindings, script, loader) -> Result<Unchecked, CompileErr
 - `elaborator.rs` — `Elaborator` (scope, name resolution, the binds accumulator), `to_val` and `wrap_binds` (an effectful operand is bound to a fresh name so primitives see only values), `refer` (a lexical reference, which also draws stretch edges), `word_val` (a literal word's value, read from `WordLiteral::classify`), `refuse` (the first refusal stands, read once at the end).
 - `elaborator/statements.rs` — `toplevel_phrase`, nested statements, and `elab_stretch`, which takes a stretch of block definitions from `syntax::group::parts` and splits it into recursive groups with `group::sccs` ([[map/core/syntax|syntax]]).
 - `elaborator/calls.rs` — head dispatch: a bound bare head becomes an application of its value, an unbound one `Exec`; `^name`, path and tilde heads select external dispatch directly ([[design/name-resolution|name-resolution]]); redirects.
-- `elaborator/branches.rs` — `if`, `elsif` and `case` arms (`elab_if`, `elab_arm`, `elab_arm_unit`) and short-circuit joins; a context that may not run gets a fresh binds accumulator, so an untaken arm's effects cannot escape.
+- `elaborator/branches.rs` — `if`, `elsif` and `case` arms (`elab_if`, `elab_case_arm`, `elab_arm`, `elab_arm_unit`) and short-circuit joins emit `Arc<Comp>` arms directly (unwrapping literal blocks and wrapping held values in `Force`); a context that may not run gets a fresh binds accumulator, so an untaken arm's effects cannot escape.
 - `elaborator/expr.rs` — `elab_expr`, the exhaustive traversal of `Ast`, and literal lowering.
 - `$SCRIPT` is baked as a string from the compiling file's path; a virtual source has none and refuses the reference.
 - Synthetic names start with `%` (`ir::synthetic`, `ir::is_synthetic`), outside the identifier alphabet, so no source text names one; pinned by the test `synthetic_names_are_outside_the_identifier_alphabet` in `core/src/ir/tests.rs`.

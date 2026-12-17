@@ -7,14 +7,13 @@ use crate::fact::{
     LiteralOrRegex, Number, NumberFailure, NumberFault, NumberRange, Reason, ShapeFailure,
     ValueShape,
 };
-use crate::ir::{ValClos, View};
-use crate::shell::runtime::{Settled, invalid};
+use crate::shell::runtime::{Settled, Value, View, invalid};
 use std::borrow::Cow;
 
 use super::util::{lossy_line_list, read_lines, regex_failure};
 
-/// Decode a `ValClos` as a `usize` index.
-pub(super) fn as_index(v: &ValClos, operation: &str, argument: usize) -> Settled<usize> {
+/// Decode a `Value` as a `usize` index.
+pub(super) fn as_index(v: &Value, operation: &str, argument: usize) -> Settled<usize> {
     let cause = match v.view() {
         View::Int(n) => match usize::try_from(n) {
             Ok(index) => return Ok(index),
@@ -35,64 +34,62 @@ pub(super) fn as_index(v: &ValClos, operation: &str, argument: usize) -> Settled
     .into())
 }
 
-pub(super) fn builtin_upper(args: &[ValClos]) -> Settled<ValClos> {
-    Ok(ValClos::string(args[0].as_str("upper")?.to_uppercase()))
+pub(super) fn builtin_upper(args: &[Value]) -> Settled<Value> {
+    Ok(Value::string(args[0].as_str("upper")?.to_uppercase()))
 }
 
-pub(super) fn builtin_lower(args: &[ValClos]) -> Settled<ValClos> {
-    Ok(ValClos::string(args[0].as_str("lower")?.to_lowercase()))
+pub(super) fn builtin_lower(args: &[Value]) -> Settled<Value> {
+    Ok(Value::string(args[0].as_str("lower")?.to_lowercase()))
 }
 
-pub(super) fn builtin_dedent(args: &[ValClos]) -> Settled<ValClos> {
-    Ok(ValClos::string(dedent(args[0].as_str("dedent")?)))
+pub(super) fn builtin_dedent(args: &[Value]) -> Settled<Value> {
+    Ok(Value::string(dedent(args[0].as_str("dedent")?)))
 }
 
-pub(super) fn builtin_join(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_join(args: &[Value]) -> Settled<Value> {
     let sep = args[0].as_str("intercalate")?;
     let items = args[1].as_list("intercalate")?;
-    Ok(ValClos::string(
+    Ok(Value::string(
         items
             .iter()
-            .map(|v| v.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(sep),
     ))
 }
 
-pub(super) fn builtin_slice(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_slice(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("slice")?;
     let start = as_index(&args[1], "slice", 1)?;
     let length = as_index(&args[2], "slice", 2)?;
-    Ok(ValClos::string(
+    Ok(Value::string(
         s.chars().skip(start).take(length).collect::<String>(),
     ))
 }
 
 /// `from-lines` over the string's bytes rather than the channel.
-pub(super) fn builtin_lines(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_lines(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("lines")?;
     lossy_line_list(read_lines("lines", s.as_bytes()))
 }
 
 /// Uses Unicode scalar values, matching `slice`'s indexing unit.
-pub(super) fn builtin_chars(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_chars(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("chars")?;
-    Ok(ValClos::list(
-        s.chars().map(|c| ValClos::string(c.to_string())).collect(),
+    Ok(Value::list(
+        s.chars().map(|c| Value::string(c.to_string())).collect(),
     ))
 }
 
-pub(super) fn builtin_posix_split(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_posix_split(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("posix-split")?;
     // shlex signals every malformed shape as a bare `None`, so one message covers all.
     let parts = shlex::split(s)
         .ok_or_else(|| invalid("posix-split", InvalidCause::Codec(CodecFailure::PosixSplit)))?;
-    Ok(ValClos::list(
-        parts.into_iter().map(ValClos::string).collect(),
-    ))
+    Ok(Value::list(parts.into_iter().map(Value::string).collect()))
 }
 
-pub(super) fn builtin_posix_quote(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_posix_quote(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("posix-quote")?;
     let quoted = shlex::try_quote(s).map_err(|error| {
         invalid(
@@ -103,12 +100,12 @@ pub(super) fn builtin_posix_quote(args: &[ValClos]) -> Settled<ValClos> {
             }),
         )
     })?;
-    Ok(ValClos::string(quoted))
+    Ok(Value::string(quoted))
 }
 
-pub(super) fn builtin_ral_quote(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_ral_quote(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("ral-quote")?;
-    Ok(ValClos::string(crate::syntax::quote_word(s).into_owned()))
+    Ok(Value::string(crate::syntax::quote_word(s).into_owned()))
 }
 
 fn compile_regex(ctx: &str, pattern: &str) -> Settled<regex::Regex> {
@@ -124,16 +121,16 @@ fn compile_regex(ctx: &str, pattern: &str) -> Settled<regex::Regex> {
 /// Compile `args[0]`, hand the regex to `f`.
 fn with_regex(
     ctx: &'static str,
-    args: &[ValClos],
-    f: impl FnOnce(&regex::Regex, &[ValClos]) -> Settled<ValClos>,
-) -> Settled<ValClos> {
+    args: &[Value],
+    f: impl FnOnce(&regex::Regex, &[Value]) -> Settled<Value>,
+) -> Settled<Value> {
     let re = compile_regex(ctx, args[0].as_str(ctx)?)?;
     f(&re, args)
 }
 
 /// Errors unless the pattern matches exactly once, like its literal counterpart
 /// [`builtin_string_replace`]; [`builtin_replace_all`] is the every-match variant.
-pub(super) fn builtin_replace(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_replace(args: &[Value]) -> Settled<Value> {
     with_regex("re-replace", args, |re, args| {
         let input = args[2].as_str("re-replace")?;
         let matches = re.find_iter(input).count();
@@ -142,7 +139,7 @@ pub(super) fn builtin_replace(args: &[ValClos]) -> Settled<ValClos> {
                 match_count("re-replace", LiteralOrRegex::Regex, re.as_str(), matches).into(),
             );
         }
-        Ok(ValClos::string(
+        Ok(Value::string(
             re.replace(input, args[1].as_str("re-replace")?),
         ))
     })
@@ -178,7 +175,7 @@ pub fn occurrence_starts(input: &str, from: &str) -> Vec<usize> {
 /// # Errors
 /// If given fewer than three arguments, if `from` is empty, or if `from` does not
 /// occur in `s` exactly once.
-pub(crate) fn builtin_string_replace(args: &[ValClos]) -> Settled<ValClos> {
+pub(crate) fn builtin_string_replace(args: &[Value]) -> Settled<Value> {
     let from = args[0].as_str("string-replace")?;
     let to = args[1].as_str("string-replace")?;
     let input = args[2].as_str("string-replace")?;
@@ -193,50 +190,48 @@ pub(crate) fn builtin_string_replace(args: &[ValClos]) -> Settled<ValClos> {
     if matches != 1 {
         return Err(match_count("string-replace", LiteralOrRegex::Literal, from, matches).into());
     }
-    Ok(ValClos::string(input.replacen(from, to, 1)))
+    Ok(Value::string(input.replacen(from, to, 1)))
 }
 
-pub(super) fn builtin_replace_all(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_replace_all(args: &[Value]) -> Settled<Value> {
     with_regex("re-replace-all", args, |re, args| {
         let input = args[2].as_str("re-replace-all")?;
-        Ok(ValClos::string(
+        Ok(Value::string(
             re.replace_all(input, args[1].as_str("re-replace-all")?),
         ))
     })
 }
 
-pub(super) fn builtin_split(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_split(args: &[Value]) -> Settled<Value> {
     with_regex("re-split", args, |re, args| {
         let input = args[1].as_str("re-split")?;
-        Ok(ValClos::list(
-            re.split(input).map(ValClos::string).collect(),
-        ))
+        Ok(Value::list(re.split(input).map(Value::string).collect()))
     })
 }
 
-pub(super) fn builtin_match(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_match(args: &[Value]) -> Settled<Value> {
     with_regex("re-match", args, |re, args| {
         let matched = re.is_match(args[1].as_str("re-match")?);
-        Ok(ValClos::bool(matched))
+        Ok(Value::bool(matched))
     })
 }
 
-pub(super) fn builtin_find_match(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_find_match(args: &[Value]) -> Settled<Value> {
     with_regex("re-find-match", args, |re, args| {
         let input = args[1].as_str("re-find-match")?;
         match re.find(input) {
-            Some(m) => Ok(ValClos::string(m.as_str())),
+            Some(m) => Ok(Value::string(m.as_str())),
             None => Err(match_count("re-find-match", LiteralOrRegex::Regex, re.as_str(), 0).into()),
         }
     })
 }
 
-pub(super) fn builtin_find_matches(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_find_matches(args: &[Value]) -> Settled<Value> {
     with_regex("re-find-matches", args, |re, args| {
         let input = args[1].as_str("re-find-matches")?;
-        Ok(ValClos::list(
+        Ok(Value::list(
             re.find_iter(input)
-                .map(|m| ValClos::string(m.as_str()))
+                .map(|m| Value::string(m.as_str()))
                 .collect(),
         ))
     })
@@ -313,22 +308,22 @@ fn number_failure(operation: &str, text: &str, target: IntOrFloat, why: NumberFa
     )
 }
 
-fn expected_numeric(operation: &str, value: &ValClos) -> Error {
+fn expected_numeric(operation: &str, value: &Value) -> Error {
     value.expected(
         operation,
         Expected::AnyOf(vec![ValueShape::String, ValueShape::Int, ValueShape::Float]),
     )
 }
 
-pub(super) fn builtin_to_int(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_to_int(args: &[Value]) -> Settled<Value> {
     match args[0].view() {
-        View::Int(n) => Ok(ValClos::int(n)),
+        View::Int(n) => Ok(Value::int(n)),
         View::Float(f) if f.get().fract() == 0.0 => f
             .to_i64()
-            .map(ValClos::int)
+            .map(Value::int)
             .ok_or_else(|| invalid("int", InvalidCause::IntegerRange(f)).into()),
         View::Float(f) => Err(invalid("int", InvalidCause::NonIntegral(f)).into()),
-        View::String(s) => s.trim().parse::<i64>().map(ValClos::int).map_err(|error| {
+        View::String(s) => s.trim().parse::<i64>().map(Value::int).map_err(|error| {
             let why = match error.kind() {
                 std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
                     NumberFault::OutOfRange
@@ -341,13 +336,13 @@ pub(super) fn builtin_to_int(args: &[ValClos]) -> Settled<ValClos> {
     }
 }
 
-pub(super) fn builtin_to_float(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_to_float(args: &[Value]) -> Settled<Value> {
     match args[0].view() {
-        View::Int(n) => Ok(ValClos::float(Finite::from(n))),
-        View::Float(f) => Ok(ValClos::float(f)),
+        View::Int(n) => Ok(Value::float(Finite::from(n))),
+        View::Float(f) => Ok(Value::float(f)),
         View::String(s) => {
             let why = match s.trim().parse::<f64>().map(Finite::new) {
-                Ok(Some(f)) => return Ok(ValClos::float(f)),
+                Ok(Some(f)) => return Ok(Value::float(f)),
                 Ok(None) => NumberFault::NonFinite,
                 Err(_) => NumberFault::Syntax,
             };
@@ -357,12 +352,12 @@ pub(super) fn builtin_to_float(args: &[ValClos]) -> Settled<ValClos> {
     }
 }
 
-/// The renderer `echo` lowers through ([`ValClos`]'s `Display`).  Bytes go lossy
+/// The renderer `echo` lowers through ([`Value`]'s `Display`).  Bytes go lossy
 /// here; `from-string` is the faithful decode, and errors on invalid UTF-8.
-pub(super) fn builtin_to_string(args: &[ValClos]) -> ValClos {
+pub(super) fn builtin_to_string(args: &[Value]) -> Value {
     match args[0].view() {
         View::String(_) => args[0].clone(),
-        _ => ValClos::string(args[0].to_string()),
+        _ => Value::string(args[0].to_string()),
     }
 }
 
@@ -372,7 +367,7 @@ mod tests {
     use crate::fact::DataStep;
     use crate::shell::runtime::Break;
 
-    fn refusal(result: Settled<ValClos>) -> InvalidFailure {
+    fn refusal(result: Settled<Value>) -> InvalidFailure {
         let Err(Break::Error(error)) = result else {
             panic!("expected refusal")
         };
@@ -385,9 +380,9 @@ mod tests {
     #[test]
     fn slice_keeps_argument_position_separate_from_operation() {
         let failure = refusal(builtin_slice(&[
-            ValClos::string("hello"),
-            ValClos::string("1"),
-            ValClos::int(3),
+            Value::string("hello"),
+            Value::string("1"),
+            Value::int(3),
         ]));
         assert_eq!(failure.operation, "slice");
         assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
@@ -399,9 +394,9 @@ mod tests {
             })
         ));
         let negative = refusal(builtin_slice(&[
-            ValClos::string("hello"),
-            ValClos::int(0),
-            ValClos::int(-1),
+            Value::string("hello"),
+            Value::int(0),
+            Value::int(-1),
         ]));
         assert_eq!(negative.path, vec![DataStep::Index(2usize.into())]);
         assert!(matches!(negative.cause, InvalidCause::Range(_)));
@@ -426,8 +421,8 @@ mod tests {
             ("1e999", IntOrFloat::Float, NumberFault::NonFinite),
         ] {
             let result = match target {
-                IntOrFloat::Int => builtin_to_int(&[ValClos::string(text)]),
-                IntOrFloat::Float => builtin_to_float(&[ValClos::string(text)]),
+                IntOrFloat::Int => builtin_to_int(&[Value::string(text)]),
+                IntOrFloat::Float => builtin_to_float(&[Value::string(text)]),
             };
             assert_eq!(
                 refusal(result).cause,
@@ -440,34 +435,34 @@ mod tests {
         }
         let f = Finite::new(3.7).unwrap();
         assert_eq!(
-            refusal(builtin_to_int(&[ValClos::float(f)])).cause,
+            refusal(builtin_to_int(&[Value::float(f)])).cause,
             InvalidCause::NonIntegral(f)
         );
         let large = Finite::new(f64::MAX).unwrap();
         assert_eq!(
-            refusal(builtin_to_int(&[ValClos::float(large)])).cause,
+            refusal(builtin_to_int(&[Value::float(large)])).cause,
             InvalidCause::IntegerRange(large)
         );
         for builtin in [builtin_to_int, builtin_to_float] {
             assert!(matches!(
-                refusal(builtin(&[ValClos::bool(true)])).cause,
+                refusal(builtin(&[Value::bool(true)])).cause,
                 InvalidCause::Shape(_)
             ));
         }
         assert_eq!(
-            builtin_to_int(&[ValClos::string(" 42\n")]).unwrap(),
-            ValClos::int(42)
+            builtin_to_int(&[Value::string(" 42\n")]).unwrap(),
+            Value::int(42)
         );
         assert_eq!(
-            builtin_to_float(&[ValClos::string(" 3.5\n")]).unwrap(),
-            ValClos::float(Finite::new(3.5).unwrap())
+            builtin_to_float(&[Value::string(" 3.5\n")]).unwrap(),
+            Value::float(Finite::new(3.5).unwrap())
         );
         assert_eq!(
-            builtin_to_float(&[ValClos::string("\t-2.25 ")]).unwrap(),
-            ValClos::float(Finite::new(-2.25).unwrap())
+            builtin_to_float(&[Value::string("\t-2.25 ")]).unwrap(),
+            Value::float(Finite::new(-2.25).unwrap())
         );
         assert_eq!(
-            refusal(builtin_to_float(&[ValClos::string("  bad\n")])).cause,
+            refusal(builtin_to_float(&[Value::string("  bad\n")])).cause,
             InvalidCause::Number(NumberFailure {
                 text: "  bad\n".into(),
                 target: IntOrFloat::Float,
@@ -479,23 +474,23 @@ mod tests {
     #[test]
     fn codec_refusals_distinguish_quotes_regex_and_literal_matches() {
         assert_eq!(
-            refusal(builtin_posix_split(&[ValClos::string("'")])).cause,
+            refusal(builtin_posix_split(&[Value::string("'")])).cause,
             InvalidCause::Codec(CodecFailure::PosixSplit)
         );
         assert_eq!(
-            refusal(builtin_posix_quote(&[ValClos::string("\0")])).cause,
+            refusal(builtin_posix_quote(&[Value::string("\0")])).cause,
             InvalidCause::Codec(CodecFailure::PosixQuoteNul)
         );
-        let invalid = builtin_match(&[ValClos::string("["), ValClos::string("x")]);
+        let invalid = builtin_match(&[Value::string("["), Value::string("x")]);
         assert!(
             matches!(refusal(invalid).cause, InvalidCause::Codec(CodecFailure::Regex(crate::fact::RegexFailure { pattern, cause: crate::fact::RegexCause::Syntax(_) })) if pattern == "[")
         );
         for (from, input, matches) in [("z", "abc", 0usize), ("aa", "aaa", 2usize)] {
             assert_eq!(
                 refusal(builtin_string_replace(&[
-                    ValClos::string(from),
-                    ValClos::string("x"),
-                    ValClos::string(input)
+                    Value::string(from),
+                    Value::string("x"),
+                    Value::string(input)
                 ]))
                 .cause,
                 InvalidCause::Codec(CodecFailure::MatchCount(CodecFailureMatchCount {
@@ -507,21 +502,21 @@ mod tests {
         }
         assert_eq!(
             refusal(builtin_string_replace(&[
-                ValClos::string(""),
-                ValClos::string("x"),
-                ValClos::string("abc")
+                Value::string(""),
+                Value::string("x"),
+                Value::string("abc")
             ]))
             .cause,
             InvalidCause::Codec(CodecFailure::EmptyReplacementPattern)
         );
         for (input, matches) in [("x", 0usize), ("aa", 2usize)] {
             assert!(
-                matches!(refusal(builtin_replace(&[ValClos::string("a"), ValClos::string("x"), ValClos::string(input)])).cause,
+                matches!(refusal(builtin_replace(&[Value::string("a"), Value::string("x"), Value::string(input)])).cause,
                 InvalidCause::Codec(CodecFailure::MatchCount(f)) if f.kind == LiteralOrRegex::Regex && f.matches == matches.into())
             );
         }
         assert!(
-            matches!(refusal(builtin_find_match(&[ValClos::string("a"), ValClos::string("x")])).cause,
+            matches!(refusal(builtin_find_match(&[Value::string("a"), Value::string("x")])).cause,
             InvalidCause::Codec(CodecFailure::MatchCount(f)) if f.matches == 0usize.into())
         );
     }

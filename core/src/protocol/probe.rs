@@ -5,14 +5,13 @@
 //! and severs the carrier that heard it ([`crate::carrier`]).
 
 use crate::fact::{DecodeCause, DecodeFailure, JsonInputFailure};
-use crate::ir::ValClos;
 
 use crate::authority::grant::value::LayerValue;
 use crate::authority::policy::{GrantLayer, GrantStack};
 use crate::data::datum::Datum;
 use crate::data::{Bytes, FOValue, Finite};
 use crate::shell::concurrency::Sample;
-use crate::shell::runtime::{Done, Owner};
+use crate::shell::runtime::{Done, Owner, Value};
 use crate::ty::{Ty, Typed, closed_record};
 use crate::{memoized_ty, record, variant};
 
@@ -84,12 +83,12 @@ impl Typed for WorkerRow {
 
 impl WorkerRow {
     /// The row as ral reads it: every field but the host's `retention_left`.
-    pub fn ral_value(&self) -> ValClos {
+    pub fn ral_value(&self) -> Value {
         let FOValue::Map { mut entries } = self.clone().encode() else {
             unreachable!("a record encodes as a map");
         };
         entries.retain(|(k, _)| k != "retention-left");
-        ValClos::from(FOValue::Map { entries })
+        Value::from(FOValue::Map { entries })
     }
 }
 

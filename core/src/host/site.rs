@@ -46,9 +46,6 @@ pub(super) enum Silent {
     /// Spawn the login helper before any session or thread exists.
     #[cfg(unix)]
     LoginSpawn,
-    /// Wait for the login helper before any reaper or session exists.
-    #[cfg(unix)]
-    LoginWait,
 }
 
 impl Site for Silent {}

@@ -4,15 +4,14 @@ use crate::data::FOValue;
 use crate::fact::{ExitCode as _, FailureCode as _};
 use crate::fact::{InvalidCause, Multiline, OperationState, Reason, StateFailure, WorkerCap};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
-use crate::ir::{MapRef, VClosRef, View};
 use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
 use crate::shell::concurrency::{
     Birth, BroodGuard, BroodOwner, Cradle, HandleInner, Sample, await_handle, exit_brood,
     first_ready, legible_title, spawn_child,
 };
 use crate::shell::runtime::{
-    Break, DeferredSink, End, Error, Escape, Owner, ReapCause, Stop, TitlePolicy, WatchEvent,
-    WorkerId,
+    Break, DeferredSink, End, Error, Escape, MapRef, Owner, ReapCause, Stop, TitlePolicy, View,
+    WatchEvent, WorkerId,
 };
 use crate::test_helper::SLEEP;
 use std::cell::Cell;
@@ -88,16 +87,14 @@ fn handle_with_panicked_worker(stdout: &[u8], stderr: &[u8]) -> HandleInner {
     handle
 }
 
-fn expect_variant<'a>(v: impl Into<VClosRef<'a>>, label: &str) -> VClosRef<'a> {
-    let v = v.into();
+fn expect_variant<'a>(v: &'a Value, label: &str) -> &'a Value {
     match v.view() {
         View::Variant { label: l, payload } if l.as_ref() == label => payload,
         _ => panic!("expected `{label} with payload, got {v:?}"),
     }
 }
 
-fn expect_map<'a>(v: impl Into<VClosRef<'a>>) -> MapRef<'a> {
-    let v = v.into();
+fn expect_map(v: &Value) -> MapRef<'_> {
     match v.view() {
         View::Map(m) => m,
         _ => panic!("expected Map, got {v:?}"),
@@ -105,7 +102,7 @@ fn expect_map<'a>(v: impl Into<VClosRef<'a>>) -> MapRef<'a> {
 }
 
 /// A record's field, borrowed.
-fn field<'a>(record: &'a ValClos, key: &str) -> Option<VClosRef<'a>> {
+fn field<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {
     expect_map(record).get(key)
 }
 
@@ -137,8 +134,8 @@ fn a_dropped_settler_settles_as_panicked() {
 fn a_withheld_handle_is_refused_by_each_concurrency_observer() {
     let mut shell = crate::test_helper::core_shell();
     let mooring = Mooring::adrift();
-    let args = [ValClos::withheld("parent worker")];
-    let list_args = [ValClos::list(args.to_vec())];
+    let args = [Value::withheld("parent worker")];
+    let list_args = [Value::list(args.to_vec())];
     for (verb, result) in [
         ("await", builtin_await(&args, &mut shell)),
         ("cancel", builtin_cancel(&args)),
@@ -167,7 +164,7 @@ fn a_withheld_handle_is_refused_by_each_concurrency_observer() {
 fn a_polled_panic_is_reraised() {
     let shell = crate::test_helper::core_shell();
     let handle = handle_with_panicked_worker(b"out", b"err");
-    let args = [ValClos::handle(handle)];
+    let args = [Value::handle(handle)];
     let raised =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builtin_poll(&args, &shell)));
     assert!(raised.is_err(), "poll must re-raise a worker's panic");
@@ -189,7 +186,7 @@ fn an_awaited_panic_is_reraised() {
 fn a_raced_panic_is_reraised() {
     let mut shell = crate::test_helper::core_shell();
     let handle = handle_with_panicked_worker(b"", b"");
-    let args = [ValClos::list(vec![ValClos::handle(handle)])];
+    let args = [Value::list(vec![Value::handle(handle)])];
     let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         builtin_race(&args, &Mooring::adrift(), &mut shell)
     }));
@@ -206,10 +203,10 @@ fn a_cancelled_handle_is_claimed() {
     let (mut gate, gate_rx) = GateGuard::new();
     let handle = spawn_child(&m, &mut shell, spawned("<test>"), move |_, _| {
         let _ = gate_rx.recv();
-        Ok(ValClos::int(7))
+        Ok(Value::int(7))
     })
     .unwrap();
-    let args = [ValClos::handle(handle.clone())];
+    let args = [Value::handle(handle.clone())];
     builtin_cancel(&args).unwrap();
     assert_eq!(handle.sample(), Sample::Stopping);
 
@@ -218,7 +215,7 @@ fn a_cancelled_handle_is_claimed() {
     let stopping_map = expect_map(stopping_payload);
     assert_eq!(stopping_map.len(), 1);
     assert!(matches!(
-        stopping_map.get("elapsed").map(VClosRef::view),
+        stopping_map.get("elapsed").map(Value::view),
         Some(View::Float(secs)) if secs.get() >= 0.0
     ));
     expect_claimed(
@@ -235,7 +232,7 @@ fn a_cancelled_handle_is_claimed() {
     let consumed_map = expect_map(consumed_payload);
     assert_eq!(consumed_map.len(), 1);
     assert!(matches!(
-        consumed_map.get("elapsed").map(VClosRef::view),
+        consumed_map.get("elapsed").map(Value::view),
         Some(View::Float(secs)) if secs.get() >= 0.0
     ));
     expect_claimed(
@@ -416,7 +413,7 @@ fn first_ready_reraises_mid_wait_cancel_without_claiming_the_worker() {
 
 /// A body that stays `Running` until cancelled, polling its shell so
 /// a reap genuinely unwinds the thread rather than flag a scope nobody reads.
-fn check_loop(_mooring: &Mooring, child: &mut Shell) -> Settled<ValClos> {
+fn check_loop(_mooring: &Mooring, child: &mut Shell) -> Settled<Value> {
     loop {
         child.poll()?;
         std::thread::yield_now();
@@ -467,7 +464,7 @@ fn spawned_worker_never_receives_the_enquiry_desk() {
     let handle = spawn_child(&m, &mut shell, spawned("<test>"), move |mooring, child| {
         let outcome = child.enquire(mooring, crate::data::FOValue::Unit);
         let _ = tx.send(outcome);
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -491,7 +488,7 @@ fn cancel_through_the_handle_ends_a_titled_worker() {
     let handle =
         spawn_child(&m, &mut shell, spawned("<serve>"), check_loop).expect("spawn must succeed");
 
-    builtin_cancel(&[ValClos::handle(handle.clone())])
+    builtin_cancel(&[Value::handle(handle.clone())])
         .expect("cancel must succeed on a running worker");
 
     assert!(
@@ -526,16 +523,13 @@ fn workers_lists_each_entry_as_data() {
     let (mut gate, gate_rx) = GateGuard::new();
     let gated = spawn_child(&m, &mut shell, spawned("gated"), move |_, _| {
         let _ = gate_rx.recv();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
-    let answer = spawn_child(&m, &mut shell, spawned("answer"), |_, _| {
-        Ok(ValClos::int(42))
-    })
-    .unwrap();
+    let answer = spawn_child(&m, &mut shell, spawned("answer"), |_, _| Ok(Value::int(42))).unwrap();
     wait_settled(&answer);
 
-    let list_states = |shell: &Shell| -> Vec<(ValClos, String)> {
+    let list_states = |shell: &Shell| -> Vec<(Value, String)> {
         let workers = builtin_workers(shell);
         let View::List(rows) = workers.view() else {
             panic!("workers is a list");
@@ -549,10 +543,7 @@ fn workers_lists_each_entry_as_data() {
                 let View::Variant { label, .. } = state.view() else {
                     panic!("a state is a variant");
                 };
-                (
-                    r.get("title").expect("a title").into_owned(),
-                    label.to_string(),
-                )
+                (r.get("title").expect("a title").clone(), label.to_string())
             })
             .collect()
     };
@@ -560,18 +551,18 @@ fn workers_lists_each_entry_as_data() {
     assert_eq!(
         list_states(&shell),
         [
-            (ValClos::string("gated"), "running".to_string()),
-            (ValClos::string("answer"), "ready".to_string()),
+            (Value::string("gated"), "running".to_string()),
+            (Value::string("answer"), "ready".to_string()),
         ]
     );
 
-    builtin_cancel(&[ValClos::handle(gated.clone())]).unwrap();
+    builtin_cancel(&[Value::handle(gated.clone())]).unwrap();
     assert_eq!(gated.sample(), Sample::Stopping);
     assert_eq!(
         list_states(&shell),
         [
-            (ValClos::string("gated"), "stopping".to_string()),
-            (ValClos::string("answer"), "ready".to_string()),
+            (Value::string("gated"), "stopping".to_string()),
+            (Value::string("answer"), "ready".to_string()),
         ]
     );
 
@@ -580,7 +571,7 @@ fn workers_lists_each_entry_as_data() {
     assert_eq!(gated.sample(), Sample::Consumed);
     assert_eq!(
         list_states(&shell),
-        [(ValClos::string("answer"), "ready".to_string())]
+        [(Value::string("answer"), "ready".to_string())]
     );
 }
 
@@ -591,7 +582,7 @@ fn run_captured(
     shell: &mut Shell,
     src: &str,
     worker_cap: Option<usize>,
-) -> (Settled<ValClos>, Vec<u8>) {
+) -> (Settled<Value>, Vec<u8>) {
     run_framed(
         shell,
         crate::protocol::Run {
@@ -606,7 +597,7 @@ fn run_captured(
 fn run_framed(
     shell: &mut Shell,
     request: crate::shell::run::RunRequest,
-) -> (Settled<ValClos>, Vec<u8>) {
+) -> (Settled<Value>, Vec<u8>) {
     use crate::shell::run::RunReport;
     let src = format!("{:?}", request.run.program);
     match shell.run(request) {
@@ -627,14 +618,14 @@ fn run_framed(
 }
 
 /// The observations an `audit { }` report collected.
-fn trail_of(report: &ValClos) -> ValClos {
+fn trail_of(report: &Value) -> Value {
     field(report, "trail")
         .expect("a report carries its trail")
-        .into_owned()
+        .clone()
 }
 
 /// The `` `worker `` facts of a trail — a birth is read by its tag.
-fn births(trail: &ValClos) -> Vec<ValClos> {
+fn births(trail: &Value) -> Vec<Value> {
     trail
         .as_list("trail")
         .expect("a trail is a List")
@@ -645,16 +636,16 @@ fn births(trail: &ValClos) -> Vec<ValClos> {
                 return None;
             };
             (label.as_ref() == "worker" && matches!(payload.view(), View::Map(_)))
-                .then(|| payload.into_owned())
+                .then(|| payload.clone())
         })
         .collect()
 }
 
 /// The one `` `worker `` fact of an `audit { }` report's trail, panicking
 /// if there is not exactly one.
-fn only_birth(trail: &ValClos) -> ValClos {
+fn only_birth(trail: &Value) -> Value {
     match births(trail).as_mut_slice() {
-        [birth] => std::mem::replace(birth, ValClos::UNIT),
+        [birth] => std::mem::replace(birth, Value::UNIT),
         other => panic!("expected exactly one worker birth, got {other:?}"),
     }
 }
@@ -670,11 +661,11 @@ fn audit_over_spawn_carries_the_birth_id_and_all() {
         .expect("audit over a plain spawn must succeed");
     let birth = only_birth(&trail_of(&report));
     assert_eq!(
-        field(&birth, "title").map(VClosRef::into_owned),
-        Some(ValClos::string("block at <test>, line 1"))
+        field(&birth, "title").cloned(),
+        Some(Value::string("block at <test>, line 1"))
     );
     assert!(
-        matches!(field(&birth, "id").map(VClosRef::view), Some(View::Int(_))),
+        matches!(field(&birth, "id").map(Value::view), Some(View::Int(_))),
         "the birth carries the minted worker id: {birth:?}"
     );
 }
@@ -694,14 +685,11 @@ fn cap_refused_spawn_observes_no_birth() {
         limit: 0usize.into(),
     })));
     assert_eq!(
-        error.get("message").map(VClosRef::into_owned),
-        Some(ValClos::string(reason.describe().into_owned())),
+        error.get("message").cloned(),
+        Some(Value::string(reason.describe().into_owned())),
         "the refused spawn's reason"
     );
-    assert_eq!(
-        error.get("frame").map(VClosRef::into_owned),
-        Some(ValClos::string("spawn"))
-    );
+    assert_eq!(error.get("frame").cloned(), Some(Value::string("spawn")));
     let trail = trail_of(&report);
     assert!(
         births(&trail).is_empty(),
@@ -715,7 +703,7 @@ fn a_worker_explains_against_its_creators_session() {
     let mut shell = crate::test_helper::core_shell();
     shell.set_var(
         "sess_name".into(),
-        ValClos::int(1),
+        Value::int(1),
         crate::ty::Binders::close(|_| crate::ty::Ty::int()),
     );
     let (direct, printed) = run_captured(&mut shell, "!{ explain sess_name }", None);
@@ -744,10 +732,7 @@ fn a_worker_uses_a_closed_module() {
     let awaited = run_captured(&mut shell, &src, None)
         .0
         .expect("the worker must load the module");
-    assert_eq!(
-        field(&awaited, "v").map(VClosRef::into_owned),
-        Some(ValClos::int(7))
-    );
+    assert_eq!(field(&awaited, "v").cloned(), Some(Value::int(7)));
 }
 
 /// A free session reference in a worker's module refuses the entire run statically.
@@ -835,10 +820,7 @@ fn a_settled_poll_leaves_the_handle_to_await() {
         ),
         None,
     );
-    assert_eq!(
-        ended.expect("the polled handle is awaited"),
-        ValClos::int(4)
-    );
+    assert_eq!(ended.expect("the polled handle is awaited"), Value::int(4));
     assert_eq!(String::from_utf8_lossy(&stdout), "out\n");
 }
 
@@ -851,16 +833,16 @@ fn cancel_after_await_is_nothing() {
         &Mooring::adrift(),
         &mut shell,
         spawned("<answer>"),
-        |_, _| Ok(ValClos::int(42)),
+        |_, _| Ok(Value::int(42)),
     )
     .unwrap();
     assert_eq!(
         await_handle(&handle, "await", &mut shell).expect("awaited"),
-        ValClos::int(42)
+        Value::int(42)
     );
-    let cancelled = builtin_cancel(&[ValClos::handle(handle.clone())])
+    let cancelled = builtin_cancel(&[Value::handle(handle.clone())])
         .expect("cancel of a claimed handle succeeds");
-    assert_eq!(cancelled, ValClos::UNIT);
+    assert_eq!(cancelled, Value::UNIT);
     assert!(
         !handle.home.is_cancelled(),
         "a claimed handle's worker is not stopped"
@@ -898,7 +880,7 @@ fn await_replays_a_cut_stream_then_notes_the_cut() {
         DurableRoot::default().child(),
         buffers,
     );
-    permit.finish(End::Ok(ValClos::UNIT));
+    permit.finish(End::Ok(Value::UNIT));
     let (out_sink, out) = new_buffer();
     let (err_sink, err) = new_buffer();
     shell.io.stdout = out_sink;
@@ -929,14 +911,14 @@ fn poll_reports_elapsed_on_both_arms() {
     let (gate_tx, gate_rx) = mpsc::channel::<()>();
     let gated = move |_: &Mooring, _: &mut Shell| {
         gate_rx.recv().unwrap();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     };
     let handle = spawn_child(&Mooring::adrift(), &mut shell, spawned("<gated>"), gated)
         .expect("spawn must succeed");
-    let args = [ValClos::handle(handle.clone())];
-    let elapsed = |polled: &ValClos, arm: &str| {
+    let args = [Value::handle(handle.clone())];
+    let elapsed = |polled: &Value, arm: &str| {
         let payload = expect_variant(polled, arm);
-        match expect_map(payload).get("elapsed").map(VClosRef::view) {
+        match expect_map(payload).get("elapsed").map(Value::view) {
             Some(View::Float(secs)) => secs.get(),
             _ => panic!("expected a Float `elapsed`, got {payload:?}"),
         }
@@ -968,21 +950,18 @@ fn race_skips_a_claimed_handle() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let claimed = spawn_child(&m, &mut shell, spawned("<claimed>"), |_, _| {
-        Ok(ValClos::int(1))
+        Ok(Value::int(1))
     })
     .unwrap();
     await_handle(&claimed, "await", &mut shell).expect("awaited");
-    let live = spawn_child(&m, &mut shell, spawned("<live>"), |_, _| {
-        Ok(ValClos::int(2))
-    })
-    .unwrap();
-    let args = [ValClos::list(vec![
-        ValClos::handle(claimed),
-        ValClos::handle(live),
+    let live = spawn_child(&m, &mut shell, spawned("<live>"), |_, _| Ok(Value::int(2))).unwrap();
+    let args = [Value::list(vec![
+        Value::handle(claimed),
+        Value::handle(live),
     ])];
     assert_eq!(
         builtin_race(&args, &m, &mut shell).expect("the live handle wins"),
-        ValClos::int(2)
+        Value::int(2)
     );
 }
 
@@ -992,15 +971,15 @@ fn race_fails_when_every_handle_is_claimed() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let awaited = spawn_child(&m, &mut shell, spawned("<awaited>"), |_, _| {
-        Ok(ValClos::int(1))
+        Ok(Value::int(1))
     })
     .unwrap();
     await_handle(&awaited, "await", &mut shell).expect("awaited");
     let cancelled = spawn_child(&m, &mut shell, spawned("<cancelled>"), check_loop).unwrap();
-    builtin_cancel(&[ValClos::handle(cancelled.clone())]).unwrap();
-    let args = [ValClos::list(vec![
-        ValClos::handle(awaited),
-        ValClos::handle(cancelled),
+    builtin_cancel(&[Value::handle(cancelled.clone())]).unwrap();
+    let args = [Value::list(vec![
+        Value::handle(awaited),
+        Value::handle(cancelled),
     ])];
     expect_claimed(
         builtin_race(&args, &m, &mut shell).expect_err("every handle is claimed"),
@@ -1023,7 +1002,7 @@ fn race_fails_when_every_handle_is_claimed_mid_wait() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         outsider_b.claim_and_stop();
     });
-    let args = [ValClos::list(vec![ValClos::handle(a), ValClos::handle(b)])];
+    let args = [Value::list(vec![Value::handle(a), Value::handle(b)])];
     expect_claimed(
         builtin_race(&args, &m, &mut shell).expect_err("both were claimed mid-wait"),
         "race",
@@ -1034,7 +1013,7 @@ fn race_fails_when_every_handle_is_claimed_mid_wait() {
 #[test]
 fn race_refuses_an_empty_list() {
     let mut shell = crate::test_helper::core_shell();
-    match builtin_race(&[ValClos::list(vec![])], &Mooring::adrift(), &mut shell) {
+    match builtin_race(&[Value::list(vec![])], &Mooring::adrift(), &mut shell) {
         Err(Break::Error(e)) => assert_eq!(
             e.reason,
             Reason::State(Box::new(StateFailure::EmptyWait(OperationState {
@@ -1057,7 +1036,7 @@ fn first_settled_names_the_first_to_settle() {
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
         let handle = spawn_child(&m, shell, spawned(title), move |_, _| {
             gate_rx.recv().unwrap();
-            Ok(ValClos::int(v))
+            Ok(Value::int(v))
         })
         .unwrap();
         (handle, gate_tx)
@@ -1065,22 +1044,22 @@ fn first_settled_names_the_first_to_settle() {
     let (a, open_a) = gated(&mut shell, "<a>", 1);
     let (b, open_b) = gated(&mut shell, "<b>", 2);
     open_b.send(()).unwrap();
-    let args = [ValClos::list(vec![
-        ValClos::handle(a.clone()),
-        ValClos::handle(b.clone()),
+    let args = [Value::list(vec![
+        Value::handle(a.clone()),
+        Value::handle(b.clone()),
     ])];
     assert_eq!(
         builtin_first_settled(&args, &shell).expect("b settles"),
-        ValClos::int(1)
+        Value::int(1)
     );
     open_a.send(()).unwrap();
     assert_eq!(
         await_handle(&a, "await", &mut shell).unwrap(),
-        ValClos::int(1)
+        Value::int(1)
     );
     assert_eq!(
         await_handle(&b, "await", &mut shell).unwrap(),
-        ValClos::int(2)
+        Value::int(2)
     );
 }
 
@@ -1090,21 +1069,18 @@ fn first_settled_skips_a_claimed_handle() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let claimed = spawn_child(&m, &mut shell, spawned("<claimed>"), |_, _| {
-        Ok(ValClos::int(1))
+        Ok(Value::int(1))
     })
     .unwrap();
     await_handle(&claimed, "await", &mut shell).expect("awaited");
-    let live = spawn_child(&m, &mut shell, spawned("<live>"), |_, _| {
-        Ok(ValClos::int(2))
-    })
-    .unwrap();
-    let args = [ValClos::list(vec![
-        ValClos::handle(claimed),
-        ValClos::handle(live),
+    let live = spawn_child(&m, &mut shell, spawned("<live>"), |_, _| Ok(Value::int(2))).unwrap();
+    let args = [Value::list(vec![
+        Value::handle(claimed),
+        Value::handle(live),
     ])];
     assert_eq!(
         builtin_first_settled(&args, &shell).expect("the live handle settles"),
-        ValClos::int(1)
+        Value::int(1)
     );
 }
 
@@ -1113,15 +1089,15 @@ fn first_settled_fails_when_every_handle_is_claimed() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let awaited = spawn_child(&m, &mut shell, spawned("<awaited>"), |_, _| {
-        Ok(ValClos::int(1))
+        Ok(Value::int(1))
     })
     .unwrap();
     await_handle(&awaited, "await", &mut shell).expect("awaited");
     let cancelled = spawn_child(&m, &mut shell, spawned("<cancelled>"), check_loop).unwrap();
-    builtin_cancel(&[ValClos::handle(cancelled.clone())]).unwrap();
-    let args = [ValClos::list(vec![
-        ValClos::handle(awaited),
-        ValClos::handle(cancelled),
+    builtin_cancel(&[Value::handle(cancelled.clone())]).unwrap();
+    let args = [Value::list(vec![
+        Value::handle(awaited),
+        Value::handle(cancelled),
     ])];
     expect_claimed(
         builtin_first_settled(&args, &shell).expect_err("every handle is claimed"),
@@ -1138,7 +1114,7 @@ fn first_settled_is_cancel_aware() {
     let foreground = Mooring::adrift();
     shell.scope = Scope::clone(&foreground.home);
     foreground.home.cancel(CancelCause::Interrupted);
-    let args = [ValClos::list(vec![ValClos::handle(running.clone())])];
+    let args = [Value::list(vec![Value::handle(running.clone())])];
     let err =
         builtin_first_settled(&args, &shell).expect_err("a cancelled foreground cuts the wait");
     assert!(matches!(err, Break::Escape(Escape::Stopped(_))));
@@ -1152,7 +1128,7 @@ fn first_settled_is_cancel_aware() {
 #[test]
 fn first_settled_refuses_an_empty_list() {
     let shell = crate::test_helper::core_shell();
-    match builtin_first_settled(&[ValClos::list(vec![])], &shell) {
+    match builtin_first_settled(&[Value::list(vec![])], &shell) {
         Err(Break::Error(e)) => assert_eq!(
             e.reason,
             Reason::State(Box::new(StateFailure::EmptyWait(OperationState {
@@ -1278,10 +1254,10 @@ fn detach_returns_a_receipt_of_a_pid_and_a_desc() {
         "the receipt is a pid and a desc, and nothing else: {born:?}"
     );
     assert_eq!(
-        fields.get("desc").map(VClosRef::into_owned),
-        Some(ValClos::string("the greeter"))
+        fields.get("desc").cloned(),
+        Some(Value::string("the greeter"))
     );
-    assert!(matches!(fields.get("pid").map(VClosRef::view), Some(View::Int(p)) if p > 0));
+    assert!(matches!(fields.get("pid").map(Value::view), Some(View::Int(p)) if p > 0));
 }
 
 #[test]
@@ -1299,7 +1275,7 @@ fn a_timed_out_workers_done_poll_and_await_records_are_identical() {
             BuiltinBody::Static(|_, mooring, shell| {
                 mooring.home.cancel(CancelCause::TimedOut);
                 shell.poll()?;
-                Ok(ValClos::UNIT)
+                Ok(Value::UNIT)
             }),
         )]
         .into(),
@@ -1372,12 +1348,12 @@ fn an_unlocated_worker_error_is_completed_before_any_observer_sees_it() {
     let (_, observer) =
         shell.register_root(&crate::source::SourceOrigin::named("observer.ral"), "poll");
     let _observed_at = shell.local.audit.enter_site(observer);
-    let poll = builtin_poll(&[ValClos::handle(handle.clone())], &shell).expect("poll");
+    let poll = builtin_poll(&[Value::handle(handle.clone())], &shell).expect("poll");
     let ready = expect_variant(&poll, "ready");
     let outcome = expect_map(ready).get("outcome").unwrap();
     assert_eq!(
         expect_variant(outcome, "err"),
-        VClosRef::from(&ValClos::from_datum(expected.record()))
+        &Value::from_datum(expected.record())
     );
     let Break::Error(awaited) = await_handle(&handle, "await", &mut shell).unwrap_err() else {
         panic!("worker error")
@@ -1426,7 +1402,7 @@ fn done_outcome_label(done: &FOValue) -> String {
 #[test]
 fn worker_flushes_done_to_deferred_sink() {
     fn run(
-        work: impl FnOnce(&Mooring, &mut Shell) -> Settled<ValClos> + Send + 'static,
+        work: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value> + Send + 'static,
     ) -> Vec<FOValue> {
         let mut shell = crate::test_helper::core_shell();
         let batches = Arc::new(Mutex::new(Vec::new()));
@@ -1442,7 +1418,7 @@ fn worker_flushes_done_to_deferred_sink() {
         batch
     }
 
-    let ok = run(|_, _child| Ok(ValClos::UNIT));
+    let ok = run(|_, _child| Ok(Value::UNIT));
     assert_eq!(ok.len(), 1, "an empty body's batch is just the `done event");
     let done = &ok[0];
     assert_eq!(done_outcome_label(done), "ok");
@@ -1474,7 +1450,7 @@ fn watched_lines_surface_one_by_one() {
     let handle = spawn_child(&m, &mut shell, birth, |_, child| {
         child.write_stdout(b"one\ntwo")?;
         child.write_stderr(b"bad\r\n")?;
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
     await_handle(&handle, "await", &mut shell).expect("await ok");
@@ -1583,21 +1559,21 @@ fn claimers_remove_the_entry_and_poll_never_does() {
     let m = Mooring::adrift();
 
     // `await` removes.
-    let h1 = spawn_child(&m, &mut shell, spawned("<a>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
+    let h1 = spawn_child(&m, &mut shell, spawned("<a>"), |_, _c| Ok(Value::UNIT)).unwrap();
     await_handle(&h1, "await", &mut shell).expect("await ok");
     assert_eq!(shell.session.workers.count(), 0, "await removes its entry");
 
     // `cancel` removes once the worker has ended.
-    let h2 = spawn_child(&m, &mut shell, spawned("<b>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
+    let h2 = spawn_child(&m, &mut shell, spawned("<b>"), |_, _c| Ok(Value::UNIT)).unwrap();
     assert_eq!(shell.session.workers.count(), 1);
-    builtin_cancel(&[ValClos::handle(h2.clone())]).expect("cancel ok");
+    builtin_cancel(&[Value::handle(h2.clone())]).expect("cancel ok");
     wait_ended(&h2);
     assert_eq!(shell.session.workers.count(), 0, "cancel removes its entry");
 
     // A ready `poll` leaves it; the `await` after it removes.
-    let h3 = spawn_child(&m, &mut shell, spawned("<c>"), |_, _c| Ok(ValClos::UNIT)).unwrap();
+    let h3 = spawn_child(&m, &mut shell, spawned("<c>"), |_, _c| Ok(Value::UNIT)).unwrap();
     wait_settled(&h3);
-    let polled = builtin_poll(&[ValClos::handle(h3.clone())], &shell).unwrap();
+    let polled = builtin_poll(&[Value::handle(h3.clone())], &shell).unwrap();
     expect_variant(&polled, "ready");
     assert_eq!(
         shell.session.workers.count(),
@@ -1616,11 +1592,11 @@ fn claimers_remove_the_entry_and_poll_never_does() {
     let (unblock_tx, unblock_rx) = mpsc::channel::<()>();
     let h4 = spawn_child(&m, &mut shell, spawned("<d>"), move |_, _c| {
         unblock_rx.recv().unwrap();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
     assert_eq!(shell.session.workers.count(), 1);
-    let running = builtin_poll(&[ValClos::handle(h4.clone())], &shell).unwrap();
+    let running = builtin_poll(&[Value::handle(h4.clone())], &shell).unwrap();
     assert!(
         matches!(running.view(), View::Variant { label, .. } if label.as_ref() == "running"),
         "the worker is blocked, so poll must observe it running: got {running:?}"
@@ -1641,19 +1617,16 @@ fn race_removes_winner_and_cancelled_losers() {
     let mut shell = crate::test_helper::core_shell();
     let mut m = Mooring::adrift();
     m.cleanup_grace = std::time::Duration::from_secs(5);
-    let winner = spawn_child(&m, &mut shell, spawned("<winner>"), |_, _c| {
-        Ok(ValClos::UNIT)
-    })
-    .unwrap();
+    let winner = spawn_child(&m, &mut shell, spawned("<winner>"), |_, _c| Ok(Value::UNIT)).unwrap();
 
     let loser1 = spawn_child(&m, &mut shell, spawned("<loser1>"), check_loop).unwrap();
     let loser2 = spawn_child(&m, &mut shell, spawned("<loser2>"), check_loop).unwrap();
     assert_eq!(shell.session.workers.count(), 3);
 
-    let args = [ValClos::list(vec![
-        ValClos::handle(winner),
-        ValClos::handle(loser1.clone()),
-        ValClos::handle(loser2.clone()),
+    let args = [Value::list(vec![
+        Value::handle(winner),
+        Value::handle(loser1.clone()),
+        Value::handle(loser2.clone()),
     ])];
     builtin_race(&args, &m, &mut shell).expect("race must succeed");
     assert!(loser1.sample().has_ended() && loser2.sample().has_ended());
@@ -1680,13 +1653,13 @@ fn nested_spawn_registers_into_the_owning_shells_registry() {
         move |mooring, child_shell| {
             go_rx.recv().unwrap();
             let _inner = spawn_child(mooring, child_shell, spawned("<inner>"), |_, _c| {
-                Ok(ValClos::UNIT)
+                Ok(Value::UNIT)
             })
             .unwrap();
             ready_tx.send(child_shell.session.workers.count()).unwrap();
             // The body's exit joins `<inner>`, claiming it out of the registry.
             let _ = done_rx.recv();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         },
     )
     .unwrap();
@@ -1720,7 +1693,7 @@ fn retention_stamps_then_expires_an_unclaimed_settled_entry() {
     let m = Mooring::adrift();
     shell.arm_worker_retention(2);
     let handle = spawn_child(&m, &mut shell, spawned("<done>"), |_, _child| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -1763,7 +1736,7 @@ fn dropping_a_shell_cancels_its_workers() {
     let (gate_tx, gate_rx) = mpsc::channel::<()>();
     let _handle = spawn_child(&m, &mut shell, spawned("<gated>"), move |_, _c| {
         gate_rx.recv().unwrap();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
 
@@ -1792,7 +1765,7 @@ fn unarmed_sweep_retains_settled_entries_indefinitely() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let handle = spawn_child(&m, &mut shell, spawned("<kept>"), |_, _child| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -1814,7 +1787,7 @@ fn claiming_beats_retention() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let handle = spawn_child(&m, &mut shell, spawned("<claimed>"), |_, _child| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -1844,7 +1817,7 @@ fn a_claimed_entry_is_never_reaped() {
     let mut elsewhere = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let handle = spawn_child(&m, &mut shell, spawned("<claimed>"), |_, _child| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -1874,7 +1847,7 @@ fn retention_reaps_a_polled_entry() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let handle = spawn_child(&m, &mut shell, spawned("<polled>"), |_, _child| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
     wait_settled(&handle);
@@ -1882,7 +1855,7 @@ fn retention_reaps_a_polled_entry() {
     shell.arm_worker_retention(2);
     tick(&shell, 1);
     shell.session.workers.sweep_retention();
-    builtin_poll(&[ValClos::handle(handle)], &shell).expect("poll ok");
+    builtin_poll(&[Value::handle(handle)], &shell).expect("poll ok");
     assert_eq!(shell.session.workers.count(), 1, "a settled poll leaves it");
 
     tick(&shell, 2);
@@ -1899,7 +1872,7 @@ fn running_entries_are_never_stamped_or_expired() {
     let (gate_tx, gate_rx) = mpsc::channel::<()>();
     let handle = spawn_child(&m, &mut shell, spawned("<live>"), move |_, _c| {
         gate_rx.recv().unwrap();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("spawn must succeed");
 
@@ -1940,7 +1913,7 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
         let (gate, gate_rx) = GateGuard::new();
         let handle = spawn_child(&m, &mut shell, spawned(cmd), move |_, _c| {
             let _ = gate_rx.recv();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })
         .expect("a birth under the cap must be admitted");
         gates.push(gate);
@@ -1948,9 +1921,7 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
     }
     assert_eq!(shell.session.workers.count(), 2);
 
-    let refused = spawn_child(&m, &mut shell, spawned("<three>"), |_, _c| {
-        Ok(ValClos::UNIT)
-    });
+    let refused = spawn_child(&m, &mut shell, spawned("<three>"), |_, _c| Ok(Value::UNIT));
     let err = match refused {
         Err(Break::Error(e)) => e,
         other => panic!("the capped birth must be refused, got {other:?}"),
@@ -1973,11 +1944,11 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
         "a refused birth registers nothing"
     );
 
-    builtin_cancel(&[ValClos::handle(handles[0].clone())]).expect("cancel ok");
+    builtin_cancel(&[Value::handle(handles[0].clone())]).expect("cancel ok");
     assert_eq!(handles[0].sample(), Sample::Stopping);
     assert!(
         spawn_child(&m, &mut shell, spawned("<while-stopping>"), |_, _c| Ok(
-            ValClos::UNIT
+            Value::UNIT
         ))
         .is_err(),
         "a stopping worker still holds its seat until its execution ends"
@@ -1986,10 +1957,8 @@ fn worker_cap_rejects_at_the_entry_and_frees_on_cancel() {
     gates.remove(0).release();
     wait_ended(&handles[0]);
     assert_eq!(handles[0].sample(), Sample::Consumed);
-    spawn_child(&m, &mut shell, spawned("<after>"), |_, _c| {
-        Ok(ValClos::UNIT)
-    })
-    .expect("once the cancelled worker ends, its seat is freed");
+    spawn_child(&m, &mut shell, spawned("<after>"), |_, _c| Ok(Value::UNIT))
+        .expect("once the cancelled worker ends, its seat is freed");
 }
 
 /// A settled entry lingering under retention holds no seat: the cap counts
@@ -1999,7 +1968,7 @@ fn settled_entries_do_not_block_admission() {
     let mut shell = crate::test_helper::core_shell();
     let mut m = Mooring::adrift();
     m.worker_cap = Some(1);
-    let first = spawn_child(&m, &mut shell, spawned("<done>"), |_, _c| Ok(ValClos::UNIT))
+    let first = spawn_child(&m, &mut shell, spawned("<done>"), |_, _c| Ok(Value::UNIT))
         .expect("the first birth is admitted");
     wait_settled(&first);
     assert_eq!(
@@ -2008,7 +1977,7 @@ fn settled_entries_do_not_block_admission() {
         "the settled entry lingers"
     );
 
-    spawn_child(&m, &mut shell, spawned("<next>"), |_, _c| Ok(ValClos::UNIT))
+    spawn_child(&m, &mut shell, spawned("<next>"), |_, _c| Ok(Value::UNIT))
         .expect("a lingering settled entry must not hold a seat");
 }
 
@@ -2076,7 +2045,7 @@ fn awaiting_an_exited_worker_exits() {
 fn polling_an_exited_worker_exits() {
     let mut shell = crate::test_helper::core_shell();
     let handle = exiting_worker(&mut shell);
-    let err = builtin_poll(&[ValClos::handle(handle)], &shell).expect_err("exit passes");
+    let err = builtin_poll(&[Value::handle(handle)], &shell).expect_err("exit passes");
     assert!(matches!(err, Break::Escape(Escape::Exit(3))), "{err:?}");
 }
 
@@ -2132,7 +2101,7 @@ fn a_foreign_stop_is_reraised_by_await_and_poll() {
 
     let polled = spawn_child(&m, &mut shell, spawned("<p>"), body).unwrap();
     wait_settled(&polled);
-    let err = builtin_poll(&[ValClos::handle(polled)], &shell).expect_err("a foreign stop passes");
+    let err = builtin_poll(&[Value::handle(polled)], &shell).expect_err("a foreign stop passes");
     assert!(
         matches!(
             err,
@@ -2288,7 +2257,7 @@ fn a_birth_inside_a_worker_hangs_under_it_and_is_settled_by_it() {
          await $h",
         None,
     );
-    assert_eq!(ended.expect("the outer block returned"), ValClos::int(1));
+    assert_eq!(ended.expect("the outer block returned"), Value::int(1));
     assert_eq!(String::from_utf8_lossy(&stdout), "parent\nchild\n");
     assert_eq!(shell.session.workers.count(), 0, "both are claimed");
 }
@@ -2331,7 +2300,7 @@ fn cancelling_a_worker_cancels_its_children() {
         .find(|e| e.handle.id == inner.id)
         .expect("registered");
     assert_eq!(entry.owner, Owner::Worker(outer.id));
-    builtin_cancel(&[ValClos::handle(outer.clone())]).unwrap();
+    builtin_cancel(&[Value::handle(outer.clone())]).unwrap();
     assert!(within(2, || inner.home.cause()
         == Some(CancelCause::Cancelled)
         && outer.sample().has_ended()
@@ -2384,10 +2353,10 @@ fn an_outside_claim_and_the_parents_join_replay_once() {
             let inner = spawn_child(mooring, child, spawned("<inner>"), move |_, inner| {
                 gate_rx.recv().unwrap();
                 inner.write_stdout(b"c")?;
-                Ok(ValClos::UNIT)
+                Ok(Value::UNIT)
             })?;
             inner_tx.send(inner).unwrap();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         },
     )
     .unwrap();
@@ -2457,15 +2426,15 @@ fn a_spawn_is_named_by_its_title_or_its_line() {
         let report = run_captured(shell, src, None)
             .0
             .expect("audit over a spawn must succeed");
-        field(&only_birth(&trail_of(&report)), "title").map(VClosRef::into_owned)
+        field(&only_birth(&trail_of(&report)), "title").cloned()
     };
     assert_eq!(
         title(&mut shell, "audit { spawn \"named\" { return 1 } }"),
-        Some(ValClos::string("named"))
+        Some(Value::string("named"))
     );
     assert_eq!(
         title(&mut shell, "audit {\n echo x\n spawn { return 1 }\n}"),
-        Some(ValClos::string("block at <test>, line 3"))
+        Some(Value::string("block at <test>, line 3"))
     );
 }
 
@@ -2536,8 +2505,8 @@ fn a_cut_race_ends_what_it_was_given() {
     let m2 = Mooring::adrift();
     shell.scope = Scope::clone(&m2.home);
     m2.home.cancel(crate::process::CancelCause::Interrupted);
-    let handles = given.iter().map(|h| ValClos::handle(h.clone())).collect();
-    let err = builtin_race(&[ValClos::list(handles)], &m, &mut shell)
+    let handles = given.iter().map(|h| Value::handle(h.clone())).collect();
+    let err = builtin_race(&[Value::list(handles)], &m, &mut shell)
         .expect_err("a cancelled foreground cuts the wait");
     assert!(matches!(err, Break::Escape(Escape::Stopped(_))));
     assert!(
@@ -2591,7 +2560,7 @@ fn gather_owned_children_are_registered_but_not_announced() {
         .find(|e| e.owner == Owner::Session)
         .expect("the spawn is registered")
         .handle;
-    builtin_cancel(&[ValClos::handle(gate)]).unwrap();
+    builtin_cancel(&[Value::handle(gate)]).unwrap();
     assert!(within(2, || shell.session.workers.count() == 0));
 }
 
@@ -2608,12 +2577,10 @@ fn retention_spares_a_running_workers_settled_child() {
         &mut shell,
         spawned("<outer>"),
         move |mooring, child| {
-            let inner = spawn_child(mooring, child, spawned("<inner>"), |_, _| {
-                Ok(ValClos::int(2))
-            })?;
+            let inner = spawn_child(mooring, child, spawned("<inner>"), |_, _| Ok(Value::int(2)))?;
             inner_tx.send(inner).unwrap();
             gate_rx.recv().unwrap();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         },
     )
     .unwrap();
@@ -2649,7 +2616,7 @@ fn retention_spares_a_gathers_settled_child() {
         &Mooring::adrift(),
         &mut shell,
         spawned("<gathered>"),
-        |_, _| Ok(ValClos::int(2)),
+        |_, _| Ok(Value::int(2)),
     )
     .unwrap();
     wait_settled(&child);
@@ -2669,7 +2636,7 @@ fn retention_spares_a_gathers_settled_child() {
 
     exit_brood(
         &owner,
-        Ok(ValClos::UNIT),
+        Ok(Value::UNIT),
         std::time::Duration::ZERO,
         &mut shell,
     )
@@ -2689,7 +2656,7 @@ fn a_gather_joins_its_children_on_return() {
         "gather { spawn \"c\" { echo child; return 2 }; echo parent; return 1 }",
         None,
     );
-    assert_eq!(ended.expect("the gather returned"), ValClos::int(1));
+    assert_eq!(ended.expect("the gather returned"), Value::int(1));
     assert_eq!(String::from_utf8_lossy(&stdout), "parent\nchild\n");
     assert_eq!(shell.session.workers.count(), 0, "the child is claimed");
 }
@@ -2796,11 +2763,11 @@ fn a_cancelled_child_is_drained_at_the_gathers_exit() {
         },
     )
     .unwrap();
-    builtin_cancel(&[ValClos::handle(child.clone())]).unwrap();
+    builtin_cancel(&[Value::handle(child.clone())]).unwrap();
     let started = std::time::Instant::now();
     exit_brood(
         &owner,
-        Ok(ValClos::UNIT),
+        Ok(Value::UNIT),
         std::time::Duration::from_secs(5),
         &mut shell,
     )
@@ -2832,8 +2799,8 @@ fn a_spawn_inside_a_worker_is_not_announced() {
     .0
     .expect("audit over the spawn must succeed");
     assert_eq!(
-        field(&only_birth(&trail_of(&report)), "title").map(VClosRef::into_owned),
-        Some(ValClos::string("outer"))
+        field(&only_birth(&trail_of(&report)), "title").cloned(),
+        Some(Value::string("outer"))
     );
     let dones = batches
         .lock()
@@ -2889,7 +2856,7 @@ fn first_of_takes_the_winner_and_drains_losers() {
         &format!("first-of [{{ {SLEEP} 30; return 2 }}, {{ return 1 }}]"),
         None,
     );
-    assert_eq!(ended.expect("the winner returned"), ValClos::int(1));
+    assert_eq!(ended.expect("the winner returned"), Value::int(1));
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
     assert_eq!(shell.session.workers.count(), 0);
     assert_eq!(Arc::strong_count(&shell.session.workers.live_ticket()), 2);
@@ -2918,7 +2885,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
         let (mut gate, gate_rx) = GateGuard::new();
         let sibling = spawn_child(&m, &mut shell, spawned("<sibling>"), move |_, _| {
             let _ = gate_rx.recv();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })
         .unwrap();
         assert_eq!(sibling.sample(), Sample::Running(()));
@@ -2927,7 +2894,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
             let owner = owner;
             exit_brood(
                 &owner,
-                Ok(ValClos::UNIT),
+                Ok(Value::UNIT),
                 std::time::Duration::from_secs(1),
                 &mut shell,
             )
@@ -2965,16 +2932,11 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
             wait_settled(&p);
             let s = spawn_child(mooring, child, spawned("<nested-sibling>"), move |_, _| {
                 let _ = gate_rx.recv();
-                Ok(ValClos::UNIT)
+                Ok(Value::UNIT)
             })?;
             sib_tx.send(s).unwrap();
             child.local.cradle = prev;
-            exit_brood(
-                &gather_owner,
-                Ok(ValClos::UNIT),
-                mooring.cleanup_grace,
-                child,
-            )
+            exit_brood(&gather_owner, Ok(Value::UNIT), mooring.cleanup_grace, child)
         })
         .unwrap();
 
@@ -3013,7 +2975,7 @@ fn gather_body_panic_cancels_enrolled_children_via_scope_owner_drop() {
         shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
         let child = spawn_child(&m, &mut shell, spawned("<gated>"), move |_, _| {
             let _ = gate_rx.recv();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })
         .unwrap();
         child_slot = Some(child);
@@ -3046,10 +3008,10 @@ fn deferred_sink_panic_or_blocking_does_not_affect_handle_completion() {
     let mut shell = crate::test_helper::core_shell();
     let mut m = Mooring::adrift();
     m.deferred = Some(Arc::new(PanickingDeferred));
-    let handle = spawn_child(&m, &mut shell, spawned("<ok>"), |_, _| Ok(ValClos::int(99))).unwrap();
+    let handle = spawn_child(&m, &mut shell, spawned("<ok>"), |_, _| Ok(Value::int(99))).unwrap();
     assert_eq!(
         await_handle(&handle, "await", &mut shell).expect("handle settles despite sink panic"),
-        ValClos::int(99)
+        Value::int(99)
     );
     assert_eq!(handle.sample(), Sample::Consumed);
 
@@ -3076,7 +3038,7 @@ fn deferred_sink_panic_or_blocking_does_not_affect_handle_completion() {
     }));
 
     let gated_sink_handle = spawn_child(&m_block, &mut shell, spawned("<fast>"), |_, _| {
-        Ok(ValClos::int(77))
+        Ok(Value::int(77))
     })
     .unwrap();
     entered_rx
@@ -3089,7 +3051,7 @@ fn deferred_sink_panic_or_blocking_does_not_affect_handle_completion() {
     assert_eq!(
         await_handle(&gated_sink_handle, "await", &mut shell)
             .expect("await succeeds while sink blocked"),
-        ValClos::int(77)
+        Value::int(77)
     );
     assert_eq!(gated_sink_handle.sample(), Sample::Consumed);
 
@@ -3165,7 +3127,7 @@ fn watch_flushes_partial_lines_on_body_panic_and_child_join_panic() {
                 panic!("child exploded")
             })?;
             wait_settled(&c);
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })
         .unwrap();
 
@@ -3261,7 +3223,7 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
             if let Some(msg) = body_panic {
                 panic!("{msg}");
             }
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })
         .unwrap();
 
@@ -3333,7 +3295,7 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
     };
     let handle = spawn_child(&m, &mut shell, birth, |_, child| {
         child.write_stdout(b"a\nb\nc").unwrap();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
     assert!(within(5, || !sink.dones.lock().unwrap().is_empty()));
@@ -3376,7 +3338,7 @@ fn a_birth_into_a_closed_brood_runs_nothing() {
         let flag = ran.clone();
         let res = spawn_child(&m, &mut shell, birth, move |_, _| {
             flag.store(true, Ordering::SeqCst);
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         });
         let Break::Error(err) = res.expect_err("closed brood must refuse birth") else {
             panic!("expected Break::Error");
@@ -3430,19 +3392,14 @@ fn a_worker_finds_its_own_row() {
                     .workers()
                     .iter()
                     .any(|entry| entry.handle.title == own);
-                Ok(ValClos::bool(found))
+                Ok(Value::bool(found))
             })
             .unwrap()
         })
         .collect();
     for handle in &handles {
         let found = await_handle(handle, "await", &mut shell).unwrap();
-        assert_eq!(
-            found,
-            ValClos::bool(true),
-            "{} missed its row",
-            handle.title
-        );
+        assert_eq!(found, Value::bool(true), "{} missed its row", handle.title);
     }
 }
 
@@ -3465,7 +3422,7 @@ fn exit_brood_and_race_wait_for_already_stopping_children() {
         shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
         let child =
             spawn_child(&Mooring::adrift(), &mut shell, spawned("<slow>"), slow_body).unwrap();
-        builtin_cancel(&[ValClos::handle(child.clone())]).unwrap();
+        builtin_cancel(&[Value::handle(child.clone())]).unwrap();
         assert_eq!(child.sample(), Sample::Stopping);
 
         let err = exit_brood(
@@ -3488,18 +3445,18 @@ fn exit_brood_and_race_wait_for_already_stopping_children() {
         let mut m = Mooring::adrift();
         m.cleanup_grace = std::time::Duration::from_secs(5);
         let slow = spawn_child(&m, &mut shell, spawned("<slow-race>"), slow_body).unwrap();
-        builtin_cancel(&[ValClos::handle(slow.clone())]).unwrap();
+        builtin_cancel(&[Value::handle(slow.clone())]).unwrap();
         assert_eq!(slow.sample(), Sample::Stopping);
 
         let winner =
-            spawn_child(&m, &mut shell, spawned("<win>"), |_, _| Ok(ValClos::int(5))).unwrap();
-        let args = [ValClos::list(vec![
-            ValClos::handle(slow.clone()),
-            ValClos::handle(winner),
+            spawn_child(&m, &mut shell, spawned("<win>"), |_, _| Ok(Value::int(5))).unwrap();
+        let args = [Value::list(vec![
+            Value::handle(slow.clone()),
+            Value::handle(winner),
         ])];
         assert_eq!(
             builtin_race(&args, &m, &mut shell).expect("winner wins"),
-            ValClos::int(5)
+            Value::int(5)
         );
         assert!(
             slow.sample().has_ended(),
@@ -3519,23 +3476,23 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
     m.cleanup_grace = std::time::Duration::from_millis(20);
 
     let winner = spawn_child(&m, &mut shell, spawned("<winner>"), |_, _| {
-        Ok(ValClos::int(1))
+        Ok(Value::int(1))
     })
     .unwrap();
     let (mut gate, gate_rx) = GateGuard::new();
     let stubborn = spawn_child(&m, &mut shell, spawned("<stubborn>"), move |_, _| {
         let _ = gate_rx.recv();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
 
-    let args = [ValClos::list(vec![
-        ValClos::handle(winner),
-        ValClos::handle(stubborn.clone()),
+    let args = [Value::list(vec![
+        Value::handle(winner),
+        Value::handle(stubborn.clone()),
     ])];
     assert_eq!(
         builtin_race(&args, &m, &mut shell).expect("winner finishes"),
-        ValClos::int(1)
+        Value::int(1)
     );
 
     // `stubborn` ignored cancellation past the 20ms grace, so it is still
@@ -3549,14 +3506,14 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
     assert_eq!(listed.len(), 1);
     let row = listed.iter().next().unwrap();
     assert_eq!(
-        expect_map(row).get("state").map(VClosRef::into_owned),
-        Some(ValClos::variant("stopping", None))
+        expect_map(row).get("state").cloned(),
+        Some(Value::variant("stopping", None))
     );
 
     m.worker_cap = Some(1);
     assert!(
         spawn_child(&m, &mut shell, spawned("<blocked-by-stopping>"), |_, _| Ok(
-            ValClos::UNIT
+            Value::UNIT
         ))
         .is_err(),
         "a stubborn stopping worker must still count against worker_cap"
@@ -3567,7 +3524,7 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
     assert_eq!(stubborn.sample(), Sample::Consumed);
     assert_eq!(shell.session.workers.count(), 0);
     spawn_child(&m, &mut shell, spawned("<admitted-after-end>"), |_, _| {
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .expect("seat is freed once the stopping worker finishes");
 }
@@ -3578,9 +3535,9 @@ fn non_cooperative_worker_outliving_grace_stays_stopping_and_consumes_cap() {
 fn pending_foreground_cancel_beats_already_ready_result() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
-    let h_await = spawn_child(&m, &mut shell, spawned("<a>"), |_, _| Ok(ValClos::int(1))).unwrap();
-    let h_first = spawn_child(&m, &mut shell, spawned("<f>"), |_, _| Ok(ValClos::int(2))).unwrap();
-    let h_race = spawn_child(&m, &mut shell, spawned("<r>"), |_, _| Ok(ValClos::int(3))).unwrap();
+    let h_await = spawn_child(&m, &mut shell, spawned("<a>"), |_, _| Ok(Value::int(1))).unwrap();
+    let h_first = spawn_child(&m, &mut shell, spawned("<f>"), |_, _| Ok(Value::int(2))).unwrap();
+    let h_race = spawn_child(&m, &mut shell, spawned("<r>"), |_, _| Ok(Value::int(3))).unwrap();
     wait_settled(&h_await);
     wait_settled(&h_first);
     wait_settled(&h_race);
@@ -3604,11 +3561,9 @@ fn pending_foreground_cancel_beats_already_ready_result() {
         "interrupted await must not claim the ready handle"
     );
 
-    let err_first = builtin_first_settled(
-        &[ValClos::list(vec![ValClos::handle(h_first.clone())])],
-        &shell,
-    )
-    .expect_err("cancelled foreground must beat ready first-settled");
+    let err_first =
+        builtin_first_settled(&[Value::list(vec![Value::handle(h_first.clone())])], &shell)
+            .expect_err("cancelled foreground must beat ready first-settled");
     assert!(matches!(
         err_first,
         Break::Escape(Escape::Stopped(Stop {
@@ -3623,7 +3578,7 @@ fn pending_foreground_cancel_beats_already_ready_result() {
     );
 
     let err_race = builtin_race(
-        &[ValClos::list(vec![ValClos::handle(h_race.clone())])],
+        &[Value::list(vec![Value::handle(h_race.clone())])],
         &m,
         &mut shell,
     )
@@ -3654,57 +3609,54 @@ fn is_done_reports_terminal_states_without_claiming_or_reraising() {
     let (mut gate, gate_rx) = GateGuard::new();
     let h = spawn_child(&m, &mut shell, spawned("<run>"), move |_, _| {
         let _ = gate_rx.recv();
-        Ok(ValClos::int(10))
+        Ok(Value::int(10))
     })
     .unwrap();
-    let arg = [ValClos::handle(h.clone())];
-    assert_eq!(builtin_is_done(&arg).unwrap(), ValClos::bool(false));
+    let arg = [Value::handle(h.clone())];
+    assert_eq!(builtin_is_done(&arg).unwrap(), Value::bool(false));
 
     gate.release();
     wait_settled(&h);
-    assert_eq!(builtin_is_done(&arg).unwrap(), ValClos::bool(true));
+    assert_eq!(builtin_is_done(&arg).unwrap(), Value::bool(true));
     assert_eq!(h.sample(), Sample::Ready(()), "is-done must not claim");
 
     assert_eq!(
         await_handle(&h, "await", &mut shell).unwrap(),
-        ValClos::int(10)
+        Value::int(10)
     );
     assert_eq!(h.sample(), Sample::Consumed);
-    assert_eq!(builtin_is_done(&arg).unwrap(), ValClos::bool(true));
+    assert_eq!(builtin_is_done(&arg).unwrap(), Value::bool(true));
 
     // `stopping` -> false, then `consumed` -> true once ended.
     let (mut stop_gate, stop_rx) = GateGuard::new();
     let stopping = spawn_child(&m, &mut shell, spawned("<stopping>"), move |_, _| {
         let _ = stop_rx.recv();
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     })
     .unwrap();
-    let stopping_arg = [ValClos::handle(stopping.clone())];
+    let stopping_arg = [Value::handle(stopping.clone())];
     builtin_cancel(&stopping_arg).unwrap();
     assert_eq!(stopping.sample(), Sample::Stopping);
-    assert_eq!(
-        builtin_is_done(&stopping_arg).unwrap(),
-        ValClos::bool(false)
-    );
+    assert_eq!(builtin_is_done(&stopping_arg).unwrap(), Value::bool(false));
 
     stop_gate.release();
     wait_ended(&stopping);
     assert_eq!(stopping.sample(), Sample::Consumed);
-    assert_eq!(builtin_is_done(&stopping_arg).unwrap(), ValClos::bool(true));
+    assert_eq!(builtin_is_done(&stopping_arg).unwrap(), Value::bool(true));
 
     // A panicked `ready` handle and an exited `ready` handle both report `true`
     // without re-raising or claiming.
     let panicked = handle_with_panicked_worker(b"out", b"err");
     assert_eq!(
-        builtin_is_done(&[ValClos::handle(panicked.clone())]).unwrap(),
-        ValClos::bool(true)
+        builtin_is_done(&[Value::handle(panicked.clone())]).unwrap(),
+        Value::bool(true)
     );
     assert_eq!(panicked.sample(), Sample::Ready(()));
 
     let exited = exiting_worker(&mut shell);
     assert_eq!(
-        builtin_is_done(&[ValClos::handle(exited.clone())]).unwrap(),
-        ValClos::bool(true)
+        builtin_is_done(&[Value::handle(exited.clone())]).unwrap(),
+        Value::bool(true)
     );
     assert_eq!(exited.sample(), Sample::Ready(()));
 }
@@ -3714,15 +3666,15 @@ fn is_done_reports_terminal_states_without_claiming_or_reraising() {
 #[test]
 fn par_surfaces_outside_claim_with_par_prefix() {
     fn claim_and_pick_zero(
-        args: &[ValClos],
+        args: &[Value],
         _mooring: &Mooring,
         _shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         let list = args[0].as_list("first-settled")?;
         let first = list.iter().next().expect("non-empty handle list");
         let h = first.expect_handle("first-settled")?;
         h.claim_and_stop();
-        Ok(ValClos::int(0))
+        Ok(Value::int(0))
     }
 
     let mut shell = crate::Shell::root(
@@ -3743,7 +3695,7 @@ fn par_surfaces_outside_claim_with_par_prefix() {
     );
     Arc::make_mut(&mut Arc::make_mut(&mut shell.session.runtime).sig).install_natives([(
         "first-settled".to_string(),
-        ValClos::builtin(Arc::new(override_entry)),
+        Value::builtin(Arc::new(override_entry)),
     )]);
 
     let (ended, _) = run_captured(&mut shell, "par { |x| return $x } [1] 1", None);
@@ -3770,12 +3722,10 @@ fn stopping_worker_is_exempt_from_retention_and_spares_its_ready_child() {
         &mut shell,
         spawned("<outer>"),
         move |mooring, child| {
-            let inner = spawn_child(mooring, child, spawned("<inner>"), |_, _| {
-                Ok(ValClos::int(2))
-            })?;
+            let inner = spawn_child(mooring, child, spawned("<inner>"), |_, _| Ok(Value::int(2)))?;
             inner_tx.send(inner).unwrap();
             let _ = gate_rx.recv();
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         },
     )
     .unwrap();
@@ -3783,7 +3733,7 @@ fn stopping_worker_is_exempt_from_retention_and_spares_its_ready_child() {
     wait_settled(&inner);
 
     // Cancel `outer` while it is still gated so its state is `Stopping`.
-    builtin_cancel(&[ValClos::handle(outer.clone())]).unwrap();
+    builtin_cancel(&[Value::handle(outer.clone())]).unwrap();
     assert_eq!(outer.sample(), Sample::Stopping);
     assert_eq!(inner.sample(), Sample::Ready(()));
 
@@ -3809,7 +3759,7 @@ fn stopping_worker_is_exempt_from_retention_and_spares_its_ready_child() {
 
 #[test]
 fn legible_title_shape_uses_the_canonical_found_preview() {
-    let value = ValClos::int(7);
+    let value = Value::int(7);
     let Err(Break::Error(error)) = legible_title(&value, "detach") else {
         panic!("title shape")
     };
@@ -3826,7 +3776,7 @@ fn legible_title_shape_uses_the_canonical_found_preview() {
     );
     assert_eq!(error.hints(), []);
     assert_eq!(
-        legible_title(&ValClos::string("  build the docs  "), "spawn").unwrap(),
+        legible_title(&Value::string("  build the docs  "), "spawn").unwrap(),
         "build the docs"
     );
 }
@@ -3851,7 +3801,7 @@ fn typed_worker_io_reason_survives_done_poll_and_await_with_report_fields_separa
     })
     .unwrap();
     wait_settled(&handle);
-    let polled = builtin_poll(&[ValClos::handle(handle.clone())], &shell).unwrap();
+    let polled = builtin_poll(&[Value::handle(handle.clone())], &shell).unwrap();
     let ready = expect_variant(&polled, "ready");
     let outcome = expect_map(ready).get("outcome").unwrap();
     let record = <crate::fact::ErrorRecord as crate::data::datum::Datum>::decode(

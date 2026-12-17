@@ -34,12 +34,12 @@ fn outputs(out: (WriteMode, &str), err: (WriteMode, &str)) -> Redirects<String> 
 }
 
 /// Write `out` and `err` under `redirects`, with the writes observed.
-fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<ValClos>, Vec<Write>) {
+fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<Value>, Vec<Write>) {
     let scope = shell.local.audit.open(CapturePolicy::Off);
     let result = with_redirects(redirects, None, &Mooring::adrift(), shell, |shell| {
         shell.write_stdout(b"out\n")?;
         shell.write_stderr(b"err\n")?;
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     });
     let writes = (shell.local.audit.close(scope).into_iter())
         .filter_map(|seen| match seen.what {
@@ -51,7 +51,7 @@ fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<ValClos>, V
 }
 
 #[track_caller]
-fn assert_shared(result: Settled<ValClos>, writes: &[Write], err: &str) {
+fn assert_shared(result: Settled<Value>, writes: &[Write], err: &str) {
     let Err(Break::Error(error)) = result else {
         panic!("{err}: one file took both streams: {result:?}");
     };
@@ -196,4 +196,55 @@ fn stderrs_file_may_appear_while_stdout_waits_on_a_fifo() {
     result.unwrap();
     assert_eq!(reader.join().unwrap(), b"out\n");
     assert_eq!(std::fs::read(&err).unwrap(), b"other\nerr\n");
+}
+
+#[test]
+fn absent_targets_colliding_under_case_folding_are_refused() {
+    let (_dir, root) = scratch();
+    let (upper, lower) = (root.join("Out"), root.join("out"));
+    let mut shell = core_shell();
+    let redirects = outputs(
+        (WriteMode::Write, text(&upper)),
+        (WriteMode::Write, text(&lower)),
+    );
+    let (result, writes) = run(&mut shell, &redirects);
+    assert_shared(result, &writes, text(&lower));
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        0,
+        "neither file was created"
+    );
+}
+
+#[test]
+fn shared_output_is_refused_before_opening_stdin() {
+    let (_dir, root) = scratch();
+    let (input, log) = (root.join("input"), root.join("log"));
+    std::fs::write(&input, "in\n").unwrap();
+    let mut shell = core_shell();
+    let redirects = Redirects {
+        stdin: Some(StdinSource::File(text(&input).to_owned())),
+        stdout: Some((WriteMode::Write, text(&log).to_owned())),
+        stderr: Some(StderrTarget::File(WriteMode::Write, text(&log).to_owned())),
+    };
+    let scope = shell.local.audit.open(CapturePolicy::Off);
+    let result = with_redirects(&redirects, None, &Mooring::adrift(), &mut shell, |_| {
+        Ok(Value::UNIT)
+    });
+    let observed = shell.local.audit.close(scope);
+    assert!(
+        !observed
+            .iter()
+            .any(|seen| matches!(seen.what, Observed::Read(_))),
+        "stdin was observed before outputs were checked: {observed:?}"
+    );
+    let writes: Vec<Write> = observed
+        .into_iter()
+        .filter_map(|seen| match seen.what {
+            Observed::Write(write) => Some(write),
+            _ => None,
+        })
+        .collect();
+    assert_shared(result, &writes, text(&log));
+    assert!(!log.exists());
 }

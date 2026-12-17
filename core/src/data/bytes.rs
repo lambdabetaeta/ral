@@ -1,4 +1,4 @@
-//! An immutable byte string: the inner of `ir::Val::Bytes`, and the datum for
+//! An immutable byte string: the shared byte carrier for runtime data and
 //! `FOValue::Bytes`.
 
 use super::datum::Datum;

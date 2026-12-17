@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 41a1ca7e
 verified_at_date: 2026-12-13
-anchors: [Generator::case, Generator::join_arms, parse_case, parse_case_arm, fmt_case_exhaustiveness, CaseArm, step_case]
+anchors: [Generator::case, Generator::join_target, parse_case, parse_case_arm, fmt_case_exhaustiveness, CaseArm, step_case]
 ---
 
 # `case` is syntax; `try` is not
@@ -37,7 +37,7 @@ anchors: [Generator::case, Generator::join_arms, parse_case, parse_case_arm, fmt
 
 ## Where
 
-- `Generator::case` and `Generator::join_arms` (`core/src/typecheck/generate/control.rs`) unify the scrutinee's row with exactly the arms' labels; `fmt_case_exhaustiveness` (`core/src/typecheck/explain.rs`) restates a row mismatch as missing or extra arms. An open scrutinee row still absorbs a label: principal row inference, kept on purpose.
+- `Generator::case` and `Generator::join_target` (`core/src/typecheck/generate/control.rs`) unify the scrutinee's row with exactly the arms' labels; `fmt_case_exhaustiveness` (`core/src/typecheck/explain.rs`) restates a row mismatch as missing or extra arms. An open scrutinee row still absorbs a label: principal row inference, kept on purpose.
 - `CompKind::Case { scrutinee, arms }` with `CaseArm { tag, body }` (`core/src/ir.rs`, [[map/core/ir|ir]]); the body is a `Val`.
 - `parse_case` and `parse_case_arm` (`core/src/syntax/parser.rs`) carry the refusals.
 - `step_case` (`core/src/shell/evaluator/machine.rs`) selects the arm by label.

@@ -5,7 +5,7 @@
 
 use crate::common::must_succeed;
 #[cfg(unix)]
-use ral_core::ValClos;
+use ral_core::Value;
 use ral_core::View;
 
 #[cfg(unix)]
@@ -65,7 +65,7 @@ fn bundled_uutils_capture_completes_with_buffer_sink() {
 fn bundled_byte_stage_runs_as_direct_child_and_produces_bytes() {
     assert_eq!(
         must_succeed("!{printf 'a\\nb\\nc\\nd\\n' | wc -l | from-string}"),
-        ValClos::string("4\n"),
+        Value::string("4\n"),
         "a bundled `wc -l` over four lines must emit `4`, recovered through \
          the byte-to-value `from-string` edge"
     );

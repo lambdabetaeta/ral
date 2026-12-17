@@ -166,7 +166,7 @@ pub(super) fn step(
 mod tests {
     use super::*;
     use crate::testkit::dressed;
-    use ral_core::ValClos;
+    use ral_core::Value;
     use ral_core::carrier::IdentityTransport;
     use ral_core::shell::runtime::HookEvent;
 
@@ -187,7 +187,7 @@ mod tests {
         run(line, &t, &host);
         assert_eq!(
             *sink.lock().unwrap(),
-            vec![ValClos::string(line), ValClos::int(1)]
+            vec![Value::string(line), Value::int(1)]
         );
     }
 
@@ -208,7 +208,7 @@ mod tests {
             "{ |_ev| return 'record rewritten' }",
         )]);
         run("return ()", &t, &host);
-        assert_eq!(*sink.lock().unwrap(), vec![ValClos::string("rewritten")]);
+        assert_eq!(*sink.lock().unwrap(), vec![Value::string("rewritten")]);
     }
 
     /// Each `pre-exec` hook sees the line the one before it returned.
@@ -221,7 +221,7 @@ mod tests {
         run("record", &t, &host);
         assert_eq!(
             *sink.lock().unwrap(),
-            vec![ValClos::string("one"), ValClos::string("two")]
+            vec![Value::string("one"), Value::string("two")]
         );
     }
 
@@ -230,7 +230,7 @@ mod tests {
     fn failing_pre_exec_does_not_stop_the_line() {
         let (t, host, sink) = dressed(&[("p", HookEvent::PreExec, "{ |_ev| fail 'boom' }")]);
         run("record ran", &t, &host);
-        assert_eq!(*sink.lock().unwrap(), vec![ValClos::string("ran")]);
+        assert_eq!(*sink.lock().unwrap(), vec![Value::string("ran")]);
     }
 
     /// Refusing a line is rewriting it to a failing one, whose status reaches
@@ -253,7 +253,7 @@ mod tests {
         run("record never", &t, &host);
         assert_eq!(
             *sink.lock().unwrap(),
-            vec![ValClos::string(refusal), ValClos::int(1)]
+            vec![Value::string(refusal), Value::int(1)]
         );
     }
 
@@ -286,8 +286,8 @@ mod tests {
         assert_eq!(
             *sink.lock().unwrap(),
             vec![
-                ValClos::string(ral_core::path::shown(root)),
-                ValClos::string(ral_core::path::shown(root.join("d"))),
+                Value::string(ral_core::path::shown(root)),
+                Value::string(ral_core::path::shown(root.join("d"))),
             ]
         );
     }

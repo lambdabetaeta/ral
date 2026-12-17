@@ -26,7 +26,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 
 | head | the binder receives |
 |---|---|
-| function | the residual block, `U C`; every `let` runs its right-hand side |
+| function | the boxed block, `U C`; every `let` runs its right-hand side |
 | `F^w Unit` | the output captured as a `String` |
 | `F^p A` | the value `A` |
 | free grade `F^ν A` | `ν := p`; the value `A` |

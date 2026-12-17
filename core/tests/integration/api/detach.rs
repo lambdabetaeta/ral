@@ -31,7 +31,7 @@ use ral_core::shell::run::RunReport;
 use ral_core::shell::runtime::{Break, Shell};
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::eventually;
-use ral_core::{RunIo, ValClos, View, shell::builtins};
+use ral_core::{RunIo, Value, View, shell::builtins};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
@@ -55,7 +55,7 @@ fn with_detach() -> Shell {
 }
 
 /// Birth one process through `call` and return the receipt as JSON — via
-/// `to-json` rather than the `ValClos`, so what the model would read is what
+/// `to-json` rather than the `Value`, so what the model would read is what
 /// the test reads.
 fn birth(shell: &mut Shell, call: &str) -> serde_json::Value {
     let report = shell.run(Run {
@@ -374,9 +374,9 @@ fn a_bound_stub_stands_in_for_detach() {
     let receipt = result.expect("a bound stub returns its receipt");
     assert_eq!(
         receipt,
-        ValClos::map(vec![
-            ("pid".into(), ValClos::int(0)),
-            ("desc".into(), ValClos::string("x")),
+        Value::map(vec![
+            ("pid".into(), Value::int(0)),
+            ("desc".into(), Value::string("x")),
         ])
     );
     let commands = crate::common::commands(&events);

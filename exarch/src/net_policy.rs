@@ -12,7 +12,7 @@ use crate::policy::Base;
 use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{ValClos, View};
+use ral_core::{Value, View};
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 
@@ -83,7 +83,7 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
 /// Decode the policy's terminal map into a [`NetPolicy`]. An unrecognised key
 /// is a hard error naming itself, never ignored — a policy that half-parses
 /// binds nobody.
-fn decode(value: &ValClos, display: &str) -> Result<NetPolicy, String> {
+fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
     let View::Map(map) = value.view() else {
         return Err(format!(
             "network policy {display}: expected a map [hosts: [...], search: ...], got {}",

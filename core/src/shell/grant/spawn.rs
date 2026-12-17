@@ -131,7 +131,7 @@ mod tests {
     use crate::fact::{
         ExarchFailure, HostFailure, PolicyFailure, PolicyFailureUnknownBase, Reason,
     };
-    use crate::ir::ValClos;
+    use crate::shell::runtime::Value;
 
     /// A narrower no test here may reach: only [`SpawnGrant::Base`] consults
     /// one, and these cases are the other two arms.
@@ -146,17 +146,17 @@ mod tests {
         )
     }
 
-    fn restrict(record: &ValClos) -> SpawnGrant {
+    fn restrict(record: &Value) -> SpawnGrant {
         SpawnGrant::Restrict(FOValue::try_from(record).expect("a first-order grant record"))
     }
 
     #[test]
     fn a_restriction_freezes_against_the_cwd_it_is_given() {
-        let record = ValClos::map(vec![(
+        let record = Value::map(vec![(
             "fs".to_string(),
-            ValClos::map(vec![(
+            Value::map(vec![(
                 "read".to_string(),
-                ValClos::list(vec![ValClos::variant("cwd", Some(ValClos::string(".")))]),
+                Value::list(vec![Value::variant("cwd", Some(Value::string(".")))]),
             )]),
         )]);
         let layer = restrict(&record)

@@ -1,11 +1,12 @@
 use super::*;
-use crate::ir::ValClos;
+use crate::shell::runtime::Value;
 
 #[test]
 fn host_bindings_keep_the_declared_closed_scheme() {
+    use crate::io::terminal::TerminalState;
     let mut shell = crate::test_helper::core_shell();
-    let value = ValClos::from(&crate::io::terminal::TerminalState::default());
-    let scheme = ValClos::terminal_scheme();
+    let value = Value::from(TerminalState::default().record());
+    let scheme = TerminalState::scheme();
     shell.set_var("TERMINAL".into(), value.clone(), scheme.clone());
     assert_eq!(shell.scope_lookup("TERMINAL"), Some(&value));
     assert_eq!(

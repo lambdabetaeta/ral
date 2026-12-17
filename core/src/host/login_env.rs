@@ -94,9 +94,9 @@ pub fn collect() -> Result<Vec<(OsString, OsString)>, String> {
     let status = {
         let _interrupt = Ignored::new(Signal::SIGINT)?;
         let _quit = Ignored::new(Signal::SIGQUIT)?;
-        let mut child = site!(Silent::LoginSpawn, &mut command => spawn())
+        let child = site!(Silent::LoginSpawn, &mut command => spawn())
             .map_err(|e| format!("/bin/sh could not be started: {e}"))?;
-        site!(Silent::LoginWait, &mut child => wait())
+        crate::process::spawn_lock::wait(child)
             .map_err(|e| format!("cannot wait for /bin/sh: {e}"))?
     };
     if let Some(signal) = status.signal() {

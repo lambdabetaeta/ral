@@ -21,12 +21,12 @@ pub use decode::{
     Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
     Base64FailureInvalidLength, CaptureOverrun, CardFailure, CheckDecisionFailure, DanglingNode,
     DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength,
-    DurationOverflow, FiniteBitsFailure, InvalidResidual, JsonEncodeCause,
-    JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure,
-    JsonNumberFailure, JsonNumberFault, JsonNumberTarget, JsonShape, JsonShapeFailure,
-    JsonStringFailure, LexicalPathFailure, LexicalPathFailureNotWorkingDirectory, NodeSort,
-    NoteFailure, NoteFailureTooLong, OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure,
-    RecIndex, ReservedEnvironmentFailure, ResidualDefect, RowDefect, SchemeNames,
+    DurationOverflow, FiniteBitsFailure, JsonEncodeCause, JsonEncodeCauseNonUnicodePath,
+    JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault,
+    JsonNumberTarget, JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
+    LexicalPathFailureNotWorkingDirectory, NodeSort, NoteFailure, NoteFailureTooLong,
+    OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure, RecIndex,
+    ReservedEnvironmentFailure, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin, SchemeNames,
     SealSpellingFailure, TimestampParseFailure, TraceDecodeFailure,
     TraceDecodeFailurePositionMismatch, UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
     ViaFailure, ViaFailureDuplicateTag,
@@ -586,6 +586,7 @@ mod tests {
             Reason::Invariant(Box::new(InvariantFailure::AppliedUnforcedValue(
                 ValueShape::Int,
             ))),
+            Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
         ]
     }
 

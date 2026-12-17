@@ -1,8 +1,7 @@
 ---
 status: active
-amended_by: [decisions/261112_runtime-values-are-value-closures]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 anchors: [Reason, Claim, ErrorFact, ErrorFact::record, ErrorRecord, ErrorRecord::claim, FailureCode, Reason::describe, Prov, Break::locate, DisplacedSite, Error, WireError]
 ---
 
@@ -31,6 +30,7 @@ fail  : ∀ε α. String → F^ε α        raises Claim [m, 1]
 raise : ∀ε α. ErrorRecord → F^ε α   raises the record's own Claim
 ```
 
+- **Errors are not values.** An error is the 0-ary operation `error_r()`, never held as a `Value`: in the machine it is `Err(e)`. Handlers (`try`, `poll`, `audit`, a `guard` release) replace it with a plain-data `ErrorRecord`; `raise` decodes a record into a fresh claim, and a worker's failure crosses as an `ErrorFact` and re-raises live in `await`, never routed through a record value.
 - **`Reason` is the one sum.** `process [program, failure]`, `timed-out`, `cancelled`, `raised Claim` and the operational families `denied`, `io`, `invalid`, `evaluation`, `state`, `compile`, `launch`, `protocol`, `host`, `invariant`; `Claim = [message, status]`. It is `Datum` but never `Typed`, so it never reaches the checker. Operational failures keep closed subjects and causes; only authored text is `Raised`. `Error::new` takes a `Reason` and accepts no implicit string.
 - **A program reads the projection.** `ErrorRecord` is `ErrorFact::record()`. Its `status` is non-zero by construction, and no type holds both a `Reason` and a `message`. `Reason::describe` is the one wording of a reason, and the record's `message` is that wording (`$e[message]`; there is no `describe` builtin). A process failure takes `program`, the head as dispatched, as its subject; provenance never enters wording.
 - **The code is `FailureCode for Reason`.** The table is in [[design/endings|endings]]. A worker's own stop becomes `timed-out` or `cancelled` through `Reason::stopped`. Choosing a script's code is top-level `exit n`, not `fail`.

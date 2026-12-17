@@ -23,7 +23,7 @@ use ral_core::authority::grant::value::Axes;
 use ral_core::own::UserFile;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{VClosRef, ValClos, View};
+use ral_core::{Value, View};
 
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 
@@ -172,7 +172,7 @@ pub(crate) fn evaluate_no_authority(
     source: &str,
     origin: &SourceOrigin,
     label: &str,
-) -> Result<ValClos, String> {
+) -> Result<Value, String> {
     // No run is in hand — a throwaway shell computing a value — so nothing is
     // installed: no surface, no desk.
     let mooring = Mooring::adrift();
@@ -194,7 +194,7 @@ pub(crate) fn evaluate_no_authority(
 }
 
 /// Decode the config's terminal map of `name → declaration` into [`Service`]s.
-fn decode(value: &ValClos, display: &str, label: &str) -> Result<Vec<Service>, String> {
+fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, String> {
     let View::Map(map) = value.view() else {
         return Err(format!(
             "{label} {display}: expected a map of provider declarations \
@@ -209,12 +209,7 @@ fn decode(value: &ValClos, display: &str, label: &str) -> Result<Vec<Service>, S
     Ok(services)
 }
 
-fn decode_one(
-    name: &str,
-    decl: VClosRef<'_>,
-    display: &str,
-    label: &str,
-) -> Result<Service, String> {
+fn decode_one(name: &str, decl: &Value, display: &str, label: &str) -> Result<Service, String> {
     let where_ = format!("{label} {display}: provider '{name}'");
     let View::Map(fields) = decl.view() else {
         return Err(format!(
@@ -239,7 +234,7 @@ fn decode_one(
              provider cannot reuse its name."
         ));
     }
-    let auth = match fields.get("key").map(VClosRef::view) {
+    let auth = match fields.get("key").map(Value::view) {
         None => Auth::Key(key_var(&name)),
         Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {
             Auth::Keyless
@@ -263,7 +258,7 @@ fn decode_one(
     ))
 }
 
-fn string_field(value: Option<VClosRef<'_>>, field: &str, where_: &str) -> Result<String, String> {
+fn string_field(value: Option<&Value>, field: &str, where_: &str) -> Result<String, String> {
     match value {
         Some(value) => match value.view() {
             View::String(s) => Ok(s.to_string()),
@@ -318,7 +313,7 @@ mod tests {
             LABEL,
         )
         .expect("a config sees its own bindings");
-        assert_eq!(value, ValClos::string("closed"));
+        assert_eq!(value, Value::string("closed"));
         assert!(shell.scope_lookup("session_only").is_some());
         assert!(shell.scope_lookup("config_only").is_none());
     }

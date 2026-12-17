@@ -5,7 +5,7 @@
 ## Why a capability earns a Rust body
 
 - **It reaches outside the value language.** A structured OS query (`list-dir`, `file-info`, `glob`, `resolve-path`) or the shell's own state, which a spawned process cannot touch (`cd`, `cwd`, `warn`, `ask`). A query is a syscall bridge: it answers with records and lists, so a shell-out to `stat` or `ls` and a re-parse of its text never arises.
-- **It is a base computation.** The prelude has no smaller pieces to build it from: the regex engine, string transforms, structural comparison dispatched on the runtime value, stable ordering of positions (`sort-indices`), scalar coercion.
+- **It is a base computation.** The prelude has no smaller pieces to build it from: the regex engine, string transforms, in-memory UTF-8 decoding (`bytes-to-string`), structural comparison dispatched on the runtime value, stable ordering of positions (`sort-indices`), scalar coercion.
 - **Its type cannot be given to an ordinary binding.** A decoder returns an `A` the byte stream decides, an encoder writes, and `fail` diverges with an open result ([[design/codecs|codecs]], [[design/types|types]]).
 
 A filesystem effect is none of these. There is no `copy-file` or `make-dir`: `cp`, `mv`, `rm` and `mkdir` own them, and a second spelling would be a second thing to keep capability-checked ([[design/name-resolution|name-resolution]]).

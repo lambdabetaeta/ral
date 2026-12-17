@@ -2,10 +2,9 @@
 //! structured-event sink, its enquiry desk, and its terminal-foreground
 //! authority.
 
-use super::Error;
 use super::flow::Settled;
+use super::{Error, Value};
 use crate::fact::{Reason, StateFailure};
-use crate::ir::ValClos;
 use crate::process::{DEFAULT_CLEANUP_GRACE, DurableRoot, ScopeNode, TerminalAccess};
 use std::sync::Arc;
 use std::time::Duration;
@@ -181,14 +180,14 @@ impl Mooring {
         self.surface.is_some()
     }
 
-    /// The sink entry for a runtime [`ValClos`], such as a host builtin with no
+    /// The sink entry for a runtime [`Value`], such as a host builtin with no
     /// vocabulary of its own hands in.  Encoded here into the first-order
     /// [`FOValue`](crate::data::FOValue) the sink carries; inert with no
     /// sink installed.  Total: a `Handle` or a closure reachable through `ev`
     /// crosses as its `opaque` placeholder rather than being dropped.
-    pub fn surface(&self, ev: &ValClos) {
+    pub fn surface(&self, ev: &Value) {
         if let Some(sink) = self.surface.as_ref() {
-            sink.emit(&crate::data::FOValue::scrubbed(ev.into()));
+            sink.emit(&crate::data::FOValue::scrubbed(ev));
         }
     }
 
@@ -244,7 +243,7 @@ mod tests {
         let recorder = Arc::new(RecordingSink::default());
         let mooring = mooring_with(recorder.clone());
 
-        mooring.surface(&ValClos::map(vec![("value".to_string(), idle_handle())]));
+        mooring.surface(&Value::map(vec![("value".to_string(), idle_handle())]));
 
         let emitted = recorder.0.lock().unwrap().clone();
         assert_eq!(emitted.len(), 1, "the emission must not be dropped");

@@ -501,9 +501,6 @@ impl Generator {
                 (self.produces(ty), CompKind::Prim(prim))
             }
             CompKind::Rec { group, index } => self.rec(group, *index),
-            CompKind::Builtin { .. } => unreachable!(
-                "δ never reaches the checker: elaboration never emits it, and no runtime body is checked"
-            ),
             CompKind::Tilde(path) => {
                 let string = self.u.string();
                 (self.produces(string), CompKind::Tilde(path.clone()))

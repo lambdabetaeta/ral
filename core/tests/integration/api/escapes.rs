@@ -3,7 +3,7 @@
 //! surviving a panic mid-body.
 
 use crate::common::top_level;
-use ral_core::ValClos;
+use ral_core::Value;
 use ral_core::fact::FailureCode as _;
 use ral_core::io::terminal::TerminalState;
 use ral_core::shell::boot::{HostSurface, boot_shell};
@@ -28,10 +28,10 @@ const HOST: &str = "a test host resolves its baseline";
 /// no shipped builtin should panic, so the test owns one rather than
 /// leaning on whichever builtin happens to be panic-prone.
 fn panic_builtin(
-    _args: &[ValClos],
+    _args: &[Value],
     _mooring: &Mooring,
     _shell: &mut Shell,
-) -> ral_core::shell::runtime::Settled<ValClos> {
+) -> ral_core::shell::runtime::Settled<Value> {
     panic!("__test-panic builtin invoked");
 }
 

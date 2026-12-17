@@ -9,13 +9,12 @@ use crate::fact::{
     ArithmeticFailure, EvalFailure, Expected, InvalidCause, InvalidFailure, Number, NumberRange,
     Reason, RoundUnrepresentable, ShapeFailure, ValueShape,
 };
-use crate::ir::{ValClos, View};
-use crate::shell::runtime::{Settled, invalid};
+use crate::shell::runtime::{Settled, Value, View, invalid};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
 const MAX_PLACES: i64 = 308;
 
-fn float(name: &str, val: &ValClos) -> Settled<Finite> {
+fn float(name: &str, val: &Value) -> Settled<Finite> {
     match val.view() {
         View::Float(f) => Ok(f),
         _ => Err(val
@@ -24,15 +23,15 @@ fn float(name: &str, val: &ValClos) -> Settled<Finite> {
     }
 }
 
-fn to_int(name: &str, args: &[ValClos], op: fn(f64) -> f64) -> Settled<ValClos> {
+fn to_int(name: &str, args: &[Value], op: fn(f64) -> f64) -> Settled<Value> {
     let x = float(name, &args[0])?;
     Finite::new(op(x.get()))
         .and_then(Finite::to_i64)
-        .map(ValClos::int)
+        .map(Value::int)
         .ok_or_else(|| invalid(name, InvalidCause::IntegerRange(x)).into())
 }
 
-pub(super) fn builtin_round(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
     let x = float("round", &args[0])?;
     let invalid_places = |cause| {
         Error::new(Reason::Invalid(Box::new(
@@ -60,7 +59,7 @@ pub(super) fn builtin_round(args: &[ValClos]) -> Settled<ValClos> {
     )]
     let factor = 10f64.powi(places as i32);
     Finite::new((x.get() * factor).round() / factor)
-        .map(ValClos::float)
+        .map(Value::float)
         .ok_or_else(|| {
             Error::new(Reason::Evaluation(Box::new(EvalFailure::Arithmetic(
                 ArithmeticFailure::RoundUnrepresentable(RoundUnrepresentable { value: x, places }),
@@ -69,14 +68,14 @@ pub(super) fn builtin_round(args: &[ValClos]) -> Settled<ValClos> {
         })
 }
 
-pub(super) fn builtin_floor(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_floor(args: &[Value]) -> Settled<Value> {
     to_int("floor", args, f64::floor)
 }
 
-pub(super) fn builtin_ceil(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_ceil(args: &[Value]) -> Settled<Value> {
     to_int("ceil", args, f64::ceil)
 }
 
-pub(super) fn builtin_trunc(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_trunc(args: &[Value]) -> Settled<Value> {
     to_int("trunc", args, f64::trunc)
 }

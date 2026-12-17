@@ -11,16 +11,12 @@ use ral_core::process::DurableRoot;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
-use ral_core::{Shell, ValClos};
+use ral_core::{Shell, Value};
 use std::borrow::Cow;
 
 mod arms;
 
-fn builtin_panic_now(
-    _args: &[ValClos],
-    _mooring: &Mooring,
-    _shell: &mut Shell,
-) -> Settled<ValClos> {
+fn builtin_panic_now(_args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
     panic!("a4 test: deliberate mid-eval panic");
 }
 

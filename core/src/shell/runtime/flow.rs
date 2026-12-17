@@ -1,10 +1,9 @@
 //! The evaluator's control-flow currencies: `Escape` and `Break` for exits.
 
-use super::Shell;
+use super::{Shell, Value};
 use crate::error::{Error, Prov};
 use crate::fact::{Done, Ending, ExitCode, FailureCode};
 use crate::io::Io;
-use crate::ir::ValClos;
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
 use crate::source::{SourceDb, Span};
 use std::num::NonZeroU8;
@@ -186,7 +185,7 @@ impl From<Cancellation> for Break {
 /// itself, located, kept for its caret; an equal stop naming another owner is
 /// superseded, or a worker's switch would convert the wrong owner's stop.  An
 /// `exit` has already left.
-fn final_poll(settled: Settled<ValClos>, node: &Scope) -> Settled<ValClos> {
+fn final_poll(settled: Settled<Value>, node: &Scope) -> Settled<Value> {
     let Some(join) = node.in_force().map(Break::from) else {
         return settled;
     };
@@ -204,7 +203,7 @@ impl Shell {
     pub(crate) fn base(
         &mut self,
         home: &Scope,
-        body: impl FnOnce(&mut Self) -> Settled<ValClos>,
+        body: impl FnOnce(&mut Self) -> Settled<Value>,
     ) -> End {
         End::of(|| {
             let settled = final_poll(body(self), home);
@@ -217,10 +216,10 @@ impl Shell {
 pub(crate) const UNREPORTED: &str = "ended without reporting how it ended";
 
 /// How a thread's body, or a run, ended.
-pub type End = Ending<ValClos, Error, Stop>;
+pub type End = Ending<Value, Error, Stop>;
 
 impl End {
-    pub(crate) fn of(body: impl FnOnce() -> Settled<ValClos>) -> Self {
+    pub(crate) fn of(body: impl FnOnce() -> Settled<Value>) -> Self {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
             Ok(settled) => Self::settled(settled),
             Err(payload) => Self::Panic(panic_text(&*payload)),
@@ -234,7 +233,7 @@ impl End {
         Self::Panic(UNREPORTED.into())
     }
 
-    pub(crate) fn settled(settled: Settled<ValClos>) -> Self {
+    pub(crate) fn settled(settled: Settled<Value>) -> Self {
         match settled {
             Ok(value) => Self::Ok(value),
             Err(Break::Error(error)) => Self::Err(error),
@@ -250,7 +249,7 @@ impl End {
         for sink in [&mut io.stdout, &mut io.stderr] {
             let flushed = Self::of(|| {
                 sink.flush_pending();
-                Ok(ValClos::UNIT)
+                Ok(Value::UNIT)
             });
             self = match (self, flushed) {
                 (panic @ Self::Panic(_), _) | (_, panic @ Self::Panic(_)) => panic,
@@ -276,7 +275,7 @@ impl End {
     ///
     /// # Errors
     /// A failure, exit or stop becomes the corresponding [`Break`].
-    pub fn into_settled(self) -> Settled<ValClos> {
+    pub fn into_settled(self) -> Settled<Value> {
         match self {
             Self::Ok(value) => Ok(value),
             Self::Err(error) => Err(error.into()),
@@ -336,7 +335,7 @@ mod tests {
         ));
     }
 
-    fn stopped(cause: C, owner: Option<ScopeId>, at: Option<Prov>) -> Settled<ValClos> {
+    fn stopped(cause: C, owner: Option<ScopeId>, at: Option<Prov>) -> Settled<Value> {
         Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at })))
     }
 
@@ -353,13 +352,13 @@ mod tests {
             span: Span::new(FileId(1), 0, 4),
         };
         let node = node_under(C::Interrupted);
-        let cause = |r: Settled<ValClos>| match r {
+        let cause = |r: Settled<Value>| match r {
             Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at }))) => (cause, owner, at),
             other => panic!("not a stop: {other:?}"),
         };
 
         assert_eq!(
-            cause(final_poll(Ok(ValClos::UNIT), &node)),
+            cause(final_poll(Ok(Value::UNIT), &node)),
             (C::Interrupted, Some(node.id()), None)
         );
         assert_eq!(
@@ -406,7 +405,7 @@ mod tests {
         let node = DurableRoot::default().child();
         let ended = shell.base(&node, |_| {
             node.cancel(C::ReaderGone);
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         });
         assert!(matches!(
             ended,

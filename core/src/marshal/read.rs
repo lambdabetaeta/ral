@@ -1,16 +1,19 @@
 //! Reconstruct rows in wire order; only completed rows can be referenced.
 
-use super::wire::{self, RawData, Row, RowId, Value, Wire};
+use super::wire::{self, Foot, RawData, Row, RowId, Wire, WireValue};
 use crate::builtin::BuiltinEntry;
+use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{
-    DecodeCause, DecodeFailure, Expected, InvalidResidual, RowDefect, ShapeFailure, UnresolvedRow,
-    ValueShape,
+    DecodeCause, DecodeFailure, Expected, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin,
+    ShapeFailure, UnresolvedRow, ValueShape,
 };
-use crate::ir::{Binding, Env, ValClos, View};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{HandlerEntry, HandlerFrame, Image, Runtime, Signature};
+use crate::shell::runtime::{
+    Binding, Env, HandlerEntry, HandlerFrame, Image, Runtime, Signature, Value, View,
+};
 use crate::ty::Scheme;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -121,11 +124,57 @@ fn schemed(rows: &[Row<RawData>], root: RowId) -> Result<(), DecodeFailure> {
         })
 }
 
+struct DecodedList {
+    items: Option<Arc<imbl::Vector<Value>>>,
+    supplied: OnceCell<Arc<[Value]>>,
+}
+
+impl DecodedList {
+    fn from_vec(items: Vec<Value>) -> Self {
+        Self {
+            items: (!items.is_empty()).then(|| Arc::new(imbl::Vector::from(items))),
+            supplied: OnceCell::new(),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        Value::from_list_arc(self.items.clone())
+    }
+
+    fn len(&self) -> usize {
+        self.items.as_deref().map_or(0, imbl::Vector::len)
+    }
+
+    fn as_supplied(&self) -> Arc<[Value]> {
+        Arc::clone(self.supplied.get_or_init(|| {
+            self.items
+                .as_deref()
+                .map_or_else(|| Arc::from([]), |items| items.iter().cloned().collect())
+        }))
+    }
+}
+
+enum DecodedRow {
+    Env(Env),
+    List(DecodedList),
+    Map(Value),
+}
+
+impl DecodedRow {
+    const fn kind(&self) -> RowKind {
+        match self {
+            Self::Env(_) => RowKind::Env,
+            Self::List(_) => RowKind::List,
+            Self::Map(_) => RowKind::Map,
+        }
+    }
+}
+
 struct Reader<'a> {
     sig: &'a Signature,
     /// Every row of the document, read or not.
     total: usize,
-    rows: Vec<Env>,
+    rows: Vec<DecodedRow>,
 }
 
 fn unresolved(row: RowId, defect: RowDefect) -> DecodeFailure {
@@ -136,7 +185,7 @@ fn unresolved(row: RowId, defect: RowDefect) -> DecodeFailure {
 }
 
 impl Reader<'_> {
-    fn earlier(&self, row: RowId) -> Result<&Env, RowDefect> {
+    fn earlier(&self, row: RowId) -> Result<&DecodedRow, RowDefect> {
         let index = usize::try_from(row).unwrap_or(usize::MAX);
         self.rows.get(index).ok_or_else(|| {
             if index < self.total {
@@ -151,46 +200,118 @@ impl Reader<'_> {
         let Some(row) = row else {
             return Ok(Env::EMPTY);
         };
-        self.earlier(row)
-            .cloned()
-            .map_err(|defect| unresolved(row, defect))
+        match self
+            .earlier(row)
+            .map_err(|defect| unresolved(row, defect))?
+        {
+            DecodedRow::Env(env) => Ok(env.clone()),
+            other => Err(unresolved(
+                row,
+                RowDefect::Kind(RowDefectKind {
+                    expected: RowKind::Env,
+                    found: other.kind(),
+                }),
+            )),
+        }
     }
 
-    /// Σ's own value for `name`, so a residual's identity check holds.
-    fn builtin(&self, name: &str) -> Result<(&ValClos, &Arc<BuiltinEntry>), DecodeFailure> {
+    fn earlier_list(&self, row: RowId) -> Result<&DecodedList, DecodeFailure> {
+        match self
+            .earlier(row)
+            .map_err(|defect| unresolved(row, defect))?
+        {
+            DecodedRow::List(list) => Ok(list),
+            other => Err(unresolved(
+                row,
+                RowDefect::Kind(RowDefectKind {
+                    expected: RowKind::List,
+                    found: other.kind(),
+                }),
+            )),
+        }
+    }
+
+    fn map_row(&self, row: RowId) -> Result<&Value, DecodeFailure> {
+        match self
+            .earlier(row)
+            .map_err(|defect| unresolved(row, defect))?
+        {
+            DecodedRow::Map(value) => Ok(value),
+            other => Err(unresolved(
+                row,
+                RowDefect::Kind(RowDefectKind {
+                    expected: RowKind::Map,
+                    found: other.kind(),
+                }),
+            )),
+        }
+    }
+
+    /// Σ's own value and entry for `name`.
+    fn builtin(&self, name: &str) -> Result<(&Value, &Arc<BuiltinEntry>), DecodeFailure> {
         self.sig
             .native(name)
             .and_then(|value| match value.view() {
-                View::Builtin(entry) => Some((value, entry)),
+                View::Builtin {
+                    entry,
+                    supplied: [],
+                } => Some((value, entry)),
                 _ => None,
             })
             .ok_or_else(|| DecodeFailure::new(DecodeCause::UnknownBuiltin(name.into())))
     }
 
-    fn row(&self, row: &Row<RawData>) -> Result<Env, DecodeFailure> {
-        let Row::Env(entries) = row;
-        let bindings = entries
-            .iter()
-            .enumerate()
-            .map(|(index, (name, binding))| {
-                self.binding(binding)
-                    .map(|binding| (name.as_str().into(), binding))
-                    .map_err(|error| error.index(1usize.into()).index(index.into()))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.payload("Env"))?;
-        Env::from_bindings(bindings).map_err(|name| {
-            let mut error = DecodeFailure::new(DecodeCause::DuplicateField(name.to_string()));
-            if let Some((index, _)) = entries
+    fn row(&self, row: &Row<RawData>) -> Result<DecodedRow, DecodeFailure> {
+        match row {
+            Row::Env(entries) => {
+                let bindings = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, binding))| {
+                        self.binding(binding)
+                            .map(|binding| (name.as_str().into(), binding))
+                            .map_err(|error| error.index(1usize.into()).index(index.into()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.payload("Env"))?;
+                Env::from_bindings(bindings)
+                    .map(DecodedRow::Env)
+                    .map_err(|name| {
+                        let mut error =
+                            DecodeFailure::new(DecodeCause::DuplicateField(name.to_string()));
+                        if let Some((index, _)) = entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (bound, _))| bound.as_str() == name.as_ref())
+                            .nth(1)
+                        {
+                            error = error.index(0usize.into()).index(index.into());
+                        }
+                        error.payload("Env")
+                    })
+            }
+            Row::List(items) => items
                 .iter()
                 .enumerate()
-                .filter(|(_, (bound, _))| bound.as_str() == name.as_ref())
-                .nth(1)
-            {
-                error = error.index(0usize.into()).index(index.into());
+                .map(|(index, value)| self.value(value).map_err(|error| error.index(index.into())))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|items| DecodedRow::List(DecodedList::from_vec(items)))
+                .map_err(|error| error.payload("List")),
+            Row::Map(entries) => {
+                ir::check_sorted_keys(entries).map_err(|error| error.payload("Map"))?;
+                let pairs = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (key, value))| {
+                        self.value(value)
+                            .map(|value| (key.clone(), value))
+                            .map_err(|error| error.index(1usize.into()).index(index.into()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.payload("Map"))?;
+                Ok(DecodedRow::Map(Value::map(pairs)))
             }
-            error.payload("Env")
-        })
+        }
     }
 
     fn binding(&self, binding: &wire::Binding<RawData>) -> Result<Binding, DecodeFailure> {
@@ -208,63 +329,80 @@ impl Reader<'_> {
         })
     }
 
-    fn value(&self, value: &Value<RawData>) -> Result<ValClos, DecodeFailure> {
-        match value {
-            Value::Closure { tags, val, env } => {
+    fn value(&self, value: &WireValue<RawData>) -> Result<Value, DecodeFailure> {
+        let foot = self
+            .foot(&value.foot)
+            .map_err(|error| error.field("foot"))?;
+        Ok(value.tags.iter().rev().fold(foot, |payload, label| {
+            Value::variant(label.as_str(), Some(payload))
+        }))
+    }
+
+    fn foot(&self, foot: &Foot<RawData>) -> Result<Value, DecodeFailure> {
+        match foot {
+            Foot::Unit => Ok(Value::UNIT),
+            Foot::Bool(b) => Ok(Value::bool(*b)),
+            Foot::Int(n) => Ok(Value::int(*n)),
+            Foot::Float(f) => Ok(Value::float(*f)),
+            Foot::String(s) => Ok(Value::string(s.clone())),
+            Foot::Bytes(encoded) => Bytes::from_base64(encoded)
+                .map(Value::bytes)
+                .map_err(|error| error.payload("Bytes")),
+            Foot::List(row) => self
+                .earlier_list(*row)
+                .map(DecodedList::to_value)
+                .map_err(|error| error.payload("List")),
+            Foot::Map(row) => self
+                .map_row(*row)
+                .cloned()
+                .map_err(|error| error.payload("Map")),
+            Foot::Thunk { comp, env } => {
                 let env = self
                     .environment(*env)
-                    .map_err(|error| error.field("env").payload("Closure"))?;
-                let val =
-                    ir::admit_val(val).map_err(|error| error.field("val").payload("Closure"))?;
-                ValClos::closure(
-                    tags.iter().map(|tag| tag.as_str().into()).collect(),
-                    val,
-                    env,
-                )
-                .map_err(|name| {
-                    DecodeFailure::new(DecodeCause::OpenClosure(name.to_string()))
-                        .payload("Closure")
-                })
+                    .map_err(|error| error.field("env").payload("Thunk"))?;
+                let comp =
+                    ir::admit_comp(comp).map_err(|error| error.field("comp").payload("Thunk"))?;
+                Ok(Value::thunk(Arc::new(comp), &env))
             }
-            Value::Builtin(name) => self
-                .builtin(name)
-                .map(|(value, _)| value.clone())
-                .map_err(|error| error.payload("Builtin")),
-            Value::Residual {
-                builtin,
-                env,
-                supplied,
-            } => {
-                let (_, entry) = self
-                    .builtin(builtin)
-                    .map_err(|error| error.field("builtin").payload("Residual"))?;
-                let env = self
-                    .environment(Some(*env))
-                    .map_err(|error| error.field("env").payload("Residual"))?;
-                entry
-                    .residual(&env, usize::try_from(*supplied).unwrap_or(usize::MAX))
-                    .map_err(|defect| {
-                        DecodeFailure::new(DecodeCause::InvalidResidual(InvalidResidual {
-                            name: builtin.clone(),
-                            arity: entry.decl.fixed_arity().into(),
-                            supplied: u64::from(*supplied).into(),
-                            defect,
-                        }))
-                        .payload("Residual")
-                    })
+            Foot::Builtin { name, supplied } => {
+                let (value, entry) = self
+                    .builtin(name)
+                    .map_err(|error| error.field("name").payload("Builtin"))?;
+                let Some(row) = *supplied else {
+                    return Ok(value.clone());
+                };
+                let list = self
+                    .earlier_list(row)
+                    .map_err(|error| error.field("supplied").payload("Builtin"))?;
+                let arity = entry.decl.fixed_arity();
+                let count = list.len();
+                if count == 0 || count >= arity {
+                    return Err(DecodeFailure::new(DecodeCause::SaturatedBuiltin(
+                        SaturatedBuiltin {
+                            name: name.clone(),
+                            arity: arity.into(),
+                            supplied: count.into(),
+                        },
+                    ))
+                    .payload("Builtin"));
+                }
+                Ok(Value::partial_builtin(
+                    Arc::clone(entry),
+                    list.as_supplied(),
+                ))
             }
-            Value::Handle(title) => Ok(ValClos::withheld(title.as_str())),
+            Foot::Handle(title) => Ok(Value::withheld(title.as_str())),
         }
     }
 
     /// A handler thunk, which `HandlerEntry::ral_per_name` trusts to be a block.
-    fn arm(&self, value: &Value<RawData>) -> Result<ValClos, DecodeFailure> {
+    fn arm(&self, value: &WireValue<RawData>) -> Result<Value, DecodeFailure> {
         let value = self.value(value)?;
         // `within` installs any thunk its checker admitted, builtins included.
         match value.shape() {
-            ValueShape::Block | ValueShape::Function => Ok(value),
+            ValueShape::Block => Ok(value),
             _ => Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
+                expected: Expected::Shape(ValueShape::Block),
                 found: value.found(),
             }))),
         }

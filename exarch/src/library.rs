@@ -2,7 +2,7 @@
 
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::source::SourceOrigin;
-use ral_core::{Shell, ValClos};
+use ral_core::{Shell, Value};
 
 const AGENT_SOURCE: &str = include_str!("../data/agent.ral");
 
@@ -12,7 +12,7 @@ const AGENT_SOURCE: &str = include_str!("../data/agent.ral");
 ///
 /// # Errors
 /// If sourcing raises a ral error (re-surfaced as a signal) or escapes.
-pub fn install_agent_library(mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+pub fn install_agent_library(mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let origin = SourceOrigin::named("<exarch:agent>");
     ral_core::shell::load::extend_session(mooring, shell, AGENT_SOURCE, &origin, None)
         .map_err(|b| b.map_error(|e| e.with_context("exarch agent library")))

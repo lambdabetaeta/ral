@@ -4,7 +4,7 @@
 //! `ral` and `exarch` do, including installing the name, which core withholds
 //! for each host to carry.
 //!
-//! Core pushes a plain `ValClos` onto the run's `surface` sink at every redirect
+//! Core pushes a plain `Value` onto the run's `surface` sink at every redirect
 //! read/write and every external command completion — a builtin dispatch never
 //! reaches the rail.  Those tests assert the emitted observation records, each
 //! fact tagged by its `what` variant; decoding them into cards is exarch's job
@@ -26,6 +26,8 @@ use crate::common::prelude;
 #[cfg(unix)]
 use crate::common::{check_fields, commands, facts, field, run_recorded, under_grant};
 
+#[cfg(unix)]
+use ral_core::View;
 use ral_core::data::FOValue;
 use ral_core::data::datum::untag;
 use ral_core::io::terminal::TerminalState;
@@ -36,9 +38,7 @@ use ral_core::shell::runtime::{Observation, Settled, Shell};
 use ral_core::source::SourceOrigin;
 #[cfg(unix)]
 use ral_core::test_helper::fresh_shell;
-use ral_core::{EventSink, SurfaceSink, ValClos};
-#[cfg(unix)]
-use ral_core::{VClosRef, View};
+use ral_core::{EventSink, SurfaceSink, Value};
 use std::sync::{Arc, Mutex};
 
 /// A shell booted the way a host with a rail boots one: core's surface plus
@@ -85,11 +85,7 @@ fn kit_events(events: &[FOValue]) -> Vec<FOValue> {
 /// Run one run of `source` with an optional surface sink, returning the
 /// settled value.  These sources are well-formed, so a static diagnostic is
 /// a test bug.
-fn run_with_sink(
-    shell: &mut Shell,
-    source: &str,
-    surface: Option<SurfaceSink>,
-) -> Settled<ValClos> {
+fn run_with_sink(shell: &mut Shell, source: &str, surface: Option<SurfaceSink>) -> Settled<Value> {
     shell
         .run(RunRequest {
             surface,
@@ -108,7 +104,7 @@ fn surface_without_sink_is_identity() {
         r#"surface `task [status: "open", desc: "x"]"#,
         None,
     );
-    assert_eq!(out.expect("surface should succeed"), ValClos::UNIT);
+    assert_eq!(out.expect("surface should succeed"), Value::UNIT);
 }
 
 /// The exact variant the body constructs reaches the installed sink.
@@ -121,7 +117,7 @@ fn surface_forwards_the_event_to_the_sink() {
         r#"surface `meter [done: 1, total: 3, label: "tasks"]"#,
         Some(sink),
     );
-    assert_eq!(out.expect("surface should succeed"), ValClos::UNIT);
+    assert_eq!(out.expect("surface should succeed"), Value::UNIT);
 
     let events = kit_events(&log.lock().unwrap());
     assert_eq!(events.len(), 1, "exactly one event surfaced");
@@ -145,7 +141,7 @@ fn surface_forwards_the_event_to_the_sink() {
 /// so a test of one observation names the kind it is about rather than counting the whole
 /// stream.
 #[cfg(unix)]
-fn single_observation(events: &[ValClos], kind: &str) -> ValClos {
+fn single_observation(events: &[Value], kind: &str) -> Value {
     let mut facts = facts(events, kind);
     assert_eq!(
         facts.len(),
@@ -158,13 +154,13 @@ fn single_observation(events: &[ValClos], kind: &str) -> ValClos {
 /// [`run_recorded`] with the sink always installed: several I/O operations
 /// (a failed exec, an aborted write) emit their event *and* surface an error.
 #[cfg(unix)]
-fn run_observed(shell: &mut Shell, source: &str) -> (Settled<ValClos>, Vec<ValClos>) {
+fn run_observed(shell: &mut Shell, source: &str) -> (Settled<Value>, Vec<Value>) {
     run_recorded(shell, source, true)
 }
 
 #[cfg(unix)]
-fn s(v: &str) -> ValClos {
-    ValClos::string(v)
+fn s(v: &str) -> Value {
+    Value::string(v)
 }
 
 // ── COMMAND ──────────────────────────────────────────────────────────────
@@ -186,13 +182,10 @@ fn external_success_emits_command_observation() {
     let m = single_observation(&events, "command");
     assert_eq!(
         field(&m, "argv"),
-        Some(ValClos::list(vec![s("/usr/bin/true")]))
+        Some(Value::list(vec![s("/usr/bin/true")]))
     );
-    assert_eq!(
-        field(&m, "origin"),
-        Some(ValClos::variant("external", None))
-    );
-    assert_eq!(field(&m, "status"), Some(ValClos::int(0)));
+    assert_eq!(field(&m, "origin"), Some(Value::variant("external", None)));
+    assert_eq!(field(&m, "status"), Some(Value::int(0)));
 }
 
 // ── WRITE ────────────────────────────────────────────────────────────────
@@ -202,15 +195,15 @@ fn external_success_emits_command_observation() {
 // runs cannot change what is reported.
 
 #[cfg(unix)]
-fn some(bytes: &[u8]) -> ValClos {
-    ValClos::variant("some", Some(ValClos::bytes(bytes)))
+fn some(bytes: &[u8]) -> Value {
+    Value::variant("some", Some(Value::bytes(bytes)))
 }
 
 /// Run `script` against a fresh directory holding `f` as `old`, `{d}` in the
 /// script naming the directory, and return the directory with the one write
 /// observation.
 #[cfg(unix)]
-fn write_over(old: &[u8], script: &str) -> (tempfile::TempDir, ValClos) {
+fn write_over(old: &[u8], script: &str) -> (tempfile::TempDir, Value) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     std::fs::write(dir.join("f"), old).unwrap();
@@ -273,7 +266,7 @@ fn a_write_to_an_unreadable_file_lands_with_no_before_image() {
     );
     result.expect("a 0200 file is writable");
     let m = single_observation(&events, "write");
-    assert_eq!(field(&m, "old-bytes"), Some(ValClos::variant("none", None)));
+    assert_eq!(field(&m, "old-bytes"), Some(Value::variant("none", None)));
     std::fs::set_permissions(&target, PermissionsExt::from_mode(0o600)).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"new\n");
 }
@@ -309,12 +302,12 @@ fn a_write_to_a_file_the_walk_cannot_hold_is_refused_and_leaves_it() {
 }
 
 #[cfg(unix)]
-fn run_fresh(source: &str, sink: bool) -> (Settled<ValClos>, Vec<ValClos>) {
+fn run_fresh(source: &str, sink: bool) -> (Settled<Value>, Vec<Value>) {
     run_recorded(&mut fresh_shell(), source, sink)
 }
 
 #[cfg(unix)]
-fn command_facts(observations: &[ValClos]) -> Vec<ValClos> {
+fn command_facts(observations: &[Value]) -> Vec<Value> {
     facts(observations, "command")
         .into_iter()
         .map(|(fact, _)| fact)
@@ -324,19 +317,19 @@ fn command_facts(observations: &[ValClos]) -> Vec<ValClos> {
 /// The trail `audit { … }` returns, as the same observation records the sink
 /// would have received.
 #[cfg(unix)]
-fn trail_of(report: &ValClos) -> Vec<ValClos> {
+fn trail_of(report: &Value) -> Vec<Value> {
     let Some(trail) = field(report, "trail") else {
         panic!("audit returns a record with a trail, got {report:?}");
     };
     match trail.view() {
-        View::List(items) => items.iter().map(VClosRef::into_owned).collect(),
+        View::List(items) => items.iter().cloned().collect(),
         other => panic!("audit's report carries a trail list, got {other:?}"),
     }
 }
 
 /// The three fields a reader of a command fact judges it by.
 #[cfg(unix)]
-fn shape(fact: &ValClos) -> (Option<ValClos>, Option<ValClos>, Option<ValClos>) {
+fn shape(fact: &Value) -> (Option<Value>, Option<Value>, Option<Value>) {
     (
         field(fact, "argv"),
         field(fact, "origin"),

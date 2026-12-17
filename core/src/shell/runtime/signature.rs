@@ -2,7 +2,7 @@
 //! never part of any environment.  [`lookup`] is the one resolution rule: ρ,
 //! then Σ's prelude, then Σ's natives.
 
-use crate::ir::{Binding, Env, ValClos, View};
+use super::{Binding, Env, Value, View};
 use crate::ty::{Binders, Ty};
 use rustc_hash::FxBuildHasher;
 use std::collections::HashMap;
@@ -32,12 +32,12 @@ impl Signature {
         self.prelude.get(name).or_else(|| self.natives.get(name))
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<&ValClos> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
         self.binding(name).map(|b| &b.value)
     }
 
     /// The native tier alone, ignoring a prelude name of the same spelling.
-    pub(crate) fn native(&self, name: &str) -> Option<&ValClos> {
+    pub(crate) fn native(&self, name: &str) -> Option<&Value> {
         self.natives.get(name).map(|b| &b.value)
     }
 
@@ -51,15 +51,15 @@ impl Signature {
         self.prelude.keys().map(String::as_str)
     }
 
-    /// Seed the native tier — a value manifest row's `ValClos`, or a
+    /// Seed the native tier — a value manifest row's `Value`, or a
     /// language-given constant.  Each keeps the type its row declares; a
     /// boundary row has none.  Called only at boot, beside builtin-table
     /// installation.
-    pub(crate) fn install_natives(&mut self, entries: impl IntoIterator<Item = (String, ValClos)>) {
+    pub(crate) fn install_natives(&mut self, entries: impl IntoIterator<Item = (String, Value)>) {
         self.natives
             .extend(entries.into_iter().map(|(name, value)| {
                 let scheme = match value.view() {
-                    View::Builtin(entry) => {
+                    View::Builtin { entry, .. } => {
                         (!entry.decl.is_boundary()).then(|| entry.decl.scheme().clone())
                     }
                     View::Bool(_) => Some(Binders::close(|_| Ty::bool())),
@@ -77,7 +77,7 @@ impl Signature {
 }
 
 /// The one resolution rule: ρ, then Σ's prelude, then Σ's natives.
-/// `ValClos::close` and `resolve::Resolution::of` are its callers.
-pub(crate) fn lookup<'a>(name: &str, env: &'a Env, sig: &'a Signature) -> Option<&'a ValClos> {
+/// `Value::close` and `resolve::Resolution::of` are its callers.
+pub(crate) fn lookup<'a>(name: &str, env: &'a Env, sig: &'a Signature) -> Option<&'a Value> {
     env.get(name).or_else(|| sig.get(name))
 }

@@ -44,8 +44,7 @@ mod tests {
     };
     use crate::io::Retained;
     use crate::ir::WriteMode;
-    use crate::ir::{ValClos, View};
-    use crate::shell::runtime::WorkerId;
+    use crate::shell::runtime::{Value, View, WorkerId};
     use std::collections::BTreeMap;
 
     fn site() -> CallSite {
@@ -183,7 +182,7 @@ mod tests {
     }
 
     /// The tag and the record behind it, out of an encoding's `what`.
-    fn fact_of(v: &ValClos) -> (String, ValClos) {
+    fn fact_of(v: &Value) -> (String, Value) {
         let View::Map(m) = v.view() else {
             panic!("an observation encodes as a record")
         };
@@ -195,7 +194,7 @@ mod tests {
             matches!(payload.view(), View::Map(_)),
             "a fact encodes as a record"
         );
-        (label.to_string(), payload.into_owned())
+        (label.to_string(), payload.clone())
     }
 
     #[test]
@@ -255,16 +254,16 @@ mod tests {
             old_bytes: None,
         });
         let obs = Observation::instant(site(), None, what.clone());
-        let (_, fact) = fact_of(&ValClos::from(obs.encode()));
+        let (_, fact) = fact_of(&Value::from(obs.encode()));
         let fact = fact.as_map("test").expect("a record");
-        let known_empty = ValClos::variant("some", Some(ValClos::bytes(Vec::new())));
-        let unknown = ValClos::variant("none", None);
+        let known_empty = Value::variant("some", Some(Value::bytes(Vec::new())));
+        let unknown = Value::variant("none", None);
         assert_eq!(
             fact.get("new-bytes"),
-            Some((&known_empty).into()),
+            Some(&known_empty),
             "an empty new side is known, and known-empty"
         );
-        assert_eq!(fact.get("old-bytes"), Some((&unknown).into()));
+        assert_eq!(fact.get("old-bytes"), Some(&unknown));
         round_trips(what);
     }
 

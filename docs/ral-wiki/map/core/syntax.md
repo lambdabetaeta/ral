@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 35bb1434
-generated_at_date: 2026-12-15
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/quote.rs, editors/]
 ---
 
@@ -8,7 +8,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group
 
 **`core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.** Elaboration is the next phase ([[map/core/elaboration|elaboration]]); the ladder is told in [[internals/compilation-ladder|compilation-ladder]], the grammar in `docs/SPEC.md` §3 and §17.1.
 
-- `syntax.rs` — module root. `CONTROL_OPERATORS` (eight: `try`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent; term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
+- `syntax.rs` — module root. `CONTROL_OPERATORS` (eight: `try`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent across every recursive value production (tag payloads included); term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 - `lexer.rs` — `lex(source) -> Vec<Lexeme>`; `lex_open` reads an editor buffer under `EofPolicy::AllowOpen`, inventing no closing tokens.
   - `DelimKind` (`Brace`, `Bracket`, `Expr`), the innermost open delimiter, is the lexer's only mode: it decides whether a newline separates, whether `,` punctuates, and whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are `Token::Op(Operator)` (only inside `$[…]`; [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
   - `ends_unit` and `opens_comment` are its one other memory: a `#` where a unit just ended is refused.

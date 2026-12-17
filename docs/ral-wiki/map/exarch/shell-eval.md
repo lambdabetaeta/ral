@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a6cda682
-generated_at_date: 2026-12-15
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 

@@ -5,10 +5,8 @@ use crate::fact::{
     AddressableRange, Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Subject,
     ValueShape,
 };
-use crate::ir::{ValClos, View};
 use crate::shell::evaluator::{apply, expr};
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Break, Mooring, Settled, Shell};
+use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View, invalid};
 
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
@@ -19,29 +17,29 @@ const INTERRUPT_POLL_CHUNK: usize = 1024;
 const RANGE_INITIAL_CAP: usize = 1 << 16;
 
 /// `nth i xs`: the position read, at a position computed at run time.
-pub(super) fn builtin_nth(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_nth(args: &[Value]) -> Settled<Value> {
     let (i, xs) = (&args[0], &args[1]);
     let n = super::strings::as_index(i, "nth", 0)?;
     Ok(expr::position(xs, n)?)
 }
 
 /// Counts elements without inspecting their shapes.
-pub(super) fn builtin_length(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_length(args: &[Value]) -> Settled<Value> {
     let n = args[0].as_list("length")?.len();
     #[allow(
         clippy::cast_possible_wrap,
         reason = "n is an in-memory element count; a live list cannot exceed i64::MAX"
     )]
-    Ok(ValClos::int(n as i64))
+    Ok(Value::int(n as i64))
 }
 
 /// `sort_by` cannot fail, so retain the first incomparable pair's error.
-pub(super) fn builtin_sort_indices(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_sort_indices(args: &[Value]) -> Settled<Value> {
     let keys = args[0].as_list("sort-indices")?;
     let mut keyed: Vec<_> = keys.iter().zip(0..).collect();
     let mut err: Option<Break> = None;
     keyed.sort_by(|(a, _), (b, _)| {
-        a.compare(*b, "sort-indices").unwrap_or_else(|e| {
+        a.compare(b, "sort-indices").unwrap_or_else(|e| {
             err.get_or_insert(e);
             std::cmp::Ordering::Equal
         })
@@ -49,11 +47,11 @@ pub(super) fn builtin_sort_indices(args: &[ValClos]) -> Settled<ValClos> {
     if let Some(e) = err {
         return Err(e);
     }
-    let indices = keyed.into_iter().map(|(_, i)| ValClos::int(i)).collect();
-    Ok(ValClos::list(indices))
+    let indices = keyed.into_iter().map(|(_, i)| Value::int(i)).collect();
+    Ok(Value::list(indices))
 }
 
-pub(super) fn builtin_range(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
     let integer = |index: usize| match args[index].view() {
         View::Int(n) => Ok(n),
         _ => Err(Error::new(Reason::Invalid(Box::new(
@@ -85,7 +83,7 @@ pub(super) fn builtin_range(args: &[ValClos], shell: &Shell) -> Settled<ValClos>
     let mut i = start;
     let mut since_poll = 0usize;
     while i < end {
-        out.push(ValClos::int(i));
+        out.push(Value::int(i));
         i += 1;
         since_poll += 1;
         if since_poll == INTERRUPT_POLL_CHUNK {
@@ -93,23 +91,23 @@ pub(super) fn builtin_range(args: &[ValClos], shell: &Shell) -> Settled<ValClos>
             since_poll = 0;
         }
     }
-    Ok(ValClos::list(out))
+    Ok(Value::list(out))
 }
 
 /// `fold` fed by the byte channel: one line at a time, no list in hand.
 pub(super) fn builtin_fold_lines(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let func = &args[0];
     let mut acc = args[1].clone();
     for line in super::util::stdin_lines("fold-lines", shell)? {
         let line =
             crate::shell::runtime::decode_utf8_strict(line?, "fold-lines", Utf8Subject::Input)?;
-        // Neither a buffered line nor a saturated native callback polls.
+        // A buffered line yields without an I/O wait; poll before allocating or applying.
         shell.poll()?;
-        acc = apply(func, vec![acc, ValClos::string(line)], mooring, shell)?;
+        acc = apply(func, vec![acc, Value::string(line)], mooring, shell)?;
     }
     Ok(acc)
 }
@@ -119,8 +117,8 @@ mod tests {
     use super::*;
     use crate::fact::ExitCode as _;
 
-    fn ints(ns: &[i64]) -> ValClos {
-        ValClos::list(ns.iter().copied().map(ValClos::int).collect())
+    fn ints(ns: &[i64]) -> Value {
+        Value::list(ns.iter().copied().map(Value::int).collect())
     }
 
     #[test]
@@ -136,9 +134,9 @@ mod tests {
 
     #[test]
     fn sort_indices_orders_ints_and_floats_exactly() {
-        let keys = ValClos::list(vec![
-            ValClos::int(9_007_199_254_740_993),
-            ValClos::float(crate::data::Finite::new(9_007_199_254_740_992.0).unwrap()),
+        let keys = Value::list(vec![
+            Value::int(9_007_199_254_740_993),
+            Value::float(crate::data::Finite::new(9_007_199_254_740_992.0).unwrap()),
         ]);
         assert_eq!(builtin_sort_indices(&[keys]).unwrap(), ints(&[1, 0]));
     }
@@ -147,7 +145,7 @@ mod tests {
     /// with no read to notice the cancellation.
     #[test]
     fn fold_lines_polls_cancellation_between_lines() {
-        let func = ValClos::builtin(std::sync::Arc::new(crate::builtin::BuiltinEntry::new(
+        let func = Value::builtin(std::sync::Arc::new(crate::builtin::BuiltinEntry::new(
             "cancel-home".into(),
             crate::typecheck::builtins::scheme::re_find_match,
             "test callback",
@@ -164,7 +162,7 @@ mod tests {
         shell.io.stdin = crate::io::Source::Reader(
             crate::io::SourceReader::from_bytes(b"a\nb\n".to_vec()).expect("stdin pipe"),
         );
-        let err = builtin_fold_lines(&[func, ValClos::string("")], &m, &mut shell)
+        let err = builtin_fold_lines(&[func, Value::string("")], &m, &mut shell)
             .expect_err("a cancelled scope must abort fold-lines");
         assert_eq!(err.code(), 130);
     }
@@ -175,7 +173,7 @@ mod tests {
         let m = Mooring::adrift();
         shell.scope = crate::process::Scope::clone(&m.home);
         m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_range(&[ValClos::int(0), ValClos::int(4096)], &shell)
+        let err = builtin_range(&[Value::int(0), Value::int(4096)], &shell)
             .expect_err("a long range under a cancelled scope must abort");
         assert_eq!(err.code(), 130);
     }
@@ -188,7 +186,7 @@ mod tests {
         let m = Mooring::adrift();
         shell.scope = crate::process::Scope::clone(&m.home);
         m.home.cancel(crate::process::CancelCause::Interrupted);
-        let v = builtin_range(&[ValClos::int(0), ValClos::int(10)], &shell)
+        let v = builtin_range(&[Value::int(0), Value::int(10)], &shell)
             .expect("a short range pays no poll and completes");
         assert_eq!(v.as_list("range").expect("list").len(), 10);
     }
@@ -197,8 +195,8 @@ mod tests {
     fn range_start_and_end_shape_backstops_keep_the_argument_index() {
         let shell = crate::test_helper::core_shell();
         for (args, index) in [
-            ([ValClos::UNIT, ValClos::int(1)], 0usize),
-            ([ValClos::int(1), ValClos::UNIT], 1usize),
+            ([Value::UNIT, Value::int(1)], 0usize),
+            ([Value::int(1), Value::UNIT], 1usize),
         ] {
             let Err(Break::Error(error)) = builtin_range(&args, &shell) else {
                 panic!("invalid range operand")

@@ -13,7 +13,7 @@ use crate::provider::{Provider, ToolCall};
 use crate::record::{Born, Voice};
 use ral_core::Runtime;
 use ral_core::Shell;
-use ral_core::ValClos;
+use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::engine::EngineInstaller;
 use ral_core::own::{OwnDir, TestDir};
@@ -519,10 +519,10 @@ pub(crate) fn launch_child(
 /// Named apart from `shell_eval/builtins.rs`'s `test-block-forever`, since one
 /// test binary installs both.
 pub(crate) fn builtin_test_clear_block_forever(
-    _args: &[ValClos],
+    _args: &[Value],
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     loop {
         shell.poll()?;
         std::thread::sleep(std::time::Duration::from_millis(2));

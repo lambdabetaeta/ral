@@ -86,6 +86,65 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::C
     site!(Silent::ForkSpawn, cmd => spawn())
 }
 
+/// Wait for `child` to finish, resuming any stop on Unix so a stopped child
+/// never hangs the caller.
+///
+/// # Errors
+/// Returns the platform wait error.
+pub(crate) fn wait(child: std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .expect("spawned child has a positive pid");
+        let status = super::fork::reap(pid);
+        // Consume `child` by value so a reaped pid can never be waited twice.
+        drop(child);
+        status
+    }
+    #[cfg(not(unix))]
+    {
+        let mut child = child;
+        site!(Silent::StatusWait, &mut child => wait())
+    }
+}
+
+#[cfg(unix)]
+fn drain_pipe(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        std::io::Read::read_to_end(&mut pipe, &mut buf)?;
+    }
+    Ok(buf)
+}
+
+/// Drain stdout and stderr concurrently with [`wait`] so neither a full pipe
+/// nor a stopped child holding its pipes open can deadlock.
+#[cfg(unix)]
+fn wait_with_output(mut child: std::process::Child) -> std::io::Result<std::process::Output> {
+    fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+        match handle.join() {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+    drop(child.stdin.take());
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let out = scope.spawn(move || drain_pipe(stdout));
+        let err = scope.spawn(move || drain_pipe(stderr));
+        let status = wait(child);
+        (status, join(out), join(err))
+    });
+    Ok(std::process::Output {
+        status: status?,
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
 /// `Command::output`, with the wait for exit outside the fork lock: stdout
 /// and stderr captured, stdin closed, as `output` itself wires them.
 ///
@@ -96,7 +155,15 @@ pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    spawn(cmd)?.wait_with_output()
+    let child = spawn(cmd)?;
+    #[cfg(unix)]
+    {
+        wait_with_output(child)
+    }
+    #[cfg(not(unix))]
+    {
+        child.wait_with_output()
+    }
 }
 
 /// `Command::status`, with the wait for exit outside the fork lock.
@@ -104,8 +171,7 @@ pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::
 /// # Errors
 /// Returns `spawn`'s error, or the child's own wait error.
 pub fn status(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
-    let mut child = spawn(cmd)?;
-    site!(Silent::StatusWait, &mut child => wait())
+    wait(spawn(cmd)?)
 }
 
 /// A thread-local, one-shot barrier at the two real inheritance entries.
@@ -170,6 +236,19 @@ mod tests {
                 .stderr(Stdio::inherit()),
         )
         .expect("output");
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+    }
+
+    #[test]
+    fn stopped_children_are_resumed_by_status_and_output() {
+        let st = status(Command::new("/bin/sh").args(["-c", "kill -STOP $$"])).expect("status");
+        assert!(st.success(), "{st:?}");
+
+        let out =
+            output(Command::new("/bin/sh").args(["-c", "kill -STOP $$; echo out; echo err >&2"]))
+                .expect("output");
+        assert!(out.status.success(), "{:?}", out.status);
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
     }

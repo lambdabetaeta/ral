@@ -572,6 +572,8 @@ pub mod scheme {
         thunk(pure(Ty::list(Ty::var(binders.ty(Kind::Data)))))
     }
 
+    scheme!(bytes_to_string: [Ty::bytes()] -> Ty::string());
+
     // ── Range, paths, parsing ────────────────────────────────────────────
 
     scheme!(range: [Ty::int(), Ty::int()] -> Ty::list(Ty::int()));

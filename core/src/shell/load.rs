@@ -4,10 +4,10 @@ pub mod profile;
 
 use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
-use crate::ir::{Env, Module, Toplevel, ValClos};
+use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::shell::evaluator::{Mode, Ran, run_phrases};
-use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell};
+use crate::shell::runtime::{Break, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::{FileId, Source, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
 use std::path::Path;
@@ -25,7 +25,7 @@ pub fn extend_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let ran = run_over_session(mooring, shell, source, origin, options)?;
     shell.env = ran.env;
     ran.outcome
@@ -52,7 +52,7 @@ pub fn stage_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<(Staged, ValClos)> {
+) -> Settled<(Staged, Value)> {
     let ran = run_over_session(mooring, shell, source, origin, options)?;
     ran.outcome.map(|value| (Staged(ran.env), value))
 }
@@ -79,7 +79,7 @@ pub fn evaluate_closed(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let top = check_source(source, origin, &Env::new(), shell, options)?;
     run_closed(&top, mooring, shell).outcome
 }
@@ -89,11 +89,7 @@ fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> Ran {
 }
 
 /// Run a linked module under Σ and return its public bindings as a record.
-pub(crate) fn run_module(
-    module: &Module,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let ran = run_closed(&module.top, mooring, shell);
     ran.outcome.map_err(|b| {
         b.map_error(|error| {
@@ -104,7 +100,7 @@ pub(crate) fn run_module(
             }
         })
     })?;
-    Ok(ValClos::map(
+    Ok(Value::map(
         crate::ir::public_exports(&module.top.phrases)
             .into_keys()
             .map(|name| {
@@ -347,10 +343,7 @@ mod tests {
         assert_eq!(source.as_str(), "let exported = 7\nlet _hidden = 8\n");
         std::fs::write(&path, "fail 'must not read this source'").unwrap();
         let value = run_module(&module, &Mooring::adrift(), &mut shell).expect("linked module");
-        assert_eq!(
-            value,
-            ValClos::map(vec![("exported".into(), ValClos::int(7))])
-        );
+        assert_eq!(value, Value::map(vec![("exported".into(), Value::int(7))]));
         assert!(shell.env.get("exported").is_none());
     }
 
@@ -576,7 +569,7 @@ mod tests {
             None,
         )
         .expect("closed unit");
-        assert_eq!(value, ValClos::int(7));
+        assert_eq!(value, Value::int(7));
         assert!(shell.env.get("private").is_none());
     }
 
@@ -591,7 +584,7 @@ mod tests {
             None,
         );
         assert!(outcome.is_err());
-        assert_eq!(shell.env.get("installed"), Some(&ValClos::int(7)));
+        assert_eq!(shell.env.get("installed"), Some(&Value::int(7)));
         assert!(shell.env.binding("installed").unwrap().scheme.is_some());
     }
 
@@ -605,10 +598,10 @@ mod tests {
         assert!(stage(&mut shell, "let lost = 7; fail 'stop'").is_err());
         assert!(shell.env.get("lost").is_none());
         let (staged, value) = stage(&mut shell, "let held = 7; return $held").expect("staged");
-        assert_eq!(value, ValClos::int(7));
+        assert_eq!(value, Value::int(7));
         assert!(shell.env.get("held").is_none());
         staged.publish(&mut shell);
-        assert_eq!(shell.env.get("held"), Some(&ValClos::int(7)));
+        assert_eq!(shell.env.get("held"), Some(&Value::int(7)));
         assert!(shell.env.binding("held").unwrap().scheme.is_some());
     }
 }

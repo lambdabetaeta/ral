@@ -329,17 +329,17 @@ impl Drop for ReleaseModelTool {
 }
 
 fn hold_model_tool(
-    _args: &[ral_core::ValClos],
+    _args: &[ral_core::Value],
     _mooring: &ral_core::shell::runtime::Mooring,
     shell: &mut ral_core::Shell,
-) -> ral_core::shell::runtime::Settled<ral_core::ValClos> {
+) -> ral_core::shell::runtime::Settled<ral_core::Value> {
     MODEL_TOOL_ENTERED.store(true, std::sync::atomic::Ordering::Release);
     while !MODEL_TOOL_RELEASE.load(std::sync::atomic::Ordering::Acquire) {
         shell.poll()?;
         std::thread::sleep(Duration::from_millis(2));
     }
     shell.poll()?;
-    Ok(ral_core::ValClos::UNIT)
+    Ok(ral_core::Value::UNIT)
 }
 
 static MODEL_TOOL_BUILTINS: [ral_core::builtin::BuiltinEntry; 1] =

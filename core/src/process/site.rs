@@ -27,9 +27,10 @@ pub(in crate::process) enum Silent {
     /// the exec card fired where the launch was built.
     #[cfg(unix)]
     Fork,
-    /// `Command::status`'s own wait, taken outside the spawn lock on a child
-    /// nobody parks, so a stop is not a case here.  It raises no card: it
-    /// observes a child its caller already launched.
+    /// `spawn_lock::wait`'s non-Unix wait, where stops do not exist (Unix
+    /// waits through `fork::reap`).  It raises no card: it observes a child
+    /// its caller already launched.
+    #[cfg(not(unix))]
     StatusWait,
     /// The one raw `Child::wait` of `ChildHandle::reap`: the blocking reap
     /// after a confirmed `SIGKILL`, which terminates even a stopped process.

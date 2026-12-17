@@ -3,6 +3,14 @@
 //! A re-export façade: every type lives in a private submodule and is named
 //! through this path, so the rest of the tree never tracks which one owns what.
 
+mod env;
+pub use env::{Binding, Env};
+
+mod value;
+pub use value::{ListRef, MapRef, Value, View};
+#[cfg(test)]
+pub(crate) use value::{block_over, captured, deep_block_chain};
+
 pub(crate) mod signature;
 pub(crate) use signature::{PreludeMap, Signature, lookup};
 

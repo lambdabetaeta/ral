@@ -447,7 +447,7 @@ impl PluginRuntime {
 mod tests {
     use super::*;
     use crate::testkit::{booted, dressed, listing};
-    use ral_core::ValClos;
+    use ral_core::Value;
 
     /// A `complete` hook claims the word: it sees the command at the cursor,
     /// and its candidates replace from the word's start, each shown by its
@@ -481,11 +481,11 @@ mod tests {
         assert_eq!(
             *sink.lock().unwrap(),
             vec![
-                ValClos::int(2),
-                ValClos::int(13),
-                ValClos::string("git"),
-                ValClos::string("checkout"),
-                ValClos::string("ma"),
+                Value::int(2),
+                Value::int(13),
+                Value::string("git"),
+                Value::string("checkout"),
+                Value::string("ma"),
             ]
         );
     }

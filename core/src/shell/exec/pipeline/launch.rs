@@ -12,9 +12,8 @@ use super::thread::launch_thread_stage;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
-use crate::ir::{Env, ValClos};
 use crate::process::{Ownership, Placement, Scope, TerminalInput};
-use crate::shell::runtime::{CommandOrigin, Error, Mooring, Settled, Shell};
+use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
 
@@ -92,7 +91,7 @@ pub(super) fn spawn_stage(
 /// Spawn an external stage with no thread hosting it.
 fn launch_external_stage_direct(
     command: Command<Request>,
-    args: &[ValClos],
+    args: &[Value],
     span: Option<Span>,
     stdin: ByteIn,
     stdout: ByteOut,

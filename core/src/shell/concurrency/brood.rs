@@ -208,9 +208,8 @@ mod tests {
     use super::super::handle::{CompletionPermit, Sample};
     use super::*;
     use crate::io::Streams;
-    use crate::ir::ValClos;
     use crate::process::DurableRoot;
-    use crate::shell::runtime::End;
+    use crate::shell::runtime::{End, Value};
 
     fn fresh_handle() -> (HandleInner, CompletionPermit) {
         HandleInner::new(
@@ -236,7 +235,7 @@ mod tests {
 
         // An already-ready handle rejected by closed enrolment is immediately Consumed.
         let (ready, ready_permit) = fresh_handle();
-        ready_permit.finish(End::Ok(ValClos::int(7)));
+        ready_permit.finish(End::Ok(Value::int(7)));
         assert_eq!(ready.sample(), Sample::Ready(()));
         assert_eq!(brood.enrol(ready.clone()), Err(EnrolClosed));
         assert_eq!(ready.sample(), Sample::Consumed);
@@ -268,8 +267,8 @@ mod tests {
         let (running, running_permit) = fresh_handle();
         let finisher = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            stopping_permit.finish(End::Ok(ValClos::UNIT));
-            running_permit.finish(End::Ok(ValClos::UNIT));
+            stopping_permit.finish(End::Ok(Value::UNIT));
+            running_permit.finish(End::Ok(Value::UNIT));
         });
 
         stop_and_drain(
@@ -291,7 +290,7 @@ mod tests {
 
         for _ in 0..200 {
             let (h, permit) = fresh_handle();
-            permit.finish(End::Ok(ValClos::UNIT));
+            permit.finish(End::Ok(Value::UNIT));
             let _ = h.claim_ready();
             assert_eq!(h.sample(), Sample::Consumed);
             brood.enrol(h).expect("enrol consumed");

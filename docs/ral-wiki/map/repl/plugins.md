@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 91715d41
-generated_at_date: 2026-12-15
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/protocol/keys.rs, ral/src/protocol/manifest.rs, ral/src/engine/install.rs, ral/src/engine/ed_builtins.rs]
 ---
 

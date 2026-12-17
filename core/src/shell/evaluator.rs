@@ -9,8 +9,8 @@ pub(crate) mod pattern;
 pub(crate) mod scope;
 
 use crate::fact::{ApplyFailure, CallOrForce, EvalFailure, Reason};
-use crate::ir::{Binding, Comp, Env, Pattern, Phrase, Toplevel, ValClos, View};
-use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell};
+use crate::ir::{Comp, Pattern, Phrase, Toplevel};
+use crate::shell::runtime::{Binding, Break, Env, Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Scheme;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ pub(crate) struct Ran {
     /// first one halted — written into `shell.env` only under
     /// `Mode::Session`.
     pub env: Env,
-    pub(crate) outcome: Settled<ValClos>,
+    pub(crate) outcome: Settled<Value>,
 }
 
 /// Only `Session` leases bindings and writes each landed `Define` back to
@@ -58,7 +58,7 @@ pub(crate) fn run_phrases(
     }
     let mut ran = Ran {
         env,
-        outcome: Ok(ValClos::UNIT),
+        outcome: Ok(Value::UNIT),
     };
     let last = top.phrases.len().saturating_sub(1);
     for (i, phrase) in top.phrases.iter().enumerate() {
@@ -115,7 +115,7 @@ impl Ran {
         mode: Mode,
         mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         let session = matches!(mode, Mode::Session);
         let v = machine::evaluate(Arc::clone(comp), self.env.clone(), mooring, shell)?;
         for (name, value) in pattern::destructure(pattern, &v)? {
@@ -132,7 +132,7 @@ impl Ran {
         if session {
             shell.env = self.env.clone();
         }
-        Ok(ValClos::UNIT)
+        Ok(Value::UNIT)
     }
 }
 
@@ -144,13 +144,13 @@ impl Ran {
 /// # Errors
 /// If `val` is not a function value, or the applied body fails.
 pub fn apply(
-    val: &ValClos,
-    args: Vec<ValClos>,
+    val: &Value,
+    args: Vec<Value>,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     match val.view() {
-        View::Thunk { .. } | View::Builtin(_) => machine::apply(val.clone(), args, mooring, shell),
+        View::Thunk { .. } | View::Builtin { .. } => machine::apply(val, args, mooring, shell),
         _ => Err(Error::new(Reason::Evaluation(Box::new(EvalFailure::Apply(
             ApplyFailure {
                 operation: CallOrForce::Call,
@@ -180,7 +180,7 @@ fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
 
 /// `source` compiled against `shell`'s session and run as the session.
 #[cfg(test)]
-pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<ValClos> {
+pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
     let top = crate::compile::compile_and_typecheck(
         source,
         shell.session_schemes(),
@@ -229,9 +229,9 @@ mod tests {
             &mut shell,
         );
         ran.outcome.expect("both defines must succeed");
-        assert_eq!(ran.env.get("rp_a"), Some(&ValClos::int(1)));
-        assert_eq!(ran.env.get("rp_b"), Some(&ValClos::int(2)));
-        assert_eq!(shell.env.get("rp_a"), Some(&ValClos::int(1)));
+        assert_eq!(ran.env.get("rp_a"), Some(&Value::int(1)));
+        assert_eq!(ran.env.get("rp_b"), Some(&Value::int(2)));
+        assert_eq!(shell.env.get("rp_a"), Some(&Value::int(1)));
     }
 
     #[test]
@@ -246,7 +246,7 @@ mod tests {
             &mut shell,
         );
         assert!(ran.outcome.is_err(), "the run must halt at `exit 7`");
-        assert_eq!(ran.env.get("rp_before"), Some(&ValClos::int(1)));
+        assert_eq!(ran.env.get("rp_before"), Some(&Value::int(1)));
         assert!(ran.env.get("rp_after").is_none());
     }
 
@@ -291,7 +291,7 @@ mod tests {
 
         let mut env = shell.env.clone();
         let mut binding = env.binding("d").expect("stored datum").clone();
-        binding.value = ValClos::string("bad");
+        binding.value = Value::string("bad");
         env.bind("d".into(), binding);
         let ran = run_phrases(
             &top,
@@ -302,20 +302,20 @@ mod tests {
         );
         let error = ran.outcome.expect_err("the supplied datum must be refused");
         assert!(error.to_string().contains("$d"), "{error}");
-        assert_eq!(ran.env.get("d"), Some(&ValClos::string("bad")));
+        assert_eq!(ran.env.get("d"), Some(&Value::string("bad")));
         assert!(ran.env.get("before").is_none());
         assert!(ran.env.get("result").is_none());
-        assert_eq!(shell.env.get("d"), Some(&ValClos::int(1)));
+        assert_eq!(shell.env.get("d"), Some(&Value::int(1)));
         assert!(shell.env.get("before").is_none());
 
         let valid_env = shell.env.clone();
         shell.env = env;
         let ran = run_phrases(&top, valid_env, Mode::Local, &Mooring::adrift(), &mut shell);
         ran.outcome.expect("the supplied datum must be admitted");
-        assert_eq!(ran.env.get("d"), Some(&ValClos::int(1)));
-        assert_eq!(ran.env.get("before"), Some(&ValClos::int(7)));
-        assert_eq!(ran.env.get("result"), Some(&ValClos::int(2)));
-        assert_eq!(shell.env.get("d"), Some(&ValClos::string("bad")));
+        assert_eq!(ran.env.get("d"), Some(&Value::int(1)));
+        assert_eq!(ran.env.get("before"), Some(&Value::int(7)));
+        assert_eq!(ran.env.get("result"), Some(&Value::int(2)));
+        assert_eq!(shell.env.get("d"), Some(&Value::string("bad")));
         assert!(shell.env.get("before").is_none());
     }
 

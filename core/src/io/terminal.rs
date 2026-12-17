@@ -8,9 +8,11 @@
 //!
 //! [`seat`]: TerminalState::seat
 
+use crate::data::FOValue;
 use crate::host;
+use crate::ty::{Binders, Scheme, Ty, closed_record};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 mod stderr;
 
@@ -229,7 +231,95 @@ impl TerminalState {
             && self.startup_stderr_tty
             && self.stderr_ansi_capable
     }
+
+    /// The `TERMINAL` host record.
+    pub fn record(&self) -> FOValue {
+        FOValue::Map {
+            entries: TERMINAL_FIELDS
+                .iter()
+                .map(|(name, field)| ((*name).to_owned(), field.value(self)))
+                .collect(),
+        }
+    }
+
+    /// The closed record type scheme of [`record`](Self::record).
+    pub fn scheme() -> Arc<Scheme> {
+        let fields = TERMINAL_FIELDS
+            .iter()
+            .map(|(name, field)| (*name, field.ty()))
+            .collect::<Vec<_>>();
+        Binders::close(|_| closed_record(&fields))
+    }
 }
+
+enum TerminalField {
+    Flag(fn(&TerminalState) -> bool),
+    Mode,
+}
+
+impl TerminalField {
+    fn value(&self, terminal: &TerminalState) -> FOValue {
+        match self {
+            Self::Flag(read) => FOValue::Bool {
+                value: read(terminal),
+            },
+            Self::Mode => FOValue::String {
+                value: match terminal.mode {
+                    InteractiveMode::Auto => "auto",
+                    InteractiveMode::Minimal => "minimal",
+                    InteractiveMode::Full => "full",
+                }
+                .to_owned(),
+            },
+        }
+    }
+
+    fn ty(&self) -> Ty {
+        match self {
+            Self::Flag(_) => Ty::bool(),
+            Self::Mode => Ty::string(),
+        }
+    }
+}
+
+const TERMINAL_FIELDS: &[(&str, TerminalField)] = &[
+    ("stdin-tty", TerminalField::Flag(|t| t.startup_stdin_tty)),
+    ("stdout-tty", TerminalField::Flag(|t| t.startup_stdout_tty)),
+    ("stderr-tty", TerminalField::Flag(|t| t.startup_stderr_tty)),
+    ("supports-ansi", TerminalField::Flag(|t| t.supports_ansi)),
+    ("no-color", TerminalField::Flag(|t| t.no_color)),
+    ("is-tmux", TerminalField::Flag(|t| t.is_tmux)),
+    ("is-asciinema", TerminalField::Flag(|t| t.is_asciinema)),
+    ("is-ci", TerminalField::Flag(|t| t.is_ci)),
+    ("truecolor", TerminalField::Flag(|t| t.truecolor)),
+    ("hyperlinks", TerminalField::Flag(TerminalState::hyperlinks)),
+    (
+        "clipboard-write",
+        TerminalField::Flag(TerminalState::clipboard_write),
+    ),
+    (
+        "bracketed-paste",
+        TerminalField::Flag(TerminalState::bracketed_paste),
+    ),
+    ("ui-ansi-ok", TerminalField::Flag(TerminalState::ui_ansi_ok)),
+    (
+        "ui-truecolor-ok",
+        TerminalField::Flag(TerminalState::ui_truecolor_ok),
+    ),
+    (
+        "ui-hyperlinks-ok",
+        TerminalField::Flag(TerminalState::ui_hyperlinks_ok),
+    ),
+    (
+        "ui-clipboard-write-ok",
+        TerminalField::Flag(TerminalState::ui_clipboard_write_ok),
+    ),
+    (
+        "ui-bracketed-paste-ok",
+        TerminalField::Flag(TerminalState::ui_bracketed_paste_ok),
+    ),
+    ("mode", TerminalField::Mode),
+];
 
 // ── isatty and ANSI gating ────────────────────────────────────────────────
 
@@ -501,5 +591,88 @@ mod tests {
         s.startup_stdout_tty = true;
         s.mode = InteractiveMode::Minimal;
         assert!(!s.ui_hyperlinks_ok(), "minimal mode disables hyperlinks");
+    }
+
+    #[test]
+    fn record_and_scheme_cover_every_field_in_all_modes() {
+        use crate::ty::{Tail, ValShape};
+
+        let scheme = TerminalState::scheme();
+        assert_eq!(scheme.quantified(), &[]);
+        assert_eq!(scheme.weak(), &[]);
+        let ValShape::Record(fields) = &scheme[scheme.root()].shape else {
+            panic!("TERMINAL scheme is a record");
+        };
+        assert_eq!(fields.tail, Tail::Closed);
+        assert_eq!(fields.labels.len(), TERMINAL_FIELDS.len());
+        assert_eq!(fields.unique_names().len(), TERMINAL_FIELDS.len());
+
+        let flag = |name: &str, value| (name.to_owned(), FOValue::Bool { value });
+        for (mode, mode_text) in [
+            (InteractiveMode::Auto, "auto"),
+            (InteractiveMode::Minimal, "minimal"),
+            (InteractiveMode::Full, "full"),
+        ] {
+            let terminal = TerminalState {
+                startup_stdin_tty: true,
+                startup_stdout_tty: true,
+                startup_stderr_tty: false,
+                startup_foreground: true,
+                supports_ansi: true,
+                stderr_ansi_capable: false,
+                no_color: false,
+                is_tmux: true,
+                is_asciinema: false,
+                is_ci: true,
+                truecolor: false,
+                modern_osc: true,
+                mode,
+            };
+            let record = terminal.record();
+            let ui_ok = !mode.is_minimal();
+            let expected = FOValue::Map {
+                entries: vec![
+                    flag("stdin-tty", true),
+                    flag("stdout-tty", true),
+                    flag("stderr-tty", false),
+                    flag("supports-ansi", true),
+                    flag("no-color", false),
+                    flag("is-tmux", true),
+                    flag("is-asciinema", false),
+                    flag("is-ci", true),
+                    flag("truecolor", false),
+                    flag("hyperlinks", true),
+                    flag("clipboard-write", true),
+                    flag("bracketed-paste", true),
+                    flag("ui-ansi-ok", ui_ok),
+                    flag("ui-truecolor-ok", false),
+                    flag("ui-hyperlinks-ok", ui_ok),
+                    flag("ui-clipboard-write-ok", ui_ok),
+                    flag("ui-bracketed-paste-ok", ui_ok),
+                    (
+                        "mode".to_owned(),
+                        FOValue::String {
+                            value: mode_text.to_owned(),
+                        },
+                    ),
+                ]
+                .into(),
+            };
+            assert_eq!(record, expected);
+
+            for (name, ix) in &fields.labels {
+                let value = record
+                    .field(name)
+                    .unwrap_or_else(|| panic!("missing field `{name}`"));
+                match &scheme[*ix].shape {
+                    ValShape::Bool => assert!(value.as_bool().is_some(), "`{name}` must be Bool"),
+                    ValShape::String => {
+                        assert_eq!(name, "mode");
+                        assert_eq!(value.as_str(), Some(mode_text));
+                    }
+                    other => panic!("unexpected shape {other:?} for `{name}`"),
+                }
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
-//! [`Env`], the finite map a value closure captures.
+//! [`Env`], the finite map a thunk captures.
 
-use crate::ir::{Name, Occ, Val, ValClos, synthetic};
+use super::Value;
+use crate::ir::{Name, Occ};
 use crate::ty::Scheme;
 use either::Either;
 use rustc_hash::FxBuildHasher;
@@ -10,7 +11,7 @@ use triomphe::ThinArc;
 /// A value and its scheme are installed together.
 #[derive(Debug, Clone)]
 pub struct Binding {
-    pub value: ValClos,
+    pub value: Value,
     pub(crate) scheme: Option<Arc<Scheme>>,
 }
 
@@ -86,7 +87,7 @@ impl Env {
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    pub fn get(&self, name: &str) -> Option<&ValClos> {
+    pub fn get(&self, name: &str) -> Option<&Value> {
         self.binding(name).map(|b| &b.value)
     }
     pub(crate) fn binding(&self, name: &str) -> Option<&Binding> {
@@ -153,7 +154,7 @@ impl Env {
             }
         }
     }
-    pub(crate) fn unset(&mut self, name: &str) -> Option<ValClos> {
+    pub(crate) fn unset(&mut self, name: &str) -> Option<Value> {
         match self.0.parts() {
             Either::Left(a) => {
                 let i = a.binary_search_by(|(n, _)| n.as_ref().cmp(name)).ok()?;
@@ -174,29 +175,6 @@ impl Env {
                 Some(value)
             }
         }
-    }
-    /// `value` as an element of syntax closed over `self`: an atom is inlined;
-    /// anything else is bound here under a fresh name.
-    pub(crate) fn place(&mut self, value: ValClos) -> Val {
-        value.into_inline().unwrap_or_else(|value| {
-            let name = self.fresh_item();
-            self.bind(
-                name.clone(),
-                Binding {
-                    value,
-                    scheme: None,
-                },
-            );
-            Val::Variable(name)
-        })
-    }
-    /// The first `%itemK`, K ≥ |ρ|, that ρ does not bind. At most |ρ| of the
-    /// candidates are bound, so the search ends within |ρ| + 1 steps.
-    fn fresh_item(&self) -> Name {
-        (self.len()..=2 * self.len())
-            .map(|k| synthetic("item", k))
-            .find(|name| self.binding(name).is_none())
-            .expect("|ρ| + 1 candidates, at most |ρ| of them bound")
     }
     /// Restriction is the identity when it drops no binding.
     pub(crate) fn restrict(&self, occ: &Occ) -> Self {
@@ -221,6 +199,7 @@ impl Env {
         }
     }
     /// Whether both are one allocation (or both ∅).
+    #[cfg(test)]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Entries::Empty, Entries::Empty) => true,
@@ -241,7 +220,7 @@ impl Default for Env {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn binding(value: ValClos) -> Binding {
+    fn binding(value: Value) -> Binding {
         Binding {
             value,
             scheme: None,
@@ -250,7 +229,7 @@ mod tests {
     fn env_of<const N: usize>(pairs: [(&str, i64); N]) -> Env {
         let mut env = Env::EMPTY;
         for (name, n) in pairs {
-            env.bind(name.into(), binding(ValClos::int(n)));
+            env.bind(name.into(), binding(Value::int(n)));
         }
         env
     }
@@ -258,7 +237,7 @@ mod tests {
     fn removing_every_binding_leaves_no_allocation_identity() {
         let mut env = Env::from_bindings(
             (0..=SMALL)
-                .map(|index| (format!("key{index}").into(), binding(ValClos::UNIT)))
+                .map(|index| (format!("key{index}").into(), binding(Value::UNIT)))
                 .collect(),
         )
         .unwrap();
@@ -276,7 +255,7 @@ mod tests {
                 .map(|index| {
                     (
                         format!("key{index:02}").into(),
-                        binding(ValClos::int(i64::try_from(index).unwrap())),
+                        binding(Value::int(i64::try_from(index).unwrap())),
                     )
                 })
                 .collect();
@@ -313,7 +292,10 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(|| {
-                drop(crate::ir::deep_block_chain(100_000, ValClos::UNIT));
+                drop(crate::shell::runtime::deep_block_chain(
+                    100_000,
+                    Value::UNIT,
+                ));
             })
             .expect("spawn")
             .join()
@@ -325,14 +307,14 @@ mod tests {
         let mut large = small.clone();
         for i in 0..(SMALL + 4) {
             let n = i64::try_from(i).expect("small test index");
-            large.bind(format!("pad{i}").into(), binding(ValClos::int(100 + n)));
+            large.bind(format!("pad{i}").into(), binding(Value::int(100 + n)));
         }
-        small.bind("a".into(), binding(ValClos::int(9)));
-        large.bind("a".into(), binding(ValClos::int(9)));
+        small.bind("a".into(), binding(Value::int(9)));
+        large.bind("a".into(), binding(Value::int(9)));
         assert!(matches!(small.0, Entries::Small(_)));
         assert!(matches!(large.0, Entries::Large(_)));
-        assert_eq!(small.get("a"), Some(&ValClos::int(9)));
-        assert_eq!(large.get("a"), Some(&ValClos::int(9)));
+        assert_eq!(small.get("a"), Some(&Value::int(9)));
+        assert_eq!(large.get("a"), Some(&Value::int(9)));
         assert_eq!(small.get("b"), large.get("b"));
         assert_eq!(small.get("zzz"), None);
         assert_eq!(large.get("zzz"), None);
@@ -365,53 +347,15 @@ mod tests {
         assert!(!narrowed.names().any(|n| n.as_ref() == "map"));
     }
     #[test]
-    fn placing_inlines_atoms_and_binds_everything_else_under_fresh_names() {
-        let mut env = Env::EMPTY;
-        for atom in [
-            ValClos::UNIT,
-            ValClos::bool(true),
-            ValClos::int(1),
-            ValClos::string("s"),
-            ValClos::bytes(b"b".to_vec()),
-        ] {
-            assert!(!matches!(env.place(atom), Val::Variable(_)));
-        }
-        assert!(env.is_empty());
-        let closed_list = ValClos::list(vec![]);
-        let closed_map = ValClos::map(vec![]);
-        let tagged = ValClos::variant("t", None);
-        let block = crate::ir::block_over(&Env::EMPTY);
-        let handle = ValClos::withheld("h");
-        for (i, value) in [closed_list, closed_map, tagged, block, handle]
-            .into_iter()
-            .enumerate()
-        {
-            let Val::Variable(name) = env.place(value) else {
-                panic!("only atoms are inlined")
-            };
-            assert_eq!(name.as_ref(), format!("%item{i}"));
-            assert!(env.binding(&name).is_some());
-        }
-    }
-    #[test]
-    fn a_fresh_name_skips_the_ones_in_use() {
-        let mut env = env_of([("%item1", 0), ("%item2", 0)]);
-        let Val::Variable(name) = env.place(ValClos::withheld("h")) else {
-            panic!("a handle is bound")
-        };
-        assert_eq!(name.as_ref(), "%item3");
-        assert_eq!(env.len(), 3);
-    }
-    #[test]
     fn binding_into_a_large_env_leaves_the_original_untouched() {
         let large = Env::from_bindings(
             (0..=SMALL * 4)
-                .map(|index| (format!("key{index:02}").into(), binding(ValClos::UNIT)))
+                .map(|index| (format!("key{index:02}").into(), binding(Value::UNIT)))
                 .collect(),
         )
         .unwrap();
         let mut grown = large.clone();
-        grown.bind("extra".into(), binding(ValClos::int(1)));
+        grown.bind("extra".into(), binding(Value::int(1)));
         assert_eq!(grown.len(), large.len() + 1);
         assert!(large.binding("extra").is_none());
         assert!(grown.binding("key00").is_some());

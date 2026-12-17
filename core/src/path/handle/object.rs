@@ -512,11 +512,11 @@ impl<A: Authority> Located<A> {
         self.trace.real()
     }
 
-    /// Whether both name one regular file, or one absent name at which a write
-    /// would make it.
+    /// Whether both name one regular file, or one absent name (under
+    /// `collision_key`) at which a write would make it.
     pub(crate) fn same_file(&self, other: &Self) -> bool {
         match (self.trace.leaf_id(), other.trace.leaf_id()) {
-            (None, None) => self.real() == other.real(),
+            (None, None) => self.real().same_folded(other.real()),
             (here, there) => here == there && self.trace.kind() == Some(Kind::File),
         }
     }

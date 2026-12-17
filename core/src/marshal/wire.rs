@@ -1,10 +1,11 @@
-//! The marshalled form: environment rows first, each naming only earlier rows;
-//! a value names a row and holds no value.
+//! The marshalled form: flat-DAG rows in topological order, each naming only
+//! earlier rows; a wire value carries a flat tag spine and a non-recursive foot.
 
-use crate::ir::{Element, IrData, Name, Val};
+use crate::data::{Finite, Str};
+use crate::ir::{Comp, IrData, Name, Val};
 use crate::shell::grant::RawSpawnGrant;
 use crate::shell::runtime::{FrameKind, RawContext, Terms};
-use crate::source::SourceDb;
+use crate::source::{SourceDb, Spanned};
 use crate::ty::{Fixings, RawGraph, RawSite};
 use serde::{Deserialize, Serialize};
 
@@ -12,13 +13,12 @@ use serde::{Deserialize, Serialize};
 pub(super) enum RawData {}
 
 impl IrData for RawData {
-    type Bytes = String;
     /// Checked by `Scheme::new` once decoded.
     type Scheme = RawGraph;
     /// Checked by `Site::new` once decoded.
     type Site = RawSite;
     /// Pairs as written: any order, any repeat, until admission.
-    type Fields = Vec<(Name, Element<Self>)>;
+    type Fields = Vec<(Name, Spanned<Val<Self>>)>;
 }
 
 pub(super) type RowId = u32;
@@ -40,38 +40,51 @@ pub(super) struct Wire<D: IrData = RawData> {
 pub(super) enum Row<D: IrData = RawData> {
     /// An environment: each name once.
     Env(Vec<(String, Binding<D>)>),
+    List(Vec<WireValue<D>>),
+    /// Key-ordered map entries: ascending and distinct.
+    Map(Vec<(String, WireValue<D>)>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub(super) struct Binding<D: IrData = RawData> {
-    pub value: Value<D>,
+    pub value: WireValue<D>,
     pub scheme: Option<D::Scheme>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub(super) struct Frame<D: IrData = RawData> {
-    pub entries: Vec<(String, Value<D>)>,
-    pub catch_all: Option<Value<D>>,
+    pub entries: Vec<(String, WireValue<D>)>,
+    pub catch_all: Option<WireValue<D>>,
     pub kind: FrameKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(bound = "")]
-pub(super) enum Value<D: IrData = RawData> {
-    /// ⟨`tags` val, ρ⟩: the spine flat, `val` its foot; `None` is ∅.
-    Closure {
-        tags: Vec<String>,
-        val: Val<D>,
+pub(super) struct WireValue<D: IrData = RawData> {
+    pub tags: Vec<String>,
+    pub foot: Foot<D>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(bound = "")]
+pub(super) enum Foot<D: IrData = RawData> {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    Float(Finite),
+    String(Str),
+    Bytes(String),
+    List(RowId),
+    Map(RowId),
+    Thunk {
+        comp: Comp<D>,
         env: Option<RowId>,
     },
-    Builtin(String),
-    /// η of `builtin` after `supplied` of its arguments, over env row `env`.
-    Residual {
-        builtin: String,
-        env: RowId,
-        supplied: u32,
+    Builtin {
+        name: String,
+        supplied: Option<RowId>,
     },
     /// A handle's title; it arrives withheld.
     Handle(String),

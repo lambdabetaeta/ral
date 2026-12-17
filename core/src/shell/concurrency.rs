@@ -28,12 +28,11 @@ pub(crate) use handle::idle_handle;
 pub(crate) use join::first_ready;
 
 use crate::fact::{InvalidCause, Multiline};
-use crate::ir::ValClos;
-use crate::shell::runtime::{Settled, invalid};
+use crate::shell::runtime::{Settled, Value, invalid};
 
 /// A worker's title or a detached process's description: non-empty and one
 /// line, since it is all a person reading a listing or a `ps` has to go on.
-pub(crate) fn legible_title(arg: &ValClos, verb: &str) -> Settled<String> {
+pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
     let title = arg.as_str(verb)?.trim();
     if title.is_empty() {
         return Err(invalid(verb, InvalidCause::Empty).into());

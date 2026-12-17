@@ -1,6 +1,6 @@
 ---
-generated_at_commit: decc891c
-generated_at_date: 2026-12-14
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src/shell/boot.rs, core/src/shell/run.rs, core/src/shell/run/news.rs, core/src/shell/load.rs, core/src/host.rs, core/src/host/site.rs, core/src/host/test_support.rs, core/src/environ.rs, core/src/egress.rs, core/src/shell/run/tests.rs, core/src/fact.rs, core/src/fact/ending.rs, core/src/fact/fs.rs, core/src/fact/observation.rs, core/src/site.rs, core/src/sync.rs, core/src/sync/, core/src/text.rs, core/src/test_access.rs, core/src/test_helper.rs, core/src/test_helper/]
 ---
 
@@ -26,14 +26,14 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 
 - [[map/core/syntax|syntax]] — lexer, parser and the flat surface AST.
 - [[map/core/elaboration|elaboration]] — the AST lowered to CBPV IR.
-- [[map/core/ir|ir]] — the `Val`/`Comp` grammar and runtime values.
+- [[map/core/ir|ir]] — the pure `Val`/`Comp` grammar.
 - [[map/core/ty|ty]] — the type language as data.
 - [[map/core/typecheck|typecheck]] — Algorithm J over a ranked graph unifier.
 - [[map/core/prelude|prelude]] — `prelude.ral`, baked and seated.
 - [[map/core/evaluator|evaluator]] — the CEK machine.
 - [[map/core/diagnostics|diagnostics]] — spans, the `Error` value and rendering.
 - [[map/core/builtins|builtins]] — builtin manifest rows and bodies.
-- [[map/core/shell-state|shell-state]] — a shell's state by lifetime, and the mooring.
+- [[map/core/shell-state|shell-state]] — evaluated runtime values, a shell's state by lifetime, and the mooring.
 - [[map/core/exec|exec]] — commands, pipelines and redirects.
 - [[map/core/io|io]] — sinks, sources, edges, frames and the terminal.
 - [[map/core/process|process]] — launch, groups, reaping, cancellation.

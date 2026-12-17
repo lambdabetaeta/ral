@@ -4,11 +4,8 @@ use crate::data::Str;
 use crate::error::Error;
 use crate::fact::{EvalFailure, Io, Reason, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
-#[cfg(test)]
-use crate::ir::ValClos;
-use crate::ir::{VClosRef, View};
 use crate::process::{CancelCause, ScopeNode};
-use crate::shell::runtime::End;
+use crate::shell::runtime::{End, Value, View};
 use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -32,21 +29,14 @@ impl Stamp {
 
 /// Pins live work through data, never descending a block's capture; a partial
 /// builtin's supplied arguments are data.
-pub(crate) fn pins_live_work(v: VClosRef<'_>) -> bool {
+pub(crate) fn pins_live_work(v: &Value) -> bool {
     let mut work = vec![v];
     while let Some(value) = work.pop() {
-        let (_, terminal) = value.peel_variants();
-        match terminal.view() {
+        match value.foot().view() {
             View::Handle(Handle::Live(h)) if h.sample().is_live() => return true,
             View::List(items) => work.extend(items.iter().rev()),
             View::Map(entries) => work.extend(entries.iter().rev().map(|(_, item)| item)),
-            View::Thunk { env, .. } => {
-                if let Some((entry, _)) = terminal.residual() {
-                    let (_, builtin) = entry.eta();
-                    let supplied = env.iter().filter(|(name, _)| *name != builtin);
-                    work.extend(supplied.map(|(_, binding)| VClosRef::from(&binding.value)));
-                }
-            }
+            View::Builtin { supplied, .. } => work.extend(supplied.iter().rev()),
             _ => {}
         }
     }
@@ -325,14 +315,14 @@ impl Drop for CompletionPermit {
 /// A handle whose worker never ran, settled as a panic: for tests that only
 /// carry one.
 #[cfg(test)]
-pub(crate) fn idle_handle() -> ValClos {
+pub(crate) fn idle_handle() -> Value {
     let (handle, _) = HandleInner::new(
         WorkerId::mint(),
         "<test>",
         crate::process::DurableRoot::default().child(),
         Streams::default(),
     );
-    ValClos::handle(handle)
+    Value::handle(handle)
 }
 
 #[cfg(test)]
@@ -355,15 +345,15 @@ mod tests {
     #[test]
     fn live_work_is_pinned_through_data_until_it_settles() {
         let (handle, permit, _, _) = make_handle();
-        let value = ValClos::map(vec![(
+        let value = Value::map(vec![(
             "work".into(),
-            ValClos::variant("worker", Some(ValClos::list(vec![ValClos::handle(handle)]))),
+            Value::variant("worker", Some(Value::list(vec![Value::handle(handle)]))),
         )]);
-        assert!(pins_live_work((&value).into()));
-        permit.finish(End::Ok(ValClos::UNIT));
-        assert!(!pins_live_work((&value).into()));
-        let withheld = ValClos::list(vec![ValClos::withheld("parent worker")]);
-        assert!(!pins_live_work((&withheld).into()));
+        assert!(pins_live_work(&value));
+        permit.finish(End::Ok(Value::UNIT));
+        assert!(!pins_live_work(&value));
+        let withheld = Value::list(vec![Value::withheld("parent worker")]);
+        assert!(!pins_live_work(&withheld));
     }
 
     #[test]
@@ -386,7 +376,7 @@ mod tests {
         assert_eq!(io.stdout.as_slice(), b"stdout-bytes");
         assert_eq!(io.stderr.as_slice(), b"stderr-bytes");
 
-        let published_stamp = permit.finish(End::Ok(ValClos::int(99)));
+        let published_stamp = permit.finish(End::Ok(Value::int(99)));
         assert_eq!(handle.sample(), Sample::Ready(()));
         assert!(!handle.sample().is_live());
         assert!(handle.sample().has_ended());
@@ -466,7 +456,7 @@ mod tests {
         // A stopping snapshot copies no bytes.
         assert!(matches!(handle.snapshot_io().state, Sample::Stopping));
 
-        let stamp = permit.finish(End::Ok(ValClos::UNIT));
+        let stamp = permit.finish(End::Ok(Value::UNIT));
         assert_eq!(handle.sample(), Sample::Consumed);
         assert!(handle.sample().has_ended());
         assert!(handle.sample().is_claimed());
@@ -488,7 +478,7 @@ mod tests {
     fn claim_and_stop_on_ready_discards_result_into_consumed_preserving_stamp() {
         let (handle, permit, out, _err) = make_handle();
         out.append(b"discard-me");
-        let stamp = permit.finish(End::Ok(ValClos::int(1)));
+        let stamp = permit.finish(End::Ok(Value::int(1)));
         let frozen_elapsed = handle.snapshot(|_| ()).elapsed;
 
         handle.claim_and_stop();
@@ -505,7 +495,7 @@ mod tests {
     fn competing_claimers_yield_exactly_one_winner() {
         let (handle, permit, out, _err) = make_handle();
         out.append(b"once");
-        permit.finish(End::Ok(ValClos::int(7)));
+        permit.finish(End::Ok(Value::int(7)));
 
         let barrier = Arc::new(Barrier::new(2));
         let threads = std::array::from_fn::<_, 2, _>(|_| {
@@ -593,7 +583,7 @@ mod tests {
         assert!(handle.home.is_cancelled());
         // Not directly claimed: still Running, not Stopping.
         assert_eq!(handle.sample(), Sample::Running(()));
-        permit.finish(End::Ok(ValClos::UNIT));
+        permit.finish(End::Ok(Value::UNIT));
         assert_eq!(handle.sample(), Sample::Ready(()));
     }
 }

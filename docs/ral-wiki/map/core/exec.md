@@ -1,6 +1,6 @@
 ---
-generated_at_commit: decc891c
-generated_at_date: 2026-12-14
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 

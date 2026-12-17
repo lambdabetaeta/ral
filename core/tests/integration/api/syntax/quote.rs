@@ -3,7 +3,7 @@
 use crate::common::top_level;
 use ral_core::test_access::binding_scheme;
 use ral_core::test_helper::fresh_shell;
-use ral_core::{ValClos, View};
+use ral_core::{Value, View};
 
 #[test]
 fn ral_quote_roundtrips_strings_through_normal_evaluation() {
@@ -37,7 +37,7 @@ fn ral_quote_roundtrips_strings_through_normal_evaluation() {
         "$[1 + 2]",
         "\t\r\\\"",
     ] {
-        shell.set_var("sample".into(), ValClos::string(input), scheme.clone());
+        shell.set_var("sample".into(), Value::string(input), scheme.clone());
         let emitted = top_level(&mut shell, "ral-quote $sample")
             .unwrap_or_else(|error| panic!("ral-quote failed for {input:?}: {error:?}"));
         let View::String(word) = emitted.view() else {
@@ -45,6 +45,6 @@ fn ral_quote_roundtrips_strings_through_normal_evaluation() {
         };
         let actual = top_level(&mut fresh_shell(), &format!("return {word}"))
             .unwrap_or_else(|error| panic!("readback failed for {input:?}: {error:?}"));
-        assert_eq!(actual, ValClos::string(input), "roundtrip for {input:?}");
+        assert_eq!(actual, Value::string(input), "roundtrip for {input:?}");
     }
 }

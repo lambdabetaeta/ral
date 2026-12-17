@@ -8,14 +8,13 @@ use crate::fact::{
     InvariantFailure, KeyOrField, MissingEntry, Reason, Unreadable, Utf8Subject, ValueShape,
 };
 use crate::io;
-use crate::ir::{ArithOp, BinaryOp, CompareOp, EqOp};
-use crate::ir::{Env, Key, MapRef, Prim, VClosRef, Val, ValClos, View};
-use crate::shell::runtime::{Break, Error, Settled, Signature};
+use crate::ir::{ArithOp, BinaryOp, CompareOp, EqOp, Key, Prim, Val};
+use crate::shell::runtime::{Break, Env, Error, MapRef, Settled, Signature, Value, View};
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
 /// `$r[ℓ]`: a record's field.
-pub(crate) fn field(val: &ValClos, label: &str) -> Result<ValClos, Error> {
+pub(crate) fn field(val: &Value, label: &str) -> Result<Value, Error> {
     match val.view() {
         View::Map(fields) => entry(fields, label, KeyOrField::Field),
         _ => Err(unreadable(val, Access::Field(label.into()))),
@@ -23,11 +22,11 @@ pub(crate) fn field(val: &ValClos, label: &str) -> Result<ValClos, Error> {
 }
 
 /// `$xs[n]`: a list's element, counting from 0.
-pub(crate) fn position(val: &ValClos, n: usize) -> Result<ValClos, Error> {
+pub(crate) fn position(val: &Value, n: usize) -> Result<Value, Error> {
     let View::List(items) = val.view() else {
         return Err(unreadable(val, Access::Position(n.into())));
     };
-    items.get(n).map(VClosRef::into_owned).ok_or_else(|| {
+    items.get(n).cloned().ok_or_else(|| {
         evaluation(EvalFailure::IndexBounds(IndexBounds {
             index: n.into(),
             length: items.len().into(),
@@ -36,7 +35,7 @@ pub(crate) fn position(val: &ValClos, n: usize) -> Result<ValClos, Error> {
 }
 
 /// `$m[k]`: a map's value at a computed key.
-pub(crate) fn lookup(val: &ValClos, key: &ValClos) -> Result<ValClos, Error> {
+pub(crate) fn lookup(val: &Value, key: &Value) -> Result<Value, Error> {
     let View::String(key) = key.view() else {
         return Err(key.expected("lookup", Expected::Shape(ValueShape::String)));
     };
@@ -46,8 +45,8 @@ pub(crate) fn lookup(val: &ValClos, key: &ValClos) -> Result<ValClos, Error> {
     }
 }
 
-fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<ValClos, Error> {
-    map.get(key).map(VClosRef::into_owned).ok_or_else(|| {
+fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<Value, Error> {
+    map.get(key).cloned().ok_or_else(|| {
         evaluation(EvalFailure::MissingEntry(MissingEntry {
             kind,
             key: key.into(),
@@ -56,7 +55,7 @@ fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<ValClos, Error>
     })
 }
 
-fn unreadable(val: &ValClos, access: Access) -> Error {
+fn unreadable(val: &Value, access: Access) -> Error {
     evaluation(EvalFailure::Unreadable(Unreadable {
         access,
         found: val.found(),
@@ -77,33 +76,33 @@ pub(crate) fn eval_prim(
     prim: &Prim,
     env: Env,
     shell: &crate::shell::runtime::Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let sig = shell.sig();
     Ok(match prim {
         Prim::Binary(op, lhs, rhs) => eval_binary(*op, lhs, rhs, &env, sig)?,
         Prim::Negate(value) => eval_negate(value, &env, sig)?,
         Prim::Not(value) => eval_not(value, &env, sig)?,
         Prim::Index { target, key } => {
-            let value = ValClos::close(target, &env, sig)?;
+            let value = Value::close(target, &env, sig)?;
             match &key.item {
                 Key::Label(label) => field(&value, label),
                 Key::Position(n) => position(&value, *n),
-                Key::Data(key) => lookup(&value, &ValClos::close(key, &env, sig)?),
+                Key::Data(key) => lookup(&value, &Value::close(key, &env, sig)?),
             }?
         }
         Prim::Update { base, fields } => assemble::eval_update(base, fields, &env, sig)?,
         Prim::List(elems) => assemble::eval_list(elems, &env, sig)?,
         Prim::Map(entries) => assemble::eval_map(entries, &env, shell)?,
-        Prim::Render(value) => ValClos::string(render(&ValClos::close(value, &env, sig)?)?),
+        Prim::Render(value) => Value::string(render(&Value::close(value, &env, sig)?)?),
         Prim::Concat(parts) => {
             let mut text = String::new();
             for value in parts {
-                text.push_str(ValClos::close(value, &env, sig)?.as_str("concat")?);
+                text.push_str(Value::close(value, &env, sig)?.as_str("concat")?);
             }
-            ValClos::string(text)
+            Value::string(text)
         }
         Prim::Decode(value) => {
-            let value = ValClos::close(value, &env, sig)?;
+            let value = Value::close(value, &env, sig)?;
             // Release the capture's scope before taking over its buffer.
             drop(env);
             let View::Bytes(bytes) = value.view() else {
@@ -116,7 +115,7 @@ pub(crate) fn eval_prim(
             drop(value);
             let mut bytes = bytes.into_vec();
             bytes.truncate(io::without_terminator(&bytes).len());
-            ValClos::string(crate::shell::runtime::decode_utf8_strict(
+            Value::string(crate::shell::runtime::decode_utf8_strict(
                 bytes,
                 "capture",
                 Utf8Subject::CapturedOutput,
@@ -125,7 +124,7 @@ pub(crate) fn eval_prim(
     })
 }
 
-fn render(value: &ValClos) -> Result<String, Error> {
+fn render(value: &Value) -> Result<String, Error> {
     if let Some(text) = value.scalar_text() {
         return Ok(text);
     }
@@ -133,62 +132,62 @@ fn render(value: &ValClos) -> Result<String, Error> {
 }
 
 /// Negation of a `Bool`, and only a `Bool`: nothing else is truthy here.
-fn eval_not(val: &Val, env: &Env, sig: &Signature) -> Result<ValClos, Error> {
-    let value = ValClos::close(val, env, sig)?;
+fn eval_not(val: &Val, env: &Env, sig: &Signature) -> Result<Value, Error> {
+    let value = Value::close(val, env, sig)?;
     match value.view() {
-        View::Bool(b) => Ok(ValClos::bool(!b)),
+        View::Bool(b) => Ok(Value::bool(!b)),
         _ => Err(value.expected("not", Expected::Shape(ValueShape::Bool))),
     }
 }
 
 /// `-v` on a number, `Int` overflow-checked as [`arithmetic`] is.
-fn eval_negate(val: &Val, env: &Env, sig: &Signature) -> Result<ValClos, Error> {
-    let value = ValClos::close(val, env, sig)?;
+fn eval_negate(val: &Val, env: &Env, sig: &Signature) -> Result<Value, Error> {
+    let value = Value::close(val, env, sig)?;
     match value.view() {
-        View::Int(n) => n.checked_neg().map(ValClos::int).ok_or_else(|| {
+        View::Int(n) => n.checked_neg().map(Value::int).ok_or_else(|| {
             arithmetic_error(ArithmeticFailure::IntegerOverflow(IntegerOverflow::Negate(
                 n,
             )))
         }),
-        View::Float(f) => Ok(ValClos::float(-f)),
+        View::Float(f) => Ok(Value::float(-f)),
         _ => Err(not_numeric(&value)),
     }
 }
 
 /// Arithmetic, comparison, or equality; both operands evaluate, left first.
-fn eval_binary(op: BinaryOp, lhs: &Val, rhs: &Val, env: &Env, sig: &Signature) -> Settled<ValClos> {
-    let l = ValClos::close(lhs, env, sig).map_err(Break::from)?;
-    let r = ValClos::close(rhs, env, sig).map_err(Break::from)?;
+fn eval_binary(op: BinaryOp, lhs: &Val, rhs: &Val, env: &Env, sig: &Signature) -> Settled<Value> {
+    let l = Value::close(lhs, env, sig).map_err(Break::from)?;
+    let r = Value::close(rhs, env, sig).map_err(Break::from)?;
     binop(&l, op, &r)
 }
 
 /// The one wording for a non-numeric operand, shared by `-v` and by
 /// `arithmetic`'s two-operand check.
-fn not_numeric(val: &ValClos) -> Error {
+fn not_numeric(val: &Value) -> Error {
     val.expected(
         "arithmetic",
         Expected::AnyOf(vec![ValueShape::Int, ValueShape::Float]),
     )
 }
 
-/// `==`/`!=` use [`ValClos::equals`]; closures refuse comparison.
-fn binop(l: &ValClos, op: BinaryOp, r: &ValClos) -> Settled<ValClos> {
+/// `==`/`!=` use [`Value::equals`]; closures refuse comparison.
+fn binop(l: &Value, op: BinaryOp, r: &Value) -> Settled<Value> {
     match op {
-        BinaryOp::Eq(EqOp::Eq) => Ok(ValClos::bool(l.equals(r)?)),
-        BinaryOp::Eq(EqOp::Ne) => Ok(ValClos::bool(!l.equals(r)?)),
+        BinaryOp::Eq(EqOp::Eq) => Ok(Value::bool(l.equals(r)?)),
+        BinaryOp::Eq(EqOp::Ne) => Ok(Value::bool(!l.equals(r)?)),
         BinaryOp::Compare(c) => compare(l, c, r),
         BinaryOp::Arith(a) => Ok(arithmetic(l, a, r)?),
     }
 }
 
-/// Ordering is [`ValClos::compare`], shared with `sort-list`.
-fn compare(l: &ValClos, op: CompareOp, r: &ValClos) -> Settled<ValClos> {
-    Ok(ValClos::bool(op.holds(l.compare(r, "comparison")?)))
+/// Ordering is [`Value::compare`], shared with `sort-list`.
+fn compare(l: &Value, op: CompareOp, r: &Value) -> Settled<Value> {
+    Ok(Value::bool(op.holds(l.compare(r, "comparison")?)))
 }
 
 /// Int·Int stays in `i64` and is overflow-checked; one Float operand promotes
 /// both, and there `%` is refused rather than given IEEE remainder semantics.
-fn arithmetic(l: &ValClos, op: ArithOp, r: &ValClos) -> Result<ValClos, Error> {
+fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
     let div_zero = || arithmetic_error(ArithmeticFailure::ZeroDivisor(DivOrMod::Div));
     match (l.view(), r.view()) {
         (View::Int(a), View::Int(b)) => match (op, b) {
@@ -196,7 +195,7 @@ fn arithmetic(l: &ValClos, op: ArithOp, r: &ValClos) -> Result<ValClos, Error> {
             (ArithOp::Mod, 0) => Err(arithmetic_error(ArithmeticFailure::ZeroDivisor(
                 DivOrMod::Mod,
             ))),
-            _ => op.int(a, b).map(ValClos::int).ok_or_else(|| {
+            _ => op.int(a, b).map(Value::int).ok_or_else(|| {
                 arithmetic_error(ArithmeticFailure::IntegerOverflow(IntegerOverflow::Binary(
                     IntegerBinaryOverflow {
                         operator: arithmetic_op(op),
@@ -215,7 +214,7 @@ fn arithmetic(l: &ValClos, op: ArithOp, r: &ValClos) -> Result<ValClos, Error> {
                     .float(a, b)
                     .ok_or_else(|| arithmetic_error(ArithmeticFailure::ModuloNeedsIntegers))?;
                 // Finite operands with a nonzero divisor can still overflow to ±∞.
-                Finite::new(v).map(ValClos::float).ok_or_else(|| {
+                Finite::new(v).map(Value::float).ok_or_else(|| {
                     arithmetic_error(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary(
                         FloatBinaryOverflow {
                             operator: arithmetic_op(op),
@@ -258,10 +257,10 @@ mod tests {
 
     #[test]
     fn reads_preserve_access_missing_names_and_lossless_positions() {
-        let map = ValClos::map(vec![("a".into(), ValClos::int(1))]);
+        let map = Value::map(vec![("a".into(), Value::int(1))]);
         for (result, kind) in [
             (field(&map, "b"), KeyOrField::Field),
-            (lookup(&map, &ValClos::string("b")), KeyOrField::Key),
+            (lookup(&map, &Value::string("b")), KeyOrField::Key),
         ] {
             assert_eq!(
                 eval_reason(result.unwrap_err()),
@@ -273,7 +272,7 @@ mod tests {
             );
         }
         let index = usize::try_from(1u64 << 63).unwrap();
-        let reason = eval_reason(position(&ValClos::list(vec![]), index).unwrap_err());
+        let reason = eval_reason(position(&Value::EMPTY_LIST, index).unwrap_err());
         assert_eq!(
             reason,
             EvalFailure::IndexBounds(IndexBounds {
@@ -286,13 +285,13 @@ mod tests {
             reason
         );
         for (result, access) in [
-            (field(&ValClos::UNIT, "a"), Access::Field("a".into())),
+            (field(&Value::UNIT, "a"), Access::Field("a".into())),
             (
-                lookup(&ValClos::UNIT, &ValClos::string("a")),
+                lookup(&Value::UNIT, &Value::string("a")),
                 Access::Key("a".into()),
             ),
             (
-                position(&ValClos::UNIT, index),
+                position(&Value::UNIT, index),
                 Access::Position(index.into()),
             ),
         ] {
@@ -305,7 +304,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            lookup(&map, &ValClos::int(1)).unwrap_err().reason,
+            lookup(&map, &Value::int(1)).unwrap_err().reason,
             Reason::Invalid(_)
         ));
     }
@@ -320,7 +319,7 @@ mod tests {
             (ArithOp::Mod, BinaryArithmeticOp::Modulo, i64::MIN, -1),
         ] {
             assert_eq!(
-                eval_reason(arithmetic(&ValClos::int(a), operator, &ValClos::int(b)).unwrap_err()),
+                eval_reason(arithmetic(&Value::int(a), operator, &Value::int(b)).unwrap_err()),
                 EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(
                     IntegerOverflow::Binary(IntegerBinaryOverflow {
                         operator: fact,
@@ -332,14 +331,14 @@ mod tests {
         }
         for (operator, kind) in [(ArithOp::Div, DivOrMod::Div), (ArithOp::Mod, DivOrMod::Mod)] {
             assert_eq!(
-                eval_reason(arithmetic(&ValClos::int(1), operator, &ValClos::int(0)).unwrap_err()),
+                eval_reason(arithmetic(&Value::int(1), operator, &Value::int(0)).unwrap_err()),
                 EvalFailure::Arithmetic(ArithmeticFailure::ZeroDivisor(kind))
             );
         }
         let large = Finite::new(f64::MAX).unwrap();
         assert_eq!(
             eval_reason(
-                arithmetic(&ValClos::float(large), ArithOp::Mul, &ValClos::int(2)).unwrap_err()
+                arithmetic(&Value::float(large), ArithOp::Mul, &Value::int(2)).unwrap_err()
             ),
             EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow(FloatOverflow::Binary(
                 FloatBinaryOverflow {
@@ -351,7 +350,7 @@ mod tests {
         );
         assert_eq!(
             eval_reason(
-                arithmetic(&ValClos::float(large), ArithOp::Mod, &ValClos::int(2)).unwrap_err()
+                arithmetic(&Value::float(large), ArithOp::Mod, &Value::int(2)).unwrap_err()
             ),
             EvalFailure::Arithmetic(ArithmeticFailure::ModuloNeedsIntegers)
         );
@@ -360,12 +359,12 @@ mod tests {
     #[test]
     fn interpolation_keeps_only_the_runtime_shape() {
         for value in [
-            ValClos::UNIT,
-            ValClos::bytes(vec![]),
-            ValClos::list(vec![]),
-            ValClos::map(vec![]),
-            ValClos::variant("private-tag", None),
-            crate::ir::block_over(&Env::new()),
+            Value::UNIT,
+            Value::bytes(vec![]),
+            Value::EMPTY_LIST,
+            Value::EMPTY_MAP,
+            Value::variant("private-tag", None),
+            crate::shell::runtime::block_over(&Env::new()),
         ] {
             assert_eq!(
                 eval_reason(render(&value).unwrap_err()),
@@ -385,8 +384,8 @@ mod tests {
         for result in [
             eval_not(&Val::Int(1), &Env::new(), shell.sig()),
             eval_negate(&Val::Bool(true), &Env::new(), shell.sig()),
-            arithmetic(&ValClos::bool(true), ArithOp::Add, &ValClos::int(1)),
-            arithmetic(&ValClos::int(1), ArithOp::Add, &ValClos::bool(true)),
+            arithmetic(&Value::bool(true), ArithOp::Add, &Value::int(1)),
+            arithmetic(&Value::int(1), ArithOp::Add, &Value::bool(true)),
         ] {
             assert!(matches!(result.unwrap_err().reason, Reason::Invalid(_)));
         }
@@ -399,7 +398,7 @@ mod tests {
             Reason::Invariant(Box::new(InvariantFailure::CaptureNotBytes(ValueShape::Int)))
         );
         let Err(Break::Error(error)) = crate::shell::evaluator::apply(
-            &ValClos::int(1),
+            &Value::int(1),
             vec![],
             &crate::shell::runtime::Mooring::adrift(),
             &mut crate::test_helper::core_shell(),

@@ -18,7 +18,7 @@ use ral_core::fact::{
 use ral_core::shell::runtime::{
     Break, DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSig, Mooring, Settled,
 };
-use ral_core::{ListRef, RegisterError, Shell, VClosRef, ValClos, View};
+use ral_core::{ListRef, RegisterError, Shell, Value, View};
 
 use super::report_failed_load;
 use crate::protocol::enquiry::Enquiry;
@@ -30,11 +30,11 @@ const TYPED: &str = "the rc's type holds every manifest (SPEC §15.5)";
 /// A manifest's handlers, unvetted: its hooks' and its keybindings' in the
 /// order of [`Manifest::hooks`] and [`Manifest::keybindings`], then its named
 /// handlers.
-type Closures = (Vec<ValClos>, Vec<ValClos>, Vec<(String, ValClos)>);
+type Closures = (Vec<Value>, Vec<Value>, Vec<(String, Value)>);
 
 /// Split a manifest into the first-order part the host is told and its
 /// closures, refusing an event listed twice and an ill-formed keybinding.
-fn parse(value: VClosRef<'_>) -> Result<(Manifest, Closures), Error> {
+fn parse(value: &Value) -> Result<(Manifest, Closures), Error> {
     let View::Map(fields) = value.view() else {
         unreachable!("{TYPED}")
     };
@@ -51,7 +51,7 @@ fn parse(value: VClosRef<'_>) -> Result<(Manifest, Closures), Error> {
     };
     let handlers = handlers
         .iter()
-        .map(|(handler, value)| (handler.to_owned(), value.into_owned()))
+        .map(|(handler, value)| (handler.to_owned(), value.clone()))
         .collect();
     let manifest = Manifest {
         name,
@@ -62,7 +62,7 @@ fn parse(value: VClosRef<'_>) -> Result<(Manifest, Closures), Error> {
 }
 
 /// Each `` `event handler `` of `hooks:`, an event at most once.
-fn parse_hooks(plugin: &str, hooks: VClosRef<'_>) -> Result<(Vec<HookEvent>, Vec<ValClos>), Error> {
+fn parse_hooks(plugin: &str, hooks: &Value) -> Result<(Vec<HookEvent>, Vec<Value>), Error> {
     let View::List(hooks) = hooks.view() else {
         unreachable!("{TYPED}")
     };
@@ -85,14 +85,14 @@ fn parse_hooks(plugin: &str, hooks: VClosRef<'_>) -> Result<(Vec<HookEvent>, Vec
                 )));
             }
             events.push(event);
-            closures.push(payload.into_owned());
+            closures.push(payload.clone());
             Ok((events, closures))
         },
     )
 }
 
 /// Each binding of `keybindings:`, its key and guard bound as the host will.
-fn parse_keybindings(entries: VClosRef<'_>) -> Result<(Vec<KeySpec>, Vec<ValClos>), Error> {
+fn parse_keybindings(entries: &Value) -> Result<(Vec<KeySpec>, Vec<Value>), Error> {
     let View::List(entries) = entries.view() else {
         unreachable!("{TYPED}")
     };
@@ -115,7 +115,7 @@ fn parse_keybindings(entries: VClosRef<'_>) -> Result<(Vec<KeySpec>, Vec<ValClos
                 guard,
             };
             spec.bind().map_err(keybinding_refusal)?;
-            Ok((spec, field("handler").into_owned()))
+            Ok((spec, field("handler").clone()))
         })
         .collect()
 }
@@ -220,7 +220,7 @@ fn hook_policy(event: HookEvent) -> (&'static str, DefaultPolicy) {
 fn gate(
     shell: &Shell,
     name: HookName,
-    value: ValClos,
+    value: Value,
     kind: &str,
     policy: DefaultPolicy,
 ) -> Result<(HookName, Hook), Error> {
@@ -279,7 +279,7 @@ mod tests {
         HostFailure, KeybindingFailure, KeybindingFailureNotation, KeybindingFailureSequencePrefix,
         KeybindingFailureUnguardedBuiltinShadow, RalFailure,
     };
-    use ral_core::ir::Env;
+    use ral_core::shell::runtime::Env;
     use std::borrow::Cow;
     use std::sync::{Arc, Mutex};
 
@@ -452,7 +452,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let manifests: Arc<Mutex<Option<ValClos>>> = Arc::default();
+        let manifests: Arc<Mutex<Option<Value>>> = Arc::default();
         let installed: Arc<Mutex<Vec<Held>>> = Arc::default();
         let entry = BuiltinEntry::new(
             Cow::Borrowed("_commit"),
@@ -477,7 +477,7 @@ mod tests {
                             )
                         })
                         .collect();
-                    Ok(ValClos::UNIT)
+                    Ok(Value::UNIT)
                 }
             })),
         );
@@ -548,7 +548,7 @@ mod tests {
             &mut shell,
             "let message = 'kept'; return [name: p, handlers: [:, custom: { |args| return $message }], hooks: [`prompt { |_event| return $message }], keybindings: [[key: ctrl-t, guard: `always, handler: { |_event| return $message }]]]",
         );
-        let (manifest, (hooks, keybindings, handlers)) = parse(VClosRef::from(&value)).unwrap();
+        let (manifest, (hooks, keybindings, handlers)) = parse(&value).unwrap();
         assert_eq!(manifest.name, "p");
         assert_eq!(manifest.hooks, [HookEvent::Prompt]);
         assert_eq!(manifest.keybindings.len(), 1);
@@ -560,18 +560,18 @@ mod tests {
         {
             let result = ral_core::shell::evaluator::apply(
                 &handler,
-                vec![ValClos::UNIT],
+                vec![Value::UNIT],
                 &ral_core::shell::runtime::Mooring::adrift(),
                 &mut shell,
             )
             .unwrap();
-            assert_eq!(result, ValClos::string("kept"));
+            assert_eq!(result, Value::string("kept"));
         }
     }
 
     /// A closed block handler for well-formed keybinding entries.
-    fn dummy_block() -> ValClos {
-        ValClos::thunk(
+    fn dummy_block() -> Value {
+        Value::thunk(
             Arc::new(ral_core::source::Spanned::synthetic(
                 ral_core::ir::CompKind::Return(ral_core::ir::Val::Unit),
             )),
@@ -579,15 +579,15 @@ mod tests {
         )
     }
 
-    fn parse_entry(entry: &ValClos) -> Result<(Vec<KeySpec>, Vec<ValClos>), Error> {
-        parse_keybindings(VClosRef::from(&ValClos::list(vec![entry.clone()])))
+    fn parse_entry(entry: &Value) -> Result<(Vec<KeySpec>, Vec<Value>), Error> {
+        parse_keybindings(&Value::list(vec![entry.clone()]))
     }
 
-    fn keybinding_entry(key: &str, guard: Guard) -> ValClos {
-        ValClos::map(vec![
-            ("key".into(), ValClos::string(key)),
+    fn keybinding_entry(key: &str, guard: Guard) -> Value {
+        Value::map(vec![
+            ("key".into(), Value::string(key)),
             ("handler".into(), dummy_block()),
-            ("guard".into(), ValClos::from(guard.encode())),
+            ("guard".into(), Value::from(guard.encode())),
         ])
     }
 

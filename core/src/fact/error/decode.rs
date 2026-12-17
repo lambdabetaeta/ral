@@ -412,6 +412,37 @@ record!(CaptureOverrun {
     total: "total"
 });
 
+/// Which kind of row a marshalled image holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum RowKind {
+    Env,
+    List,
+    Map,
+}
+label!(RowKind);
+
+impl RowKind {
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Env => "an environment row",
+            Self::List => "a list row",
+            Self::Map => "a map row",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowDefectKind {
+    pub expected: RowKind,
+    pub found: RowKind,
+}
+record!(RowDefectKind {
+    expected: "expected",
+    found: "found"
+});
+
 /// Why a named row cannot be used where it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowDefect {
@@ -420,8 +451,14 @@ pub enum RowDefect {
     Forward(Count),
     /// The image holds this many rows, none of them the one named.
     Absent(Count),
+    /// The named row holds a different kind of node than the reference expects.
+    Kind(RowDefectKind),
 }
-variant!(RowDefect { Forward(Count): "forward", Absent(Count): "absent" });
+variant!(RowDefect {
+    Forward(Count): "forward",
+    Absent(Count): "absent",
+    Kind(RowDefectKind): "kind",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedRow {
@@ -433,34 +470,17 @@ record!(UnresolvedRow {
     defect: "defect"
 });
 
-/// Why a builtin residual cannot be rebuilt.
+/// A partial builtin whose supplied arguments are empty or saturate its arity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResidualDefect {
-    /// A residual awaits at least one argument; this one supplied them all.
-    Saturated,
-    /// Holds the number of bindings its environment has.
-    EnvironmentSize(Count),
-    /// Its environment does not bind the builtin.
-    BuiltinUnbound,
-    /// Its environment binds something other than the receiver's builtin.
-    BuiltinForeign,
-    /// Its environment does not bind this supplied argument.
-    ArgumentUnbound(String),
-}
-variant!(ResidualDefect { Saturated: "saturated", EnvironmentSize(Count): "environment-size", BuiltinUnbound: "builtin-unbound", BuiltinForeign: "builtin-foreign", ArgumentUnbound(String): "argument-unbound" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidResidual {
+pub struct SaturatedBuiltin {
     pub name: String,
     pub arity: Count,
     pub supplied: Count,
-    pub defect: ResidualDefect,
 }
-record!(InvalidResidual {
+record!(SaturatedBuiltin {
     name: "name",
     arity: "arity",
-    supplied: "supplied",
-    defect: "defect"
+    supplied: "supplied"
 });
 
 /// A recursive group's member index beyond the group.
@@ -587,8 +607,7 @@ pub enum DecodeCause {
     Timestamp(TimestampParseFailure),
     UnresolvedRow(UnresolvedRow),
     UnknownBuiltin(String),
-    InvalidResidual(InvalidResidual),
-    OpenClosure(String),
+    SaturatedBuiltin(SaturatedBuiltin),
     /// A JSON document nests deeper than this many levels.
     TooDeep(Count),
     /// A field that sorts before the one preceding it.
@@ -616,7 +635,7 @@ variant!(DecodeCause {
     DurationOverflow(DurationOverflow): "duration-overflow", CaptureOverrun(CaptureOverrun): "capture-overrun",
     Timestamp(TimestampParseFailure): "timestamp",
     UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
-    InvalidResidual(InvalidResidual): "invalid-residual", OpenClosure(String): "open-closure",
+    SaturatedBuiltin(SaturatedBuiltin): "saturated-builtin",
     TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
     DanglingNode(DanglingNode): "dangling-node", UnguardedCycle(UnguardedCycle): "unguarded-cycle",
     VariableConflict(VariableConflict): "variable-conflict",
@@ -627,11 +646,7 @@ impl DecodeCause {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::Shape(s) => format!(
-                "expected {}, got {}",
-                s.expected.describe(),
-                s.found.describe()
-            ),
+            Self::Shape(s) => s.describe(),
             Self::MissingField(field) => format!("missing field {field:?}"),
             Self::UnknownField(u) => {
                 let near =
@@ -741,10 +756,7 @@ impl DecodeCause {
             Self::UnknownBuiltin(name) => {
                 format!("the receiving runtime has no builtin `{name}`; a builtin crosses by name")
             }
-            Self::InvalidResidual(c) => c.describe(),
-            Self::OpenClosure(name) => {
-                format!("a closure names `{name}`, which its row does not bind")
-            }
+            Self::SaturatedBuiltin(c) => c.describe(),
             Self::TooDeep(limit) => format!(
                 "the document nests more than {} deep",
                 crate::text::plural(limit.to_u64(), "level")
@@ -764,7 +776,7 @@ impl DecodeCause {
 impl UnresolvedRow {
     #[must_use]
     pub fn describe(&self) -> String {
-        let head = format!("names environment row {}", self.row);
+        let head = format!("names row {}", self.row);
         match &self.defect {
             RowDefect::Forward(before) => format!(
                 "{head}, but rows are read in order and only the {} before it can be named; that row comes later",
@@ -774,35 +786,31 @@ impl UnresolvedRow {
                 "{head}, but the image holds only {}",
                 crate::text::plural(rows.to_u64(), "row")
             ),
+            RowDefect::Kind(kind) => format!(
+                "{head}, expecting {}, but it holds {}",
+                kind.expected.describe(),
+                kind.found.describe()
+            ),
         }
     }
 }
 
-impl InvalidResidual {
+impl SaturatedBuiltin {
     #[must_use]
     pub fn describe(&self) -> String {
-        let head = format!(
-            "a residual of `{}` that supplied {} of its {} arguments",
-            self.name, self.supplied, self.arity
-        );
-        match &self.defect {
-            ResidualDefect::Saturated => {
-                format!("{head} awaits nothing; a residual awaits at least one argument")
-            }
-            ResidualDefect::EnvironmentSize(found) => format!(
-                "{head} captures {}; it must capture exactly one for the builtin and one per supplied argument",
-                crate::text::plural(found.to_u64(), "binding")
-            ),
-            ResidualDefect::BuiltinUnbound => {
-                format!("{head} captures no binding for the builtin itself")
-            }
-            ResidualDefect::BuiltinForeign => format!(
-                "{head} binds its builtin to something other than the receiving runtime's `{}`",
-                self.name
-            ),
-            ResidualDefect::ArgumentUnbound(argument) => {
-                format!("{head} captures no binding for the supplied argument `{argument}`")
-            }
+        if self.supplied.to_u64() == 0 {
+            format!(
+                "partial builtin `{}` supplies 0 of its {}; a bare builtin carries no supplied row",
+                self.name,
+                crate::text::plural(self.arity.to_u64(), "argument")
+            )
+        } else {
+            format!(
+                "partial builtin `{}` supplies {} of its {}; a partial builtin awaits at least one argument",
+                self.name,
+                self.supplied,
+                crate::text::plural(self.arity.to_u64(), "argument")
+            )
         }
     }
 }
@@ -1107,12 +1115,46 @@ mod tests {
             (
                 RowDefect::Forward(Count::from_u64(3)),
                 encoded(tag("forward", Some(Count::from_u64(3).encode()))),
-                "names environment row 18446744073709551615, but rows are read in order and only the 3 rows before it can be named; that row comes later",
+                "names row 18446744073709551615, but rows are read in order and only the 3 rows before it can be named; that row comes later",
             ),
             (
                 RowDefect::Absent(Count::from_u64(1)),
                 encoded(tag("absent", Some(Count::from_u64(1).encode()))),
-                "names environment row 18446744073709551615, but the image holds only 1 row",
+                "names row 18446744073709551615, but the image holds only 1 row",
+            ),
+            (
+                RowDefect::Kind(RowDefectKind {
+                    expected: RowKind::Env,
+                    found: RowKind::List,
+                }),
+                encoded(tag(
+                    "kind",
+                    Some(FOValue::Map {
+                        entries: vec![
+                            ("expected".into(), tag("env", None)),
+                            ("found".into(), tag("list", None)),
+                        ]
+                        .into(),
+                    }),
+                )),
+                "names row 18446744073709551615, expecting an environment row, but it holds a list row",
+            ),
+            (
+                RowDefect::Kind(RowDefectKind {
+                    expected: RowKind::List,
+                    found: RowKind::Map,
+                }),
+                encoded(tag(
+                    "kind",
+                    Some(FOValue::Map {
+                        entries: vec![
+                            ("expected".into(), tag("list", None)),
+                            ("found".into(), tag("map", None)),
+                        ]
+                        .into(),
+                    }),
+                )),
+                "names row 18446744073709551615, expecting a list row, but it holds a map row",
             ),
         ];
         for (defect, expected, description) in cases {
@@ -1139,67 +1181,44 @@ mod tests {
     }
 
     #[test]
-    fn invalid_residual_projects_name_arity_supplied_count_and_defect() {
-        let encoded = |defect: FOValue| {
-            tag(
-                "invalid-residual",
+    fn saturated_builtin_projects_name_arity_and_supplied_count() {
+        for (supplied, description) in [
+            (
+                0u64,
+                "partial builtin `has` supplies 0 of its 2 arguments; a bare builtin carries no supplied row",
+            ),
+            (
+                2,
+                "partial builtin `has` supplies 2 of its 2 arguments; a partial builtin awaits at least one argument",
+            ),
+            (
+                3,
+                "partial builtin `has` supplies 3 of its 2 arguments; a partial builtin awaits at least one argument",
+            ),
+        ] {
+            let expected = tag(
+                "saturated-builtin",
                 Some(FOValue::Map {
                     entries: vec![
                         ("arity".into(), Count::from_u64(2).encode()),
-                        ("defect".into(), defect),
                         (
                             "name".into(),
                             FOValue::String {
                                 value: "has".into(),
                             },
                         ),
-                        ("supplied".into(), Count::from_u64(1).encode()),
+                        ("supplied".into(), Count::from_u64(supplied).encode()),
                     ]
                     .into(),
                 }),
-            )
-        };
-        let cases = [
-            (
-                ResidualDefect::Saturated,
-                tag("saturated", None),
-                "a residual of `has` that supplied 1 of its 2 arguments awaits nothing; a residual awaits at least one argument",
-            ),
-            (
-                ResidualDefect::EnvironmentSize(Count::from_u64(3)),
-                tag("environment-size", Some(Count::from_u64(3).encode())),
-                "a residual of `has` that supplied 1 of its 2 arguments captures 3 bindings; it must capture exactly one for the builtin and one per supplied argument",
-            ),
-            (
-                ResidualDefect::BuiltinUnbound,
-                tag("builtin-unbound", None),
-                "a residual of `has` that supplied 1 of its 2 arguments captures no binding for the builtin itself",
-            ),
-            (
-                ResidualDefect::BuiltinForeign,
-                tag("builtin-foreign", None),
-                "a residual of `has` that supplied 1 of its 2 arguments binds its builtin to something other than the receiving runtime's `has`",
-            ),
-            (
-                ResidualDefect::ArgumentUnbound("arg0".into()),
-                tag(
-                    "argument-unbound",
-                    Some(FOValue::String {
-                        value: "arg0".into(),
-                    }),
-                ),
-                "a residual of `has` that supplied 1 of its 2 arguments captures no binding for the supplied argument `arg0`",
-            ),
-        ];
-        for (defect, encoded_defect, description) in cases {
+            );
             check_projection(
-                &DecodeCause::InvalidResidual(InvalidResidual {
+                &DecodeCause::SaturatedBuiltin(SaturatedBuiltin {
                     name: "has".into(),
                     arity: Count::from_u64(2),
-                    supplied: Count::from_u64(1),
-                    defect,
+                    supplied: Count::from_u64(supplied),
                 }),
-                &encoded(encoded_defect),
+                &expected,
                 description,
             );
         }
@@ -1267,15 +1286,6 @@ mod tests {
             );
             assert_eq!(cause.describe(), description);
         }
-    }
-
-    #[test]
-    fn open_closure_projects_its_unbound_name() {
-        check_projection(
-            &DecodeCause::OpenClosure("x".into()),
-            &tag("open-closure", Some(FOValue::String { value: "x".into() })),
-            "a closure names `x`, which its row does not bind",
-        );
     }
 
     #[test]

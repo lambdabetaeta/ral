@@ -212,8 +212,8 @@ mod tests {
     use crate::authority::grant::toolchains::Toolchain;
     use crate::authority::policy::{Flag, FsOp, GrantLayer};
     use crate::environ::EnvVars;
-    use crate::ir::ValClos;
     use crate::shell::grant::{decode_fragment, decode_grant, parse};
+    use crate::shell::runtime::Value;
     use crate::test_helper::Tree;
     use strum::VariantArray;
 
@@ -448,7 +448,7 @@ mod tests {
         let mut rng = fastrand::Rng::with_seed(0x7061_7273);
         for _ in 0..200 {
             let axes = host.axes(&mut rng);
-            let value = ValClos::from(FOValue::from(GrantValue::from(axes.clone())));
+            let value = Value::from(FOValue::from(GrantValue::from(axes.clone())));
             let parsed = parse(&value, "property").unwrap_or_else(|e| panic!("{axes:?}: {e}"));
             assert_eq!(parsed, axes);
         }

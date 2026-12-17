@@ -203,12 +203,7 @@ fn strip_slot(elem: &ValListElem) -> ValListElem {
 
 fn strip_val(val: &Val) -> Val {
     match val {
-        Val::List(elems) => Val::list(
-            elems
-                .shape()
-                .iter()
-                .map(|v| Spanned::synthetic(strip_val(&v.item))),
-        ),
+        Val::List(elems) => Val::list(elems.iter().map(|v| Spanned::synthetic(strip_val(&v.item)))),
         Val::Record(entries) => Val::record(
             entries
                 .shape()
@@ -1080,24 +1075,38 @@ fn an_arm_that_would_hoist_is_refused() {
     );
 }
 
-/// A literal arm is a thunk, forced by the form that took it; an `else`-less
-/// `if` discards its lone arm's result.
+/// Literal arms unwrap to their computations, held values wrap in `Force`,
+/// and an `else`-less `if` discards its lone arm's result.
 #[test]
-fn arms_are_thunks_and_a_lone_arm_returns_unit() {
+fn arms_are_computations_and_a_lone_arm_returns_unit() {
     let ast = parse("if true { echo hi }").expect("parse");
     let comp = elaborate_one(&ast, [], None);
     let CompKind::If { then, else_, .. } = &comp.item else {
         panic!("expected an if, got {:?}", comp.item);
     };
-    for arm in [then, else_] {
-        assert!(matches!(arm.item, Val::Thunk(_)), "arm {:?}", arm.item);
-    }
-    let Val::Thunk(node) = &then.item else {
-        unreachable!()
+    assert!(
+        matches!(&then.item, CompKind::Seq { rest, .. } if rest.item == CompKind::Return(Val::Unit)),
+        "the lone arm is wrapped to discard its result, got {:?}",
+        then.item
+    );
+    assert_eq!(else_.item, CompKind::Return(Val::Unit));
+
+    let ast = parse("if true $h else { return 2 }").expect("parse");
+    let comp = elaborate_one(&ast, [], None);
+    let CompKind::If { then, else_, .. } = &comp.item else {
+        panic!("expected an if, got {:?}", comp.item);
+    };
+    assert_eq!(then.item, CompKind::Force(Val::Variable("h".into())));
+    assert_eq!(else_.item, CompKind::Return(Val::Int(2)));
+
+    let ast = parse("case `a () [`a: { |p| return $p }]").expect("parse");
+    let comp = elaborate_one(&ast, [], None);
+    let CompKind::Case { arms, .. } = &comp.item else {
+        panic!("expected a case, got {:?}", comp.item);
     };
     assert!(
-        matches!(&node.shape().item, CompKind::Seq { .. }),
-        "the lone arm is wrapped to discard its result, got {:?}",
-        node.shape().item
+        matches!(&arms[0].body.item, CompKind::Lam { param, .. } if param.as_ref() == "p"),
+        "expected an unwrapped lambda arm, got {:?}",
+        arms[0].body.item
     );
 }

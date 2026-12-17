@@ -4,8 +4,7 @@
 
 use crate::environ::EnvVars;
 use crate::fact::{InvalidCause, InvalidFailure, Reason};
-use crate::ir::{MapRef, VClosRef, ValClos};
-use crate::shell::runtime::{Error, FrameHandle, HandlerEntry, Settled, Shell};
+use crate::shell::runtime::{Error, FrameHandle, HandlerEntry, MapRef, Settled, Shell, Value};
 
 use crate::path::{CwdPath, Reading};
 
@@ -13,7 +12,7 @@ use crate::path::{CwdPath, Reading};
 pub(crate) struct WithinScope {
     env_overrides: Option<EnvVars>,
     cwd: Option<CwdPath>,
-    handlers: Option<(Vec<HandlerEntry>, Option<ValClos>)>,
+    handlers: Option<(Vec<HandlerEntry>, Option<Value>)>,
 }
 
 impl WithinScope {
@@ -21,7 +20,7 @@ impl WithinScope {
     pub(crate) fn parse(opts: MapRef<'_>, shell: &mut Shell) -> Settled<Self> {
         let mut env_overrides = None;
         let mut cwd = None;
-        let mut catch_all: Option<ValClos> = None;
+        let mut catch_all: Option<Value> = None;
         // `handlers` and `handler` are independent: naming either installs a
         // frame, naming neither leaves the stack alone.
         let mut saw_handlers = false;
@@ -32,7 +31,7 @@ impl WithinScope {
                 "env" => env_overrides = Some(EnvVars::decode(v, "within")?),
                 "dir" => cwd = Some(parse_dir(v, shell)?),
                 "handler" => {
-                    catch_all = Some(v.into_owned());
+                    catch_all = Some(v.clone());
                     saw_handlers = true;
                 }
                 "handlers" => {
@@ -40,7 +39,7 @@ impl WithinScope {
                         .as_map("within")?
                         .iter()
                         .map(|(name, thunk)| {
-                            HandlerEntry::ral_per_name(name.to_string(), thunk.into_owned())
+                            HandlerEntry::ral_per_name(name.to_string(), thunk.clone())
                         })
                         .collect();
                     saw_handlers = true;
@@ -87,7 +86,7 @@ impl WithinScope {
 /// directory, and to be one a path can be read against ([`CwdPath`]), before
 /// the body runs rather than at the first command.  The cwd is where the
 /// directory is.
-fn parse_dir(v: VClosRef<'_>, shell: &mut Shell) -> Settled<CwdPath> {
+fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     let path = v.to_string();
     if path.is_empty() {
         return Err(Error::new(Reason::Invalid(Box::new(
@@ -137,16 +136,15 @@ impl WithinUndo {
 mod tests {
     use super::*;
     use crate::builtin::{BuiltinBody, BuiltinEntry};
-    use crate::ir::View;
     use crate::path::shown;
     use crate::protocol::Run;
     use crate::shell::run::RunReport;
-    use crate::shell::runtime::Mooring;
+    use crate::shell::runtime::{Mooring, View};
     use crate::source::SourceOrigin;
 
     /// Every command observation's own `argv[0]`, in order, from an
     /// `audit { … }` report's flat `trail`.
-    fn command_argv0s(report: &ValClos) -> Vec<String> {
+    fn command_argv0s(report: &Value) -> Vec<String> {
         let map = report.as_map("test").expect("audit returns a map");
         let trail_field = map.get("trail").expect("trail field");
         let View::List(trail) = trail_field.view() else {
@@ -199,7 +197,7 @@ mod tests {
     }
 
     /// Stands in for any Rust panic a delimited body can raise mid-eval.
-    fn panic_now(_args: &[ValClos], _mooring: &Mooring, _shell: &mut Shell) -> Settled<ValClos> {
+    fn panic_now(_args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
         panic!("scope test: deliberate mid-body panic")
     }
 
@@ -361,17 +359,17 @@ mod tests {
                    !$blk";
         let out = crate::shell::evaluator::run_source(src, &mut shell)
             .expect("a handler in a captured block must retain its session function");
-        assert_eq!(out, ValClos::UNIT);
+        assert_eq!(out, Value::UNIT);
     }
 
     #[test]
     fn an_empty_handler_map_still_installs_a_scoped_frame() {
         let mut shell = crate::test_helper::core_shell();
-        let opts = ValClos::map(vec![]);
+        let opts = Value::EMPTY_MAP;
         let absent =
             WithinScope::parse(opts.as_map("test").unwrap(), &mut shell).expect("no options");
         assert!(absent.handlers.is_none());
-        let opts = ValClos::map(vec![("handlers".into(), ValClos::map(vec![]))]);
+        let opts = Value::map(vec![("handlers".into(), Value::EMPTY_MAP)]);
         let present = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell)
             .expect("an empty handler map");
         assert!(matches!(present.handlers, Some((entries, None)) if entries.is_empty()));
@@ -385,30 +383,30 @@ mod tests {
         use crate::typecheck::table::{Form, declared};
         let mut shell = crate::test_helper::core_shell();
         for key in declared(Form::Within).keys {
-            let opts = ValClos::map(vec![(key.label.to_string(), ValClos::UNIT)]);
+            let opts = Value::map(vec![(key.label.to_string(), Value::UNIT)]);
             let _ = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell);
         }
     }
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
         use crate::fact::{DataStep, Expected, ReservedVar, ShapeFailure, ValueShape};
-        let failure = |value: ValClos| {
+        let failure = |value: Value| {
             let Err(Error {
                 reason: Reason::Invalid(f),
                 ..
-            }) = EnvVars::decode((&value).into(), "within")
+            }) = EnvVars::decode(&value, "within")
             else {
                 panic!("invalid environment")
             };
             *f
         };
         assert_eq!(
-            failure(ValClos::int(1)).path,
+            failure(Value::int(1)).path,
             vec![DataStep::Field("env".into())]
         );
-        let entry = ValClos::int(3);
+        let entry = Value::int(3);
         let found = entry.found();
-        let refused = failure(ValClos::map(vec![("X".into(), entry)]));
+        let refused = failure(Value::map(vec![("X".into(), entry)]));
         assert_eq!(refused.operation, "within");
         assert_eq!(
             refused.path,
@@ -421,14 +419,14 @@ mod tests {
                 found,
             })
         );
-        let reserved = failure(ValClos::map(vec![("PWD".into(), ValClos::string("/tmp"))]));
+        let reserved = failure(Value::map(vec![("PWD".into(), Value::string("/tmp"))]));
         assert_eq!(
             reserved.cause,
             InvalidCause::ReservedEnvironment(ReservedVar::Pwd)
         );
         let mut shell = crate::test_helper::core_shell();
         let Err(crate::shell::runtime::Break::Error(error)) =
-            parse_dir((&ValClos::string("")).into(), &mut shell)
+            parse_dir(&Value::string(""), &mut shell)
         else {
             panic!("empty directory")
         };

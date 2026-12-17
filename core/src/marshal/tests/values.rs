@@ -1,15 +1,16 @@
+use crate::data::Bytes;
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{
-    DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, InvalidResidual, ProtocolData,
-    ProtocolFailure, Reason, ResidualDefect, RowDefect, UnresolvedRow,
+    DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, ProtocolData, ProtocolFailure,
+    Reason, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin, UnresolvedRow,
 };
-use crate::ir::{
-    Comp, CompKind, Element, Name, Node, Prim, VClosRef, Val, ValClos, View, block_over, captured,
-};
-use crate::marshal::wire::{self, RawData, Row, Value, Wire};
+use crate::ir::{Comp, CompKind, Name, Node, Prim, Val};
+use crate::marshal::wire::{self, Foot, RawData, Row, Wire, WireValue};
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Break, Error, Mooring, Settled, Shell, outcome_value};
+use crate::shell::runtime::{
+    Break, Error, Mooring, Settled, Shell, Value, View, block_over, captured, outcome_value,
+};
 use crate::source::Spanned;
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty, Typed as _, closed_variant};
 use crate::typecheck::builtins::outcome_ty;
@@ -31,8 +32,8 @@ fn child(parent: &Shell) -> Shell {
     .unwrap()
 }
 
-fn builtin(shell: &Shell, name: &str) -> ValClos {
-    ValClos::builtin(Arc::new(shell.lookup_builtin(name).unwrap()))
+fn builtin(shell: &Shell, name: &str) -> Value {
+    Value::builtin(Arc::new(shell.lookup_builtin(name).unwrap()))
 }
 
 /// `has` holding its map: `String → F Bool`.
@@ -40,11 +41,11 @@ fn awaits_key() -> Ty {
     Ty::thunk(CompTy::fun(Ty::string(), CompTy::pure(Ty::bool())))
 }
 
-fn apply(shell: &mut Shell, value: &ValClos, args: Vec<ValClos>) -> Settled<ValClos> {
+fn apply(shell: &mut Shell, value: &Value, args: Vec<Value>) -> Settled<Value> {
     crate::shell::evaluator::apply(value, args, &Mooring::adrift(), shell)
 }
 
-fn error(result: Settled<ValClos>) -> Error {
+fn error(result: Settled<Value>) -> Error {
     let Break::Error(error) = result.unwrap_err() else {
         panic!("expected a typed error, not an escape")
     };
@@ -78,19 +79,26 @@ fn refused(parent: &Marshalled) -> DecodeFailure {
     failure.cause
 }
 
-fn binding(value: Value) -> wire::Binding {
+fn binding(value: WireValue) -> wire::Binding {
     wire::Binding {
         value,
         scheme: None,
     }
 }
 
-fn unit() -> Value {
-    Value::Closure {
+fn wire_val(foot: Foot) -> WireValue {
+    WireValue {
         tags: Vec::new(),
-        val: Val::Unit,
-        env: None,
+        foot,
     }
+}
+
+fn unit() -> WireValue {
+    wire_val(Foot::Unit)
+}
+
+fn unit_comp() -> Comp<RawData> {
+    Spanned::synthetic(CompKind::Return(Val::Unit))
 }
 
 fn binding_path(row: usize, entry: usize) -> Vec<DataStep> {
@@ -120,42 +128,25 @@ fn live_handles_cross_withheld_in_every_value_position() {
         block_over(&parent.env),
         Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b))))),
     );
-    let other = ValClos::withheld("other");
+    let other = Value::withheld("other");
     parent.set_var("other".into(), other.clone(), Binders::close(handle));
-    let variable = |name: &str| Spanned::synthetic(Val::Variable(name.into()));
-    for (name, list) in [
-        (
-            "literal",
-            ValClos::closure(
-                Vec::new(),
-                Val::list(vec![variable("live"), variable("other"), variable("live")]),
-                parent.env.clone(),
-            )
-            .unwrap(),
-        ),
-        (
-            "built",
-            ValClos::list(vec![live.clone(), other, live.clone()]),
-        ),
-    ] {
-        parent.set_var(name.into(), list, Binders::close(|b| Ty::list(handle(b))));
-    }
-    let map = ValClos::map(vec![("worker".into(), live.clone())]);
+    parent.set_var(
+        "list".into(),
+        Value::list(vec![live.clone(), other, live.clone()]),
+        Binders::close(|b| Ty::list(handle(b))),
+    );
+    let map = Value::map(vec![("worker".into(), live.clone())]);
     parent.set_var(
         "map".into(),
         map.clone(),
         Binders::close(|b| Ty::map(handle(b))),
     );
     let has = builtin(&parent, "has");
-    let residual = apply(&mut parent, &has, vec![map]).unwrap();
-    parent.set_var(
-        "residual".into(),
-        residual,
-        Binders::close(|_| awaits_key()),
-    );
+    let partial = apply(&mut parent, &has, vec![map]).unwrap();
+    parent.set_var("partial".into(), partial, Binders::close(|_| awaits_key()));
     parent.set_var(
         "tagged".into(),
-        ValClos::variant("worker", Some(live)),
+        Value::variant("worker", Some(live)),
         Binders::close(|b| closed_variant(&[("worker", handle(b))])),
     );
     // An arm is a thunk, so a handle reaches a frame only through a capture:
@@ -175,7 +166,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
             rest: Arc::new(Comp::synthetic(CompKind::Return(Val::Unit))),
         }),
     );
-    let arm = |comp: Comp| ValClos::thunk(Arc::new(comp), &parent.env);
+    let arm = |comp: Comp| Value::thunk(Arc::new(comp), &parent.env);
     parent.context.handlers.push(
         vec![crate::shell::runtime::HandlerEntry::ral_per_name(
             "captured".into(),
@@ -184,13 +175,17 @@ fn live_handles_cross_withheld_in_every_value_position() {
         Some(arm(lam("name", command))),
     );
 
-    let worker = |map: &ValClos| {
+    let worker = |map: &Value| {
         let View::Map(map) = map.view() else {
             panic!("the map remains a map")
         };
-        map.get("worker").unwrap().into_owned()
+        map.get("worker").unwrap().clone()
     };
     let mut child = child(&parent);
+    let View::Builtin { supplied, .. } = child.env.get("partial").unwrap().view() else {
+        panic!("partial builtin remains a partial builtin");
+    };
+    assert_eq!(supplied.len(), 1);
     let mut handles = vec![
         child.env.get("live").unwrap().clone(),
         captured(child.env.get("capture"))
@@ -198,25 +193,23 @@ fn live_handles_cross_withheld_in_every_value_position() {
             .unwrap()
             .clone(),
         worker(child.env.get("map").unwrap()),
-        worker(captured(child.env.get("residual")).get("%arg0").unwrap()),
+        worker(&supplied[0]),
     ];
-    for name in ["literal", "built"] {
-        let View::List(items) = child.env.get(name).unwrap().view() else {
-            panic!("{name} remains a list")
-        };
-        assert_eq!(items.len(), 3);
-        assert!(matches!(
-            items.get(1).unwrap().into_owned().view(),
-            View::Handle(Handle::Withheld(title)) if title.as_ref() == "other"
-        ));
-        handles.extend([0, 2].map(|index| items.get(index).unwrap().into_owned()));
-    }
-    let (tags, payload) = VClosRef::from(child.env.get("tagged").unwrap()).peel_variants();
+    let View::List(items) = child.env.get("list").unwrap().view() else {
+        panic!("list remains a list")
+    };
+    assert_eq!(items.len(), 3);
+    assert!(matches!(
+        items.get(1).unwrap().view(),
+        View::Handle(Handle::Withheld(title)) if title.as_ref() == "other"
+    ));
+    handles.extend([0, 2].map(|index| items.get(index).unwrap().clone()));
+    let (tags, payload) = child.env.get("tagged").unwrap().peel_variants();
     assert_eq!(
         tags.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
         ["worker"]
     );
-    handles.push(payload.into_owned());
+    handles.push(payload.clone());
     let frame = child.context.handlers.iter().last().unwrap();
     for arm in [&frame.entries[0].thunk, frame.catch_all.as_ref().unwrap()] {
         handles.push(captured(Some(arm)).get("live").unwrap().clone());
@@ -241,12 +234,22 @@ fn bare_zero_supplied_and_partial_builtins_saturate_in_the_child() {
     let mut parent = crate::test_helper::core_shell();
     let has = builtin(&parent, "has");
     let has_scheme = parent.lookup_builtin("has").unwrap().decl.scheme().clone();
-    let map = ValClos::map(vec![("present".into(), ValClos::int(7))]);
+    let map = Value::map(vec![("present".into(), Value::int(7))]);
     let zero = apply(&mut parent, &has, Vec::new()).unwrap();
     let partial = apply(&mut parent, &has, vec![map.clone()]).unwrap();
-    assert!(matches!(zero.view(), View::Thunk { .. }));
-    assert_eq!(zero.residual().unwrap().1, 2);
-    assert_eq!(partial.residual().unwrap().1, 1);
+    assert!(matches!(
+        zero.view(),
+        View::Builtin { supplied, .. } if supplied.is_empty()
+    ));
+    assert!(matches!(
+        partial.view(),
+        View::Builtin { supplied, .. } if supplied.len() == 1
+    ));
+    parent.set_var(
+        "map".into(),
+        map.clone(),
+        Binders::close(|_| Ty::map(Ty::int())),
+    );
     parent.set_var("bare".into(), has, has_scheme.clone());
     parent.set_var("zero".into(), zero, has_scheme);
     parent.set_var(
@@ -261,16 +264,34 @@ fn bare_zero_supplied_and_partial_builtins_saturate_in_the_child() {
     );
 
     let mut child = child(&parent);
-    assert!(matches!(
-        child.env.get("bare").unwrap().view(),
-        View::Builtin(_)
-    ));
+    for name in ["bare", "zero"] {
+        assert!(matches!(
+            child.env.get(name).unwrap().view(),
+            View::Builtin { supplied, .. } if supplied.is_empty()
+        ));
+    }
+    let View::Map(root_map) = child.env.get("map").unwrap().view() else {
+        panic!("map remains a map");
+    };
+    let View::Builtin { supplied, .. } = child.env.get("partial").unwrap().view() else {
+        panic!("partial remains a partial builtin");
+    };
+    let View::Map(arg_map) = supplied[0].view() else {
+        panic!("partial's supplied argument remains a map");
+    };
+    assert_ne!(root_map.alloc_addr(), 0);
+    assert_eq!(
+        arg_map.alloc_addr(),
+        root_map.alloc_addr(),
+        "a partial builtin's supplied arguments share their container rows"
+    );
+
     for name in ["bare", "zero", "partial", "tagged"] {
         let value = child.env.get(name).unwrap().clone();
         let value = if name == "tagged" {
-            let (tags, payload) = VClosRef::from(&value).peel_variants();
+            let (tags, payload) = value.peel_variants();
             assert_eq!(tags.iter().map(AsRef::as_ref).collect::<Vec<_>>(), ["ok"]);
-            payload.into_owned()
+            payload.clone()
         } else {
             value
         };
@@ -279,10 +300,10 @@ fn bare_zero_supplied_and_partial_builtins_saturate_in_the_child() {
             if matches!(name, "bare" | "zero") {
                 args.push(map.clone());
             }
-            args.push(ValClos::string(key));
+            args.push(Value::string(key));
             assert_eq!(
                 apply(&mut child, &value, args).unwrap(),
-                ValClos::bool(expected),
+                Value::bool(expected),
                 "{name}"
             );
         }
@@ -294,36 +315,30 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
     let runtime = crate::test_helper::core_runtime();
     assert!(runtime.builtins.get("echo").is_some());
     assert!(runtime.sig.native("echo").is_none());
-    for (name, residual) in [
-        ("not-installed", false),
-        ("not-installed", true),
-        ("echo", false),
-        ("echo", true),
+    for (name, supplied) in [
+        ("not-installed", None),
+        ("not-installed", Some(0)),
+        ("echo", None),
+        ("echo", Some(0)),
     ] {
         let mut wire = raw();
         wire.rows = vec![
-            Row::Env(Vec::new()),
+            Row::List(vec![unit()]),
             Row::Env(vec![(
                 "unknown".into(),
-                binding(if residual {
-                    Value::Residual {
-                        builtin: name.into(),
-                        env: 0,
-                        supplied: 0,
-                    }
-                } else {
-                    Value::Builtin(name.into())
-                }),
+                binding(wire_val(Foot::Builtin {
+                    name: name.into(),
+                    supplied,
+                })),
             )]),
         ];
         wire.env = Some(1);
         let mut path = binding_path(1, 0);
-        path.push(DataStep::Payload(
-            if residual { "Residual" } else { "Builtin" }.into(),
-        ));
-        if residual {
-            path.push(DataStep::Field("builtin".into()));
-        }
+        path.extend([
+            DataStep::Field("foot".into()),
+            DataStep::Payload("Builtin".into()),
+            DataStep::Field("name".into()),
+        ]);
         assert_eq!(
             refused(&encoded(&wire)),
             DecodeFailure {
@@ -335,127 +350,111 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
 }
 
 #[test]
-fn residuals_require_fewer_than_arity_arguments_and_the_exact_eta_environment() {
-    let entries = |supplied: usize| {
-        let mut entries = vec![("%builtin".into(), binding(Value::Builtin("has".into())))];
-        entries.extend((0..supplied).map(|index| (format!("%arg{index}"), binding(unit()))));
-        entries
-    };
-    let mut extra = entries(1);
-    extra.push(("extra".into(), binding(unit())));
-    let cases = [
-        (
-            0,
-            Vec::new(),
-            ResidualDefect::EnvironmentSize(0usize.into()),
-        ),
-        (
-            0,
-            vec![("%builtin".into(), binding(unit()))],
-            ResidualDefect::BuiltinForeign,
-        ),
-        (
-            0,
-            vec![("%builtin".into(), binding(Value::Builtin("keys".into())))],
-            ResidualDefect::BuiltinForeign,
-        ),
-        (
-            0,
-            vec![("other".into(), binding(unit()))],
-            ResidualDefect::BuiltinUnbound,
-        ),
-        (
-            0,
-            vec![
-                ("%builtin".into(), binding(Value::Builtin("has".into()))),
-                ("%arg0".into(), binding(unit())),
-            ],
-            ResidualDefect::EnvironmentSize(2usize.into()),
-        ),
-        (
-            1,
-            entries(0),
-            ResidualDefect::EnvironmentSize(1usize.into()),
-        ),
-        (
-            1,
-            vec![
-                ("%builtin".into(), binding(Value::Builtin("has".into()))),
-                ("%arg1".into(), binding(unit())),
-            ],
-            ResidualDefect::ArgumentUnbound("%arg0".into()),
-        ),
-        (1, extra, ResidualDefect::EnvironmentSize(3usize.into())),
-        (2, entries(2), ResidualDefect::Saturated),
-        (3, entries(3), ResidualDefect::Saturated),
-    ];
-    for (supplied, env, defect) in cases {
+fn partial_builtins_require_between_one_and_arity_minus_one_arguments() {
+    for count in [0usize, 2, 3] {
         let mut wire = raw();
         wire.rows = vec![
-            Row::Env(env),
+            Row::List((0..count).map(|_| unit()).collect()),
             Row::Env(vec![(
-                "residual".into(),
-                binding(Value::Residual {
-                    builtin: "has".into(),
-                    env: 0,
-                    supplied,
-                }),
+                "partial".into(),
+                binding(wire_val(Foot::Builtin {
+                    name: "has".into(),
+                    supplied: Some(0),
+                })),
             )]),
         ];
         wire.env = Some(1);
         let mut path = binding_path(1, 0);
-        path.push(DataStep::Payload("Residual".into()));
+        path.extend([
+            DataStep::Field("foot".into()),
+            DataStep::Payload("Builtin".into()),
+        ]);
         assert_eq!(
             refused(&encoded(&wire)),
             DecodeFailure {
                 path,
-                cause: Box::new(DecodeCause::InvalidResidual(InvalidResidual {
+                cause: Box::new(DecodeCause::SaturatedBuiltin(SaturatedBuiltin {
                     name: "has".into(),
                     arity: 2usize.into(),
-                    supplied: u64::from(supplied).into(),
-                    defect,
+                    supplied: count.into(),
                 })),
             },
-            "supplied={supplied}"
+            "supplied={count}"
         );
     }
 }
 
 #[test]
 fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
-    for row in [1, 2, u32::MAX] {
-        let mut wire = raw();
-        wire.rows = vec![
-            Row::Env(Vec::new()),
-            Row::Env(vec![(
-                "reference".into(),
-                binding(Value::Closure {
-                    tags: Vec::new(),
-                    val: Val::Unit,
-                    env: Some(row),
-                }),
-            )]),
-            Row::Env(Vec::new()),
-        ];
-        wire.env = Some(1);
-        let mut path = binding_path(1, 0);
-        path.extend([
-            DataStep::Payload("Closure".into()),
-            DataStep::Field("env".into()),
-        ]);
-        assert_eq!(
-            refused(&encoded(&wire)),
-            DecodeFailure {
-                path,
-                cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
-                    row: u64::from(row).into(),
-                    defect: match row {
-                        u32::MAX => RowDefect::Absent(3usize.into()),
-                        _ => RowDefect::Forward(1usize.into()),
-                    },
-                })),
-            }
-        );
+    type FootAt = fn(u32) -> Foot;
+    let cases: [(&str, FootAt, Vec<DataStep>); 4] = [
+        (
+            "thunk",
+            |row| Foot::Thunk {
+                comp: unit_comp(),
+                env: Some(row),
+            },
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Thunk".into()),
+                DataStep::Field("env".into()),
+            ],
+        ),
+        (
+            "list",
+            Foot::List,
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("List".into()),
+            ],
+        ),
+        (
+            "map",
+            Foot::Map,
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Map".into()),
+            ],
+        ),
+        (
+            "builtin",
+            |row| Foot::Builtin {
+                name: "has".into(),
+                supplied: Some(row),
+            },
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Builtin".into()),
+                DataStep::Field("supplied".into()),
+            ],
+        ),
+    ];
+    for (label, make, suffix) in cases {
+        for row in [1, 2, u32::MAX] {
+            let mut wire = raw();
+            wire.rows = vec![
+                Row::Env(Vec::new()),
+                Row::Env(vec![("reference".into(), binding(wire_val(make(row))))]),
+                Row::Env(Vec::new()),
+            ];
+            wire.env = Some(1);
+            let mut path = binding_path(1, 0);
+            path.extend(suffix.clone());
+            assert_eq!(
+                refused(&encoded(&wire)),
+                DecodeFailure {
+                    path,
+                    cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                        row: u64::from(row).into(),
+                        defect: match row {
+                            u32::MAX => RowDefect::Absent(3usize.into()),
+                            _ => RowDefect::Forward(1usize.into()),
+                        },
+                    })),
+                },
+                "{label} row={row}"
+            );
+        }
     }
     for row in [1, u32::MAX] {
         let mut wire = raw();
@@ -475,40 +474,179 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
 }
 
 #[test]
-fn residual_environment_references_obey_the_same_reference_law() {
-    for row in [1, 2, u32::MAX] {
-        let mut wire = raw();
-        wire.rows = vec![
+fn row_references_refuse_wrong_row_kind_at_their_paths() {
+    let base_rows = || {
+        vec![
             Row::Env(Vec::new()),
-            Row::Env(vec![(
-                "residual".into(),
-                binding(Value::Residual {
-                    builtin: "has".into(),
-                    env: row,
-                    supplied: 0,
-                }),
-            )]),
-        ];
-        wire.env = Some(1);
-        let mut path = binding_path(1, 0);
-        path.extend([
-            DataStep::Payload("Residual".into()),
-            DataStep::Field("env".into()),
-        ]);
+            Row::List(Vec::new()),
+            Row::Map(Vec::new()),
+        ]
+    };
+    let row_kind = |row| match row {
+        0 => RowKind::Env,
+        1 => RowKind::List,
+        2 => RowKind::Map,
+        _ => unreachable!(),
+    };
+    type FootAt = fn(u32) -> Foot;
+    let cases: [(RowKind, FootAt, Vec<DataStep>, [u32; 2]); 4] = [
+        (
+            RowKind::Env,
+            |row| Foot::Thunk {
+                comp: unit_comp(),
+                env: Some(row),
+            },
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Thunk".into()),
+                DataStep::Field("env".into()),
+            ],
+            [1, 2],
+        ),
+        (
+            RowKind::List,
+            Foot::List,
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("List".into()),
+            ],
+            [0, 2],
+        ),
+        (
+            RowKind::Map,
+            Foot::Map,
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Map".into()),
+            ],
+            [0, 1],
+        ),
+        (
+            RowKind::List,
+            |row| Foot::Builtin {
+                name: "has".into(),
+                supplied: Some(row),
+            },
+            vec![
+                DataStep::Field("foot".into()),
+                DataStep::Payload("Builtin".into()),
+                DataStep::Field("supplied".into()),
+            ],
+            [0, 2],
+        ),
+    ];
+    for (expected, make, suffix, wrong_rows) in cases {
+        for row in wrong_rows {
+            let mut wire = raw();
+            let mut rows = base_rows();
+            rows.push(Row::Env(vec![(
+                "wrong".into(),
+                binding(wire_val(make(row))),
+            )]));
+            wire.rows = rows;
+            wire.env = Some(3);
+            let mut path = binding_path(3, 0);
+            path.extend(suffix.clone());
+            assert_eq!(
+                refused(&encoded(&wire)),
+                DecodeFailure {
+                    path,
+                    cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
+                        row: u64::from(row).into(),
+                        defect: RowDefect::Kind(RowDefectKind {
+                            expected,
+                            found: row_kind(row),
+                        }),
+                    })),
+                }
+            );
+        }
+    }
+    for row in [1u32, 2] {
+        let mut wire = raw();
+        wire.rows = base_rows();
+        wire.env = Some(row);
         assert_eq!(
             refused(&encoded(&wire)),
             DecodeFailure {
-                path,
+                path: vec![DataStep::Field("env".into())],
                 cause: Box::new(DecodeCause::UnresolvedRow(UnresolvedRow {
                     row: u64::from(row).into(),
-                    defect: match row {
-                        1 => RowDefect::Forward(1usize.into()),
-                        _ => RowDefect::Absent(2usize.into()),
-                    },
+                    defect: RowDefect::Kind(RowDefectKind {
+                        expected: RowKind::Env,
+                        found: row_kind(row),
+                    }),
                 })),
             }
         );
     }
+}
+
+#[test]
+fn map_rows_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair() {
+    for (keys, pair, cause) in [
+        (
+            &["a", "a"][..],
+            1usize,
+            DecodeCause::DuplicateField("a".into()),
+        ),
+        (
+            &["a", "b", "b", "c"],
+            2,
+            DecodeCause::DuplicateField("b".into()),
+        ),
+        (&["b", "a"], 1, DecodeCause::UnorderedField("a".into())),
+        (&["a", "c", "b"], 2, DecodeCause::UnorderedField("b".into())),
+    ] {
+        let mut wire = raw();
+        wire.rows = vec![Row::Map(
+            keys.iter().map(|key| ((*key).into(), unit())).collect(),
+        )];
+        wire.env = None;
+        assert_eq!(
+            refused(&encoded(&wire)),
+            DecodeFailure {
+                path: vec![
+                    DataStep::Field("rows".into()),
+                    DataStep::Index(0usize.into()),
+                    DataStep::Payload("Map".into()),
+                    DataStep::Index(pair.into()),
+                    DataStep::Index(0usize.into()),
+                ],
+                cause: Box::new(cause),
+            },
+            "{keys:?}"
+        );
+    }
+}
+
+#[test]
+fn bytes_values_round_trip_and_refuse_malformed_base64_at_the_bytes_foot() {
+    let mut parent = crate::test_helper::core_shell();
+    let sample = Bytes::from(vec![0, 1, 127, 128, 255]);
+    parent.set_var(
+        "blob".into(),
+        Value::bytes(sample.clone()),
+        Binders::close(|_| Ty::bytes()),
+    );
+    let child = child(&parent);
+    assert_eq!(child.env.get("blob"), Some(&Value::bytes(sample)));
+
+    let mut wire = raw();
+    wire.rows = vec![Row::Env(vec![(
+        "blob".into(),
+        binding(wire_val(Foot::Bytes("!".into()))),
+    )])];
+    wire.env = None;
+    let mut expected = Bytes::from_base64("!").unwrap_err();
+    assert!(matches!(*expected.cause, DecodeCause::Base64(_)));
+    let mut path = binding_path(0, 0);
+    path.extend([
+        DataStep::Field("foot".into()),
+        DataStep::Payload("Bytes".into()),
+    ]);
+    expected.path = path;
+    assert_eq!(refused(&encoded(&wire)), expected);
 }
 
 #[test]
@@ -534,40 +672,36 @@ fn duplicate_environment_names_are_refused_at_the_duplicate() {
     );
 }
 
-type RawVal = Val<RawData>;
-type RawPairs = Vec<(Name, Element<RawData>)>;
-/// A node's constructor and the path to its fields.
-type NodeCase = (fn(RawPairs) -> RawVal, Vec<DataStep>);
+type RawPairs = Vec<(Name, Spanned<Val<RawData>>)>;
+/// A node's constructor and the path to its fields from `comp.item`.
+type NodeCase = (fn(RawPairs) -> CompKind<RawData>, Vec<DataStep>);
 
-/// A parent whose environment binds one closure over `val`, and the path to
-/// that `val`.
-fn parent_over(val: RawVal) -> (Marshalled, Vec<DataStep>) {
+/// A parent whose environment binds one thunk over `comp`, and the path to
+/// `comp.item`.
+fn parent_over(comp: CompKind<RawData>) -> (Marshalled, Vec<DataStep>) {
     let mut wire = raw();
     wire.rows = vec![Row::Env(vec![(
         "value".into(),
-        binding(Value::Closure {
-            tags: Vec::new(),
-            val,
+        binding(wire_val(Foot::Thunk {
+            comp: Spanned::synthetic(comp),
             env: None,
-        }),
+        })),
     )])];
     wire.env = Some(0);
     let mut path = binding_path(0, 0);
     path.extend([
-        DataStep::Payload("Closure".into()),
-        DataStep::Field("val".into()),
+        DataStep::Field("foot".into()),
+        DataStep::Payload("Thunk".into()),
+        DataStep::Field("comp".into()),
+        DataStep::Field("item".into()),
     ]);
     (encoded(&wire), path)
 }
 
 fn pairs(keys: &[&str]) -> RawPairs {
     keys.iter()
-        .map(|key| ((*key).into(), Spanned::synthetic(Val::Unit).into()))
+        .map(|key| ((*key).into(), Spanned::synthetic(Val::Unit)))
         .collect()
-}
-
-fn thunk_of(comp: CompKind<RawData>) -> RawVal {
-    Val::thunk(Arc::new(Spanned::synthetic(comp)))
 }
 
 /// The wire keeps pairs as written; admission refuses a repeated or unordered key.
@@ -575,32 +709,28 @@ fn thunk_of(comp: CompKind<RawData>) -> RawVal {
 fn nodes_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair() {
     let payload = |name: &str| DataStep::Payload(name.into());
     let field = |name: &str| DataStep::Field(name.into());
-    let comp_at = |kind: &str, label: &str| {
-        vec![payload("Thunk"), field("item"), payload(kind), field(label)]
-    };
     let cases: [NodeCase; 4] = [
         (
-            |fields| Val::Record(Node::new(fields)),
-            vec![payload("Record")],
-        ),
-        (|fields| Val::Map(Node::new(fields)), vec![payload("Map")]),
-        (
-            |opts| {
-                thunk_of(CompKind::Within {
-                    opts: Node::new(opts),
-                    body: Val::Unit,
-                })
-            },
-            comp_at("Within", "opts"),
+            |fields| CompKind::Return(Val::Record(Node::new(fields))),
+            vec![payload("Return"), payload("Record")],
         ),
         (
-            |caps| {
-                thunk_of(CompKind::Grant {
-                    caps: Node::new(caps),
-                    body: Val::Unit,
-                })
+            |fields| CompKind::Return(Val::Map(Node::new(fields))),
+            vec![payload("Return"), payload("Map")],
+        ),
+        (
+            |opts| CompKind::Within {
+                opts: Node::new(opts),
+                body: Val::Unit,
             },
-            comp_at("Grant", "caps"),
+            vec![payload("Within"), field("opts")],
+        ),
+        (
+            |caps| CompKind::Grant {
+                caps: Node::new(caps),
+                body: Val::Unit,
+            },
+            vec![payload("Grant"), field("caps")],
         ),
     ];
     for (build, prefix) in cases {
@@ -636,14 +766,12 @@ fn nodes_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair() {
 #[test]
 fn record_update_fields_repeating_a_key_are_refused_at_the_repeat() {
     let field = |key: &str| (key.into(), Spanned::synthetic(Val::Unit));
-    let update = thunk_of(CompKind::Prim(Prim::Update {
+    let update = CompKind::Prim(Prim::Update {
         base: Spanned::synthetic(Val::Unit),
         fields: Box::new([field("a"), field("b"), field("a")]),
-    }));
+    });
     let (parent, mut path) = parent_over(update);
     path.extend([
-        DataStep::Payload("Thunk".into()),
-        DataStep::Field("item".into()),
         DataStep::Payload("Prim".into()),
         DataStep::Payload("Update".into()),
         DataStep::Field("fields".into()),
@@ -660,36 +788,9 @@ fn record_update_fields_repeating_a_key_are_refused_at_the_repeat() {
 }
 
 #[test]
-fn open_closures_and_schemes_are_refused_at_their_binding_paths() {
+fn malformed_schemes_are_refused_at_their_binding_paths() {
     let mut wire = raw();
     wire.env = Some(0);
-    for (tags, val) in [
-        (Vec::new(), Val::Variable("missing".into())),
-        (vec!["tagged".into()], Val::Variable("missing".into())),
-        (
-            Vec::new(),
-            Val::list(vec![Spanned::synthetic(Val::Variable("missing".into()))]),
-        ),
-    ] {
-        wire.rows = vec![Row::Env(vec![(
-            "open".into(),
-            binding(Value::Closure {
-                tags,
-                val,
-                env: None,
-            }),
-        )])];
-        let mut path = binding_path(0, 0);
-        path.push(DataStep::Payload("Closure".into()));
-        assert_eq!(
-            refused(&encoded(&wire)),
-            DecodeFailure {
-                path,
-                cause: Box::new(DecodeCause::OpenClosure("missing".into()))
-            }
-        );
-    }
-
     for scheme in super::malformed_schemes() {
         let mut expected = crate::ty::Scheme::new(scheme.clone()).unwrap_err();
         wire.rows = vec![Row::Env(vec![(
@@ -707,26 +808,28 @@ fn open_closures_and_schemes_are_refused_at_their_binding_paths() {
 }
 
 #[test]
-fn malformed_environment_rows_are_structural_failures_at_the_row_payload() {
+fn malformed_rows_are_structural_failures_at_the_row_payload() {
     use crate::fact::{JsonShape, JsonShapeFailure};
 
-    let mut json: serde_json::Value = serde_json::from_slice(&encoded(&raw()).0).unwrap();
-    json["rows"] = serde_json::json!([{"Env": null}]);
-    let failure = refused(&Marshalled(serde_json::to_vec(&json).unwrap().into()));
-    assert_eq!(
-        failure,
-        DecodeFailure {
-            path: vec![
-                DataStep::Field("rows".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("Env".into())
-            ],
-            cause: Box::new(DecodeCause::JsonShape(JsonShapeFailure {
-                expected: vec![JsonShape::Array],
-                found: JsonShape::Null
-            })),
-        }
-    );
+    for variant in ["Env", "List", "Map"] {
+        let mut json: serde_json::Value = serde_json::from_slice(&encoded(&raw()).0).unwrap();
+        json["rows"] = serde_json::json!([{variant: null}]);
+        let failure = refused(&Marshalled(serde_json::to_vec(&json).unwrap().into()));
+        assert_eq!(
+            failure,
+            DecodeFailure {
+                path: vec![
+                    DataStep::Field("rows".into()),
+                    DataStep::Index(0usize.into()),
+                    DataStep::Payload(variant.into())
+                ],
+                cause: Box::new(DecodeCause::JsonShape(JsonShapeFailure {
+                    expected: vec![JsonShape::Array],
+                    found: JsonShape::Null
+                })),
+            }
+        );
+    }
 }
 
 #[test]
@@ -736,10 +839,10 @@ fn a_caught_failure_crosses_as_closed_record_data_including_under_err() {
     let caught = error(apply(
         &mut parent,
         &await_builtin,
-        vec![ValClos::withheld("ancestor worker")],
+        vec![Value::withheld("ancestor worker")],
     ));
     let fact = caught.fact(&parent);
-    let record = ValClos::from_datum(fact.record());
+    let record = Value::from_datum(fact.record());
     parent.set_var(
         "caught".into(),
         record.clone(),
@@ -754,29 +857,11 @@ fn a_caught_failure_crosses_as_closed_record_data_including_under_err() {
 
     let sent = child.env.get("caught").unwrap();
     assert!(matches!(sent.view(), View::Map(_)));
-    assert!(sent.parts().1.is_empty(), "a record is closed syntax");
     assert_eq!(sent, &record);
     let outcome = child.env.get("outcome").unwrap();
-    let (tags, payload) = VClosRef::from(outcome).peel_variants();
+    let (tags, payload) = outcome.peel_variants();
     assert_eq!(tags.iter().map(AsRef::as_ref).collect::<Vec<_>>(), ["err"]);
-    assert_eq!(payload.into_owned(), record);
-}
-
-#[test]
-fn builtin_delta_is_skipped_by_serde_in_both_directions() {
-    let comp: Comp = Spanned::synthetic(CompKind::Builtin {
-        builtin: "%builtin".into(),
-        args: vec!["%arg0".into()].into_boxed_slice(),
-    });
-    assert!(serde_json::to_vec(&comp).is_err());
-    let bytes = br#"{"span":null,"item":{"Builtin":{"builtin":"%builtin","args":["%arg0"]}}}"#;
-    assert!(serde_json::from_slice::<Comp>(bytes).is_err());
-    let document = JsonDocument::parse(bytes).unwrap();
-    let failure = decode_structural::<Comp>(document.root()).unwrap_err();
-    assert_eq!(failure.path, [DataStep::Field("item".into())]);
-    assert!(
-        matches!(*failure.cause, DecodeCause::UnknownTag(ref unknown) if unknown.tag == "Builtin")
-    );
+    assert_eq!(payload, &record);
 }
 
 #[test]

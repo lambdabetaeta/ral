@@ -24,10 +24,10 @@ const LAYERED: [(&str, &str); 9] = [
     ("surface", "repl"),
 ];
 
-/// Names only the engine half uses: the shell, its mooring and its value
-/// closures. Whole words, so a module-qualified or renamed path still names
+/// Names only the engine half uses: the shell, its mooring and its runtime
+/// values. Whole words, so a module-qualified or renamed path still names
 /// one; nothing else in `ral` is called `Shell`.
-const ENGINE_WORDS: [&str; 4] = ["Shell", "Mooring", "ValClos", "VClosRef"];
+const ENGINE_WORDS: [&str; 3] = ["Shell", "Mooring", "Value"];
 
 fn graph() -> Graph {
     module_graph(&workspace_root().join("ral/src"), &SKIPPED)
@@ -86,7 +86,7 @@ fn engine_words(code: &str) -> Vec<(usize, &'static str)> {
 }
 
 /// Production code outside `engine.rs`, `engine/` and `testkit.rs` names no
-/// `Shell`, `Mooring`, `ValClos` or `VClosRef`.
+/// `Shell`, `Mooring` or `Value`.
 #[test]
 fn only_the_engine_names_a_shell() {
     let src = workspace_root().join("ral/src");
@@ -108,7 +108,7 @@ fn only_the_engine_names_a_shell() {
     assert!(scanned > 0, "no source found under ral/src");
     assert!(
         violations.is_empty(),
-        "only ral/src/engine/ names a `Shell`, a `Mooring` or a value closure. Reach the \
+        "only ral/src/engine/ names a `Shell`, a `Mooring` or a runtime `Value`. Reach the \
          engine through the transport, or move the code into the engine half \
          (docs/ral-wiki/invariants/ral-is-a-dag.md):\n{}",
         violations.join("\n")
@@ -120,7 +120,7 @@ fn every_form_of_naming_a_shell_is_caught() {
     let caught = |code| engine_words(code).iter().any(|&(_, word)| word == "Shell");
     assert!(caught("use ral_core::Shell;"));
     assert!(caught("use ::ral_core::Shell;"));
-    assert!(caught("use ral_core::{\n    Value,\n    Shell,\n};"));
+    assert!(caught("use ral_core::{\n    RunIo,\n    Shell,\n};"));
     assert!(caught("use ral_core::shell::runtime::Shell as S;"));
     assert!(caught("fn f(_: &ral_core :: shell :: runtime :: Shell) {}"));
     assert!(caught(
@@ -128,16 +128,15 @@ fn every_form_of_naming_a_shell_is_caught() {
     ));
     assert!(caught("use ral_core as core;\nfn f(_: &core::Shell) {}"));
     assert!(!caught("use ral_core::shell::runtime::HookName;"));
-    assert!(!caught("use ral_core::{Value, ShellKind};"));
+    assert!(!caught("use ral_core::{RunIo, ShellKind};"));
     assert!(!caught("fn f(_: &shell::Shells) {}"));
 }
 
 #[test]
 fn an_engine_word_is_blamed_on_its_line() {
-    let code =
-        "use ral_core::{\n    Value,\n    Shell,\n};\nfn f(_: runtime::Shell, _: ValClos) {}";
+    let code = "use ral_core::{\n    RunIo,\n    Shell,\n};\nfn f(_: runtime::Shell, _: Value) {}";
     assert_eq!(
         engine_words(code),
-        [(3, "Shell"), (5, "Shell"), (5, "ValClos")]
+        [(3, "Shell"), (5, "Shell"), (5, "Value")]
     );
 }

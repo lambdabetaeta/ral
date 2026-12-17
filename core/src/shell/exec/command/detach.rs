@@ -4,9 +4,9 @@ use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
 use crate::fact::{DetachedPidFailure, LaunchFailure, Reason, Receipt};
-use crate::ir::{CommandName, ValClos};
+use crate::ir::CommandName;
 use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
-use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell};
+use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
 
 /// `detach <desc> <program> <args>`: resolve `program` as `^program` would,
 /// and return the receipt `[pid: Int, desc: String]`. The session never waits for,
@@ -14,10 +14,10 @@ use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell};
 pub(in crate::shell) fn detach(
     desc: &str,
     program: &str,
-    argv: &[ValClos],
+    argv: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     shell.check(Flag::Shell(ShellVerb::Detach), "detach")?;
     // The kernel would contain it anyway; refusing keeps the message honest.
     #[cfg(target_os = "linux")]
@@ -33,7 +33,7 @@ pub(in crate::shell) fn detach(
         let pid = command
             .prepare(argv, Ownership::Surrendered, shell)?
             .detach(&shell.scope)?;
-        Ok(ValClos::from_datum(Receipt {
+        Ok(Value::from_datum(Receipt {
             pid,
             desc: desc.into(),
         }))

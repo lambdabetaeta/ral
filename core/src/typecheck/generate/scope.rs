@@ -2,7 +2,7 @@
 
 use super::control::JoinArm;
 use super::{Expected, Generator, Owed, written};
-use crate::ir::{Comp, CompKind, Element, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
+use crate::ir::{Comp, CompKind, Fields, FieldsNode, Pattern, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::ty::{Binders, Ty};
 use crate::typecheck::builtins::{Arm, audit_record};
@@ -147,10 +147,7 @@ impl Generator {
                 let node = self.with_span(value.span, |this| {
                     this.check_option(label, &value.item, value.span, table, instance)
                 });
-                (
-                    label.clone(),
-                    Element::from(Spanned::with_span(value.span, node)),
-                )
+                (label.clone(), Spanned::with_span(value.span, node))
             })
             .collect();
         let missing: Vec<_> = table
@@ -192,10 +189,7 @@ impl Generator {
                     .into_iter()
                     .map(|(label, value)| {
                         let node = self.arm(&value.item, Arm::Named(label), value.span);
-                        (
-                            label.clone(),
-                            Element::from(Spanned::with_span(value.span, node)),
-                        )
+                        (label.clone(), Spanned::with_span(value.span, node))
                     })
                     .collect();
                 Val::Map(FieldsNode::new(nodes))
@@ -262,7 +256,7 @@ impl Generator {
                     Reason::Each { table, .. } => Reason::Declared(table),
                     _ => why.clone(),
                 };
-                Val::list((entries.shape().iter()).map(|entry| {
+                Val::list(entries.iter().map(|entry| {
                     let node = self.with_span(entry.span, |this| {
                         this.check_val(&entry.item, entry.span, elem, &each, owed)
                     });

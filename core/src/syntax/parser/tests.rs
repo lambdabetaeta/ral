@@ -1610,24 +1610,27 @@ type NestingShape = (&'static str, Guard, fn(usize) -> String);
 /// Each shape the cap bounds, written as source `d` levels deep.  A leaf
 /// operand is a level of its own, so a shape ending in one nests that much
 /// less to reach the same depth.
-const NESTING_SHAPES: [NestingShape; 10] = [
+const NESTING_SHAPES: [NestingShape; 11] = [
     ("blocks", Guard::Parser, |d| {
         format!("{}{}", "{".repeat(d), "}".repeat(d))
     }),
     ("lists", Guard::Parser, |d| {
         format!("return {}{}", "[".repeat(d), "]".repeat(d))
     }),
+    ("tags", Guard::Parser, |d| {
+        format!("return {}", "`a ".repeat(d))
+    }),
     ("list patterns", Guard::Parser, |d| {
         format!("let {}a{} = x", "[".repeat(d - 1), "]".repeat(d - 1))
     }),
     ("grouped operands", Guard::Parser, |d| {
-        format!("return $[{}1{}]", "(".repeat(d - 2), ")".repeat(d - 2))
+        format!("return $[{}1{}]", "(".repeat(d - 3), ")".repeat(d - 3))
     }),
     ("negations", Guard::Parser, |d| {
-        format!("return $[{}1]", "- ".repeat(d - 2))
+        format!("return $[{}1]", "- ".repeat(d - 3))
     }),
     ("`not`s", Guard::Parser, |d| {
-        format!("return $[{}true]", "not ".repeat(d - 2))
+        format!("return $[{}true]", "not ".repeat(d - 3))
     }),
     ("case arms", Guard::Parser, |d| {
         format!(
@@ -1647,9 +1650,9 @@ const NESTING_SHAPES: [NestingShape; 10] = [
     }),
 ];
 
-/// Exactly `NESTING_DEPTH_LIMIT` levels parse and one more is refused with the
-/// shared diagnostic, by the guard that owns the shape: the lexer's refusal is
-/// a lex error, the parser's a plain one over a token stream the lexer accepted.
+/// At `NESTING_DEPTH_LIMIT` the owning guard admits the shape, and one more is
+/// refused with the shared diagnostic: the lexer's refusal is a lex error, the
+/// parser's a plain one over a token stream the lexer accepted.
 #[test]
 fn the_nesting_cap_admits_its_limit_and_refuses_one_more() {
     use crate::syntax::{NESTING_DEPTH_LIMIT, nesting_too_deep_message};
@@ -1657,7 +1660,17 @@ fn the_nesting_cap_admits_its_limit_and_refuses_one_more() {
     crate::compile::on_compile_stack(|| {
         for (shape, guard, source) in NESTING_SHAPES {
             let at_limit = source(NESTING_DEPTH_LIMIT);
-            assert!(parse(&at_limit).is_ok(), "{shape}: the limit itself parses");
+            match guard {
+                Guard::Lexer => {
+                    assert!(
+                        lexer::lex(&at_limit).is_ok(),
+                        "{shape}: the limit itself lexes"
+                    );
+                }
+                Guard::Parser => {
+                    assert!(parse(&at_limit).is_ok(), "{shape}: the limit itself parses");
+                }
+            }
             let past = source(NESTING_DEPTH_LIMIT + 1);
             let err = parse(&past).expect_err(shape);
             assert_eq!(err.message, nesting_too_deep_message(), "{shape}");
@@ -1669,6 +1682,58 @@ fn the_nesting_cap_admits_its_limit_and_refuses_one_more() {
                 (_, kind) => panic!("{shape}: refused by the wrong guard: {kind:?}"),
             }
         }
+    });
+}
+
+#[test]
+fn sub_streams_carry_enclosing_nesting_depth() {
+    use crate::syntax::{NESTING_DEPTH_LIMIT, nesting_too_deep_message};
+    crate::compile::on_compile_stack(|| {
+        let deep_expr = format!("return {}$[{}1]", "`a ".repeat(40), "`b ".repeat(40));
+        let err = parse(&deep_expr).expect_err("tags across `$[...]` must share the cap");
+        assert_eq!(err.message, nesting_too_deep_message());
+        assert!(matches!(err.kind, ParseErrorKind::Plain { .. }));
+
+        // Exact boundary across `$[...]`: `outer` tags + `$[` + expr operand + `inner` tags + `1`.
+        let expr_budget = NESTING_DEPTH_LIMIT - 3;
+        let outer = expr_budget / 2;
+        let inner = expr_budget - outer;
+        let at_limit = format!("return {}$[{}1]", "`a ".repeat(outer), "`b ".repeat(inner));
+        assert!(
+            parse(&at_limit).is_ok(),
+            "exact boundary across `$[...]` parses"
+        );
+        let past_limit = format!(
+            "return {}$[{}1]",
+            "`a ".repeat(outer),
+            "`b ".repeat(inner + 1)
+        );
+        let err = parse(&past_limit).expect_err("one past boundary across `$[...]` must fail");
+        assert_eq!(err.message, nesting_too_deep_message());
+        assert!(matches!(err.kind, ParseErrorKind::Plain { .. }));
+
+        // Exact boundary across a string splice: `outer` tags + `"` + `!` + `{` + `inner` tags + `1`.
+        let splice_budget = NESTING_DEPTH_LIMIT - 4;
+        let outer = splice_budget / 2;
+        let inner = splice_budget - outer;
+        let at_limit = format!(
+            "return {}\"!{{return {}1}}\"",
+            "`a ".repeat(outer),
+            "`b ".repeat(inner)
+        );
+        assert!(
+            parse(&at_limit).is_ok(),
+            "exact boundary across a string splice parses"
+        );
+        let past_limit = format!(
+            "return {}\"!{{return {}1}}\"",
+            "`a ".repeat(outer),
+            "`b ".repeat(inner + 1)
+        );
+        let err =
+            parse(&past_limit).expect_err("one past boundary across a string splice must fail");
+        assert_eq!(err.message, nesting_too_deep_message());
+        assert!(matches!(err.kind, ParseErrorKind::Plain { .. }));
     });
 }
 

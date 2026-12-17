@@ -6,11 +6,10 @@ use super::Engine;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{FailureCode as _, Probe};
-use crate::ir::{ValClos, View};
 use crate::process::domain::{self, Session};
 use crate::protocol::probe::{BindingRow, CompletionNames, Grants, HandleRow, HandleStatus};
 use crate::shell::concurrency::Handle;
-use crate::shell::runtime::Shell;
+use crate::shell::runtime::{Shell, Value, View};
 
 mod fs;
 
@@ -94,7 +93,7 @@ fn binding_rows(shell: &Shell) -> Vec<BindingRow> {
         .collect()
 }
 
-fn preview(v: &ValClos) -> String {
+fn preview(v: &Value) -> String {
     const CAP: usize = 40;
     let s = v.to_string().replace('\n', " ");
     if s.chars().count() <= CAP {

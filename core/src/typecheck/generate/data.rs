@@ -2,7 +2,7 @@
 
 use super::{Generator, written};
 use crate::ir::{
-    ArithOp, BinaryOp, CommandName, CommandWord, Element, Fields, FieldsNode, Key, MapEntryV, Prim,
+    ArithOp, BinaryOp, CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim,
     Redirects, UpdateFields, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
@@ -64,7 +64,7 @@ impl Generator {
         for (key, value) in super::in_span_order(entries) {
             let (ty, node) = self.field_val(value);
             tys.insert(key.as_ref(), ty);
-            nodes.insert(key.clone(), Element::from(node));
+            nodes.insert(key.clone(), node);
         }
         let fields = entries
             .keys()
@@ -121,7 +121,7 @@ impl Generator {
                 self.with_span(value.span, |this| {
                     this.equate(value_ty, elem, Reason::MapElem);
                 });
-                (key.clone(), Element::from(node))
+                (key.clone(), node)
             })
             .collect();
         (self.u.map(elem), FieldsNode::new(nodes))
@@ -265,10 +265,6 @@ impl Generator {
         match val {
             Val::Unit => (self.u.unit(), Val::Unit),
             Val::String(v) => (self.u.string(), Val::String(v.clone())),
-            Val::Bytes(v) => (self.u.bytes(), Val::Bytes(v.clone())),
-            Val::Builtin(_) | Val::Handle(_) => {
-                unreachable!("the elaborator writes no builtin or handle")
-            }
             Val::Int(v) => (self.u.int(), Val::Int(*v)),
             Val::Float(v) => (self.u.float(), Val::Float(*v)),
             Val::Bool(v) => (self.u.bool(), Val::Bool(*v)),
@@ -310,7 +306,6 @@ impl Generator {
             Val::List(elems) => {
                 let elem = self.u.fresh_ty();
                 let nodes: Vec<_> = elems
-                    .shape()
                     .iter()
                     .map(|entry| self.list_entry(entry, false, elem))
                     .collect();

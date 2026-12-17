@@ -726,11 +726,11 @@ mod payload_presentation_tests {
                 DataStep::Field("rows".into()),
                 DataStep::Index(Count::from_u64(0)),
             ],
-            &DecodeCause::OpenClosure("x".into()),
+            &DecodeCause::UnknownBuiltin("x".into()),
         ));
         check(
             &value,
-            "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: a closure names `x`, which its row does not bind. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
+            "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: the receiving runtime has no builtin `x`; a builtin crosses by name. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
             &[],
         );
     }

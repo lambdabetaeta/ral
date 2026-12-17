@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 against: [design/exec, decisions/261212_a-commands-remnants-belong-to-its-session]
 ---
 

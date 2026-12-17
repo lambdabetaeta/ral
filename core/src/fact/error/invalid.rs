@@ -769,11 +769,7 @@ impl NumberFailure {
 impl InvalidCause {
     pub fn describe(&self) -> String {
         match self {
-            Self::Shape(shape) => format!(
-                "expected {}, got {}",
-                shape.expected.describe(),
-                shape.found.describe()
-            ),
+            Self::Shape(shape) => shape.describe(),
             Self::Arity(cause) => cause.describe(),
             Self::MissingField(name) => format!("missing required field {name:?}"),
             Self::UnknownField(field) => {
@@ -1758,7 +1754,7 @@ impl InvalidFailure {
             && matches!(self.path.as_slice(), [DataStep::Index(_)])
             && matches!(&self.cause, InvalidCause::Shape(ShapeFailure {
                 expected: Expected::AnyOf(shapes), found: Found::Unit,
-            }) if shapes.as_slice() == [ValueShape::Bool, ValueShape::Int, ValueShape::Float, ValueShape::String, ValueShape::Bytes, ValueShape::List, ValueShape::Map, ValueShape::Variant, ValueShape::Block, ValueShape::Function, ValueShape::Handle])
+            }) if shapes.as_slice() == [ValueShape::Bool, ValueShape::Int, ValueShape::Float, ValueShape::String, ValueShape::Bytes, ValueShape::List, ValueShape::Map, ValueShape::Variant, ValueShape::Block, ValueShape::Handle])
     }
 
     fn intrinsic_description(&self) -> String {
@@ -2075,7 +2071,7 @@ impl InvalidFailure {
             Found::Unit => RefusedArg::Unit,
             Found::List => RefusedArg::List,
             Found::Map => RefusedArg::Map,
-            Found::Block | Found::Function => RefusedArg::Block,
+            Found::Block => RefusedArg::Block,
             Found::Handle => RefusedArg::Handle,
             Found::Bytes => RefusedArg::Bytes,
             Found::Bool(_)
@@ -2131,9 +2127,9 @@ impl InvalidFailure {
             ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => Some("say what the work is in a few words, on one line: \"build the docs\"".into()),
             ("run", [], InvalidCause::NonData(cause)) => Some(match (cause.leaf, cause.nested) {
                 (OpaqueKind::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
-                (OpaqueKind::Block | OpaqueKind::Function, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
+                (OpaqueKind::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
                 (OpaqueKind::Handle, true) => "bind the handle with `let h = …`, and return only data",
-                (OpaqueKind::Block | OpaqueKind::Function, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
+                (OpaqueKind::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
             }.into()),
             (_, _, InvalidCause::Shape(shape)) => self.shape_advice(shape),
             ("nth", [DataStep::Index(index)], InvalidCause::Range(range)) if index.to_u64() == 0 && nonnegative_index_range(range) => Some("list indices are zero-based integers".into()),
@@ -2146,6 +2142,7 @@ impl InvalidFailure {
             (_, _, InvalidCause::Codec(CodecFailure::Utf8(cause))) => match &cause.subject {
                 Utf8Subject::CapturedOutput => Some("to keep it as bytes, pipe it: `… | from-bytes`".into()),
                 Utf8Subject::Input if self.operation == "fold-lines" => Some("from-lines decodes lossily".into()),
+                Utf8Subject::Input if self.operation == "bytes-to-string" => Some("`str $bytes` replaces invalid UTF-8 with \u{fffd}".into()),
                 Utf8Subject::Input => Some("use from-bytes to keep raw bytes".into()),
                 Utf8Subject::Path(_) => None,
             },
@@ -2963,7 +2960,7 @@ mod tool_presentation_tests {
             "exarch-context",
             "exarch-transcript",
         ] {
-            for leaf in [OpaqueKind::Block, OpaqueKind::Function, OpaqueKind::Handle] {
+            for leaf in [OpaqueKind::Block, OpaqueKind::Handle] {
                 for nested in [false, true] {
                     let value = failure(
                         operation,

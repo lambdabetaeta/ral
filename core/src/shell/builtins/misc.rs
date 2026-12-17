@@ -12,10 +12,8 @@ use crate::fact::{
 };
 use crate::fact::{ErrorFact, ErrorRecord};
 use crate::io::SourceReader;
-use crate::ir::{ValClos, View};
 use crate::process::Scope;
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell};
+use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View, invalid};
 use crate::site::{Silent, site};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader};
@@ -24,14 +22,14 @@ const CLEAR_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 /// `ESC c` (RIS): a terminal reset that leaves stty modes untouched.
 const RESET_SEQ: &[u8] = b"\x1bc";
 
-pub(super) fn builtin_clear(_args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_clear(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
     shell.write_stdout(CLEAR_SEQ)?;
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
-pub(super) fn builtin_reset(_args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
     shell.write_stdout(RESET_SEQ)?;
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 fn exit_status(n: i64) -> Result<u8, Error> {
@@ -47,7 +45,7 @@ fn exit_status(n: i64) -> Result<u8, Error> {
     })
 }
 
-fn raise(args: &[ValClos]) -> Result<Break, Error> {
+fn raise(args: &[Value]) -> Result<Break, Error> {
     let value = args.first().ok_or_else(|| {
         invalid(
             "raise",
@@ -67,7 +65,7 @@ fn raise(args: &[ValClos]) -> Result<Break, Error> {
 
 /// A record is plain data: whatever its origin, raising it is the program's
 /// own claim.
-fn claimed_fact(value: &ValClos) -> Result<ErrorFact, Error> {
+fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
     let data = FOValue::try_from(value)
         .map_err(|error| invalid("raise", InvalidCause::NonData(error.into())))?;
     if matches!(datum::field::<i64>(&data, "status"), Ok(0)) {
@@ -78,7 +76,7 @@ fn claimed_fact(value: &ValClos) -> Result<ErrorFact, Error> {
         .map_err(|why| invalid("raise", InvalidCause::Decode(why)))
 }
 
-pub(super) fn builtin_fail(args: &[ValClos]) -> Break {
+pub(super) fn builtin_fail(args: &[Value]) -> Break {
     match args.first() {
         Some(value) => match value.view() {
             View::String(message) => Error::new(Reason::raised(message.to_string())).into(),
@@ -97,11 +95,11 @@ pub(super) fn builtin_fail(args: &[ValClos]) -> Break {
     }
 }
 
-pub(super) fn builtin_raise(args: &[ValClos]) -> Break {
+pub(super) fn builtin_raise(args: &[Value]) -> Break {
     raise(args).unwrap_or_else(Break::from)
 }
 
-pub(super) fn builtin_exit(args: &[ValClos], _env: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_exit(args: &[Value], _env: &mut Shell) -> Settled<Value> {
     let View::Int(n) = args[0].view() else {
         return Err(args[0]
             .expected("exit", Expected::Shape(ValueShape::Int))
@@ -121,17 +119,13 @@ pub(super) fn builtin_exit(args: &[ValClos], _env: &mut Shell) -> Settled<ValClo
 /// table fixes the return type.
 #[allow(
     clippy::unnecessary_wraps,
-    reason = "builtin dispatched through the fn-pointer table in builtins.rs; the uniform `Settled<ValClos>` return is fixed by the registry, not by this body."
+    reason = "builtin dispatched through the fn-pointer table in builtins.rs; the uniform `Settled<Value>` return is fixed by the registry, not by this body."
 )]
-pub fn builtin_surface(
-    args: &[ValClos],
-    mooring: &Mooring,
-    _shell: &mut Shell,
-) -> Settled<ValClos> {
+pub fn builtin_surface(args: &[Value], mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
     if let Some(event) = args.first() {
         mooring.surface(event);
     }
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 /// `surface`'s plain-text sibling: one diagnostic line to the stderr sink,
@@ -139,16 +133,16 @@ pub fn builtin_surface(
 ///
 /// A builtin rather than fd plumbing — ral has no `1>&2` for a diagnostic to
 /// borrow the byte channel through, and a diagnostic never was a payload.
-pub(super) fn builtin_warn(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut line = args[0].as_str("warn")?.to_owned();
     line.push('\n');
     shell.write_stderr(line.as_bytes())?;
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 // Opens the controlling terminal rather than using the shell's stdio, so the
 // prompt still reaches the user under redirection.
-pub(super) fn builtin_ask(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
     let prompt = args.first().ok_or_else(|| {
         invalid(
             "ask",
@@ -186,7 +180,7 @@ pub(super) fn builtin_ask(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
         return Err(Error::new(Reason::State(Box::new(StateFailure::TerminalEof))).into());
     }
     line.truncate(crate::io::without_terminator(line.as_bytes()).len());
-    Ok(ValClos::string(line))
+    Ok(Value::string(line))
 }
 
 /// One line with its terminator; empty at EOF or once `scope` carries a cause.
@@ -235,28 +229,28 @@ mod tests {
         }))
     }
 
-    fn with_status(record: &ValClos, status: i64) -> ValClos {
+    fn with_status(record: &Value, status: i64) -> Value {
         let View::Map(map) = record.view() else {
             panic!("a record is a map")
         };
-        ValClos::map(map.iter().map(|(key, value)| {
+        Value::map(map.iter().map(|(key, value)| {
             let value = if key == "status" {
-                ValClos::int(status)
+                Value::int(status)
             } else {
-                value.into_owned()
+                value.clone()
             };
             (key.to_string(), value)
         }))
     }
 
-    fn raise_record(record: ValClos) -> Error {
+    fn raise_record(record: Value) -> Error {
         match builtin_raise(&[record]) {
             Break::Error(e) => e,
             other @ Break::Escape(_) => panic!("expected an error, got {other:?}"),
         }
     }
 
-    fn refusal(args: &[ValClos]) -> InvalidCause {
+    fn refusal(args: &[Value]) -> InvalidCause {
         match builtin_raise(args) {
             Break::Error(Error {
                 reason: Reason::Invalid(failure),
@@ -269,7 +263,7 @@ mod tests {
     #[test]
     fn exit_takes_an_int_not_numeric_text() {
         let mut shell = crate::test_helper::core_shell();
-        match builtin_exit(&[ValClos::string("3")], &mut shell) {
+        match builtin_exit(&[Value::string("3")], &mut shell) {
             Err(Break::Error(e)) => assert!(
                 matches!(e.reason, Reason::Invalid(failure) if matches!(failure.cause, InvalidCause::Shape(_)))
             ),
@@ -281,7 +275,7 @@ mod tests {
     fn exit_refuses_a_status_outside_one_byte() {
         let mut shell = crate::test_helper::core_shell();
         for status in [-1, 256] {
-            let Err(Break::Error(error)) = builtin_exit(&[ValClos::int(status)], &mut shell) else {
+            let Err(Break::Error(error)) = builtin_exit(&[Value::int(status)], &mut shell) else {
                 panic!("exit {status} must refuse");
             };
             assert!(
@@ -292,7 +286,7 @@ mod tests {
         }
         for status in [0, 255] {
             assert!(matches!(
-                builtin_exit(&[ValClos::int(i64::from(status))], &mut shell),
+                builtin_exit(&[Value::int(i64::from(status))], &mut shell),
                 Err(Break::Escape(Escape::Exit(code))) if code == status
             ));
         }
@@ -300,11 +294,11 @@ mod tests {
 
     #[test]
     fn fail_takes_text_and_refuses_records() {
-        let Break::Error(error) = builtin_fail(&[ValClos::string("boom")]) else {
+        let Break::Error(error) = builtin_fail(&[Value::string("boom")]) else {
             panic!()
         };
         assert_eq!(error.reason, Reason::raised("boom"));
-        let Break::Error(error) = builtin_fail(&[ValClos::from_datum(
+        let Break::Error(error) = builtin_fail(&[Value::from_datum(
             caught(tool(Failure::Exited(3)), "tool").record(),
         )]) else {
             panic!()
@@ -364,11 +358,12 @@ mod tests {
             Reason::Invariant(Box::new(
                 crate::fact::InvariantFailure::AppliedUnforcedValue(ValueShape::Int),
             )),
+            Reason::Invariant(Box::new(crate::fact::InvariantFailure::UnappliedFunction)),
             Reason::Cancelled,
             Reason::TimedOut,
         ] {
             let record = caught(reason, "tool").record();
-            let error = raise_record(ValClos::from_datum(record.clone()));
+            let error = raise_record(Value::from_datum(record.clone()));
             assert_eq!(error.fact(&shell), record.claim());
         }
     }
@@ -377,7 +372,7 @@ mod tests {
     fn raise_of_a_hand_built_record_is_its_claim() {
         let shell = crate::test_helper::core_shell();
         let record = hand_built("nope", 3, "claimed");
-        let error = raise_record(ValClos::from_datum(record.clone()));
+        let error = raise_record(Value::from_datum(record.clone()));
         assert_eq!(error.reason, claim("nope", 3));
         assert_eq!(error.failure_code().get(), 3);
         assert_eq!(error.fact(&shell), record.claim());
@@ -387,7 +382,7 @@ mod tests {
     fn a_caught_record_is_raised_as_a_claim_of_its_message() {
         let shell = crate::test_helper::core_shell();
         let fact = caught(tool(Failure::Exited(3)), "wrapper");
-        let error = raise_record(ValClos::from_datum(fact.record()));
+        let error = raise_record(Value::from_datum(fact.record()));
         assert_eq!(error.reason, claim(&fact.describe(), 3));
         assert_eq!(error.fact(&shell).frame(), "wrapper");
     }
@@ -395,13 +390,13 @@ mod tests {
     #[test]
     fn a_modified_record_is_raised_with_its_new_status() {
         let fact = caught(tool(Failure::Exited(3)), "wrapper");
-        let error = raise_record(with_status(&ValClos::from_datum(fact.record()), 5));
+        let error = raise_record(with_status(&Value::from_datum(fact.record()), 5));
         assert_eq!(error.reason, claim(&fact.describe(), 5));
     }
 
     #[test]
     fn raise_refuses_status_zero_with_advice_to_return() {
-        let record = ValClos::from_datum(hand_built("nope", 1, "tool"));
+        let record = Value::from_datum(hand_built("nope", 1, "tool"));
         assert_eq!(
             refusal(&[with_status(&record, 0)]),
             InvalidCause::ZeroStatus
@@ -410,7 +405,7 @@ mod tests {
 
     #[test]
     fn raise_refuses_a_status_above_one_byte() {
-        let record = ValClos::from_datum(hand_built("nope", 1, "tool"));
+        let record = Value::from_datum(hand_built("nope", 1, "tool"));
         assert!(matches!(
             refusal(&[with_status(&record, 256)]),
             InvalidCause::Decode(_)
@@ -421,7 +416,7 @@ mod tests {
     fn raise_of_a_negative_external_exit_keeps_the_status_its_record_reports() {
         for raw in [-1, i32::MIN, -1_073_741_790] {
             let record = caught(tool(Failure::Exited(raw)), "tool").record();
-            let error = raise_record(ValClos::from_datum(record.clone()));
+            let error = raise_record(Value::from_datum(record.clone()));
             assert_eq!(error.failure_code(), record.status);
         }
     }
@@ -429,12 +424,12 @@ mod tests {
     #[test]
     fn raise_decode_and_nondata_failures_do_not_become_raised_text() {
         assert!(matches!(refusal(&[]), InvalidCause::Arity(_)));
-        let block = crate::ir::block_over(&crate::ir::Env::new());
+        let block = crate::shell::runtime::block_over(&crate::shell::runtime::Env::EMPTY);
         assert!(matches!(
-            refusal(&[ValClos::list(vec![block])]),
+            refusal(&[Value::list(vec![block])]),
             InvalidCause::NonData(crate::fact::NonData { nested: true, .. })
         ));
-        assert!(matches!(refusal(&[ValClos::UNIT]), InvalidCause::Decode(_)));
+        assert!(matches!(refusal(&[Value::UNIT]), InvalidCause::Decode(_)));
         assert!(matches!(
             builtin_fail(&[]),
             Break::Error(Error {
@@ -480,7 +475,7 @@ mod tests {
                 .contains(", use at \"admission.ral\":2:1")
         );
         let record = error.fact(&shell).record();
-        let raised = raise_record(ValClos::from_datum(record.clone()));
+        let raised = raise_record(Value::from_datum(record.clone()));
         assert_eq!(raised.fact(&shell), record.claim());
         assert!(raised.witness().is_none());
         assert_eq!(raised.hints(), []);

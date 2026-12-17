@@ -37,9 +37,9 @@ use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;
 use std::sync::Arc;
 
-/// The thunk a case arm forces: its literal block, or a thunk in hand.
-pub fn case_arm_val(arm: &CaseArm) -> &Val {
-    &arm.body.item
+/// The computation a case arm runs: its unwrapped literal lambda, or a forced value.
+pub fn case_arm_comp(arm: &CaseArm) -> &Comp {
+    &arm.body
 }
 
 /// The arguments of a call — an `Exec`'s argv or an `App`'s — in order,

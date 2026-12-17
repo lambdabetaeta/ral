@@ -1,4 +1,4 @@
-//! The first-order vocabulary: data all the way down, knowing no `ValClos`.
+//! The first-order vocabulary: data all the way down, with no thunks or handles.
 //!
 //! [`FOValue`] is first-order because no arm holds anything but data; [`datum`]
 //! types the protocol's payloads through it. Its containers drop in a loop,
@@ -323,7 +323,6 @@ impl FOValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opaque {
     Block,
-    Function,
     Handle,
 }
 
@@ -334,7 +333,6 @@ impl Opaque {
     pub fn placeholder(self) -> FOValue {
         let kind = match self {
             Self::Block => "block",
-            Self::Function => "function",
             Self::Handle => "handle",
         };
         datum::tag(
@@ -350,7 +348,6 @@ impl std::fmt::Display for Opaque {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Block => "a block",
-            Self::Function => "a function",
             Self::Handle => "a handle",
         })
     }

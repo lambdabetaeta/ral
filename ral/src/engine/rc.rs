@@ -23,7 +23,7 @@ use ral_core::shell::runtime::{
     DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Mooring, Settled,
 };
 use ral_core::text::code;
-use ral_core::{MapRef, RegisterError, Shell, VClosRef, View, io::terminal};
+use ral_core::{MapRef, RegisterError, Shell, Value, View, io::terminal};
 
 use super::install;
 use crate::protocol::rc::{Keymap, OutputTheme, RcSettings, Surface};
@@ -63,7 +63,7 @@ fn not_applied(refusal: impl std::fmt::Display) -> String {
 }
 
 /// A setting's payload, or `None` for `` `inherit ``.
-fn decode_setting(value: VClosRef<'_>) -> Option<VClosRef<'_>> {
+fn decode_setting(value: &Value) -> Option<&Value> {
     match value.view() {
         View::Variant { label, .. } if label.as_ref() == "inherit" => None,
         View::Variant { label, payload } if label.as_ref() == "set" => Some(payload),
@@ -116,7 +116,7 @@ impl RcPlan {
                     plan.handlers = m
                         .iter()
                         .map(|(name, f)| {
-                            HandlerEntry::vet(name.to_string(), f.into_owned())
+                            HandlerEntry::vet(name.to_string(), f.clone())
                                 .map_err(|e| refuse(format!("handler '{name}': {}", e.describe())))
                         })
                         .collect::<Result<_, _>>()?;
@@ -198,11 +198,11 @@ impl RcPlan {
 /// rc's key and the hook's name are one word.
 fn block_hook(
     hook: &str,
-    block: VClosRef<'_>,
+    block: &Value,
     policy: DefaultPolicy,
 ) -> Result<(HookName, Hook), String> {
     let name = HookName::session(hook);
-    Hook::vet(&name, block.into_owned(), HookSig::Block, policy)
+    Hook::vet(&name, block.clone(), HookSig::Block, policy)
         .map(|vetted| (name, vetted))
         .map_err(|e| refuse(format!("'{hook}': {e}")))
 }
@@ -340,7 +340,6 @@ pub(super) fn rc() -> Option<(UserFile, String)> {
 mod tests {
     use super::*;
 
-    use ral_core::ValClos;
     use ral_core::fact::{InvalidCause, Reason};
     use ral_core::io::ansi::YELLOW;
     use ral_core::shell::runtime::Break;
@@ -357,7 +356,7 @@ mod tests {
 
     /// The rc `rc_src`, checked and run on `shell`: its staged `let`s and
     /// its record.
-    fn rc_map(shell: &mut Shell, rc_src: &str) -> (Staged, ValClos) {
+    fn rc_map(shell: &mut Shell, rc_src: &str) -> (Staged, Value) {
         let (scope, value) = ral_core::shell::load::stage_session(
             &Mooring::adrift(),
             shell,
@@ -370,13 +369,13 @@ mod tests {
         (scope, value)
     }
 
-    fn decode(pairs: &ValClos) -> Result<RcPlan, String> {
+    fn decode(pairs: &Value) -> Result<RcPlan, String> {
         RcPlan::decode(pairs.as_map("test rc").expect("a written record"))
     }
 
     /// Decode then commit, as the boot hook does.
     fn commit(
-        (scope, pairs): (Staged, ValClos),
+        (scope, pairs): (Staged, Value),
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Result<RcSettings, String> {
@@ -619,7 +618,7 @@ mod tests {
         let mut shell = apply_rc(&rc_source(&[("env", "[:, GREETING: 'hello']")]));
         assert_eq!(
             crate::testkit::eval(&mut shell, "!{env}[GREETING]"),
-            ValClos::string("hello")
+            Value::string("hello")
         );
         assert!(shell.scope_lookup("GREETING").is_none());
         assert!(!typecheck_against_session(&shell, "$GREETING").is_empty());
@@ -785,7 +784,7 @@ mod tests {
         assert!(!shell.has_handler("foo"));
     }
 
-    fn theme_source(value: &str) -> ValClos {
+    fn theme_source(value: &str) -> Value {
         let source = ral_core::test_helper::rc_source(&[("theme", value)]);
         let mut shell = ral_core::test_helper::core_shell();
         let value = ral_core::shell::load::evaluate_closed(
@@ -799,7 +798,7 @@ mod tests {
         let View::Map(rc) = value.view() else {
             panic!("a checked rc returns a map");
         };
-        rc.get("theme").unwrap().into_owned()
+        rc.get("theme").unwrap().clone()
     }
 
     #[test]

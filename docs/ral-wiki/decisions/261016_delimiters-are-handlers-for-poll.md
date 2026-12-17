@@ -1,8 +1,8 @@
 ---
 status: active
-amended_by: [decisions/261020_gather, decisions/261105_the-error-record, decisions/261112_runtime-values-are-value-closures]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+amended_by: [decisions/261020_gather, decisions/261105_the-error-record]
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 anchors: [Escape, Stop, Break::stopped, Break::rank, final_poll, Shell::poll, Shell::scope, Mooring::home, convert_own_stop, StageObservation::names, Frame::Try, Frame::Cleanup, ExitCode]
 ---
 

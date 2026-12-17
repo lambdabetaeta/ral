@@ -1,13 +1,14 @@
-use crate::data::Bytes;
 use crate::fact::{DataStep, DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
 use crate::ir::{
-    ArithOp, BinaryOp, Binding, CaseArm, CommandName, CommandWord, Comp, CompKind, Env, Exec,
-    Fields, Key, MapEntryV, Mentions, Module, Node, Pattern, Phrase, Prim, Redirects, StderrTarget,
-    StdinSource, Toplevel, Val, ValClos, ValListElem, WriteMode,
+    ArithOp, BinaryOp, CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, Fields, Key,
+    MapEntryV, Mentions, Module, Node, Pattern, Phrase, Prim, Redirects, StderrTarget, StdinSource,
+    Toplevel, Val, ValListElem, WriteMode,
 };
 use crate::marshal::{self, Marshalled};
 use crate::shell::grant::SpawnGrant;
+use crate::shell::runtime::{Binding, Env, Value, View};
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
+use crate::syntax::NESTING_DEPTH_LIMIT;
 use crate::ty::{Binders, CompTy, RawGraph, RawSite, Scheme, Site, Ty, UnitId, ValIx, ValShape};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -24,8 +25,13 @@ fn index(n: usize) -> DataStep {
     DataStep::Index(n.into())
 }
 
-fn bytes() -> Val {
-    Val::Bytes(vec![0, 1, 127, 128, 255].into())
+/// A valid two-field record whose pair array can be reversed in JSON to trigger
+/// `DecodeCause::UnorderedField("a")` at any IR value position.
+fn probe() -> Val {
+    Val::Record(Node::new(Fields::from([
+        ("a".into(), Spanned::synthetic(Val::Unit)),
+        ("b".into(), Spanned::synthetic(Val::Unit)),
+    ])))
 }
 
 fn comp(item: CompKind) -> Arc<Comp> {
@@ -56,31 +62,31 @@ fn module(phrases: Vec<Spanned<Phrase>>) -> Arc<Module> {
 }
 
 fn closed() -> Arc<Scheme> {
-    Binders::close(|_| Ty::bytes())
+    Binders::close(|_| Ty::unit())
 }
 
 fn definition() -> Spanned<Phrase> {
     Spanned::synthetic(Phrase::Define {
-        pattern: Arc::new(Pattern::Name("bytes".into())),
-        comp: ret(bytes()),
-        schemes: vec![("bytes".into(), closed())],
+        pattern: Arc::new(Pattern::Name("probe".into())),
+        comp: ret(probe()),
+        schemes: vec![("probe".into(), closed())],
     })
 }
 
-fn envelope(value: &Val) -> Json {
+fn envelope(body: &Comp) -> Json {
     let parent = crate::test_helper::core_shell()
         .marshal(&SpawnGrant::Inherit)
         .unwrap();
     let mut document: Json = serde_json::from_slice(&parent.0).unwrap();
     document["rows"] = json!([{"Env": [["ir", {
-        "value": {"Closure": {"tags": [], "val": value, "env": null}},
+        "value": {"tags": [], "foot": {"Thunk": {"comp": body, "env": null}}},
         "scheme": null
     }]]}]);
     document["env"] = json!(0);
     document
 }
 
-fn value_path() -> Vec<DataStep> {
+fn comp_path() -> Vec<DataStep> {
     vec![
         field("rows"),
         index(0),
@@ -88,17 +94,21 @@ fn value_path() -> Vec<DataStep> {
         index(0),
         index(1),
         field("value"),
-        payload("Closure"),
-        field("val"),
+        field("foot"),
+        payload("Thunk"),
+        field("comp"),
     ]
 }
 
-fn replace(document: &mut Json, path: &[DataStep], value: Json) {
-    let target = path.iter().fold(document, |value, step| match step {
+fn target_mut<'a>(document: &'a mut Json, path: &[DataStep]) -> &'a mut Json {
+    path.iter().fold(document, |value, step| match step {
         DataStep::Field(name) | DataStep::Payload(name) => value.get_mut(name).unwrap(),
         DataStep::Index(n) => value.get_mut(usize::try_from(n.to_u64()).unwrap()).unwrap(),
-    });
-    *target = value;
+    })
+}
+
+fn replace(document: &mut Json, path: &[DataStep], value: Json) {
+    *target_mut(document, path) = value;
 }
 
 fn refused(document: &Json) -> DecodeFailure {
@@ -117,49 +127,73 @@ fn refused(document: &Json) -> DecodeFailure {
     failure.cause
 }
 
-fn refuses_bytes(value: Val, inside: Vec<DataStep>) {
-    let mut document = envelope(&value);
-    let before = ret(value);
-    assert_eq!(round_trip(before.clone()), before);
-    let mut path = value_path();
+fn refuses_comp_probe(item: CompKind, inside: Vec<DataStep>) {
+    let body = comp(item);
+    let mut document = envelope(&body);
+    assert_eq!(round_trip(body.clone()), body);
+    let mut path = comp_path();
+    path.push(field("item"));
     path.extend(inside);
-    path.push(payload("Bytes"));
-    replace(&mut document, &path, json!("!"));
-    let mut expected = Bytes::from_base64("!").unwrap_err();
-    assert!(matches!(*expected.cause, DecodeCause::Base64(_)));
-    expected.path = path;
-    assert_eq!(refused(&document), expected);
+    path.push(payload("Record"));
+    target_mut(&mut document, &path)
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    path.extend([index(1), index(0)]);
+    assert_eq!(
+        refused(&document),
+        DecodeFailure {
+            path,
+            cause: Box::new(DecodeCause::UnorderedField("a".into())),
+        }
+    );
 }
 
-fn refuses_comp_bytes(item: CompKind, inside: Vec<DataStep>) {
-    let mut path = vec![payload("Thunk"), field("item")];
+fn refuses_val_probe(value: Val, inside: Vec<DataStep>) {
+    let mut path = vec![payload("Return")];
     path.extend(inside);
-    refuses_bytes(Val::thunk(comp(item)), path);
+    refuses_comp_probe(CompKind::Return(value), path);
+}
+
+fn thunk_comp(value: &Value) -> &Arc<Comp> {
+    let View::Thunk { comp, .. } = value.view() else {
+        panic!("expected a thunk");
+    };
+    comp
 }
 
 #[test]
-fn malformed_byte_literals_are_typed_refusals_at_complete_value_paths() {
-    refuses_bytes(bytes(), Vec::new());
+fn malformed_record_probes_are_typed_refusals_at_complete_value_paths() {
+    refuses_val_probe(probe(), Vec::new());
     for (value, path) in [
         (
-            Val::list(vec![Spanned::synthetic(bytes())]),
+            Val::List(Box::new([Spanned::synthetic(probe())])),
             vec![payload("List"), index(0), field("item")],
         ),
         (
-            Val::record(vec![("a".into(), Spanned::synthetic(bytes()))]),
+            Val::Record(Node::new(Fields::from([(
+                "x".into(),
+                Spanned::synthetic(probe()),
+            )]))),
             vec![payload("Record"), index(0), index(1), field("item")],
         ),
         (
-            Val::map(vec![("a".into(), Spanned::synthetic(bytes()))]),
+            Val::Map(Node::new(Fields::from([(
+                "x".into(),
+                Spanned::synthetic(probe()),
+            )]))),
             vec![payload("Map"), index(0), index(1), field("item")],
+        ),
+        (
+            Val::thunk(ret(probe())),
+            vec![payload("Thunk"), field("item"), payload("Return")],
         ),
         (
             Val::Variant {
                 label: "nested".into(),
-                payload: Box::new(Val::list(vec![Spanned::synthetic(Val::map(vec![(
-                    "a".into(),
-                    Spanned::synthetic(bytes()),
-                )]))])),
+                payload: Box::new(Val::List(Box::new([Spanned::synthetic(Val::Map(
+                    Node::new(Fields::from([("x".into(), Spanned::synthetic(probe()))])),
+                ))]))),
             },
             vec![
                 payload("Variant"),
@@ -174,21 +208,21 @@ fn malformed_byte_literals_are_typed_refusals_at_complete_value_paths() {
             ],
         ),
     ] {
-        refuses_bytes(value, path);
+        refuses_val_probe(value, path);
     }
 }
 
 #[test]
-fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
-    let b = || Spanned::synthetic(bytes());
+fn computation_fields_admit_nested_probes_before_constructing_a_closure() {
+    let p = || Spanned::synthetic(probe());
     let unit = || ret(Val::Unit);
     let cases = vec![
-        (CompKind::Return(bytes()), vec![payload("Return")]),
-        (CompKind::Force(bytes()), vec![payload("Force")]),
+        (CompKind::Return(probe()), vec![payload("Return")]),
+        (CompKind::Force(probe()), vec![payload("Force")]),
         (
             CompKind::Lam {
                 param: "x".into(),
-                body: ret(bytes()),
+                body: ret(probe()),
             },
             vec![
                 payload("Lam"),
@@ -199,7 +233,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::Bind {
-                comp: ret(bytes()),
+                comp: ret(probe()),
                 pattern: Arc::new(Pattern::Name("x".into())),
                 rest: unit(),
             },
@@ -214,7 +248,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
             CompKind::Bind {
                 comp: unit(),
                 pattern: Arc::new(Pattern::Name("x".into())),
-                rest: ret(bytes()),
+                rest: ret(probe()),
             },
             vec![
                 payload("Bind"),
@@ -225,7 +259,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::Seq {
-                first: ret(bytes()),
+                first: ret(probe()),
                 rest: unit(),
             },
             vec![
@@ -238,7 +272,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Seq {
                 first: unit(),
-                rest: ret(bytes()),
+                rest: ret(probe()),
             },
             vec![
                 payload("Seq"),
@@ -249,7 +283,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::App {
-                head: ret(bytes()),
+                head: ret(probe()),
                 args: Box::new([]),
             },
             vec![
@@ -262,17 +296,17 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::App {
                 head: unit(),
-                args: Box::new([b()]),
+                args: Box::new([p()]),
             },
             vec![payload("App"), field("args"), index(0), field("item")],
         ),
         (
-            CompKind::Capture(ret(bytes())),
+            CompKind::Capture(ret(probe())),
             vec![payload("Capture"), field("item"), payload("Return")],
         ),
         (
             CompKind::Pipeline {
-                stages: vec![unit(), ret(bytes())],
+                stages: vec![unit(), ret(probe())],
             },
             vec![
                 payload("Pipeline"),
@@ -285,7 +319,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Rec {
                 group: Node::new(
-                    vec![("a".into(), unit()), ("b".into(), ret(bytes()))].into_boxed_slice(),
+                    vec![("a".into(), unit()), ("b".into(), ret(probe()))].into_boxed_slice(),
                 ),
                 index: 0,
             },
@@ -300,31 +334,41 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
         (
             CompKind::If {
-                cond: b(),
-                then: Spanned::synthetic(Val::Unit),
-                else_: Spanned::synthetic(Val::Unit),
+                cond: p(),
+                then: unit(),
+                else_: unit(),
             },
             vec![payload("If"), field("cond"), field("item")],
         ),
         (
             CompKind::If {
                 cond: Spanned::synthetic(Val::Unit),
-                then: b(),
-                else_: Spanned::synthetic(Val::Unit),
+                then: ret(probe()),
+                else_: unit(),
             },
-            vec![payload("If"), field("then"), field("item")],
+            vec![
+                payload("If"),
+                field("then"),
+                field("item"),
+                payload("Return"),
+            ],
         ),
         (
             CompKind::If {
                 cond: Spanned::synthetic(Val::Unit),
-                then: Spanned::synthetic(Val::Unit),
-                else_: b(),
+                then: unit(),
+                else_: ret(probe()),
             },
-            vec![payload("If"), field("else_"), field("item")],
+            vec![
+                payload("If"),
+                field("else_"),
+                field("item"),
+                payload("Return"),
+            ],
         ),
         (
             CompKind::Case {
-                scrutinee: b(),
+                scrutinee: p(),
                 arms: Vec::new(),
             },
             vec![payload("Case"), field("scrutinee"), field("item")],
@@ -334,7 +378,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
                 scrutinee: Spanned::synthetic(Val::Unit),
                 arms: vec![CaseArm {
                     tag: Spanned::synthetic("a".into()),
-                    body: b(),
+                    body: ret(probe()),
                 }],
             },
             vec![
@@ -343,11 +387,12 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
                 index(0),
                 field("body"),
                 field("item"),
+                payload("Return"),
             ],
         ),
         (
             CompKind::Try {
-                body: bytes(),
+                body: probe(),
                 handler: Val::Unit,
             },
             vec![payload("Try"), field("body")],
@@ -355,13 +400,13 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Try {
                 body: Val::Unit,
-                handler: bytes(),
+                handler: probe(),
             },
             vec![payload("Try"), field("handler")],
         ),
         (
             CompKind::Guard {
-                acquire: bytes(),
+                acquire: probe(),
                 body: Val::Unit,
                 release: Val::Unit,
             },
@@ -370,7 +415,7 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Guard {
                 acquire: Val::Unit,
-                body: bytes(),
+                body: probe(),
                 release: Val::Unit,
             },
             vec![payload("Guard"), field("body")],
@@ -379,13 +424,13 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
             CompKind::Guard {
                 acquire: Val::Unit,
                 body: Val::Unit,
-                release: bytes(),
+                release: probe(),
             },
             vec![payload("Guard"), field("release")],
         ),
         (
             CompKind::Within {
-                opts: Node::new(Fields::unit("a".into(), b().into())),
+                opts: Node::new(Fields::from([("a".into(), p())])),
                 body: Val::Unit,
             },
             vec![
@@ -399,13 +444,13 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Within {
                 opts: Node::new(Fields::new()),
-                body: bytes(),
+                body: probe(),
             },
             vec![payload("Within"), field("body")],
         ),
         (
             CompKind::Grant {
-                caps: Node::new(Fields::unit("a".into(), b().into())),
+                caps: Node::new(Fields::from([("a".into(), p())])),
                 body: Val::Unit,
             },
             vec![
@@ -419,13 +464,13 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Grant {
                 caps: Node::new(Fields::new()),
-                body: bytes(),
+                body: probe(),
             },
             vec![payload("Grant"), field("body")],
         ),
         (
             CompKind::Spawn {
-                title: Some(b()),
+                title: Some(p()),
                 body: Val::Unit,
             },
             vec![payload("Spawn"), field("title"), field("item")],
@@ -433,21 +478,21 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         (
             CompKind::Spawn {
                 title: None,
-                body: bytes(),
+                body: probe(),
             },
             vec![payload("Spawn"), field("body")],
         ),
         (
-            CompKind::Audit { body: bytes() },
+            CompKind::Audit { body: probe() },
             vec![payload("Audit"), field("body")],
         ),
         (
-            CompKind::Gather { body: bytes() },
+            CompKind::Gather { body: probe() },
             vec![payload("Gather"), field("body")],
         ),
         (
             CompKind::Redirect {
-                body: ret(bytes()),
+                body: ret(probe()),
                 redirects: Redirects::default(),
             },
             vec![
@@ -459,33 +504,33 @@ fn computation_fields_admit_nested_bytes_before_constructing_a_closure() {
         ),
     ];
     for (item, path) in cases {
-        refuses_comp_bytes(item, path);
+        refuses_comp_probe(item, path);
     }
 }
 
 #[test]
 fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
-    let b = || Spanned::synthetic(bytes());
+    let p = || Spanned::synthetic(probe());
     let cases = vec![
         (
-            Prim::Binary(BinaryOp::Arith(ArithOp::Add), bytes(), Val::Unit),
+            Prim::Binary(BinaryOp::Arith(ArithOp::Add), probe(), Val::Unit),
             vec![payload("Binary"), index(1)],
         ),
         (
-            Prim::Binary(BinaryOp::Arith(ArithOp::Add), Val::Unit, bytes()),
+            Prim::Binary(BinaryOp::Arith(ArithOp::Add), Val::Unit, probe()),
             vec![payload("Binary"), index(2)],
         ),
-        (Prim::Negate(bytes()), vec![payload("Negate")]),
-        (Prim::Not(bytes()), vec![payload("Not")]),
-        (Prim::Render(bytes()), vec![payload("Render")]),
-        (Prim::Decode(bytes()), vec![payload("Decode")]),
+        (Prim::Negate(probe()), vec![payload("Negate")]),
+        (Prim::Not(probe()), vec![payload("Not")]),
+        (Prim::Render(probe()), vec![payload("Render")]),
+        (Prim::Decode(probe()), vec![payload("Decode")]),
         (
-            Prim::Concat(Box::new([Val::Unit, bytes()])),
+            Prim::Concat(Box::new([Val::Unit, probe()])),
             vec![payload("Concat"), index(1)],
         ),
         (
             Prim::Index {
-                target: bytes(),
+                target: probe(),
                 key: Spanned::synthetic(Key::Position(0)),
             },
             vec![payload("Index"), field("target")],
@@ -493,7 +538,7 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
         (
             Prim::Index {
                 target: Val::Unit,
-                key: Spanned::synthetic(Key::Data(bytes())),
+                key: Spanned::synthetic(Key::Data(probe())),
             },
             vec![
                 payload("Index"),
@@ -504,7 +549,7 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
         ),
         (
             Prim::Update {
-                base: b(),
+                base: p(),
                 fields: Box::new([]),
             },
             vec![payload("Update"), field("base"), field("item")],
@@ -512,7 +557,7 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
         (
             Prim::Update {
                 base: Spanned::synthetic(Val::Unit),
-                fields: Box::new([("a".into(), b())]),
+                fields: Box::new([("a".into(), p())]),
             },
             vec![
                 payload("Update"),
@@ -523,16 +568,16 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
             ],
         ),
         (
-            Prim::List(Box::new([ValListElem::Single(b())])),
+            Prim::List(Box::new([ValListElem::Single(p())])),
             vec![payload("List"), index(0), payload("Single"), field("item")],
         ),
         (
-            Prim::List(Box::new([ValListElem::Spread(b())])),
+            Prim::List(Box::new([ValListElem::Spread(p())])),
             vec![payload("List"), index(0), payload("Spread"), field("item")],
         ),
         (
             Prim::Map(Box::new([MapEntryV::Entry(
-                b(),
+                p(),
                 Spanned::synthetic(Val::Unit),
             )])),
             vec![
@@ -546,7 +591,7 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
         (
             Prim::Map(Box::new([MapEntryV::Entry(
                 Spanned::synthetic(Val::Unit),
-                b(),
+                p(),
             )])),
             vec![
                 payload("Map"),
@@ -557,22 +602,22 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
             ],
         ),
         (
-            Prim::Map(Box::new([MapEntryV::Spread(b())])),
+            Prim::Map(Box::new([MapEntryV::Spread(p())])),
             vec![payload("Map"), index(0), payload("Spread"), field("item")],
         ),
     ];
     for (prim, inside) in cases {
         let mut path = vec![payload("Prim")];
         path.extend(inside);
-        refuses_comp_bytes(CompKind::Prim(prim), path);
+        refuses_comp_probe(CompKind::Prim(prim), path);
     }
     for (slot, tag) in [
-        (ValListElem::Single(b()), "Single"),
-        (ValListElem::Spread(b()), "Spread"),
+        (ValListElem::Single(p()), "Single"),
+        (ValListElem::Spread(p()), "Spread"),
     ] {
         let mut call = exec(Redirects::default());
         call.argv = vec![slot].into();
-        refuses_comp_bytes(
+        refuses_comp_probe(
             CompKind::Exec(call),
             vec![
                 payload("Exec"),
@@ -590,28 +635,28 @@ fn redirects_admit_both_owners_and_preserve_nested_enum_tuple_paths() {
     let cases = [
         (
             Redirects {
-                stdin: Some(StdinSource::File(bytes())),
+                stdin: Some(StdinSource::File(probe())),
                 ..Redirects::default()
             },
             vec![field("stdin"), payload("File")],
         ),
         (
             Redirects {
-                stdin: Some(StdinSource::Here(bytes())),
+                stdin: Some(StdinSource::Here(probe())),
                 ..Redirects::default()
             },
             vec![field("stdin"), payload("Here")],
         ),
         (
             Redirects {
-                stdout: Some((WriteMode::Write, bytes())),
+                stdout: Some((WriteMode::Write, probe())),
                 ..Redirects::default()
             },
             vec![field("stdout"), index(1)],
         ),
         (
             Redirects {
-                stderr: Some(StderrTarget::File(WriteMode::Append, bytes())),
+                stderr: Some(StderrTarget::File(WriteMode::Append, probe())),
                 ..Redirects::default()
             },
             vec![field("stderr"), payload("File"), index(1)],
@@ -630,15 +675,13 @@ fn redirects_admit_both_owners_and_preserve_nested_enum_tuple_paths() {
         ] {
             let mut path = vec![payload(tag), field("redirects")];
             path.extend(inside.clone());
-            refuses_comp_bytes(item, path);
+            refuses_comp_probe(item, path);
         }
     }
 }
 
 fn use_path() -> Vec<DataStep> {
     vec![
-        payload("Thunk"),
-        field("item"),
         payload("Use"),
         field("top"),
         field("phrases"),
@@ -653,14 +696,15 @@ fn malformed_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals
         let expected = Scheme::new(scheme.clone()).unwrap_err();
         for nested in [false, true] {
             let linked = comp(CompKind::Use(module(vec![definition()])));
-            let value = if nested {
-                Val::thunk(comp(CompKind::Use(module(vec![Spanned::synthetic(
+            let body = if nested {
+                comp(CompKind::Use(module(vec![Spanned::synthetic(
                     Phrase::Run(linked),
-                )]))))
+                )])))
             } else {
-                Val::thunk(linked)
+                linked
             };
-            let mut path = value_path();
+            let mut path = comp_path();
+            path.push(field("item"));
             path.extend(use_path());
             if nested {
                 path.extend([
@@ -674,7 +718,7 @@ fn malformed_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals
                 ]);
             }
             path.extend([payload("Define"), field("schemes"), index(0), index(1)]);
-            let mut document = envelope(&value);
+            let mut document = envelope(&body);
             replace(&mut document, &path, serde_json::to_value(&scheme).unwrap());
             let mut expected = expected.clone();
             expected.path = path.into_iter().chain(expected.path).collect();
@@ -709,15 +753,10 @@ fn malformed_sites_at_a_call_and_among_admits_are_typed_refusals() {
         },
         origin: SourceOrigin::named("<sites>"),
     });
-    let value = Val::thunk(comp(CompKind::Use(linked)));
+    let body = comp(CompKind::Use(linked));
     let top = || {
-        let mut path = value_path();
-        path.extend([
-            payload("Thunk"),
-            field("item"),
-            payload("Use"),
-            field("top"),
-        ]);
+        let mut path = comp_path();
+        path.extend([field("item"), payload("Use"), field("top")]);
         path
     };
     let mut at_call = top();
@@ -736,7 +775,7 @@ fn malformed_sites_at_a_call_and_among_admits_are_typed_refusals() {
         let raw = RawSite { graph, unit };
         let expected = Site::new(raw.clone()).unwrap_err();
         for path in [&at_call, &among_admits] {
-            let mut document = envelope(&value);
+            let mut document = envelope(&body);
             replace(&mut document, path, serde_json::to_value(&raw).unwrap());
             let mut expected = expected.clone();
             expected.path = path.iter().cloned().chain(expected.path).collect();
@@ -746,7 +785,7 @@ fn malformed_sites_at_a_call_and_among_admits_are_typed_refusals() {
 }
 
 #[test]
-fn linked_module_definition_and_nested_run_bodies_admit_bytes_recursively() {
+fn linked_module_definition_and_nested_run_bodies_admit_probes_recursively() {
     let mut path = use_path();
     path.extend([
         payload("Define"),
@@ -754,13 +793,10 @@ fn linked_module_definition_and_nested_run_bodies_admit_bytes_recursively() {
         field("item"),
         payload("Return"),
     ]);
-    refuses_bytes(
-        Val::thunk(comp(CompKind::Use(module(vec![definition()])))),
-        path,
-    );
+    refuses_comp_probe(CompKind::Use(module(vec![definition()])), path);
 
     let inner = comp(CompKind::Use(module(vec![Spanned::synthetic(
-        Phrase::Run(ret(bytes())),
+        Phrase::Run(ret(probe())),
     )])));
     let mut path = use_path();
     path.extend([
@@ -775,10 +811,8 @@ fn linked_module_definition_and_nested_run_bodies_admit_bytes_recursively() {
         field("item"),
         payload("Return"),
     ]);
-    refuses_bytes(
-        Val::thunk(comp(CompKind::Use(module(vec![Spanned::synthetic(
-            Phrase::Run(inner),
-        )])))),
+    refuses_comp_probe(
+        CompKind::Use(module(vec![Spanned::synthetic(Phrase::Run(inner))])),
         path,
     );
 }
@@ -795,7 +829,7 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
                 (
                     name.clone(),
                     Binding {
-                        value: ValClos::UNIT,
+                        value: Value::UNIT,
                         scheme: None,
                     },
                 )
@@ -804,27 +838,24 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
     )
     .unwrap();
     let mut shell = crate::test_helper::core_shell();
-    shell.set_var("ir".into(), ValClos::thunk(body, &env), closed());
+    shell.set_var("ir".into(), Value::thunk(body, &env), closed());
     let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
     let (image, grant) = marshal::read(&shell.session.runtime, &parent).unwrap();
     assert!(matches!(grant, SpawnGrant::Inherit));
     let binding = image.env.binding("ir").unwrap();
     assert_eq!(binding.scheme, Some(closed()));
-    binding.value.block().unwrap().0.clone()
+    Arc::clone(thunk_comp(&binding.value))
 }
 
 #[test]
 fn every_serializable_ir_form_survives_runtime_write_raw_decode_and_admission() {
-    for body in crate::ir::test_comps()
-        .into_iter()
-        .filter(|body| !matches!(body.item, CompKind::Builtin { .. }))
-    {
+    for body in crate::ir::test_comps() {
         assert_eq!(round_trip(body.clone()), body);
     }
 }
 
 #[test]
-fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
+fn closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
     let span = Span::new(FileId(73), 11, 29);
     let graph = RawGraph {
         vals: vec![crate::ty::Node {
@@ -839,11 +870,11 @@ fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
         unit: UnitId::fresh(),
     });
     let mut call = exec(Redirects {
-        stdin: Some(StdinSource::Here(bytes())),
-        stdout: Some((WriteMode::Stream, bytes())),
+        stdin: Some(StdinSource::Here(probe())),
+        stdout: Some((WriteMode::Stream, probe())),
         stderr: Some(StderrTarget::Stdout),
     });
-    call.argv = vec![ValListElem::Single(Spanned::new(span, bytes()))].into();
+    call.argv = vec![ValListElem::Single(Spanned::new(span, probe()))].into();
     call.site = Some(site.clone());
     let linked = Arc::new(Module {
         top: Toplevel {
@@ -851,15 +882,15 @@ fn bytes_closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
                 Spanned::new(
                     span,
                     Phrase::Define {
-                        pattern: Arc::new(Pattern::Name("bytes".into())),
+                        pattern: Arc::new(Pattern::Name("probe".into())),
                         comp: Arc::new(Spanned::new(
                             span,
-                            CompKind::Return(Val::record(vec![(
+                            CompKind::Return(Val::Record(Node::new(Fields::from([(
                                 "payload".into(),
-                                Spanned::new(span, bytes()),
-                            )])),
+                                Spanned::new(span, probe()),
+                            )])))),
                         )),
-                        schemes: vec![("bytes".into(), closed())],
+                        schemes: vec![("probe".into(), closed())],
                     },
                 ),
                 Spanned::new(
@@ -915,9 +946,9 @@ fn cyclic_and_shared_schemes_and_sites_survive() {
         top: Toplevel {
             phrases: vec![
                 Spanned::synthetic(Phrase::Define {
-                    pattern: Arc::new(Pattern::Name("bytes".into())),
-                    comp: ret(bytes()),
-                    schemes: vec![("bytes".into(), Arc::new(graph()))],
+                    pattern: Arc::new(Pattern::Name("probe".into())),
+                    comp: ret(probe()),
+                    schemes: vec![("probe".into(), Arc::new(graph()))],
                 }),
                 Spanned::synthetic(Phrase::Run(comp(CompKind::Exec(call)))),
             ],
@@ -935,31 +966,133 @@ fn recursive_ir_admission_grows_its_json_stack_at_bounded_depth() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
-            let mut body = ret(bytes());
+            let mut body = ret(probe());
             for _ in 0..512 {
                 body = comp(CompKind::Capture(body));
             }
             let mut shell = crate::test_helper::core_shell();
             shell.set_var(
                 "ir".into(),
-                ValClos::thunk(body, &Env::EMPTY),
-                Binders::close(|_| Ty::thunk(CompTy::pure(Ty::bytes()))),
+                Value::thunk(body, &Env::EMPTY),
+                Binders::close(|_| Ty::thunk(CompTy::pure(Ty::unit()))),
             );
             let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
             // Leave room for bounded raw-IR drop, independently of admission's guard.
             let (image, _) = stacker::grow(2 * 1024 * 1024, || {
                 marshal::read(&shell.session.runtime, &parent).unwrap()
             });
-            let mut after = image.env.get("ir").unwrap().block().unwrap().0.as_ref();
+            let mut after = thunk_comp(image.env.get("ir").unwrap()).as_ref();
             let mut depth = 0;
             while let CompKind::Capture(inner) = &after.item {
                 depth += 1;
                 after = inner;
             }
             assert_eq!(depth, 512);
-            assert_eq!(after, ret(bytes()).as_ref());
+            assert_eq!(after, ret(probe()).as_ref());
         })
         .unwrap()
         .join()
         .expect("bounded IR admission grows its stack and drops on an adequate stack");
+}
+
+#[test]
+fn syntactic_value_nesting_is_bounded_at_the_parser_limit() {
+    fn nested_variant(depth: usize) -> Val {
+        (0..depth).fold(Val::Unit, |payload, _| Val::Variant {
+            label: "a".into(),
+            payload: Box::new(payload),
+        })
+    }
+    fn nested_list(depth: usize) -> Val {
+        (0..depth).fold(Val::Unit, |elem, _| {
+            Val::List(Box::new([Spanned::synthetic(elem)]))
+        })
+    }
+    fn nested_record(depth: usize) -> Val {
+        (0..depth).fold(Val::Unit, |elem, _| {
+            Val::Record(Node::new(Fields::from([(
+                "x".into(),
+                Spanned::synthetic(elem),
+            )])))
+        })
+    }
+    fn nested_map(depth: usize) -> Val {
+        (0..depth).fold(Val::Unit, |elem, _| {
+            Val::Map(Node::new(Fields::from([(
+                "x".into(),
+                Spanned::synthetic(elem),
+            )])))
+        })
+    }
+
+    type ValAt = fn(usize) -> Val;
+    let cases: [(ValAt, Vec<DataStep>, DataStep); 4] = [
+        (
+            nested_variant,
+            vec![payload("Variant"), field("payload")],
+            payload("Variant"),
+        ),
+        (
+            nested_list,
+            vec![payload("List"), index(0), field("item")],
+            payload("List"),
+        ),
+        (
+            nested_record,
+            vec![payload("Record"), index(0), index(1), field("item")],
+            payload("Record"),
+        ),
+        (
+            nested_map,
+            vec![payload("Map"), index(0), index(1), field("item")],
+            payload("Map"),
+        ),
+    ];
+    for (build, step, leaf) in cases {
+        let at_limit = ret(build(NESTING_DEPTH_LIMIT));
+        assert_eq!(round_trip(at_limit.clone()), at_limit);
+
+        let too_deep = ret(build(NESTING_DEPTH_LIMIT + 1));
+        let mut path = comp_path();
+        path.extend([field("item"), payload("Return")]);
+        for _ in 0..NESTING_DEPTH_LIMIT {
+            path.extend(step.iter().cloned());
+        }
+        path.push(leaf);
+        assert_eq!(
+            refused(&envelope(&too_deep)),
+            DecodeFailure {
+                path,
+                cause: Box::new(DecodeCause::TooDeep(NESTING_DEPTH_LIMIT.into())),
+            }
+        );
+    }
+
+    // A nested thunk resets the syntactic value depth for its own body.
+    let inside_thunk = |inner_depth| {
+        (0..NESTING_DEPTH_LIMIT).fold(Val::thunk(ret(nested_variant(inner_depth))), |elem, _| {
+            Val::List(Box::new([Spanned::synthetic(elem)]))
+        })
+    };
+    let at_limit = ret(inside_thunk(NESTING_DEPTH_LIMIT));
+    assert_eq!(round_trip(at_limit.clone()), at_limit);
+
+    let too_deep = ret(inside_thunk(NESTING_DEPTH_LIMIT + 1));
+    let mut path = comp_path();
+    path.extend([field("item"), payload("Return")]);
+    for _ in 0..NESTING_DEPTH_LIMIT {
+        path.extend([payload("List"), index(0), field("item")]);
+    }
+    path.extend([payload("Thunk"), field("item"), payload("Return")]);
+    for _ in 0..NESTING_DEPTH_LIMIT {
+        path.extend([payload("Variant"), field("payload")]);
+    }
+    path.push(payload("Variant"));
+    assert_eq!(
+        refused(&envelope(&too_deep)),
+        DecodeFailure {
+            path,
+            cause: Box::new(DecodeCause::TooDeep(NESTING_DEPTH_LIMIT.into())),
+        }
+    );
 }

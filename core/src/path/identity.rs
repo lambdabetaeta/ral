@@ -94,6 +94,12 @@ impl RealPath {
         path_within(other.as_path(), self.as_path(), Identity::Collision)
     }
 
+    /// Whether `self` and `other` name the same position under
+    /// `collision_key`, component by component.
+    pub fn same_folded(&self, other: &Self) -> bool {
+        self.contains_folded(other) && other.contains_folded(self)
+    }
+
     /// The names of this position past `root`, for a key or a shown name;
     /// `None` where `root` does not contain it.
     ///
@@ -635,6 +641,20 @@ mod tests {
         assert!(!within("/w/secretsx", "/w/Secrets", Identity::Collision));
         assert!(!within("/w/other/t", "/w/Secrets", Identity::Collision));
         assert!(!within("/w/secrets/t", "/w/Secrets", Identity::Stored));
+    }
+
+    #[test]
+    fn same_folded_matches_exact_positions_under_collision_key() {
+        let p = |parts: &[&str]| {
+            let base = if cfg!(windows) { r"C:\w" } else { "/w" };
+            let sep = std::path::MAIN_SEPARATOR_STR;
+            RealPath::unwalked_for_test(&format!("{base}{sep}{}", parts.join(sep)))
+        };
+        assert!(p(&["Out"]).same_folded(&p(&["out"])));
+        assert!(p(&["caf\u{e9}"]).same_folded(&p(&["cafe\u{301}"])));
+        assert!(!p(&["out"]).same_folded(&p(&["out", "sub"])));
+        assert!(!p(&["out", "sub"]).same_folded(&p(&["out"])));
+        assert!(!p(&["out"]).same_folded(&p(&["err"])));
     }
 
     /// The Windows split, pinned on every host: heads and

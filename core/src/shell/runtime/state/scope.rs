@@ -4,8 +4,7 @@
 //! inline save-modify-restore around the body rather than an RAII type.
 
 use super::Shell;
-use crate::ir::{Binding, Env, ValClos};
-use crate::shell::runtime::{Error, FrameHandle, HandlerEntry};
+use crate::shell::runtime::{Binding, Env, Error, FrameHandle, HandlerEntry, Value};
 use crate::ty::Scheme;
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ impl Shell {
     ///
     /// # Errors
     /// As [`HandlerEntry::vet`].
-    pub fn install_handler(&mut self, name: String, thunk: ValClos) -> Result<FrameHandle, Error> {
+    pub fn install_handler(&mut self, name: String, thunk: Value) -> Result<FrameHandle, Error> {
         HandlerEntry::vet(name, thunk).map(|entry| self.commit_handler(entry))
     }
 
@@ -37,7 +36,7 @@ impl Shell {
 
     /// Bind `name` to `value` with its host-declared closed scheme.
     /// The host must supply the scheme that describes `value`.
-    pub fn set_var(&mut self, name: String, value: ValClos, scheme: Arc<Scheme>) {
+    pub fn set_var(&mut self, name: String, value: Value, scheme: Arc<Scheme>) {
         self.env.bind(
             name.into(),
             Binding {
@@ -50,7 +49,7 @@ impl Shell {
     /// Record a `Phrase::Define`'s binding on the lease ledger: starts a
     /// fresh non-baseline name's lease and renews an existing one — writing
     /// a name is itself interest in it — and, when the lease is armed and
-    /// [`ValClos::shallow_size`] meets `large_binding_bytes`, queues a
+    /// [`Value::shallow_size`] meets `large_binding_bytes`, queues a
     /// residency notice.  Called from `run_phrases`'s `Define` arm alone,
     /// under `Mode::Session`.
     pub(crate) fn note_define(&mut self, name: &str, binding: &Binding) {
@@ -67,13 +66,13 @@ impl Shell {
 
     /// Look `name` up in the lexical scope chain, natives included.  The read
     /// dual of [`Self::set_var`].
-    pub fn scope_lookup(&self, name: &str) -> Option<&ValClos> {
+    pub fn scope_lookup(&self, name: &str) -> Option<&Value> {
         crate::shell::runtime::lookup(name, &self.env, self.sig())
     }
 
     /// Every lexical binding across the whole scope chain, innermost
     /// shadowing outermost.
-    pub fn bindings(&self) -> Vec<(String, ValClos)> {
+    pub fn bindings(&self) -> Vec<(String, Value)> {
         self.env.all_bindings(self.sig())
     }
 

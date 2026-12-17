@@ -149,7 +149,6 @@ fn prelude_schemes_carry_their_grades() {
         shown("each-line"),
         "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit"
     );
-    assert_eq!(shown("bytes-to-string"), "Bytes → Returns String");
     // `par` replays its callback's output rather than capturing it.
     assert_eq!(
         shown("par"),
@@ -185,4 +184,5 @@ fn builtin_schemes_carry_their_grades() {
     assert_eq!(shown("cd"), "∀ν. String → Command[ν] Unit");
     assert_eq!(shown("length"), "∀α. [α] → Returns Integer");
     assert_eq!(shown("chars"), "String → Returns [String]");
+    assert_eq!(shown("bytes-to-string"), "Bytes → Returns String");
 }

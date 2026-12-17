@@ -2,7 +2,7 @@
 
 use crate::engine::{ED_BUILTINS, source_rc};
 use crate::repl::{ReplHost, line_run};
-use ral_core::ValClos;
+use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
 use ral_core::shell::runtime::HookEvent;
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) const TEST_TAG: &str = "test";
 
 /// Evaluate `src` on `shell` to its value.
-pub(crate) fn eval(shell: &mut ral_core::Shell, src: &str) -> ValClos {
+pub(crate) fn eval(shell: &mut ral_core::Shell, src: &str) -> Value {
     shell
         .run(line_run(src))
         .expect_ran()
@@ -120,13 +120,13 @@ pub(crate) mod in_temp {
 /// A test-only sink base frame: `record` appends its argument values into
 /// the shared vector, so a hook handler's projections out of the event
 /// record become observable.
-fn sink_builtin(sink: Arc<Mutex<Vec<ValClos>>>) -> BuiltinEntry {
+fn sink_builtin(sink: Arc<Mutex<Vec<Value>>>) -> BuiltinEntry {
     BuiltinEntry::base_frame(
         Cow::Borrowed("record"),
         "record: test sink appending its arguments.",
         BuiltinBody::Captured(Arc::new(move |args, _mooring, _shell| {
             sink.lock().unwrap().extend(args.iter().cloned());
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })),
     )
 }
@@ -139,7 +139,7 @@ pub(crate) fn unit_thunk(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
 /// An engine carrying the sink builtin, its rc `rc` sourced inside a
 /// dispatch to a REPL host, which is told of its plugins; and the sink
 /// the builtin appends every call to.
-pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<ValClos>>>) {
+pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<Value>>>) {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rc");
@@ -151,7 +151,7 @@ pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<V
         "_source-rc  — test builtin sourcing the bench's rc.",
         BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
             source_rc(&path, text.clone(), mooring, shell)?;
-            Ok(ValClos::UNIT)
+            Ok(Value::UNIT)
         })),
     );
     let mut runtime = prelude_runtime();
@@ -183,7 +183,7 @@ pub(crate) fn listing(plugins: &[(&std::path::Path, &str)]) -> String {
 /// first-appearance order, each handler written from its source.
 pub(crate) fn dressed(
     hooks: &[(&str, HookEvent, &str)], // (plugin, event, handler source)
-) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<ValClos>>>) {
+) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<Value>>>) {
     let mut plugins: Vec<(&str, Vec<String>)> = Vec::new();
     for &(plugin, event, src) in hooks {
         let hook = format!("`{} {src}", <&str>::from(event));

@@ -608,22 +608,22 @@ mod typed_boundaries {
 
     #[test]
     fn first_order_keeps_the_opaque_leaf_and_root_or_nested_position() {
-        let native = ValClos::builtin(Arc::new(HARNESS_BUILTINS[0].clone()));
+        let native = Value::builtin(Arc::new(HARNESS_BUILTINS[0].clone()));
         let mut shell = shell();
-        let residual = ral_core::shell::load::evaluate_closed(
+        let partial = ral_core::shell::load::evaluate_closed(
             &Mooring::adrift(),
             &mut shell,
             "let partial = has [:, key: 7]; return $partial",
-            &SourceOrigin::named("<typed-boundary:residual>"),
+            &SourceOrigin::named("<typed-boundary:partial>"),
             None,
         )
-        .expect("a builtin's eta residual");
-        assert_eq!(residual.type_name(), "Lambda");
+        .expect("a partial builtin");
+        assert_eq!(partial.type_name(), "Block");
         for (value, nested) in [
             (native.clone(), false),
-            (ValClos::list(vec![native]), true),
-            (residual.clone(), false),
-            (ValClos::list(vec![residual]), true),
+            (Value::list(vec![native]), true),
+            (partial.clone(), false),
+            (Value::list(vec![partial]), true),
         ] {
             let error = error(first_order("exarch-agents", &value));
             assert_eq!(
@@ -631,7 +631,7 @@ mod typed_boundaries {
                 Reason::Invalid(Box::new(InvalidFailure::new(
                     "exarch-agents".into(),
                     InvalidCause::NonData(NonData {
-                        leaf: OpaqueKind::Function,
+                        leaf: OpaqueKind::Block,
                         nested
                     }),
                 )))
@@ -643,7 +643,7 @@ mod typed_boundaries {
     #[test]
     fn malformed_requests_keep_the_original_decode_path() {
         let mut shell = shell();
-        let word = ValClos::variant("remove", Some(ValClos::int(7)));
+        let word = Value::variant("remove", Some(Value::int(7)));
         let cause = DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
             expected: ral_core::fact::Expected::Shape(ValueShape::String),
             found: Found::Int(7),
@@ -688,7 +688,7 @@ mod typed_boundaries {
                     DecodeFailure::new(DecodeCause::EmptyProviderRole).payload("role"),
                 ),
             ] {
-                let word = ValClos::from(tag(
+                let word = Value::from(tag(
                     "start",
                     Some(FOValue::Map {
                         entries: vec![
@@ -724,7 +724,7 @@ mod typed_boundaries {
         }
     }
 
-    fn enquire(answer: Settled<FOValue>) -> Settled<ValClos> {
+    fn enquire(answer: Settled<FOValue>) -> Settled<Value> {
         let request = RunRequest {
             desk: Some(Arc::new(Answers(answer))),
             ..Run::captured("exarch-pins `list", SourceOrigin::named("<typed-enquiry>")).into()
@@ -797,7 +797,7 @@ mod typed_boundaries {
             assert!(shell.marshal(&ral_core::SpawnGrant::Inherit).is_err());
             shell
         };
-        let word = ValClos::from(tag(
+        let word = Value::from(tag(
             "start",
             Some(FOValue::Map {
                 entries: vec![

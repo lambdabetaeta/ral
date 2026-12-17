@@ -11,13 +11,12 @@ use crate::environ::EnvVars;
 use crate::fact::{IoOperation, IoSubject, StandardStream};
 use crate::io::terminal::TerminalState;
 use crate::io::{Io, Source, SourceReader};
-use crate::ir::{Env, ValClos};
 use crate::path::CwdPath;
 use crate::process::{DurableRoot, Scope, TerminalLease};
 use crate::shell::concurrency::{Cradle, Roster};
 use crate::shell::grant::{GrantNarrower, SpawnGrant};
 use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
-use crate::shell::runtime::{Audit, Convention, Error, ExitHints, Signature};
+use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
 use crate::ty::Fixings;
 use serde::{Deserialize, Serialize};
@@ -174,14 +173,14 @@ fn dup_stdin() -> std::io::Result<std::fs::File> {
 /// is ([`Convention`]); the one place either is populated.
 pub(super) fn natives_and_base(
     entries: &[BuiltinEntry],
-) -> (Vec<(String, ValClos)>, Vec<BuiltinEntry>) {
+) -> (Vec<(String, Value)>, Vec<BuiltinEntry>) {
     let natives = entries
         .iter()
         .filter(|entry| matches!(entry.decl.convention, Convention::Value(_)))
         .map(|entry| {
             (
                 entry.decl.name.clone().into_owned(),
-                ValClos::builtin(Arc::new(entry.clone())),
+                Value::builtin(Arc::new(entry.clone())),
             )
         })
         .collect();

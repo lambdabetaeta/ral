@@ -1,8 +1,8 @@
 ---
 status: active
-amended_by: [decisions/261105_the-error-record, decisions/261112_runtime-values-are-value-closures]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+amended_by: [decisions/261105_the-error-record]
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case, ExitCase, Shell::shield, Scope::shielded, would_run, spawn_child, launch_thread_stage]
 ---
 

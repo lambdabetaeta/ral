@@ -12,7 +12,7 @@ use ral_core::shell::runtime::{Break, CapturePolicy, Shell};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::syntax::quote_word;
 use ral_core::test_helper::{fresh_shell, layer};
-use ral_core::{VClosRef, ValClos, View};
+use ral_core::{Value, View};
 use std::path::{Path, PathBuf};
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
@@ -33,11 +33,11 @@ fn use_module(path: &Path) -> String {
     format!("use {}", quote_word(&shown(path)))
 }
 
-fn answer_of(module: &ValClos) -> i64 {
+fn answer_of(module: &Value) -> i64 {
     let View::Map(record) = module.view() else {
         panic!("expected a module record, got {module:?}");
     };
-    match record.get("answer").map(VClosRef::view) {
+    match record.get("answer").map(Value::view) {
         Some(View::Int(answer)) => answer,
         other => panic!("expected an integer answer, got {other:?}"),
     }
@@ -68,9 +68,9 @@ fn a_polymorphic_export_is_instantiated_at_each_call() {
     let value = top_level(&mut fresh_shell(), &source).expect("both instantiations are valid");
     assert_eq!(
         value,
-        ValClos::map(vec![
-            ("integer".into(), ValClos::int(1)),
-            ("text".into(), ValClos::string("text")),
+        Value::map(vec![
+            ("integer".into(), Value::int(1)),
+            ("text".into(), Value::string("text")),
         ])
     );
 }
@@ -157,7 +157,7 @@ fn a_shadowed_undecided_definition_is_not_a_public_export() {
     let source = format!("let m = {}; return $[$m[answer] + 1]", use_module(&module));
     let value = top_level(&mut fresh_shell(), &source)
         .expect("only the last binding is exported, both in the checker and at runtime");
-    assert_eq!(value, ValClos::int(43));
+    assert_eq!(value, Value::int(43));
 }
 
 #[test]
@@ -199,9 +199,9 @@ fn a_closure_keeps_the_checked_type_and_value_of_an_earlier_shadowed_binding() {
         .expect("shadowing changes the export, not the closure's captured value or its type");
     assert_eq!(
         value,
-        ValClos::map(vec![
-            ("answer".into(), ValClos::int(42)),
-            ("config".into(), ValClos::string("replacement")),
+        Value::map(vec![
+            ("answer".into(), Value::int(42)),
+            ("config".into(), Value::string("replacement")),
         ])
     );
 }
@@ -323,7 +323,7 @@ fn each_relative_path_is_anchored_at_its_containing_file() {
         .expect_ran()
         .into_settled()
         .expect("the nested import is relative to outer.ral");
-    assert_eq!(value, ValClos::int(42));
+    assert_eq!(value, Value::int(42));
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn separate_checks_reload_modules_but_a_checked_thunk_keeps_its_linked_ir() {
     assert_eq!(answer_of(&old), 1);
     let new = top_level(&mut shell, &format!("let m = {load}; upper $m[answer]"))
         .expect("a separate check reads the new export and its new type");
-    assert_eq!(new, ValClos::string("NEW"));
+    assert_eq!(new, Value::string("NEW"));
 
     std::fs::write(&module, "let =").unwrap();
     let old = top_level(&mut shell, "load").expect("even invalid disk contents do not relink IR");
@@ -629,7 +629,7 @@ fn closed_command_handlers_remain_callable_through_a_reexport() {
             );
             let value =
                 top_level(&mut fresh_shell(), &source).expect("the export is a command handler");
-            assert_eq!(value, ValClos::string(expected));
+            assert_eq!(value, Value::string(expected));
         }
     }
 }
@@ -662,7 +662,7 @@ fn an_exported_handler_map_is_checked_as_a_whole_when_bound() {
     };
     assert_eq!(
         ending.into_settled().expect("the handler runs"),
-        ValClos::UNIT
+        Value::UNIT
     );
     let captured = captured.expect("the run captures the handler's output");
     assert_eq!(captured.stdout.bytes, b"handled\n");

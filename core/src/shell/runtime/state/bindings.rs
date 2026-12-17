@@ -15,9 +15,9 @@
 //! `&mut Shell` for a live agent and this unlocked design is the first thing
 //! that must change.
 
-use crate::ir::Env;
 use crate::record;
 use crate::shell::concurrency::pins_live_work;
+use crate::shell::runtime::Env;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use std::sync::Arc;
 ///
 /// `large_binding_bytes` is an orthogonal axis — residency, not lifetime:
 /// an install whose
-/// [`ValClos::shallow_size`](crate::ValClos::shallow_size) estimate meets
+/// [`Value::shallow_size`](crate::Value::shallow_size) estimate meets
 /// it queues a [`LargeBindingNotice`], however fresh the name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BindingLease {
@@ -43,7 +43,7 @@ pub struct Pruned {
     pub name: String,
     /// Epochs elapsed since last use at prune time (`>= lease.idle_calls`).
     pub idle_calls: u64,
-    /// The pruned value's [`ValClos::type_name`](crate::ValClos::type_name).
+    /// The pruned value's [`Value::type_name`](crate::Value::type_name).
     pub kind: String,
 }
 
@@ -219,7 +219,7 @@ impl BindingLedger {
                 None => {
                     armed.last_used.remove(&name);
                 }
-                Some(value) if pins_live_work(value.into()) => {}
+                Some(value) if pins_live_work(value) => {}
                 Some(value) => {
                     let kind = value.type_name().to_string();
                     env.unset(&name);
@@ -329,12 +329,11 @@ mod tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod chokepoint_tests {
     use crate::RunIo;
-    use crate::ir::{VClosRef, ValClos, View};
     use crate::protocol::{Program, Run};
     use crate::shell::boot::BakedPrelude;
     use crate::shell::concurrency::{Handle, Sample};
     use crate::shell::run::RunReport;
-    use crate::shell::runtime::{Settled, Shell};
+    use crate::shell::runtime::{Settled, Shell, Value, View};
     use crate::source::SourceOrigin;
     use crate::test_helper::eventually;
     use crate::ty::{Binders, Grade, Ty};
@@ -366,7 +365,7 @@ mod chokepoint_tests {
 
     /// One top-level run through the public entry. Every source below must
     /// compile; a `Static` report is a test bug.
-    fn top_level(shell: &mut Shell, source: &str) -> Settled<ValClos> {
+    fn top_level(shell: &mut Shell, source: &str) -> Settled<Value> {
         shell
             .run(Run::foreground(source, SourceOrigin::named("<test>")))
             .expect_ran()
@@ -422,7 +421,7 @@ mod chokepoint_tests {
     }
 
     fn handle_state(shell: &Shell, name: &str) -> Sample<()> {
-        match shell.scope_lookup(name).map(ValClos::view) {
+        match shell.scope_lookup(name).map(Value::view) {
             Some(View::Handle(Handle::Live(h))) => h.sample(),
             other => panic!("{name} is not a handle: {other:?}"),
         }
@@ -504,7 +503,7 @@ mod chokepoint_tests {
             .expect("the prelude seeds at least one binding");
         shell.set_var(
             "host_seed".into(),
-            ValClos::int(1),
+            Value::int(1),
             Binders::close(|_| Ty::int()),
         );
         shell.arm_binding_lease(BindingLease {
@@ -674,11 +673,8 @@ mod chokepoint_tests {
         let View::Map(exports) = module.view() else {
             panic!("use must return the module's exports");
         };
-        assert_eq!(
-            exports.get("used_helper").and_then(VClosRef::as_int),
-            Some(7)
-        );
-        assert_eq!(shell.scope_lookup("used_ref_x"), Some(&ValClos::int(1)));
+        assert_eq!(exports.get("used_helper").and_then(Value::as_int), Some(7));
+        assert_eq!(shell.scope_lookup("used_ref_x"), Some(&Value::int(1)));
         assert_eq!(
             shell.session.bindings.epoch(),
             epoch_before + 1,
@@ -796,7 +792,7 @@ mod chokepoint_tests {
 
         shell.set_var(
             "h_stopping".into(),
-            ValClos::handle(handle.clone()),
+            Value::handle(handle.clone()),
             Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit())),
         );
         shell.session.bindings.note_install("h_stopping");
@@ -808,7 +804,7 @@ mod chokepoint_tests {
         );
         assert!(shell.scope_lookup("h_stopping").is_some());
 
-        let _ = permit.finish(End::Ok(ValClos::UNIT));
+        let _ = permit.finish(End::Ok(Value::UNIT));
         assert_eq!(handle.sample(), Sample::Consumed);
 
         let notices = shell.session.bindings.prune(&mut shell.env);
@@ -868,7 +864,7 @@ mod chokepoint_tests {
         let mut shell = armed_shell(2);
         shell.set_var(
             "host_y".into(),
-            ValClos::int(1),
+            Value::int(1),
             Binders::close(|_| Ty::int()),
         );
         assert!(!is_leased(&shell, "host_y"));

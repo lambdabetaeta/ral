@@ -1,4 +1,4 @@
-//! Read a capability `ValClos` (the argument of `grant [...]`, a
+//! Read a capability `Value` (the argument of `grant [...]`, a
 //! `--capabilities` profile, or a grant value one host authored for another)
 //! as the [`Axes`] it writes, then freeze them ([`Axes::freeze`]): the one
 //! parser composed with the one freeze.
@@ -19,7 +19,7 @@ use crate::authority::policy::{Fragment, GrantLayer};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{Expected, InvalidCause, ShapeFailure, UnexpectedPayload, ValueShape};
-use crate::ir::{ListRef, MapRef, VClosRef, ValClos, View};
+use crate::shell::runtime::{ListRef, MapRef, Value, View};
 use crate::typecheck::table::{
     DIR_TARGET, EDITOR, EXEC_TARGET, Form as TableForm, GPU, Holds, NET, PLACE, SHELL, Table,
     Vocab, declared,
@@ -27,7 +27,7 @@ use crate::typecheck::table::{
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-fn shape(value: VClosRef<'_>, expected: Expected) -> Error {
+fn shape(value: &Value, expected: Expected) -> Error {
     invalid_error(InvalidCause::Shape(ShapeFailure {
         expected,
         found: value.found(),
@@ -53,11 +53,11 @@ fn unknown_key(table: &Table, key: &str) -> Error {
 struct Tag<'a> {
     label: &'a str,
     /// `()` for a bare tag.
-    payload: VClosRef<'a>,
+    payload: &'a Value,
 }
 
 impl<'a> Tag<'a> {
-    fn of(value: VClosRef<'a>) -> Option<Self> {
+    fn of(value: &'a Value) -> Option<Self> {
         match value.view() {
             View::Variant { label, payload } => Some(Self { label, payload }),
             _ => None,
@@ -102,18 +102,18 @@ fn unknown_tag(vocab: &Vocab, tag: &str) -> Error {
     grant_error(vocab.refuse(tag))
 }
 
-fn untagged(vocab: &Vocab, value: VClosRef<'_>) -> Error {
+fn untagged(vocab: &Vocab, value: &Value) -> Error {
     shape(value, Expected::Tags(vocab.names())).with_hint(vocab.untagged)
 }
 
-fn list_of(value: VClosRef<'_>) -> Result<ListRef<'_>, Error> {
+fn list_of(value: &Value) -> Result<ListRef<'_>, Error> {
     match value.view() {
         View::List(items) => Ok(items),
         _ => Err(shape(value, Expected::Shape(ValueShape::List))),
     }
 }
 
-fn table_of<'a>(value: VClosRef<'a>, empty: &str) -> Result<MapRef<'a>, Error> {
+fn table_of<'a>(value: &'a Value, empty: &str) -> Result<MapRef<'a>, Error> {
     match value.view() {
         View::Map(map) => Ok(map),
         _ => Err(shape(value, Expected::Shape(ValueShape::Map))
@@ -124,8 +124,8 @@ fn table_of<'a>(value: VClosRef<'a>, empty: &str) -> Result<MapRef<'a>, Error> {
 /// Each item of `value`, a list, read by `read`; a refusal stands at its
 /// index.
 fn each<'a, T, C: FromIterator<T>>(
-    value: VClosRef<'a>,
-    read: impl Fn(VClosRef<'a>) -> Result<T, Error>,
+    value: &'a Value,
+    read: impl Fn(&'a Value) -> Result<T, Error>,
 ) -> Result<C, Error> {
     (list_of(value)?.iter().enumerate())
         .map(|(index, item)| read(item).map_err(|e| at_index(e, index)))
@@ -133,7 +133,7 @@ fn each<'a, T, C: FromIterator<T>>(
 }
 
 /// A nullary tag of `V`: its label names a `V` and carries no payload.
-fn nullary_tag<V: FromStr>(value: VClosRef<'_>, vocab: &Vocab) -> Result<V, Error> {
+fn nullary_tag<V: FromStr>(value: &Value, vocab: &Vocab) -> Result<V, Error> {
     let tag = Tag::of(value).ok_or_else(|| untagged(vocab, value))?;
     let parsed = tag
         .label
@@ -162,13 +162,13 @@ fn selector_of(tag: &Tag) -> Result<Option<Selector>, Error> {
 }
 
 /// One entry of an fs list.
-fn place(value: VClosRef<'_>) -> Result<Place, Error> {
+fn place(value: &Value) -> Result<Place, Error> {
     let tag = Tag::of(value).ok_or_else(|| untagged(&PLACE, value))?;
     place_of(&tag)?.ok_or_else(|| unknown_tag(&PLACE, tag.label))
 }
 
 /// One entry of an `allow` or `deny` list.
-fn target(value: VClosRef<'_>) -> Result<Target, Error> {
+fn target(value: &Value) -> Result<Target, Error> {
     let tag = Tag::of(value).ok_or_else(|| untagged(&EXEC_TARGET, value))?;
     match tag.label {
         "name" => Ok(Target::Name(tag.text(&EXEC_TARGET)?.into())),
@@ -182,7 +182,7 @@ fn target(value: VClosRef<'_>) -> Result<Target, Error> {
 }
 
 /// `dir`'s payload: a selector or a place.
-fn dir_target(value: VClosRef<'_>) -> Result<Target, Error> {
+fn dir_target(value: &Value) -> Result<Target, Error> {
     let tag = Tag::of(value).ok_or_else(|| untagged(&DIR_TARGET, value))?;
     match selector_of(&tag)? {
         Some(selector) => Ok(Target::Select(selector)),
@@ -196,7 +196,7 @@ fn dir_target(value: VClosRef<'_>) -> Result<Target, Error> {
 
 /// `exec: [allow: [...], deny: [...]]`.  A target is admitted or denied
 /// whatever its arguments.
-fn exec_table(value: VClosRef<'_>) -> Result<ExecTable, Error> {
+fn exec_table(value: &Value) -> Result<ExecTable, Error> {
     let mut table = ExecTable::default();
     for (key, targets) in table_of(value, "exec: [allow: []]")?.iter() {
         let list = match key {
@@ -211,7 +211,7 @@ fn exec_table(value: VClosRef<'_>) -> Result<ExecTable, Error> {
 
 /// `fs: [read: [...], write: [...], deny: [...]]`, lists of places, where
 /// `deny` carves holes inside the `read`/`write` prefix regions.
-fn fs_table(value: VClosRef<'_>) -> Result<FsTable, Error> {
+fn fs_table(value: &Value) -> Result<FsTable, Error> {
     let mut table = FsTable::default();
     for (key, places) in table_of(value, "fs: [read: []]")?.iter() {
         let list = match key {
@@ -226,7 +226,7 @@ fn fs_table(value: VClosRef<'_>) -> Result<FsTable, Error> {
 }
 
 /// `editor`/`shell`: a list of verbs, each a nullary tag of `V`.
-fn verbs<V: FromStr + Ord>(value: VClosRef<'_>, vocab: &Vocab) -> Result<BTreeSet<V>, Error> {
+fn verbs<V: FromStr + Ord>(value: &Value, vocab: &Vocab) -> Result<BTreeSet<V>, Error> {
     each(value, |item| nullary_tag(item, vocab))
 }
 
@@ -239,8 +239,7 @@ fn verbs<V: FromStr + Ord>(value: VClosRef<'_>, vocab: &Vocab) -> Result<BTreeSe
 ///
 /// # Errors
 /// An [`Error`] naming the key whose shape or value it will not read.
-pub(crate) fn parse(value: &ValClos, err_prefix: &str) -> Result<Axes, Error> {
-    let value = VClosRef::from(value);
+pub(crate) fn parse(value: &Value, err_prefix: &str) -> Result<Axes, Error> {
     let entries = match value.view() {
         View::Map(entries) => Some(entries),
         View::Unit => None,
@@ -277,7 +276,7 @@ pub(crate) fn parse(value: &ValClos, err_prefix: &str) -> Result<Axes, Error> {
 /// # Errors
 /// As [`parse`], then as [`Axes::freeze`].
 pub(crate) fn decode_capability_map(
-    value: &ValClos,
+    value: &Value,
     err_prefix: &str,
     ctx: &FreezeCtx,
 ) -> Result<GrantLayer, Error> {
@@ -294,7 +293,7 @@ pub fn decode_grant(
     err_prefix: &str,
     ctx: &FreezeCtx,
 ) -> Result<GrantLayer, Error> {
-    parse(&ValClos::from(record.clone()), err_prefix)?.freeze(err_prefix, ctx)
+    parse(&Value::from(record.clone()), err_prefix)?.freeze(err_prefix, ctx)
 }
 
 /// As [`decode_grant`], read as an extension: an axis it omits states
@@ -307,7 +306,7 @@ pub fn decode_fragment(
     err_prefix: &str,
     ctx: &FreezeCtx,
 ) -> Result<Fragment, Error> {
-    parse(&ValClos::from(record.clone()), err_prefix)?.fragment(err_prefix, ctx)
+    parse(&Value::from(record.clone()), err_prefix)?.fragment(err_prefix, ctx)
 }
 
 #[cfg(test)]
@@ -326,27 +325,27 @@ mod tests {
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
 
-    fn bare(label: &str) -> ValClos {
-        ValClos::variant(label, None)
+    fn bare(label: &str) -> Value {
+        Value::variant(label, None)
     }
 
-    fn tagged(label: &str, payload: &str) -> ValClos {
-        ValClos::variant(label, Some(ValClos::string(payload)))
+    fn tagged(label: &str, payload: &str) -> Value {
+        Value::variant(label, Some(Value::string(payload)))
     }
 
-    fn dir(inner: ValClos) -> ValClos {
-        ValClos::variant("dir", Some(inner))
+    fn dir(inner: Value) -> Value {
+        Value::variant("dir", Some(inner))
     }
 
-    fn rec(entries: &[(&str, ValClos)]) -> ValClos {
-        ValClos::map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())))
+    fn rec(entries: &[(&str, Value)]) -> Value {
+        Value::map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())))
     }
 
-    fn list(items: Vec<ValClos>) -> ValClos {
-        ValClos::list(items)
+    fn list(items: Vec<Value>) -> Value {
+        Value::list(items)
     }
 
-    fn exec(allow: Vec<ValClos>, deny: Vec<ValClos>) -> ValClos {
+    fn exec(allow: Vec<Value>, deny: Vec<Value>) -> Value {
         rec(&[("allow", list(allow)), ("deny", list(deny))])
     }
 
@@ -364,11 +363,11 @@ mod tests {
         )
     }
 
-    fn decode(value: &ValClos) -> Result<GrantLayer, Error> {
+    fn decode(value: &Value) -> Result<GrantLayer, Error> {
         decode_capability_map(value, "test", &ctx())
     }
 
-    fn rules_of(exec_value: ValClos) -> Result<ExecRules, Error> {
+    fn rules_of(exec_value: Value) -> Result<ExecRules, Error> {
         decode(&rec(&[("exec", exec_value)])).map(|layer| layer.exec().cloned().unwrap())
     }
 
@@ -431,7 +430,7 @@ mod tests {
             .collect()
     }
 
-    fn refusal(value: &ValClos) -> Error {
+    fn refusal(value: &Value) -> Error {
         decode(value).unwrap_err()
     }
 
@@ -460,11 +459,11 @@ mod tests {
         Expected::Tags(vocab.names())
     }
 
-    fn exec_refusal(exec_value: ValClos) -> Error {
+    fn exec_refusal(exec_value: Value) -> Error {
         refusal(&rec(&[("exec", exec_value)]))
     }
 
-    fn fs_refusal(read: Vec<ValClos>) -> Error {
+    fn fs_refusal(read: Vec<Value>) -> Error {
         refusal(&rec(&[("fs", rec(&[("read", list(read))]))]))
     }
 
@@ -702,7 +701,7 @@ mod tests {
         for payload in [
             tagged("name", "git"),
             dir(bare("path")),
-            ValClos::string("/x"),
+            Value::string("/x"),
         ] {
             let e = exec_refusal(exec(vec![dir(payload.clone())], vec![]));
             let path = vec![
@@ -711,7 +710,7 @@ mod tests {
                 DataStep::Index(0usize.into()),
                 DataStep::Payload("dir".into()),
             ];
-            if let Some(tag) = Tag::of(VClosRef::from(&payload)) {
+            if let Some(tag) = Tag::of(&payload) {
                 assert_invalid(&e, path, InvalidCause::Grant(DIR_TARGET.refuse(tag.label)));
                 assert!(e.describe().contains("place or a selector"), "{e}");
             } else {
@@ -739,7 +738,7 @@ mod tests {
     /// unrestricted allow.
     #[test]
     fn a_string_or_list_is_no_exec_table() {
-        for value in [ValClos::string("allow"), list(vec![ValClos::string("git")])] {
+        for value in [Value::string("allow"), list(vec![Value::string("git")])] {
             let e = exec_refusal(value.clone());
             assert_shape(
                 &e,
@@ -763,13 +762,13 @@ mod tests {
         let exec = vec![DataStep::Field("exec".into())];
         for (value, path, table, key) in [
             (
-                rec(&[("detach", ValClos::bool(true))]),
+                rec(&[("detach", Value::bool(true))]),
                 vec![],
                 declared(TableForm::Grant),
                 "detach",
             ),
             (
-                rec(&[("exec", rec(&[("git", ValClos::string("allow"))]))]),
+                rec(&[("exec", rec(&[("git", Value::string("allow"))]))]),
                 exec.clone(),
                 nested("exec"),
                 "git",
@@ -777,7 +776,7 @@ mod tests {
             (
                 rec(&[(
                     "exec",
-                    rec(&[("cargo", list(vec![ValClos::string("build")]))]),
+                    rec(&[("cargo", list(vec![Value::string("build")]))]),
                 )]),
                 exec,
                 nested("exec"),
@@ -809,9 +808,9 @@ mod tests {
     fn a_nested_table_is_a_record() {
         // an empty map is a record at run time: it restricts to the baseline
         for (value, accepted) in [
-            (ValClos::UNIT, false),
+            (Value::UNIT, false),
             (rec(&[]), true),
-            (ValClos::string("x"), false),
+            (Value::string("x"), false),
         ] {
             assert_eq!(decode(&rec(&[("fs", value)])).is_ok(), accepted);
         }
@@ -841,7 +840,7 @@ mod tests {
             bare("homebrew"),
         ] {
             let e = fs_refusal(vec![item.clone()]);
-            let tag = Tag::of(VClosRef::from(&item)).unwrap();
+            let tag = Tag::of(&item).unwrap();
             assert_invalid(
                 &e,
                 vec![
@@ -854,7 +853,7 @@ mod tests {
             assert!(e.to_string().contains("is not a place"), "{e}");
             assert!(e.reason.advice()[0].contains("fs lists take places"));
         }
-        let e = fs_refusal(vec![ValClos::string("/tmp")]);
+        let e = fs_refusal(vec![Value::string("/tmp")]);
         assert_shape(
             &e,
             vec![
@@ -1093,7 +1092,7 @@ mod tests {
     fn net_offline_decodes_and_nothing_else_does() {
         let layer = decode(&rec(&[("net", bare("offline"))])).unwrap();
         assert_eq!(layer.axes().net, Some(Net::Offline));
-        for value in [ValClos::bool(true), ValClos::bool(false)] {
+        for value in [Value::bool(true), Value::bool(false)] {
             let e = refusal(&rec(&[("net", value.clone())]));
             assert_shape(
                 &e,
@@ -1111,7 +1110,7 @@ mod tests {
         assert!(m.contains("`` `online `` is not a net mode"), "{m}");
         let m = refusal(&rec(&[(
             "net",
-            ValClos::variant("offline", Some(ValClos::bool(true))),
+            Value::variant("offline", Some(Value::bool(true))),
         )]))
         .to_string();
         assert!(m.contains("takes no value"), "{m}");
@@ -1138,7 +1137,7 @@ mod tests {
     #[test]
     fn the_boolean_record_surface_is_refused() {
         for key in ["editor", "shell"] {
-            let e = refusal(&rec(&[(key, rec(&[("read", ValClos::bool(true))]))]));
+            let e = refusal(&rec(&[(key, rec(&[("read", Value::bool(true))]))]));
             assert_shape(
                 &e,
                 vec![DataStep::Field(key.into())],
@@ -1147,7 +1146,7 @@ mod tests {
             );
             assert_eq!(e.context(), Some(format!("test {key}").as_str()));
         }
-        let e = refusal(&rec(&[("shell", list(vec![ValClos::string("chdir")]))]));
+        let e = refusal(&rec(&[("shell", list(vec![Value::string("chdir")]))]));
         assert_shape(
             &e,
             vec![
@@ -1160,7 +1159,7 @@ mod tests {
         assert!(e.hints()[0].contains("`shell` takes the list of verbs"));
         let m = refusal(&rec(&[(
             "editor",
-            list(vec![ValClos::variant("read", Some(ValClos::bool(true)))]),
+            list(vec![Value::variant("read", Some(Value::bool(true)))]),
         )]))
         .to_string();
         assert!(m.contains("takes no value"), "{m}");
@@ -1169,7 +1168,7 @@ mod tests {
     // ── drift ──
 
     /// A valid value for each key the grant table declares.
-    fn representative(key: &str) -> ValClos {
+    fn representative(key: &str) -> Value {
         match key {
             "exec" => exec(vec![tagged("name", "git")], vec![dir(bare("system"))]),
             "fs" => rec(&[("read", list(vec![tagged("cwd", ".")]))]),
@@ -1182,7 +1181,7 @@ mod tests {
     }
 
     /// A valid list entry for each key a nested table declares.
-    fn entry(table: &str) -> ValClos {
+    fn entry(table: &str) -> Value {
         match table {
             "exec" => tagged("name", "git"),
             "fs" => tagged("cwd", "."),
@@ -1214,7 +1213,7 @@ mod tests {
     #[test]
     fn an_unknown_key_is_refused_in_its_tables_words_at_each_depth() {
         let table = declared(TableForm::Grant);
-        let e = refusal(&rec(&[("bogus", ValClos::UNIT)]));
+        let e = refusal(&rec(&[("bogus", Value::UNIT)]));
         assert_invalid(
             &e,
             vec![],
@@ -1261,7 +1260,7 @@ mod tests {
     fn grant_decode_prefixes_only_present_payload_values_once() {
         for (value, cause, payload_path) in [
             (
-                ValClos::variant("cwd", Some(ValClos::bool(true))),
+                Value::variant("cwd", Some(Value::bool(true))),
                 InvalidCause::Shape(ShapeFailure {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
@@ -1290,7 +1289,7 @@ mod tests {
         }
         for (inner, cause, payload_path) in [
             (
-                ValClos::variant("cwd", Some(ValClos::bool(true))),
+                Value::variant("cwd", Some(Value::bool(true))),
                 InvalidCause::Shape(ShapeFailure {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
@@ -1308,7 +1307,7 @@ mod tests {
                 vec![],
             ),
             (
-                ValClos::variant("system", Some(ValClos::bool(true))),
+                Value::variant("system", Some(Value::bool(true))),
                 InvalidCause::UnexpectedPayload(UnexpectedPayload {
                     tag: "system".into(),
                     found: Found::Bool(true),

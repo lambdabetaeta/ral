@@ -127,7 +127,6 @@ pub enum ValueShape {
     Map,
     Variant,
     Block,
-    Function,
     Handle,
 }
 label!(ValueShape);
@@ -146,7 +145,6 @@ impl ValueShape {
             Self::Map => "a record",
             Self::Variant => "a tag",
             Self::Block => "a block",
-            Self::Function => "a function",
             Self::Handle => "a handle",
         }
     }
@@ -186,13 +184,12 @@ pub enum Found {
     Map,
     Variant(String),
     Block,
-    Function,
     Handle,
 }
 variant!(Found {
     Unit: "unit", Bool(bool): "bool", Int(i64): "int", Float(Finite): "float",
     Text(TextPreview): "text", Bytes: "bytes", List: "list", Map: "map",
-    Variant(String): "variant", Block: "block", Function: "function", Handle: "handle",
+    Variant(String): "variant", Block: "block", Handle: "handle",
 });
 
 impl Found {
@@ -228,7 +225,6 @@ impl Found {
             Self::Map => "a record".into(),
             Self::Variant(tag) => format!("the tag {tag:?}"),
             Self::Block => "a block".into(),
-            Self::Function => "a function".into(),
             Self::Handle => "a handle".into(),
         }
     }
@@ -266,7 +262,7 @@ impl DataHead {
             Self::Map => "a map",
             Self::Record => "a record",
             Self::Variant => "a tag",
-            Self::Thunk => "a block or a function",
+            Self::Thunk => "a block",
             Self::Handle => "a handle",
         }
     }
@@ -301,7 +297,7 @@ impl DataKind {
                 .collect::<Vec<_>>(),
         );
         if self.deep {
-            format!("{heads}, with no blocks, functions or handles at any depth")
+            format!("{heads}, with no blocks or handles at any depth")
         } else {
             heads
         }
@@ -317,14 +313,17 @@ pub enum Expected {
     StringLiterals(Vec<String>),
     Kind(DataKind),
     Type(String),
-    /// A block where the named builtin, an η residual, was given.
+    /// A block where a bare builtin was given.
     BlockNotBuiltin(String),
+    /// A block where a partially applied builtin was given.
+    BlockNotPartialBuiltin(String),
 }
 variant!(Expected {
     Shape(ValueShape): "shape", AnyOf(Vec<ValueShape>): "any-of", Record(Vec<String>): "record",
     Tags(Vec<String>): "tags", StringLiterals(Vec<String>): "string-literals",
     Kind(DataKind): "kind", Type(String): "type",
     BlockNotBuiltin(String): "block-not-builtin",
+    BlockNotPartialBuiltin(String): "block-not-partial-builtin",
 });
 
 impl Expected {
@@ -367,6 +366,9 @@ impl Expected {
             Self::BlockNotBuiltin(name) => format!(
                 "a block, not the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
             ),
+            Self::BlockNotPartialBuiltin(name) => format!(
+                "a block, not a partially applied builtin `{name}`; bind it and wrap it in a block"
+            ),
         }
     }
 }
@@ -380,6 +382,25 @@ record!(ShapeFailure {
     expected: "expected",
     found: "found"
 });
+
+impl ShapeFailure {
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match &self.expected {
+            Expected::BlockNotBuiltin(name) => format!(
+                "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
+            ),
+            Expected::BlockNotPartialBuiltin(name) => format!(
+                "expected a block, got a partially applied builtin `{name}`; bind it and wrap it in a block"
+            ),
+            expected => format!(
+                "expected {}, got {}",
+                expected.describe(),
+                self.found.describe()
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownField {
@@ -415,7 +436,6 @@ record!(UnexpectedPayload {
 #[strum(serialize_all = "kebab-case")]
 pub enum OpaqueKind {
     Block,
-    Function,
     Handle,
 }
 label!(OpaqueKind);
@@ -903,10 +923,36 @@ mod tests {
             }),
             Expected::Type("a → b".into()),
             Expected::BlockNotBuiltin("length".into()),
+            Expected::BlockNotPartialBuiltin("nth".into()),
         ];
         for expected in expectations {
             assert_eq!(Expected::decode(&expected.clone().encode()), Ok(expected));
         }
+        assert_eq!(DataHead::Thunk.describe(), "a block");
+        assert_eq!(
+            DataKind {
+                heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
+                deep: true,
+            }
+            .describe(),
+            "a map, a record or a block, with no blocks or handles at any depth"
+        );
+        assert_eq!(
+            ShapeFailure {
+                expected: Expected::BlockNotBuiltin("length".into()),
+                found: Found::Block,
+            }
+            .describe(),
+            "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`"
+        );
+        assert_eq!(
+            ShapeFailure {
+                expected: Expected::BlockNotPartialBuiltin("nth".into()),
+                found: Found::Block,
+            }
+            .describe(),
+            "expected a block, got a partially applied builtin `nth`; bind it and wrap it in a block"
+        );
     }
 
     #[test]

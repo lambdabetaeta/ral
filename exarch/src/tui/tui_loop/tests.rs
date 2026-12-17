@@ -325,7 +325,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
                 .recv_timeout(WAIT)
                 .expect("release helper");
             shell.poll()?;
-            Ok(ral_core::ValClos::UNIT)
+            Ok(ral_core::Value::UNIT)
         })),
     )]);
     let mut parent = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {

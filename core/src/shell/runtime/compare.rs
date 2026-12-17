@@ -1,9 +1,8 @@
 //! ral's structural equality and exact numeric order.
 
+use super::{Error, Settled, Value, View};
 use crate::data::Finite;
 use crate::fact::{CompareFailure, EqualityOrOrder, EvalFailure, Reason, ValueShape};
-use crate::ir::{VClosRef, ValClos, View};
-use crate::shell::runtime::{Error, Settled};
 use std::cmp::Ordering;
 
 fn cmp_int_float(i: i64, f: Finite) -> Ordering {
@@ -33,8 +32,8 @@ fn comparison_error(
         },
     ))))
 }
-impl VClosRef<'_> {
-    fn number_order(self, other: Self) -> Option<Ordering> {
+impl Value {
+    fn number_order(&self, other: &Self) -> Option<Ordering> {
         match (self.view(), other.view()) {
             (View::Int(a), View::Int(b)) => Some(a.cmp(&b)),
             (View::Int(a), View::Float(b)) => Some(cmp_int_float(a, b)),
@@ -44,8 +43,8 @@ impl VClosRef<'_> {
         }
     }
     /// # Errors
-    /// Either side is a block, function or handle.
-    pub(crate) fn equals(self, other: Self) -> Settled<bool> {
+    /// Either side is a block or handle.
+    pub(crate) fn equals(&self, other: &Self) -> Settled<bool> {
         // A pair carries whether its map entry's keys agree, a disagreement
         // reported as the pair is reached: after the earlier entries, before
         // this entry's values.
@@ -121,7 +120,7 @@ impl VClosRef<'_> {
     }
     /// # Errors
     /// Anything but numbers or two strings.
-    pub(crate) fn compare(self, other: Self, op: &str) -> Settled<Ordering> {
+    pub(crate) fn compare(&self, other: &Self, op: &str) -> Settled<Ordering> {
         if let Some(order) = self.number_order(other) {
             return Ok(order);
         }
@@ -133,30 +132,22 @@ impl VClosRef<'_> {
         }
     }
 }
-impl ValClos {
-    pub(crate) fn equals(&self, other: &Self) -> Settled<bool> {
-        VClosRef::from(self).equals(other.into())
-    }
-    pub(crate) fn compare(&self, other: &Self, op: &str) -> Settled<Ordering> {
-        VClosRef::from(self).compare(other.into(), op)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Env, block_over};
-    fn float(f: f64) -> ValClos {
-        ValClos::float(Finite::new(f).expect("finite"))
+    use crate::shell::runtime::{Env, block_over};
+    fn float(f: f64) -> Value {
+        Value::float(Finite::new(f).expect("finite"))
     }
     const TWO_53: i64 = 9_007_199_254_740_992;
-    fn cmp(a: &ValClos, b: &ValClos) -> Ordering {
+    fn cmp(a: &Value, b: &Value) -> Ordering {
         a.compare(b, "test").expect("numbers order")
     }
     #[test]
     fn mixed_int_float_order_is_exact_past_2_53() {
         let (lo, hi, f) = (
-            ValClos::int(TWO_53),
-            ValClos::int(TWO_53 + 1),
+            Value::int(TWO_53),
+            Value::int(TWO_53 + 1),
             float(9_007_199_254_740_992.0),
         );
         assert_eq!(cmp(&lo, &f), Ordering::Equal);
@@ -168,26 +159,23 @@ mod tests {
     #[test]
     fn the_ends_of_the_integer_range_meet_their_floats() {
         assert_eq!(
-            cmp(&ValClos::int(i64::MAX), &float(9_223_372_036_854_775_808.0)),
+            cmp(&Value::int(i64::MAX), &float(9_223_372_036_854_775_808.0)),
             Ordering::Less
         );
         assert_eq!(
-            cmp(
-                &ValClos::int(i64::MIN),
-                &float(-9_223_372_036_854_775_808.0)
-            ),
+            cmp(&Value::int(i64::MIN), &float(-9_223_372_036_854_775_808.0)),
             Ordering::Equal
         );
-        assert_eq!(cmp(&ValClos::int(0), &float(0.5)), Ordering::Less);
-        assert_eq!(cmp(&ValClos::int(-1), &float(-0.5)), Ordering::Less);
-        assert!(ValClos::int(3).equals(&float(3.0)).unwrap());
+        assert_eq!(cmp(&Value::int(0), &float(0.5)), Ordering::Less);
+        assert_eq!(cmp(&Value::int(-1), &float(-0.5)), Ordering::Less);
+        assert!(Value::int(3).equals(&float(3.0)).unwrap());
     }
     #[test]
     fn a_suspension_refuses_even_nested_but_a_first_false_stops_the_walk() {
         let block = block_over(&Env::EMPTY);
-        let item = |n| ValClos::list(vec![ValClos::int(n), block.clone()]);
+        let item = |n| Value::list(vec![Value::int(n), block.clone()]);
         assert!(item(1).equals(&item(1)).is_err());
         assert!(!item(1).equals(&item(2)).unwrap());
-        assert!(block.equals(&ValClos::int(1)).is_err());
+        assert!(block.equals(&Value::int(1)).is_err());
     }
 }

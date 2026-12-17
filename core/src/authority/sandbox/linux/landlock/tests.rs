@@ -678,23 +678,23 @@ fn a_socket_write_grant_admits_only_its_opened_file() {
     use crate::authority::grant::freeze::FreezeCtx;
     use crate::authority::policy::Baseline;
     use crate::authority::sandbox::SandboxProjection;
-    use crate::ir::ValClos;
+    use crate::shell::runtime::Value;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixListener;
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("socket");
     let _server = UnixListener::bind(&path).unwrap();
-    let record = |entries: Vec<(&str, ValClos)>| {
-        ValClos::map(entries.into_iter().map(|(k, v)| (k.to_owned(), v)))
+    let record = |entries: Vec<(&str, Value)>| {
+        Value::map(entries.into_iter().map(|(k, v)| (k.to_owned(), v)))
     };
     let grant = record(vec![(
         "fs",
         record(vec![(
             "write",
-            ValClos::list(vec![ValClos::variant(
+            Value::list(vec![Value::variant(
                 "absolute",
-                Some(ValClos::string(utf8(&path).unwrap())),
+                Some(Value::string(utf8(&path).unwrap())),
             )]),
         )]),
     )]);

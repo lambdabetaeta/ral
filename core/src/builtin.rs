@@ -3,7 +3,7 @@
 //! The per-shell [`BuiltinTable`] is the boot manifest, and it is authored as
 //! two halves — ral's two argument conventions, one row apiece
 //! ([`Convention`]).  It seeds the base env scope from the value half (as
-//! `ValClos::builtin`) and the base handler frames from the argv half at
+//! `Value::builtin`) and the base handler frames from the argv half at
 //! construction, and backs `help` / `explain`.  Dispatch never consults it —
 //! resolution is env → handlers → external — and it admits no names: a user
 //! handler installs under any.
@@ -14,11 +14,8 @@
 //! row's type rule or fixes an argv row at `[String] → Command`.
 //! `BuiltinBody` has no bodiless variant, so every entry has a live body.
 
-use crate::fact::{InvariantFailure, Reason, ResidualDefect};
-use crate::ir::{Comp, CompKind, Env, Name, ValClos, View, synthetic};
-use crate::shell::runtime::Settled;
-use crate::shell::runtime::{Error, Mooring, Shell};
-use crate::source::Spanned;
+use crate::fact::{InvariantFailure, Reason};
+use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Site;
 use crate::typecheck::builtins::{
     BuiltinDiagnostic, Convention, Decl, LANGUAGE_CONSTANTS, Manifest, TypeRule,
@@ -26,15 +23,15 @@ use crate::typecheck::builtins::{
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Runtime closure backing a captured builtin body.
 pub(crate) type CapturedBuiltinFn =
-    Arc<dyn Fn(&[ValClos], &Mooring, &mut Shell) -> Settled<ValClos> + Send + Sync>;
+    Arc<dyn Fn(&[Value], &Mooring, &mut Shell) -> Settled<Value> + Send + Sync>;
 
 /// A boundary: handed the [`Site`] the checker solved at its call, which it
 /// admits the value it lets in against.
-pub type BoundaryFn = fn(&[ValClos], &Arc<Site>, &Mooring, &mut Shell) -> Settled<ValClos>;
+pub type BoundaryFn = fn(&[Value], &Arc<Site>, &Mooring, &mut Shell) -> Settled<Value>;
 
 /// Host implementation of a builtin command binding.
 ///
@@ -42,7 +39,7 @@ pub type BoundaryFn = fn(&[ValClos], &Arc<Site>, &Mooring, &mut Shell) -> Settle
 /// disjoint from the `&mut Shell` a body mutates.
 #[derive(Clone)]
 pub enum BuiltinBody {
-    Static(fn(&[ValClos], &Mooring, &mut Shell) -> Settled<ValClos>),
+    Static(fn(&[Value], &Mooring, &mut Shell) -> Settled<Value>),
     Captured(CapturedBuiltinFn),
     Boundary(BoundaryFn),
 }
@@ -68,7 +65,6 @@ pub(crate) struct Frame(());
 pub struct BuiltinEntry {
     pub decl: Decl,
     body: BuiltinBody,
-    eta: OnceLock<(Arc<Comp>, Name)>,
 }
 
 impl PartialEq for BuiltinEntry {
@@ -78,59 +74,6 @@ impl PartialEq for BuiltinEntry {
 }
 
 impl BuiltinEntry {
-    /// The λ-chain ending in δ, and the name δ reads its builtin from.
-    pub(crate) fn eta(&self) -> &(Arc<Comp>, Name) {
-        self.eta.get_or_init(|| {
-            let builtin: Name = "%builtin".into();
-            let args: Box<[Name]> = (0..self.decl.fixed_arity())
-                .map(|i| synthetic("arg", i))
-                .collect();
-            let params = args.clone();
-            let body = Arc::new(Spanned::synthetic(CompKind::Builtin {
-                builtin: builtin.clone(),
-                args,
-            }));
-            let eta = params.into_iter().rev().fold(body, |body, param| {
-                Arc::new(Spanned::synthetic(CompKind::Lam { param, body }))
-            });
-            (eta, builtin)
-        })
-    }
-
-    /// The η residual awaiting all but `supplied` arguments, over `env`.
-    ///
-    /// # Errors
-    /// Unless supplied < arity and `env` binds exactly δ's builtin (this
-    /// entry) and its first `supplied` arguments, which part does not hold.
-    pub(crate) fn residual(
-        self: &Arc<Self>,
-        env: &Env,
-        supplied: usize,
-    ) -> Result<ValClos, ResidualDefect> {
-        if supplied >= self.decl.fixed_arity() {
-            return Err(ResidualDefect::Saturated);
-        }
-        if env.len() != supplied + 1 {
-            return Err(ResidualDefect::EnvironmentSize(env.len().into()));
-        }
-        let (eta, builtin) = self.eta();
-        let bound = env.get(builtin).ok_or(ResidualDefect::BuiltinUnbound)?;
-        match bound.view() {
-            View::Builtin(entry) if Arc::ptr_eq(self, entry) => {}
-            _ => return Err(ResidualDefect::BuiltinForeign),
-        }
-        let mut comp = eta;
-        for _ in 0..supplied {
-            let CompKind::Lam { param, body } = &comp.item else {
-                unreachable!("η has one λ per argument")
-            };
-            env.get(param)
-                .ok_or_else(|| ResidualDefect::ArgumentUnbound(param.to_string()))?;
-            comp = body;
-        }
-        Ok(ValClos::thunk(Arc::clone(comp), env))
-    }
-
     const fn row(
         name: Cow<'static, str>,
         convention: Convention,
@@ -141,7 +84,6 @@ impl BuiltinEntry {
         Self {
             decl: Decl::new(name, convention, doc, boundary),
             body,
-            eta: OnceLock::new(),
         }
     }
 
@@ -183,8 +125,8 @@ impl BuiltinEntry {
         &self,
         span: Option<crate::source::Span>,
         shell: &mut Shell,
-        f: impl FnOnce(&mut Shell, &Frame) -> Settled<ValClos>,
-    ) -> Settled<ValClos> {
+        f: impl FnOnce(&mut Shell, &Frame) -> Settled<Value>,
+    ) -> Settled<Value> {
         shell.at_site(self.decl.name.clone(), span, |shell| {
             f(shell, &Frame(())).map_err(|b| b.locate(&self.decl.name, span, shell))
         })
@@ -198,11 +140,11 @@ impl BuiltinEntry {
     pub(crate) fn call_body(
         &self,
         _frame: &Frame,
-        args: &[ValClos],
+        args: &[Value],
         site: Option<&Arc<Site>>,
         mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<ValClos> {
+    ) -> Settled<Value> {
         let value = match (&self.body, site) {
             (BuiltinBody::Static(f), _) => f(args, mooring, shell),
             (BuiltinBody::Captured(f), _) => f(args, mooring, shell),
@@ -223,7 +165,7 @@ impl BuiltinEntry {
                 self.decl.name,
                 value.type_name()
             );
-            return Ok(ValClos::UNIT);
+            return Ok(Value::UNIT);
         }
         Ok(value)
     }
@@ -312,10 +254,10 @@ impl BuiltinTable {
     }
 }
 
-pub(crate) fn language_constants() -> impl Iterator<Item = (String, ValClos)> {
+pub(crate) fn language_constants() -> impl Iterator<Item = (String, Value)> {
     LANGUAGE_CONSTANTS
         .into_iter()
-        .map(|(name, b)| (name.to_string(), ValClos::bool(b)))
+        .map(|(name, b)| (name.to_string(), Value::bool(b)))
 }
 
 #[cfg(test)]
@@ -324,114 +266,6 @@ mod tests {
     use crate::shell::builtins::{
         BOUNDARY_BUILTINS, CORE_BASE_FRAMES, CORE_BUILTINS, SURFACE_BUILTIN, WATCH_BUILTIN,
     };
-
-    #[test]
-    fn residual_requires_exactly_this_builtin_and_the_supplied_prefix() {
-        use crate::ir::Binding;
-
-        let shell = crate::test_helper::core_shell();
-        let entry = Arc::new(shell.lookup_builtin("has").unwrap());
-        let (eta, builtin) = entry.eta();
-        let mut env = Env::from_bindings(vec![(
-            builtin.clone(),
-            Binding {
-                value: ValClos::builtin(Arc::clone(&entry)),
-                scheme: None,
-            },
-        )])
-        .unwrap();
-        let arity = entry.decl.fixed_arity();
-        let mut suffix = eta;
-        for supplied in 0..arity {
-            let value = entry.residual(&env, supplied).unwrap();
-            let View::Thunk {
-                comp,
-                env: captured,
-            } = value.view()
-            else {
-                panic!("an η suffix")
-            };
-            assert!(Arc::ptr_eq(comp, suffix));
-            assert!(captured.ptr_eq(&env));
-            let (held_entry, remaining) = value.residual().unwrap();
-            assert!(Arc::ptr_eq(held_entry, &entry));
-            assert_eq!(remaining, arity - supplied);
-            assert_eq!(
-                entry.residual(&Env::EMPTY, supplied).unwrap_err(),
-                ResidualDefect::EnvironmentSize(0usize.into())
-            );
-
-            let mut wrong = env.clone();
-            wrong.bind(
-                builtin.clone(),
-                Binding {
-                    value: ValClos::builtin(Arc::new(entry.as_ref().clone())),
-                    scheme: None,
-                },
-            );
-            assert_eq!(
-                entry.residual(&wrong, supplied).unwrap_err(),
-                ResidualDefect::BuiltinForeign
-            );
-            let mut wrong = env.clone();
-            wrong.bind(
-                "extra".into(),
-                Binding {
-                    value: ValClos::UNIT,
-                    scheme: None,
-                },
-            );
-            assert_eq!(
-                entry.residual(&wrong, supplied).unwrap_err(),
-                ResidualDefect::EnvironmentSize((supplied + 2).into())
-            );
-            let mut wrong = env.clone();
-            wrong.unset(builtin);
-            wrong.bind(
-                "extra".into(),
-                Binding {
-                    value: ValClos::UNIT,
-                    scheme: None,
-                },
-            );
-            assert_eq!(
-                entry.residual(&wrong, supplied).unwrap_err(),
-                ResidualDefect::BuiltinUnbound
-            );
-            if supplied > 0 {
-                let mut wrong = env.clone();
-                wrong.unset(&synthetic("arg", 0));
-                wrong.bind(
-                    "extra".into(),
-                    Binding {
-                        value: ValClos::UNIT,
-                        scheme: None,
-                    },
-                );
-                assert_eq!(
-                    entry.residual(&wrong, supplied).unwrap_err(),
-                    ResidualDefect::ArgumentUnbound(synthetic("arg", 0).to_string())
-                );
-            }
-            let CompKind::Lam { param, body } = &suffix.item else {
-                panic!("η has one lambda per argument")
-            };
-            env.bind(
-                param.clone(),
-                Binding {
-                    value: ValClos::UNIT,
-                    scheme: None,
-                },
-            );
-            suffix = body;
-        }
-        for supplied in [arity, arity + 1] {
-            assert_eq!(
-                entry.residual(&env, supplied).unwrap_err(),
-                ResidualDefect::Saturated
-            );
-        }
-    }
 
     /// The soundness perimeter: a value of a type the program did not decide
     /// enters typed code only through a boundary.  A row whose scheme

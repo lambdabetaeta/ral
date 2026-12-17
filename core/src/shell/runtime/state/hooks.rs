@@ -17,9 +17,8 @@ use crate::fact::{
     Reason, StateFailure, ValueShape,
 };
 use crate::io::RunIo;
-use crate::ir::{ValClos, View};
 use crate::process::RequestedTerminalAccess;
-use crate::shell::runtime::Shell;
+use crate::shell::runtime::{Shell, Value, View};
 use crate::ty::Typed;
 use crate::{label, record, variant};
 
@@ -321,34 +320,41 @@ impl DefaultPolicy {
 /// One entry in the hook table: a named, policy-tagged run root.
 #[derive(Debug, Clone)]
 pub struct Hook {
-    pub(crate) value: ValClos,
+    pub(crate) value: Value,
     pub(crate) policy: DefaultPolicy,
 }
 
 impl Hook {
     /// The registration gate: `value` must be a block or a native, and a
-    /// native must take `sig`'s arity. The registering host supplies a block
-    /// of the slot's type; nothing here checks it.
+    /// native must take `sig`'s remaining arity. The registering host supplies
+    /// a block of the slot's type; nothing here checks it.
     ///
     /// # Errors
     /// [`RegisterError::NotFunction`] if it is neither,
-    /// [`RegisterError::ArityMismatch`] if a native's residual arity differs.
+    /// [`RegisterError::ArityMismatch`] if a native's remaining arity differs.
     pub fn vet(
         name: &HookName,
-        value: ValClos,
+        value: Value,
         sig: HookSig,
         policy: DefaultPolicy,
     ) -> Result<Self, RegisterError> {
         let expected = sig.expected_arity();
-        match (value.residual(), value.view()) {
-            (Some((_, actual)), _) if actual != expected => Err(RegisterError::ArityMismatch {
-                name: name.clone(),
-                expected,
-                actual,
-                signature: sig.into(),
-            }),
-            (Some(_), _) | (None, View::Thunk { .. }) => Ok(Self { value, policy }),
-            (None, _) => Err(RegisterError::NotFunction {
+        match value.view() {
+            View::Builtin { entry, supplied } => {
+                let actual = entry.decl.fixed_arity() - supplied.len();
+                if actual == expected {
+                    Ok(Self { value, policy })
+                } else {
+                    Err(RegisterError::ArityMismatch {
+                        name: name.clone(),
+                        expected,
+                        actual,
+                        signature: sig.into(),
+                    })
+                }
+            }
+            View::Thunk { .. } => Ok(Self { value, policy }),
+            _ => Err(RegisterError::NotFunction {
                 name: name.clone(),
                 actual: value.shape(),
             }),
@@ -428,7 +434,7 @@ pub(crate) struct HookTable {
 }
 
 impl Shell {
-    /// Register a function [`ValClos`] — a `Block`, `Lambda`, or builtin — as a
+    /// Register a function [`Value`] — a block or native — as a
     /// named run root in the session hook table.
     ///
     /// It fires only on a host-dispatched `Program::Hook` run, never as `$name`
@@ -440,7 +446,7 @@ impl Shell {
     pub fn register_hook(
         &mut self,
         name: HookName,
-        value: ValClos,
+        value: Value,
         sig: HookSig,
         policy: DefaultPolicy,
     ) -> Result<(), RegisterError> {
@@ -525,7 +531,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::block_over;
+    use crate::shell::runtime::block_over;
 
     fn prompt() -> HookName {
         HookName::session("prompt")
@@ -537,16 +543,16 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_native_hook_uses_its_residual_arity() {
+    fn a_partial_native_hook_uses_its_remaining_arity() {
         let mut shell = crate::test_helper::core_shell();
         let entry = shell.lookup_builtin("has").expect("has builtin");
         let native = crate::shell::evaluator::machine::apply(
-            ValClos::builtin(entry.into()),
-            vec![ValClos::map(vec![])],
+            &Value::builtin(entry.into()),
+            vec![Value::EMPTY_MAP],
             &crate::shell::runtime::Mooring::adrift(),
             &mut shell,
         )
-        .expect("one argument leaves has's η residual");
+        .expect("one argument leaves a partial builtin");
         Hook::vet(
             &prompt(),
             native.clone(),

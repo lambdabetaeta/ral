@@ -11,14 +11,14 @@
 use crate::error::Error;
 use crate::fact::{
     ArityFailure, CodecFailure, CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine,
-    CodecFailureJsonPointer, CodecFailureNotJson, CountRule, CsvPosition, CsvReadFailure,
-    CsvReadFailureUnequalLengths, CsvReadFailureUtf8, Expected, InvalidCause, InvalidFailure,
-    IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason, ShapeFailure,
-    StandardStream, Utf8Subject, ValueShape,
+    CodecFailureJsonPointer, CodecFailureNotJson, CodecFailureUtf8, CountRule, CsvPosition,
+    CsvReadFailure, CsvReadFailureUnequalLengths, CsvReadFailureUtf8, Expected, InvalidCause,
+    InvalidFailure, IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason,
+    ShapeFailure, StandardStream, Utf8Failure, Utf8Subject, ValueShape,
 };
-use crate::ir::{VClosRef, ValClos, View};
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Mooring, Settled, Shell, decode_utf8_strict, pointer_token};
+use crate::shell::runtime::{
+    Mooring, Settled, Shell, Value, View, decode_utf8_strict, invalid, pointer_token,
+};
 
 use crate::data::FOValue;
 use crate::data::json::write::Spelling;
@@ -54,7 +54,7 @@ fn read_stdin_text(name: &str, shell: &Shell) -> Settled<String> {
 /// Channel bytes for a `from-X` decoder.  The typechecker rejects a written
 /// argument outright, so this guard is for spread calls, whose arity it
 /// cannot see ([`crate::ir::Argv::positional`] gives up on them).
-fn no_arguments(args: &[ValClos], name: &str) -> Settled<()> {
+fn no_arguments(args: &[Value], name: &str) -> Settled<()> {
     if args.is_empty() {
         return Ok(());
     }
@@ -68,49 +68,66 @@ fn no_arguments(args: &[ValClos], name: &str) -> Settled<()> {
     .into())
 }
 
-fn input_bytes(args: &[ValClos], name: &str, shell: &Shell) -> Settled<Vec<u8>> {
+fn input_bytes(args: &[Value], name: &str, shell: &Shell) -> Settled<Vec<u8>> {
     no_arguments(args, name)?;
     read_stdin_bytes(name, shell)
 }
 
 /// Channel text for a `from-X` decoder that needs real UTF-8: the same
 /// refusal, and the same way out of it, for every one of them.
-fn input_text(args: &[ValClos], name: &str, shell: &Shell) -> Settled<String> {
+fn input_text(args: &[Value], name: &str, shell: &Shell) -> Settled<String> {
     no_arguments(args, name)?;
     read_stdin_text(name, shell)
 }
 
-pub(super) fn builtin_from_bytes(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
-    Ok(ValClos::bytes(input_bytes(args, "from-bytes", shell)?))
+pub(super) fn builtin_from_bytes(args: &[Value], shell: &Shell) -> Settled<Value> {
+    Ok(Value::bytes(input_bytes(args, "from-bytes", shell)?))
 }
 
-pub(super) fn builtin_from_string(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
-    Ok(ValClos::string(input_text(args, "from-string", shell)?))
+pub(super) fn builtin_from_string(args: &[Value], shell: &Shell) -> Settled<Value> {
+    Ok(Value::string(input_text(args, "from-string", shell)?))
 }
 
-pub(super) fn builtin_from_line(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_from_line(args: &[Value], shell: &Shell) -> Settled<Value> {
     let mut text = input_text(args, "from-line", shell)?;
     text.truncate(crate::io::without_terminator(text.as_bytes()).len());
-    Ok(ValClos::string(text))
+    Ok(Value::string(text))
 }
 
-pub(super) fn builtin_from_lines(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_from_lines(args: &[Value], shell: &Shell) -> Settled<Value> {
     no_arguments(args, "from-lines")?;
     lossy_line_list(super::util::stdin_lines("from-lines", shell)?)
 }
 
+pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
+    let bytes = args[0].as_bytes("bytes-to-string")?;
+    let text = std::str::from_utf8(bytes).map_err(|cause| {
+        codec(
+            "bytes-to-string",
+            CodecFailure::Utf8(CodecFailureUtf8 {
+                subject: Utf8Subject::Input,
+                cause: Utf8Failure {
+                    valid_up_to: cause.valid_up_to().into(),
+                    error_len: cause.error_len().map(Into::into),
+                },
+            }),
+        )
+    })?;
+    Ok(Value::string(text))
+}
+
 pub(crate) fn builtin_from_json(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let text = input_text(args, "from-json", shell)?;
     let document = JsonDocument::parse(text.as_bytes())
         .map_err(|e| codec("from-json", CodecFailure::JsonSyntax(e)))?;
     let value =
         user::read(document.root()).map_err(|e| codec("from-json", CodecFailure::JsonNumber(e)))?;
-    site.admitted("from-json", ValClos::from(value), shell)
+    site.admitted("from-json", Value::from(value), shell)
 }
 
 /// The member or element `token` names under `json`, an object member by exact
@@ -159,11 +176,11 @@ fn step<'d, 'a>(
 /// tokens lead to.  The tokens are a list and not a pointer string, so a key
 /// holding a `/` or a `~` needs no escaping.
 pub(crate) fn builtin_from_json_at(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     const NAME: &str = "from-json-at";
     let tokens: Vec<String> = args[0]
         .as_list(NAME)?
@@ -195,18 +212,18 @@ pub(crate) fn builtin_from_json_at(
         at.push_str(&pointer_token(token));
     }
     let value = user::read(leaf).map_err(|e| codec(NAME, CodecFailure::JsonNumber(e)))?;
-    site.admitted(NAME, ValClos::from(value), shell)
+    site.admitted(NAME, Value::from(value), shell)
 }
 
 /// JSON Lines: a JSON text on each line the one line rule splits, a blank line
 /// holding none.  Each line parses alone, so the line an error names is the
 /// input's and serde's own position is only a column.
 pub(crate) fn builtin_from_jsonl(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     no_arguments(args, "from-jsonl")?;
     let mut records = Vec::new();
     for (index, line) in super::util::stdin_lines("from-jsonl", shell)?.enumerate() {
@@ -229,9 +246,9 @@ pub(crate) fn builtin_from_jsonl(
             JsonDocument::parse(&line).map_err(|error| failure(JsonValueFailure::Syntax(error)))?;
         let value = user::read(document.root())
             .map_err(|error| failure(JsonValueFailure::Number(error)))?;
-        records.push(ValClos::from(value));
+        records.push(Value::from(value));
     }
-    site.admitted("from-jsonl", ValClos::list(records), shell)
+    site.admitted("from-jsonl", Value::list(records), shell)
 }
 
 fn codec(operation: &str, cause: CodecFailure) -> Error {
@@ -240,11 +257,11 @@ fn codec(operation: &str, cause: CodecFailure) -> Error {
 
 /// CSV cells stay text; the site checks each row's required shape.
 pub(super) fn builtin_from_csv(
-    args: &[ValClos],
+    args: &[Value],
     site: &Arc<Site>,
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let bytes = input_bytes(args, "from-csv", shell)?;
     let mut rdr = csv::Reader::from_reader(bytes.as_slice());
     let headers: Vec<String> = rdr
@@ -267,10 +284,10 @@ pub(super) fn builtin_from_csv(
         let fields = headers
             .iter()
             .cloned()
-            .zip(record.iter().map(ValClos::string));
-        rows.push(ValClos::map(fields));
+            .zip(record.iter().map(Value::string));
+        rows.push(Value::map(fields));
     }
-    site.admitted("from-csv", ValClos::list(rows), shell)
+    site.admitted("from-csv", Value::list(rows), shell)
 }
 
 fn csv_position(position: &csv::Position) -> CsvPosition {
@@ -303,7 +320,7 @@ fn csv_failure(error: &csv::Error) -> CsvReadFailure {
 }
 
 /// Records and maps share the key-ordered runtime carrier.
-pub(super) fn builtin_to_csv(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let rows = args[0].as_list("to-csv")?;
     let mut wtr = csv::Writer::from_writer(Vec::new());
     if let Some(first) = rows.iter().next() {
@@ -352,7 +369,7 @@ pub(super) fn builtin_to_csv(args: &[ValClos], shell: &mut Shell) -> Settled<Val
     write_encoded(&bytes, shell)
 }
 
-fn csv_cell(value: VClosRef<'_>, row: usize, key: &str) -> Settled<String> {
+fn csv_cell(value: &Value, row: usize, key: &str) -> Settled<String> {
     if let Some(text) = value.scalar_text() {
         return Ok(text);
     }
@@ -367,39 +384,39 @@ fn csv_cell(value: VClosRef<'_>, row: usize, key: &str) -> Settled<String> {
     .into())
 }
 
-fn write_encoded(bytes: &[u8], shell: &mut Shell) -> Settled<ValClos> {
+fn write_encoded(bytes: &[u8], shell: &mut Shell) -> Settled<Value> {
     shell.write_stdout(bytes)?;
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
-pub(super) fn builtin_to_bytes(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_bytes(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let bs = args[0].as_bytes("to-bytes")?;
     write_encoded(bs, shell)
 }
 
-pub(super) fn builtin_ints_to_bytes(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_ints_to_bytes(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let bs = as_byte_list(&args[0], "ints-to-bytes")?;
     write_encoded(&bs, shell)
 }
 
-pub(super) fn builtin_to_string(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_string(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     write_encoded(args[0].to_string().as_bytes(), shell)
 }
 
-pub(super) fn builtin_to_line(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_line(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut s = args[0].to_string();
     s.push('\n');
     write_encoded(s.as_bytes(), shell)
 }
 
-/// `echo`'s base-frame body: the argv rendered ([`ValClos::render_argv`]),
+/// `echo`'s base-frame body: the argv rendered ([`Value::render_argv`]),
 /// single-space intercalate, trailing newline to the byte channel.  `()` is
 /// nothing to print, which the checker refuses and this backstops.
 pub(super) fn builtin_echo(
-    args: &[ValClos],
+    args: &[Value],
     _mooring: &crate::shell::runtime::Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     if let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) {
         return Err(Error::new(Reason::Invalid(Box::new(
             InvalidFailure::new(
@@ -415,7 +432,6 @@ pub(super) fn builtin_echo(
                         ValueShape::Map,
                         ValueShape::Variant,
                         ValueShape::Block,
-                        ValueShape::Function,
                         ValueShape::Handle,
                     ]),
                     found: crate::fact::Found::Unit,
@@ -425,12 +441,12 @@ pub(super) fn builtin_echo(
         )))
         .into());
     }
-    let mut s = ValClos::render_argv(args).join(" ");
+    let mut s = Value::render_argv(args).join(" ");
     s.push('\n');
     write_encoded(s.as_bytes(), shell)
 }
 
-pub(super) fn builtin_to_lines(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_lines(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut text = String::new();
     for item in args[0].as_list("to-lines")?.iter() {
         text.push_str(&item.to_string());
@@ -444,8 +460,8 @@ pub(super) fn builtin_to_lines(args: &[ValClos], shell: &mut Shell) -> Settled<V
 /// back.
 ///
 /// # Errors
-/// If `v` or anything nested within it is a block, function or handle.
-fn value_to_json(v: VClosRef<'_>) -> Result<String, CodecFailureNotJson> {
+/// If `v` or anything nested within it is a block or handle.
+fn value_to_json(v: &Value) -> Result<String, CodecFailureNotJson> {
     FOValue::try_from(v)
         .map(|fo| json::write(&fo, CompactFormatter, Spelling::Codec))
         .map_err(|e| CodecFailureNotJson {
@@ -454,15 +470,14 @@ fn value_to_json(v: VClosRef<'_>) -> Result<String, CodecFailureNotJson> {
         })
 }
 
-pub(super) fn builtin_to_json(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
-    let json = value_to_json(VClosRef::from(&args[0]))
-        .map_err(|e| codec("to-json", CodecFailure::NotJson(e)))?;
+pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+    let json = value_to_json(&args[0]).map_err(|e| codec("to-json", CodecFailure::NotJson(e)))?;
     write_encoded(json.as_bytes(), shell)
 }
 
 /// JSON Lines: each element as `to-json` writes it, compact and so free of
 /// LF, then a `\n`.  Every element encodes before any byte is written.
-pub(super) fn builtin_to_jsonl(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut text = String::new();
     for (i, item) in args[0].as_list("to-jsonl")?.iter().enumerate() {
         let json = value_to_json(item).map_err(|e| {
@@ -488,8 +503,7 @@ mod tests {
         CodecJsonNumberFailure, DataStep, Found, JsonCategory, JsonShape, JsonSyntaxFailure,
         JsonValueNumberCause,
     };
-    use crate::ir::{Env, block_over};
-    use crate::shell::runtime::Break;
+    use crate::shell::runtime::{Break, Env, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
     fn input(bytes: &[u8]) -> Shell {
@@ -505,7 +519,7 @@ mod tests {
         Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
     }
 
-    fn failure(result: Settled<ValClos>) -> InvalidFailure {
+    fn failure(result: Settled<Value>) -> InvalidFailure {
         let Err(Break::Error(error)) = result else {
             panic!("expected invalid input")
         };
@@ -572,7 +586,7 @@ mod tests {
         );
         let mut shell = input(b"{}");
         let failure = failure(builtin_from_json_at(
-            &[ValClos::list(vec![ValClos::int(2)])],
+            &[Value::list(vec![Value::int(2)])],
             &site(&crate::ty::Ty::unit()),
             &Mooring::adrift(),
             &mut shell,
@@ -597,8 +611,8 @@ mod tests {
     fn json_of_any_depth_is_written_and_read() {
         on_a_small_stack(|| {
             let text = "[".repeat(DEPTH) + &"]".repeat(DEPTH);
-            let deep = ValClos::from(deep_list(DEPTH));
-            let json = value_to_json(VClosRef::from(&deep)).unwrap();
+            let deep = Value::from(deep_list(DEPTH));
+            let json = value_to_json(&deep).unwrap();
             assert!(json == text, "a deep list is written as nested arrays");
             let Err(Break::Error(error)) = builtin_from_json(
                 &[],
@@ -636,12 +650,12 @@ mod tests {
             assert_eq!(line.line, 3usize.into());
             assert_eq!(matches!(line.cause, JsonValueFailure::Number(_)), numeric);
         }
-        let block = block_over(&Env::new());
+        let block = block_over(&Env::EMPTY);
         for (value, nested) in [
             (block.clone(), false),
-            (ValClos::list(vec![block.clone()]), true),
+            (Value::list(vec![block.clone()]), true),
         ] {
-            let cause = value_to_json(VClosRef::from(&value)).unwrap_err();
+            let cause = value_to_json(&value).unwrap_err();
             assert_eq!(
                 cause,
                 CodecFailureNotJson {
@@ -652,7 +666,7 @@ mod tests {
         }
         let mut shell = input(b"");
         let failure = failure(builtin_to_jsonl(
-            &[ValClos::list(vec![ValClos::int(1), block])],
+            &[Value::list(vec![Value::int(1), block])],
             &mut shell,
         ));
         assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
@@ -693,15 +707,15 @@ mod tests {
         );
         assert_eq!(
             failure(builtin_to_csv(
-                &[ValClos::list(vec![ValClos::map(vec![])])],
+                &[Value::list(vec![Value::map(vec![])])],
                 &mut shell
             ))
             .cause,
             InvalidCause::Codec(CodecFailure::CsvNoColumns)
         );
-        let rows = ValClos::list(vec![
-            ValClos::map(vec![("a".into(), ValClos::int(1))]),
-            ValClos::map(vec![]),
+        let rows = Value::list(vec![
+            Value::map(vec![("a".into(), Value::int(1))]),
+            Value::map(vec![]),
         ]);
         assert_eq!(
             failure(builtin_to_csv(&[rows], &mut shell)).cause,
@@ -712,7 +726,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            failure(csv_cell(VClosRef::from(&ValClos::UNIT), 4, "a").map(ValClos::string)).cause,
+            failure(csv_cell(&Value::UNIT, 4, "a").map(Value::string)).cause,
             InvalidCause::Codec(CodecFailure::CsvCell(CodecFailureCsvCell {
                 row: 4usize.into(),
                 key: "a".into(),
@@ -723,8 +737,7 @@ mod tests {
 
     #[test]
     fn decoder_arity_and_echo_refusals_keep_counts_and_indices() {
-        let failure =
-            failure(no_arguments(&[ValClos::UNIT], "from-string").map(|()| ValClos::UNIT));
+        let failure = failure(no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT));
         assert_eq!(
             failure.cause,
             InvalidCause::Arity(ArityFailure {
@@ -740,7 +753,7 @@ mod tests {
         );
         let mut shell = input(b"");
         let failure = self::failure(builtin_echo(
-            &[ValClos::string("x"), ValClos::UNIT],
+            &[Value::string("x"), Value::UNIT],
             &Mooring::adrift(),
             &mut shell,
         ));
@@ -759,13 +772,37 @@ mod tests {
     }
 
     #[test]
+    fn bytes_to_string_decodes_valid_utf8_and_refuses_invalid_bytes() {
+        let decoded = builtin_bytes_to_string(&[Value::bytes(b"hello \xc3\xa9".to_vec())])
+            .expect("valid UTF-8");
+        assert_eq!(decoded.as_str("test").unwrap(), "hello é");
+
+        let failure = failure(builtin_bytes_to_string(&[Value::bytes(vec![0xff])]));
+        assert_eq!(failure.operation, "bytes-to-string");
+        assert_eq!(
+            failure.cause,
+            InvalidCause::Codec(CodecFailure::Utf8(CodecFailureUtf8 {
+                subject: Utf8Subject::Input,
+                cause: Utf8Failure {
+                    valid_up_to: 0usize.into(),
+                    error_len: Some(1usize.into()),
+                },
+            }))
+        );
+        assert_eq!(
+            failure.advice(),
+            ["`str $bytes` replaces invalid UTF-8 with \u{fffd}"]
+        );
+    }
+
+    #[test]
     fn cancelled_scope_stops_read_stdin_bytes_and_decoders() {
         use crate::process::{CancelCause, DurableRoot, Scope};
         use crate::shell::runtime::{Escape, Stop};
 
         let scope = DurableRoot::default().child();
         scope.cancel(CancelCause::Interrupted);
-        let assert_stopped = |result: Settled<ValClos>| {
+        let assert_stopped = |result: Settled<Value>| {
             assert!(matches!(
                 result,
                 Err(Break::Escape(Escape::Stopped(Stop {
@@ -778,7 +815,7 @@ mod tests {
 
         let mut shell = input(b"{");
         shell.scope = Scope::clone(&scope);
-        assert_stopped(read_stdin_bytes("from-bytes", &shell).map(ValClos::bytes));
+        assert_stopped(read_stdin_bytes("from-bytes", &shell).map(Value::bytes));
 
         for bytes in [&b"{"[..], &b"1"[..]] {
             let mut shell = input(bytes);

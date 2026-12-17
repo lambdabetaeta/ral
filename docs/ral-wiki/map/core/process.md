@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 47cdda56
+generated_at_commit: f0f06629
 generated_at_date: 2026-12-17
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.
   - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary; the launch carries a `ContainerToken` and mints none ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
 - `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, `reap`, and `resume_stopped`.
-- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `output` and `status` ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]]).
+- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `wait`, `output` and `status` resuming stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the report socket: `Witness` is the trampoline's end, `Testimony` the parent's ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
 - `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`); it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-below-shell|core-below-shell]]).

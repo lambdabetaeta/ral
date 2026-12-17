@@ -1,7 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+amended_by: [decisions/261216_runtime-values-are-evaluated-data]
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteMap, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]
 ---
 
@@ -38,7 +39,7 @@ Inference must choose two things that change the checked program: whether a `let
 
 - `core/src/ty/site.rs`: `Graph` (`Graph::new`), `Site`, `UnitId`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
 - `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, `generalize`, `instantiate`, `monomorphic`, `unify_producers`; `unify/store.rs`: `Rank`, the arena and its undo trail; `unify/graph.rs`: `import_scheme`, `snapshot_scheme`, `snapshot_site`.
-- `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_arms`.
+- `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_target`.
 - `core/src/typecheck.rs`: `typecheck`, `undecided_exports`. `core/src/ir.rs`: `SiteMap`.
 
 See [[internals/type-inference|type inference]], [[internals/compilation-ladder|the compilation ladder]] and `docs/SPEC.md` §§17.3–17.9.

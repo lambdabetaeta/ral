@@ -6,7 +6,7 @@
 //! height is unbounded, so a walker that recurses along it runs
 //! [`on_graph_stack`].
 //!
-//! No `ValClos` or unifier lives here; runtime admission walks [`Site`] in
+//! No `Value` or unifier lives here; runtime admission walks [`Site`] in
 //! `shell::runtime::admit`.
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};

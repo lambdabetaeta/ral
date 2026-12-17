@@ -1,6 +1,6 @@
 ---
-generated_at_commit: effa79d3
-generated_at_date: 2026-12-14
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
   - `call.rs` — application (`apply_args`), `head_class` (binding, value builtin, base frame, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.
-  - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `join_arms` checks each arm against one target.
+  - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.
   - `bind_rhs` picks a binding's `BindMode::{Run, Capture}` once ([[design/capture|capture]]).
 - `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`.

@@ -1,5 +1,5 @@
-<!-- verified_at_commit: c0905f5e -->
-<!-- verified_at_date: 2026-11-12 -->
+<!-- verified_at_commit: f0f06629 -->
+<!-- verified_at_date: 2026-12-17 -->
 <!-- generated_at_commit: c0905f5e -->
 <!-- generated_at_date: 2026-11-12 -->
 # ral(1) — language specification
@@ -857,10 +857,13 @@ interactive hosts. They serve different purposes.
 
 Text conversion writes strings without quotes and every other scalar value in
 its usual form. It shows lists, records, maps, and variants with brackets and
-tags. It shows bytes as lossy UTF-8, and a function, a block, or a handle in an
-abbreviated form such as `<|x| block>`. `str` and `to-string` expose it: it is
-total on data, every value having a text conversion. This form is readable but is
-not always valid ral source and is not a serialization format.
+tags. It shows bytes as lossy UTF-8, every user block (plain or parameterised)
+as `<block>`, a bare builtin as `<native NAME>`, a partially applied builtin of
+arity n with k supplied arguments as `<native NAME, k of n arguments>`, and a
+handle as `<handle:TITLE>`. Every user block and builtin has runtime shape
+`Block` (`ValueShape::Block`, type name `"Block"`). `str` and `to-string` expose
+it on data; every value has a text conversion. This form is readable but is not
+always valid ral source and is not a serialization format.
 
 Only text, numbers and `true`/`false` go into an interpolated string
 (`"n: $n"`), and `()` is nothing to print: neither a word nor an interpolant.
@@ -1393,11 +1396,11 @@ over every catch-all handler.
 
 ### 6.5. Application and arity
 
-ral passes arguments in two ways, and they share nothing. A value — a block, a
-lambda, or a builtin — is **applied**: it takes one argument at a time, at the
-arity its definition declares. A handler, a base handler, or an external or
-bundled command instead receives an **argument list**, and has no arity at all;
-see *Arguments and spreading*. This section is about application.
+ral passes arguments in two ways, and they share nothing. A block or a builtin
+is **applied**: it takes one argument at a time, at the arity its definition
+declares. A handler, a base handler, or an external or bundled command instead
+receives an **argument list**, and has no arity at all; see *Arguments and
+spreading*. This section is about application.
 
 Parameterized blocks and builtins are curried:
 
@@ -1408,13 +1411,14 @@ let five = add-two 3
 ```
 
 A call to a parameterized block or builtin with too few arguments binds the
-parameters it was given and returns the residual function as a block;
+parameters it was given and returns the remaining function as a block;
 nothing of its body has run. `add 2` returns a block of one parameter.
-An ordinary builtin of arity n displays as `<native NAME>`, or as
-`<native NAME, k of n arguments>` when 0 < k < n arguments are supplied.
-Its body runs only at saturation.
-Boundary builtins are η-expanded during inference into blocks carrying the
-call's checked site (§17.9).
+Every user block displays as `<block>`. An ordinary builtin of arity n displays
+as `<native NAME>`, or as `<native NAME, k of n arguments>` when 0 < k < n
+arguments are supplied; its body runs only at saturation. All user blocks and
+builtins share the runtime shape `Block` (`ValueShape::Block`, type name
+`"Block"`). Boundary builtins are η-expanded during inference into blocks
+carrying the call's checked site (§17.9).
 
 Application always passes arguments directly to a function (`A -> C`). A
 computation that returns a block (`Returns {A -> C}`) is never forced
@@ -1449,7 +1453,7 @@ argument list as an unrendered ral value:
 ```ral
 echo hello [a: 1]             # hello [a: 1]
 let f = { |x| $x }
-echo $f                       # <|x| block>
+echo $f                       # <block>
 ```
 
 A bundled or external command receives operating-system arguments instead, and
@@ -1782,7 +1786,7 @@ An encoder takes its value as an ordinary argument and writes bytes:
 | `to-jsonl` | a list of JSON-representable values | Each element as `to-json` encodes it, followed by a newline. |
 | `to-csv` | a list of records or a list of maps, with scalar cells and the same keys | `∀α:data. [α] → Command`: UTF-8 CSV, keys in sorted order as the header, then one row per record or map. Cells are `String`, `Int`, `Float` or `Bool`, rendered as `str` renders them. |
 
-`to-json` rejects values with no faithful JSON representation, including blocks, lambdas, and handles. `to-jsonl` rejects a list holding one, names its index, and writes nothing.
+`to-json` rejects values with no faithful JSON representation, including blocks, builtins, and handles. `to-jsonl` rejects a list holding one, names its index, and writes nothing.
 `to-csv` requires every row to use the string-keyed record/map carrier with
 exactly the first row's keys. It refuses missing or extra keys and zero-column
 rows. A non-scalar cell names its zero-based row index and key:
@@ -1793,7 +1797,10 @@ to-csv: the cell `k` of the row at index 2 is a list; a CSV cell is text, a numb
 
 Every row is validated before any byte is written. Decoding the result with
 `from-csv` returns text cells, including cells encoded from numbers or booleans.
-To decode a value already held in memory, encode it into a byte pipe first:
+`bytes-to-string` (`Bytes → Returns String`) decodes a `Bytes` value strictly
+as UTF-8 in memory without a pipe, failing on invalid UTF-8. To run a channel
+decoder such as `from-json` on a value already held in memory, encode it into a
+byte pipe first:
 
 ```ral
 to-string $json_text | from-json
@@ -4835,8 +4842,11 @@ to-json $record > data.json
 ```
 
 The core environment provides `from-bytes`, `from-string`, `from-line`,
-`from-lines`, `from-json`, `from-jsonl`, and `from-csv`, with corresponding `to-` encoders,
-and `ints-to-bytes` beside them for bytes given as numbers.
+`from-lines`, `from-json`, `from-json-at`, `from-jsonl`, and `from-csv`, with
+corresponding `to-` encoders, `ints-to-bytes` beside them for bytes given as
+numbers, and `bytes-to-string` (`Bytes → Returns String`) to decode a `Bytes`
+value strictly as UTF-8 in memory (failing on invalid UTF-8, where `str`
+replaces invalid sequences with `U+FFFD`).
 Codecs do not silently reinterpret arbitrary values or output. Their exact
 UTF-8, newline, JSON, CSV, and capture rules are specified with pipelines and
 input/output.
@@ -5914,9 +5924,9 @@ Surface syntax elaborates into a call-by-push-value IR. Its essential value
 and computation forms are:
 
 ```text
-v ::= x | unit | true | false | n | f | s | bytes
-    | [v1, ..., vn] | {l1 = v1, ..., ln = vn}
-    | `l v | thunk M | builtin b | handle h
+v ::= x | unit | true | false | n | f | s
+    | [v1, ..., vn] | {l1 = v1, ..., ln = vn} | [: l1 = v1, ..., ln = vn]
+    | `l v | thunk M
 
 M ::= return v
     | force v
@@ -5926,32 +5936,32 @@ M ::= return v
     | exec h [v1, ..., vn]
     | M1 | ... | Mn
     | M1 ? ... ? Mn
-    | if v T E
-    | case v of {`l1 H1, ..., `ln Hn}
+    | if v M N
+    | case v [`l1: M1, ..., `ln: Mn]
     | M1 ; ... ; Mn
     | letrec {xi = vi}
     | scope op
     | capture M
     | prim o [v1, ..., vn]
-    | δ(b; a1, ..., an)
 
 op ::= try v1 v2 | guard v1 v2 v3 | within v1 v2 | grant v1 v2 | audit v
      | spawn [v1] v2 | gather v
      | redirect M redirects
 ```
 
-`T`, `E` and each `Hi` are values, thunks the form forces when it chooses one.
-Every scope op but the last takes its body as a thunk, because a scope installs
-an effect before the body runs, `spawn` runs its own on a worker, and a value
-is what can be held unrun. `redirect`
-takes the computation itself: its body is an application or a nested scope,
-neither of which can fuse its own redirects the way `exec` does.
-`guard`'s three values are acquisition, body, and release, in that order; the
-last two are thunks accepting one and two arguments respectively.
+`if` and `case` carry computation arms directly: a literal `{ … }` or
+`{ |p| … }` arm elaborates to its unwrapped computation, and a held block `$f`
+elaborates to `force $f`. Every scope op but the last takes its body as a
+thunk, because a scope installs an effect before the body runs, `spawn` runs
+its own on a worker, and a value is what can be held unrun. `redirect` takes
+the computation itself: its body is an application or a nested scope, neither
+of which can fuse its own redirects the way `exec` does. `guard`'s three values
+are acquisition, body, and release, in that order; the last two are thunks
+accepting one and two arguments respectively.
 
-Byte, builtin and handle constants share this value syntax but are written
-only by the runtime. The runtime also writes δ: it reads its builtin and
-arguments by name from the lexical environment (§17.8).
+The syntactic IR holds only compiler syntax; runtime values (`Bytes`, builtins,
+handles, and evaluated containers and thunks) live in the evaluator's semantic
+value domain (§17.8).
 
 `capture` is a checker-written control form (§17.5).
 `decode v` abbreviates `prim decode [v]`, a primitive on a byte value.
@@ -5966,10 +5976,11 @@ application when the head resolves to a bound value. A trailing redirect on an
 application or scope form becomes a redirect scope; redirects on `exec` remain
 part of the atomic command launch.
 
-An `if` arm is a thunk of the computation it runs, forced in place. A `case`
-arm is a thunk of one argument: `case` applies the chosen arm to the variant's
-payload. A literal `{ |p| M }` and a name holding one are the same value, so
-both spellings reach the same arm.
+An `if` arm is a computation `C`. A `case` arm is a computation `Ai -> C`:
+`case` pushes the variant's payload as an argument and enters the chosen arm
+directly. A literal `{ |p| M }` unwraps to its computation while a held name
+`$f` elaborates to `force $f`, so both spellings share one typing and
+evaluation rule.
 
 Blocks elaborate to thunks. A parameterized block elaborates to a thunk whose
 computation is a function. Within a stretch of block definitions (§5.7), each
@@ -6515,7 +6526,8 @@ With `let add = { |a b| return $[$a + $b] }`, the binding
 The binding `let g = if true { fail boom; add 1 } else { add 2 }` fails
 at the `let` with `boom`; a following statement does not run.
 A right-hand side of type `A -> C` runs like any other; running stops at
-the first λ that finds no argument, which is bound as a block (§17.8, Box).
+the first λ or unsaturated native that finds no argument, which is bound as a
+block (§17.8, Box).
 
 A discarded statement is never captured on its own. The whole captured
 computation is one buffer, so `let x = !{ echo a; echo b }` prints nothing and
@@ -6535,19 +6547,20 @@ wrote, as `let x = !{ … }` would.
 
 ### 17.6. Branch and variant rules
 
-Every form that takes a suspended command takes a thunk, and forces the one it
-chooses. A literal `{ … }` is that thunk, so `if $c { echo hi } else { () }` and
-`if $c $yes else $no` are one rule; an arm is a block or a name, and any other
-atom is refused at elaboration (§17.1). The arms are joined by the rule below:
+`if` and `case` carry computation arms directly: a literal `{ … }` or
+`{ |p| … }` unwraps to its body at elaboration, while a held name `$yes`
+elaborates to `force $yes` (any non-value arm expression is refused at
+elaboration, §17.1). `try` takes its body and handler as thunks. The arms are
+joined by the rules below:
 
 ```text
-Γ ⊢v v : Bool    Γ ⊢v T : U C    Γ ⊢v E : U C
----------------------------------------------- If
-Γ ⊢c if v T E : C
+Γ ⊢v v : Bool    Γ ⊢c M : C    Γ ⊢c N : C
+------------------------------------------ If
+Γ ⊢c if v M N : C
 
-Γ ⊢v v : Variant(`l1 : A1, ..., `ln : An)    Γ ⊢v Hi : U (Ai -> C)    (1 ≤ i ≤ n)
---------------------------------------------------------------------------------- Case
-Γ ⊢c case v of {`l1 H1, ..., `ln Hn} : C
+Γ ⊢v v : Variant(`l1 : A1, ..., `ln : An)    Γ ⊢c Mi : Ai -> C    (1 ≤ i ≤ n)
+---------------------------------------------------------------------------- Case
+Γ ⊢c case v [`l1: M1, ..., `ln: Mn] : C
 
 Γ ⊢v T : U C    Γ ⊢v H : U (Error -> C)
 ---------------------------------------- Try
@@ -6596,9 +6609,10 @@ and the `case` is refused.
 `guard`, `within` and `grant` preserve their body's type and grade (§17.7).
 For `guard`, this is the computation obtained by applying the body to the
 acquired resource, not the acquisition's or release's result. Additional
-`elsif` arms nest, each `else` holding the next `if` as a thunk. A conditional
-without `else` wraps each arm as `{ body; () }`, returning unit at a fresh
-grade; the body's output goes to the current sink. `M ? N` is
+`elsif` arms nest directly in the `else` computation. A conditional without
+`else` sequences each arm with `return ()` (`body ; return ()`) and supplies
+`return ()` as the `else` arm, returning unit at a fresh grade; the body's
+output goes to the current sink. `M ? N` is
 `try M { |_| N }` and follows the same join rule. In
 `let x = if $c { echo hi } else { () }`, the else arm unifies as a command
 and the enclosing binding captures `""` when it runs.
@@ -6716,101 +6730,129 @@ imports handled names for diagnostics alone.
 
 ### 17.8. Operational outcomes
 
-Evaluation is a small-step machine over a **computation closure** and a
-**stack** of frames, or a break over that stack:
+Evaluation is a small-step CBPV CEK machine stepping a **focus** `F` over a
+**continuation stack** `κ` and dynamic shell state `Σ`:
 
 ```text
-⟨M, Γ⟩ / κ, Σ  ⟶  ⟨N, Γ'⟩ / κ', Σ'
-X / κ, Σ                          (climbs to the first frame whose rule catches it)
-v ⇓ κ, Σ                          (a value handed to its frame within the transition)
+v ∈ Value ::= () | Bool(b) | Int(n) | Float(r) | String(s) | Bytes(β)
+            | List(v⃗) | Map({l_i ↦ v_i}) | Variant(`l, v)
+            | Thunk(M, Γ) | Builtin(c, v⃗) | Handle(h)
+
+F ∈ Focus ::= (M, Γ) | Native(c, v⃗) | ret v | raise X
+
+box(λx. M, Γ_c)   = Thunk(λx. M, Γ_c|occ(λx. M))
+box(Native(c, v⃗)) = Builtin(c, v⃗)
+
+⟨F | κ ; Σ⟩  ⟶  ⟨F' | κ' ; Σ'⟩
 ```
 
-- A runtime value is a **value closure** ⟨v, Γ⟩ whose root is not a variable.
-  Every direct name — one outside a thunk — is bound in Γ. Forming a value
-  restricts Γ to the names it mentions and captures any missing direct name
-  from the signature. Reading a component shares that Γ; it does not
-  restrict it again. Scalar, builtin and handle constructors use empty
-  captures.
-- The machine stores only ⟨M, Γ⟩ or a break `X`. A rule producing a value
-  hands it to the frame below in the same transition, through any restoring
-  frames, until a computation resumes or the stack empties. The `⇓` notation
-  denotes this handoff, not a stored value state; no runtime `return v` is
-  constructed for it.
-- `κ` holds pending binds, sequences, arguments and scopes. Bind and sequence
-  frames carry their resumption environment, so a binder's extent is
-  structural. Application pushes one `Arg` per argument, right to left,
-  before evaluating its computation head. Forcing a thunk enters its
-  computation and pushes nothing: `force(thunk M) = M`. A lambda consumes
-  one argument frame and enters its body in tail position. Depth counts
-  computational frames, not provenance-only restoration frames. Pushing n
-  arguments needs n free frames at entry.
+- Runtime values belong to the evaluated domain `Value`, separate from
+  syntactic IR (§17.2). **Only `Thunk(M, Γ)` carries a lexical environment**
+  `Γ`, restricted to `occ(M)` at formation. Containers (`List`, `Map`,
+  `Variant`) hold evaluated `Value`s with no environment, so projecting a
+  field, element, or payload never retains sibling captures. Records and maps
+  share the key-ordered `Map` carrier; a bare tag stores unit without an
+  extra payload allocation. `Builtin(c, v⃗)` holds a native entry `c` together
+  with `0 ≤ |v⃗| < arity(c)` supplied arguments.
+- Value denotation `⟦V⟧_{Γ,Σ}` evaluates syntactic value terms into `Value`:
+  scalars denote themselves; a variable `x` looks up `Γ` first and then the
+  host signature `Σ`; `thunk M` forms `Thunk(M, Γ|occ(M))`; and literal
+  lists, records, maps, and variants evaluate their sub-values eagerly.
+- Every machine configuration holds a computation focus: `(M, Γ)` evaluates a
+  core term under lexical environment `Γ`; `Native(c, v⃗)` holds an
+  unsaturated native computation accumulating arguments (`|v⃗| < arity(c)`);
+  `ret v` hands a produced `Value` to the top frame of `κ`; and `raise X`
+  unwinds `κ` with break `X`.
+- `κ` holds pending binds, sequences, arguments, and scopes. Bind (`to`) and
+  sequence (`seq`) frames carry their resumption environment, so a binder's
+  extent is structural. Application pushes one argument frame `□ · v` per
+  argument, right to left, before evaluating its computation head. Depth
+  counts computational frames, not provenance-only `CallSite` restoration
+  frames. Pushing n arguments needs n free frames at entry.
 - `Σ` supplies the host signature and dynamic shell state: current directory,
-  environment overrides, handlers, capabilities and audit state. Lexical
-  bindings live in Γ; the signature supplies fallback names.
-- A lambda is a computation, not a value (§17.2). An `Arg` consumes it by β.
-  Restoring frames preserve its computation closure; a value-demanding frame
-  or the empty stack boxes it as ⟨thunk (λx.M), Γ|occ(λx.M)⟩. No rule applies
-  a returned value or forces implicitly; application applies a function
-  directly (`C-App`).
+  environment overrides, handlers, capabilities, and audit state. Lexical
+  bindings live in `Γ`; the signature supplies fallback names.
+- A lambda `(λx. M, Γ)` and an unsaturated native `Native(c, v⃗)` are
+  computations, not values (§17.2). Let `H ∈ {(λx. M, Γ_c), Native(c, v⃗)}`
+  range over unsaturated function focuses and `P ∈ {Try(h), CallSite(p)}` over
+  the frames they pass through. An `Arg` frame consumes `λ` by β and feeds
+  `Native` (running its body when `|v⃗| + 1 = arity(c)`). `Try` and `CallSite`
+  pop and restore without stopping `H`. A `To` frame or the empty stack `ε`
+  boxes `H` via `box(H)`. Any other frame is unreachable on checked IR and
+  raises `unapplied-function`. Likewise, `ret v` meeting an `Arg` frame is
+  unreachable on checked IR and raises `applied-unforced-value`: no rule
+  applies a returned value or forces implicitly (`C-App`).
 - `X` is `error e` or `escape q`, where `q` is `exit n` or a stop (§8.10).
-  A break climbs κ past frames whose rules do not catch it, each closing what
-  it opened. `try` and `?` catch ordinary errors; escapes reach their owning
-  boundary.
+  `raise X` climbs `κ` past frames whose rules do not catch it, each closing
+  what it opened. `try` and `?` catch ordinary errors; escapes reach their
+  owning boundary.
 
-Box is the rule for a lambda that finds no argument:
-
-```text
-λx.M ; V :: K                 ⟶ M[V/x] ; K                       β
-λx.M ; ([·] to y. N) :: K     ⟶ N[thunk (λx.M) / y] ; K          Box
-λx.M ; ε                     final: thunk (λx.M)                 Box at run end
-```
-
-With environments, the box is `⟨thunk (λx.M), Γ|occ(λx.M)⟩`: it retains the
-arguments supplied so far and only the names its code mentions. A tail call
-still consumes its caller's remaining arguments.
-
-Forcing a builtin c of arity n enters its η-expansion, binding the builtin
-itself rather than looking its name up in the host signature:
+The core CBPV, application, native, boxing, continuation, and branch rules are:
 
 ```text
-force (builtin c)  ⟶  ⟨λa₀.…λaₙ₋₁. δ(b; a⃗), {b ↦ c}⟩
-⟨δ(b; a⃗), Γ⟩ / κ, Σ  ⟶  run Γ(b) [Γ(a₀), …, Γ(aₙ₋₁)] ⇓ κ, Σ
+⟨return V, Γ | κ ; Σ⟩  ⟶  ⟨ret ⟦V⟧_{Γ,Σ} | κ ; Σ⟩
+
+⟨force (thunk M), Γ | κ ; Σ⟩  ⟶  ⟨M, Γ | κ ; Σ⟩
+⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨M, Γ_c | κ ; Σ⟩
+    when ⟦V⟧_{Γ,Σ} = Thunk(M, Γ_c)
+⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨ret v | κ ; Σ'⟩
+    when ⟦V⟧_{Γ,Σ} = Builtin(c, []), arity(c) = 0, run(c, [], Σ) = (Ok(v), Σ')
+⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨Native(c, v⃗) | κ ; Σ⟩
+    when ⟦V⟧_{Γ,Σ} = Builtin(c, v⃗), |v⃗| < arity(c)
+
+⟨M (V1 ... Vn), Γ | κ ; Σ⟩    ⟶  ⟨M, Γ | (□ · ⟦V1⟧_{Γ,Σ}) :: ... :: (□ · ⟦Vn⟧_{Γ,Σ}) :: κ ; Σ⟩
+⟨λx. M, Γ_c | (□ · v) :: κ ; Σ⟩          ⟶  ⟨M, Γ_c[x ↦ v] | κ ; Σ⟩                          (β)
+⟨Native(c, v⃗) | (□ · w) :: κ ; Σ⟩        ⟶  ⟨Native(c, [v⃗, w]) | κ ; Σ⟩                      (|v⃗| + 1 < arity(c))
+⟨Native(c, v⃗) | (□ · w) :: κ ; Σ⟩        ⟶  ⟨ret u | κ ; Σ'⟩                                  (|v⃗| + 1 = arity(c), run(c, [v⃗, w], Σ) = (Ok(u), Σ'))
+⟨H | P :: κ ; Σ⟩                         ⟶  ⟨H | κ ; Σ ◁ P⟩                                   (P ∈ {Try, CallSite})
+
+⟨M to p. N, Γ | κ ; Σ⟩                   ⟶  ⟨M, Γ | (to p. N, Γ) :: κ ; Σ⟩                    (To-push)
+⟨ret v | (to p. N, Γ) :: κ ; Σ⟩          ⟶  ⟨N, Γ[p ↦ v] | κ ; Σ⟩                             (To-return)
+⟨H | (to p. N, Γ) :: κ ; Σ⟩              ⟶  ⟨N, Γ[p ↦ box(H)] | κ ; Σ⟩                        (Box)
+⟨H | ε ; Σ⟩                              final: box(H)                                        (Box at run end)
+⟨ret v | ε ; Σ⟩                          final: v
+⟨raise X | (to p. N, Γ) :: κ ; Σ⟩        ⟶  ⟨raise X | κ ; Σ⟩                                 (Propagate)
+
+⟨M ; N, Γ | κ ; Σ⟩                       ⟶  ⟨M, Γ | (seq N, Γ) :: κ ; Σ⟩
+⟨ret v | (seq N, Γ) :: κ ; Σ⟩            ⟶  ⟨N, Γ | κ ; Σ⟩
+
+⟨if V M N, Γ | κ ; Σ⟩                    ⟶  ⟨M, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(true))
+⟨if V M N, Γ | κ ; Σ⟩                    ⟶  ⟨N, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(false))
+⟨case V [`l1: M1, ..., `ln: Mn], Γ | κ ; Σ⟩
+                                         ⟶  ⟨Mj, Γ | (□ · v) :: κ ; Σ⟩                        (⟦V⟧_{Γ,Σ} = Variant(`lj, v))
 ```
 
-Application is ordinary β. An under-applied builtin is a residual lambda,
-boxed by the same rule as any other lambda. Its runtime `type_name` is
-`Lambda`; its display retains the native name and supplied-argument count
-(§6.5). A call holding exactly the builtin's arity runs its body directly;
-forcing an arity-zero builtin runs it without arguments.
+When `run(c, args, Σ)` fails or escapes with `X`, the transition enters
+`⟨raise X | κ ; Σ'⟩`. Forcing a literal `thunk M` enters `M` directly under
+`Γ` without forming a `Thunk` value. A tail call still consumes its caller's
+remaining `Arg` frames.
 
-A partial builtin crosses the child-shell wire as a thunk, with its supplied
-arguments captured in Γ and its builtin entry encoded by name. Boundary
-builtins remain inference-built λ-closures over `Exec` with their per-use
-checked site; that site crosses as IR.
+An under-applied builtin boxes into `Builtin(c, v⃗)`: its runtime shape is
+`Block` (`ValueShape::Block`, type name `"Block"`), matching every `Thunk`,
+and its display shows `<native NAME>` when `v⃗` is empty or
+`<native NAME, k of n arguments>` when `0 < k < n` (§4.9, §6.5). Every
+`Thunk` displays as `<block>`, preserving α-equivalence and extensionality of
+`U(C)`. A direct call supplying all remaining arguments to a `Builtin(c, v⃗)`
+runs `c` directly; forcing an arity-zero builtin runs it without arguments.
 
-The central continuation rules are:
+A partial builtin crosses the child-shell wire directly as a builtin value
+naming the entry and its list of supplied arguments (with
+`1 ≤ |v⃗| < arity(c)` checked on decode). Boundary builtins remain
+inference-built λ-closures over `Exec` with their per-use checked site; that
+site crosses as IR.
 
-```text
-⟨return v, Γ⟩ / κ, Σ  ⟶  close(v, Γ, Σ) ⇓ κ, Σ
-
-⟨M to p.N, Γ⟩ / κ, Σ  ⟶  ⟨M, Γ⟩ / (to p.N, Γ) :: κ, Σ      To-push
-v ⇓ (to p.N, Γ) :: κ, Σ  ⟶  ⟨N, Γ[p ↦ v]⟩ / κ, Σ            To-return
-error e / (to p.N, Γ) :: κ, Σ  ⟶  error e / κ, Σ             Propagate
-```
-
-`M to p.N` pushes its frame *before* `M` runs, carrying the environment `N`
-resumes under; `p ↦ v` is built from that frame's own `Γ` when `M` returns, so
-`p` scopes over `N` alone. A sequence `M;N` pushes its own frame, discards
-`M`'s returned value and continues with `N` under the saved environment.
-It evaluates left to right, stops on the first error or escape, and its value
-is its last statement's. A written `let _` is a pattern bind.
-`if` evaluates its Boolean condition and forces only the chosen
-arm, in place and over the same `Γ`: a literal thunk runs with the current
-environment and closes nothing. `case` evaluates the scrutinee, selects the arm
-carrying its tag, pushes an `Arg` frame holding the payload, `()` for a
-nullary tag, and forces the arm. The arm is a branch and not an ordinary
-function call: it runs in the ambient shell context, so the arm's own effects
-on the shell outlive the `case`.
+`M to p. N` pushes its frame *before* `M` runs, carrying the environment `N`
+resumes under; `p ↦ v` is built from that frame's own `Γ` when `M` finishes, so
+`p` scopes over `N` alone. A sequence `M ; N` pushes its own frame, discards
+`M`'s returned value, and continues with `N` under the saved environment. It
+evaluates left to right, stops on the first error or escape, and its value is
+its last statement's. A written `let _` is a pattern bind. `if` evaluates its
+Boolean condition and enters only the chosen computation arm directly under
+`Γ`. `case` evaluates the scrutinee, selects the arm carrying its tag, pushes
+an `Arg` frame holding the payload (`()` for a nullary tag), and enters the
+chosen computation arm directly under `Γ`. The arm is a branch and not an
+ordinary function call: it runs in the ambient shell context, so the arm's own
+effects on the shell outlive the `case`.
 
 Recursion is one n-ary computation, `Rec`: `letrec {xi = vi}` binds every
 group member's name to the thunk of its own projection and enters the chosen
@@ -6827,7 +6869,7 @@ Before its first phrase, a unit readmits imported residual data at the type
 that unit solved (§17.3). It does not force a thunk or consume a handle to do
 so. A weak residual beneath either is a static refusal, not an obligation
 postponed to a call or an `await`. Admission of a thunk checks only that it is
-a function value: the defining unit checked its body, and no undecided shape
+a block value: the defining unit checked its body, and no undecided shape
 beneath it can be imported. Boundaries return first-order data (§7.3), never
 functions or handles. No continuation frame checks a returned value against
 a type contract.
@@ -6935,9 +6977,9 @@ wrote. The capture frame has three rules, with `buf` a fresh buffer and `prev`
 the standard-output sink it replaces:
 
 ```text
-⟨capture M, Γ⟩ / κ, Σ   ⟶  ⟨M, Γ⟩ / (cap prev) :: κ, Σ[stdout ↦ buf]            Cap-push
-v ⇓ (cap prev) :: κ, Σ       ⟶  bytes(buf) ⇓ κ, Σ[stdout ↦ prev]               Cap-return
-X / (cap prev) :: κ, Σ        ⟶  X / κ, Σ[stdout ↦ prev]                          Cap-halt
+⟨capture M, Γ | κ ; Σ⟩            ⟶  ⟨M, Γ | (cap prev) :: κ ; Σ[stdout ↦ buf]⟩           Cap-push
+⟨ret v | (cap prev) :: κ ; Σ⟩     ⟶  ⟨ret Bytes(buf) | κ ; Σ[stdout ↦ prev]⟩              Cap-return
+⟨raise X | (cap prev) :: κ ; Σ⟩   ⟶  ⟨raise X | κ ; Σ[stdout ↦ prev]⟩                     Cap-halt
 ```
 
 `Cap-return` ignores `v`. `Cap-halt` drops `buf`: a capture that does not become

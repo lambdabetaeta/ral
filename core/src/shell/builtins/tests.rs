@@ -23,8 +23,7 @@
 
 use super::{BOUNDARY_BUILTINS, CORE_BUILTINS};
 use crate::Break;
-use crate::ir::{VClosRef, ValClos, View};
-use crate::shell::runtime::Mooring;
+use crate::shell::runtime::{Mooring, Value, View};
 use crate::test_helper::fresh_shell;
 use crate::ty::{CompShape, GradeShape, Ix, Scheme, ValIx, ValShape};
 
@@ -57,20 +56,20 @@ const RESOURCE_BACKED: &[(&str, &str)] = &[
 /// for a type the generator does not synthesise (the whole builtin is then
 /// skipped).  `ValShape::Free` is a polymorphic position — any value inhabits
 /// it, so an integer stands in (every kind admits `Int`).
-fn inhabitant(scheme: &Scheme, id: ValIx) -> Option<ValClos> {
+fn inhabitant(scheme: &Scheme, id: ValIx) -> Option<Value> {
     Some(match &scheme[id].shape {
-        ValShape::Unit => ValClos::UNIT,
-        ValShape::Bool => ValClos::bool(true),
-        ValShape::Int | ValShape::Free { .. } => ValClos::int(1),
-        ValShape::Float => ValClos::float(crate::data::Finite::new(1.5).expect("finite")),
-        ValShape::String => ValClos::string("ab"),
-        ValShape::Bytes => ValClos::bytes(vec![1, 2]),
+        ValShape::Unit => Value::UNIT,
+        ValShape::Bool => Value::bool(true),
+        ValShape::Int | ValShape::Free { .. } => Value::int(1),
+        ValShape::Float => Value::float(crate::data::Finite::new(1.5).expect("finite")),
+        ValShape::String => Value::string("ab"),
+        ValShape::Bytes => Value::bytes(vec![1, 2]),
         ValShape::List(elem) => {
-            ValClos::list(vec![inhabitant(scheme, *elem)?, inhabitant(scheme, *elem)?])
+            Value::list(vec![inhabitant(scheme, *elem)?, inhabitant(scheme, *elem)?])
         }
         ValShape::Map(val) => {
-            let pairs: Vec<(String, ValClos)> = vec![("k".into(), inhabitant(scheme, *val)?)];
-            ValClos::map(pairs)
+            let pairs: Vec<(String, Value)> = vec![("k".into(), inhabitant(scheme, *val)?)];
+            Value::map(pairs)
         }
         // Thunk / Handle / Record / Variant arguments need a constructed
         // closure or live resource; out of the pure-reducer fragment.
@@ -80,7 +79,7 @@ fn inhabitant(scheme: &Scheme, id: ValIx) -> Option<ValClos> {
 
 /// Does `value` inhabit the declared return type?  A `ValShape::Free` return
 /// is polymorphic — any value inhabits it.
-fn inhabits(value: VClosRef<'_>, scheme: &Scheme, id: ValIx) -> bool {
+fn inhabits(value: &Value, scheme: &Scheme, id: ValIx) -> bool {
     match (&scheme[id].shape, value.view()) {
         (ValShape::List(elem), View::List(items)) => {
             items.iter().all(|v| inhabits(v, scheme, *elem))
@@ -140,7 +139,7 @@ fn every_scheme_reducer_inhabits_its_return_type() {
         let mut shell = fresh_shell();
         match entry.run(&args, &Mooring::adrift(), &mut shell) {
             Ok(result) => assert!(
-                inhabits(VClosRef::from(&result), scheme, ret_ty),
+                inhabits(&result, scheme, ret_ty),
                 "builtin `{name}` returned {result:?}, which does not inhabit its \
                  declared return type {:?} (args: {args:?})",
                 scheme[ret_ty].shape
@@ -201,7 +200,7 @@ fn every_scheme_pairs_a_grade_with_one_value_type() {
 #[test]
 fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     use crate::fact::{ArithmeticFailure, EvalFailure, InvalidCause, Reason};
-    let invalid = |result: crate::shell::runtime::Settled<ValClos>, operation: &str| {
+    let invalid = |result: crate::shell::runtime::Settled<Value>, operation: &str| {
         let Err(Break::Error(error)) = result else {
             panic!("expected refusal for {operation}")
         };
@@ -214,30 +213,30 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     let mut shell = fresh_shell();
     for (builtin, name) in [
         (
-            super::math::builtin_floor as fn(&[ValClos]) -> crate::shell::runtime::Settled<ValClos>,
+            super::math::builtin_floor as fn(&[Value]) -> crate::shell::runtime::Settled<Value>,
             "floor",
         ),
         (super::math::builtin_ceil, "ceil"),
         (super::math::builtin_trunc, "trunc"),
     ] {
         assert!(matches!(
-            invalid(builtin(&[ValClos::int(1)]), name).cause,
+            invalid(builtin(&[Value::int(1)]), name).cause,
             InvalidCause::Shape(_)
         ));
         let value = crate::data::Finite::new(f64::MAX).unwrap();
         assert_eq!(
-            invalid(builtin(&[ValClos::float(value)]), name).cause,
+            invalid(builtin(&[Value::float(value)]), name).cause,
             InvalidCause::IntegerRange(value)
         );
     }
     for args in [
         [
-            ValClos::float(crate::data::Finite::from(1_i64)),
-            ValClos::string("2"),
+            Value::float(crate::data::Finite::from(1_i64)),
+            Value::string("2"),
         ],
         [
-            ValClos::float(crate::data::Finite::from(1_i64)),
-            ValClos::int(309),
+            Value::float(crate::data::Finite::from(1_i64)),
+            Value::int(309),
         ],
     ] {
         let failure = invalid(super::math::builtin_round(&args), "round");
@@ -247,12 +246,12 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
         ));
     }
     assert!(
-        matches!(super::math::builtin_round(&[ValClos::float(crate::data::Finite::new(f64::MAX).unwrap()), ValClos::int(308)]),
+        matches!(super::math::builtin_round(&[Value::float(crate::data::Finite::new(f64::MAX).unwrap()), Value::int(308)]),
         Err(Break::Error(crate::Error { reason: Reason::Evaluation(f), .. })) if matches!(*f, EvalFailure::Arithmetic(ArithmeticFailure::RoundUnrepresentable(_))))
     );
     assert!(matches!(
         invalid(
-            super::collections::builtin_nth(&[ValClos::int(-1), ValClos::list(vec![])]),
+            super::collections::builtin_nth(&[Value::int(-1), Value::list(vec![])]),
             "nth"
         )
         .cause,
@@ -261,7 +260,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     assert!(matches!(
         invalid(
             super::collections::builtin_range(
-                &[ValClos::int(i64::MIN), ValClos::int(i64::MAX)],
+                &[Value::int(i64::MIN), Value::int(i64::MAX)],
                 &shell
             ),
             "range"
@@ -269,7 +268,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
         .cause,
         InvalidCause::AddressableRange(_)
     ));
-    for arg in [ValClos::string(""), ValClos::int(1)] {
+    for arg in [Value::string(""), Value::int(1)] {
         let _ = invalid(super::shell::builtin_chdir(&[arg], &mut shell), "cd");
     }
 }
@@ -277,9 +276,9 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
 #[test]
 fn byte_list_validation_keeps_the_element_path() {
     use crate::fact::{DataStep, InvalidCause, Reason};
-    for (item, range) in [(ValClos::int(256), true), (ValClos::string("1"), false)] {
+    for (item, range) in [(Value::int(256), true), (Value::string("1"), false)] {
         let Err(Break::Error(error)) =
-            super::util::as_byte_list(&ValClos::list(vec![ValClos::int(0), item]), "ints-to-bytes")
+            super::util::as_byte_list(&Value::list(vec![Value::int(0), item]), "ints-to-bytes")
         else {
             panic!("invalid byte")
         };

@@ -10,16 +10,13 @@ mod tests;
 
 use crate::error::Error;
 use crate::fact::{Io, OperationState, Reason, StateFailure};
-use crate::ir::{ValClos, View};
 use crate::shell::concurrency::{
     Birth, HandleInner, Sample, await_handle, first_settled, race, spawn_child,
 };
 use crate::shell::evaluator::machine;
-use crate::shell::runtime::{Mooring, Settled, Shell, outcome_value};
+use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, outcome_value};
 #[cfg(unix)]
-use crate::{
-    fact::InvalidCause, ir::VClosRef, shell::concurrency::legible_title, shell::runtime::invalid,
-};
+use crate::{fact::InvalidCause, shell::concurrency::legible_title, shell::runtime::invalid};
 
 // ── watch ────────────────────────────────────────────────────────────────
 
@@ -36,17 +33,18 @@ use crate::{
 /// `label:err`.  The byte buffers stay empty, so `await`'s replay drain is a
 /// no-op.
 pub(super) fn builtin_watch(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let label = args[0].as_str("watch")?.to_owned();
-    let (comp, env) = args[1].expect_thunk("watch")?;
-    Ok(ValClos::handle(spawn_child(
+    args[1].expect_block("watch")?;
+    let body = args[1].clone();
+    Ok(Value::handle(spawn_child(
         mooring,
         shell,
         Birth::Watch { label },
-        move |mooring, child| machine::evaluate(comp, env, mooring, child),
+        move |mooring, child| machine::apply_owned(body, Vec::new(), mooring, child),
     )?))
 }
 
@@ -63,10 +61,10 @@ pub(super) fn builtin_watch(
 /// boundary (`shell::exec::detach`).
 #[cfg(unix)]
 pub(super) fn builtin_detach(
-    args: &[ValClos],
+    args: &[Value],
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     let desc = legible_title(&args[0], "detach")?;
     let program = args[1].as_str("detach")?;
     if program.is_empty() {
@@ -75,7 +73,7 @@ pub(super) fn builtin_detach(
     let argv = args[2]
         .as_list("detach")?
         .iter()
-        .map(VClosRef::into_owned)
+        .cloned()
         .collect::<Vec<_>>();
     crate::shell::exec::detach(&desc, program, &argv, mooring, shell)
 }
@@ -84,15 +82,15 @@ pub(super) fn builtin_detach(
 
 /// `cancel <handle>` -- claim a concurrent block and stop it and everything it
 /// started; nothing if its result was already claimed.
-pub(super) fn builtin_cancel(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_cancel(args: &[Value]) -> Settled<Value> {
     args[0].expect_handle("cancel")?.claim_and_stop();
-    Ok(ValClos::UNIT)
+    Ok(Value::UNIT)
 }
 
 /// `workers` -- every registered worker, live or retained, as a row of data:
 /// never a handle, so the list crosses to a host whole.
-pub(super) fn builtin_workers(shell: &Shell) -> ValClos {
-    ValClos::list(
+pub(super) fn builtin_workers(shell: &Shell) -> Value {
+    Value::list(
         shell
             .workers()
             .iter()
@@ -105,7 +103,7 @@ pub(super) fn builtin_workers(shell: &Shell) -> ValClos {
 /// it had run here: the bytes the worker wrote go to the awaiter's own
 /// streams, then it ends as the block ended, with its value, its failure, its
 /// exit or its stop.
-pub(super) fn builtin_await(args: &[ValClos], shell: &mut Shell) -> Settled<ValClos> {
+pub(super) fn builtin_await(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let handle = args[0].expect_handle("await")?;
     await_handle(handle, "await", shell)
 }
@@ -113,9 +111,9 @@ pub(super) fn builtin_await(args: &[ValClos], shell: &mut Shell) -> Settled<ValC
 /// `is-done <handle>` -- whether the worker's execution has ended (`ready` or
 /// `consumed`), without copying buffers, claiming a result, or re-raising a
 /// panic.
-pub(super) fn builtin_is_done(args: &[ValClos]) -> Settled<ValClos> {
+pub(super) fn builtin_is_done(args: &[Value]) -> Settled<Value> {
     let handle = args[0].expect_handle("is-done")?;
-    Ok(ValClos::bool(handle.sample().has_ended()))
+    Ok(Value::bool(handle.sample().has_ended()))
 }
 
 /// `poll <handle>` -- non-blocking sample of a concurrent block:
@@ -135,16 +133,16 @@ pub(super) fn builtin_is_done(args: &[ValClos]) -> Settled<ValClos> {
 /// In `ready`, an ordinary failure or the worker's own stop surfaces as
 /// `` `err ``; an `exit`, a foreign stop and a panic are re-raised, as `await`
 /// raises them.
-pub(super) fn builtin_poll(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
     let handle = args[0].expect_handle("poll")?;
     let snap = handle.snapshot_io();
     let elapsed = snap.elapsed;
     match snap.state {
-        Sample::Running(io) => Ok(ValClos::variant(
+        Sample::Running(io) => Ok(Value::variant(
             "running",
-            Some(beside(io, [("elapsed", ValClos::float(elapsed.into()))])),
+            Some(beside(io, [("elapsed", Value::float(elapsed.into()))])),
         )),
-        Sample::Stopping => Ok(ValClos::variant("stopping", Some(elapsed_record(elapsed)))),
+        Sample::Stopping => Ok(Value::variant("stopping", Some(elapsed_record(elapsed)))),
         Sample::Ready(settle) => {
             let outcome = match settle.end.outcome() {
                 Ok(Ok(v)) => Ok(v),
@@ -153,12 +151,12 @@ pub(super) fn builtin_poll(args: &[ValClos], shell: &Shell) -> Settled<ValClos> 
             };
             let io: Io = settle.written.map(|retained| retained.bytes.into());
             let fields = [
-                ("elapsed", ValClos::float(elapsed.into())),
+                ("elapsed", Value::float(elapsed.into())),
                 ("outcome", outcome_value(outcome)),
             ];
-            Ok(ValClos::variant("ready", Some(beside(io, fields))))
+            Ok(Value::variant("ready", Some(beside(io, fields))))
         }
-        Sample::Consumed => Ok(ValClos::variant("consumed", Some(elapsed_record(elapsed)))),
+        Sample::Consumed => Ok(Value::variant("consumed", Some(elapsed_record(elapsed)))),
     }
 }
 
@@ -167,11 +165,7 @@ pub(super) fn builtin_poll(args: &[ValClos], shell: &Shell) -> Settled<ValClos> 
 /// conclude the winner as `await` does: when `race` returns, nothing it was
 /// given still runs on (within the grace).  A handle claimed by another is
 /// skipped for the result; with every one claimed, `race` fails.
-pub(super) fn builtin_race(
-    args: &[ValClos],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<ValClos> {
+pub(super) fn builtin_race(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let handles = handles_of(&args[0], "race")?;
     race(&handles, mooring.cleanup_grace, shell)
 }
@@ -181,16 +175,14 @@ pub(super) fn builtin_race(
 /// `await` the one it names.  A handle another caller claimed (`stopping` or
 /// `consumed`) is skipped; with every handle claimed, it fails as `await`
 /// does.  An empty list is an error.
-pub(super) fn builtin_first_settled(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
+pub(super) fn builtin_first_settled(args: &[Value], shell: &Shell) -> Settled<Value> {
     let handles = handles_of(&args[0], "first-settled")?;
     let index = first_settled(&handles, shell)?;
-    Ok(ValClos::int(
-        index.try_into().expect("an index fits an Int"),
-    ))
+    Ok(Value::int(index.try_into().expect("an index fits an Int")))
 }
 
 /// The handles in `verb`'s list argument; an empty list is `verb`'s failure.
-fn handles_of(list: &ValClos, verb: &str) -> Settled<Vec<HandleInner>> {
+fn handles_of(list: &Value, verb: &str) -> Settled<Vec<HandleInner>> {
     let handles = list
         .as_list(verb)?
         .iter()
@@ -209,21 +201,18 @@ fn handles_of(list: &ValClos, verb: &str) -> Settled<Vec<HandleInner>> {
 
 /// `io` as a record with more fields, the shape `Ty::extend` gives `poll`'s
 /// records: the checker's `poll_variant` is their type.
-fn beside<const N: usize>(io: Io, more: [(&str, ValClos); N]) -> ValClos {
-    let value = ValClos::from_datum(io);
+fn beside<const N: usize>(io: Io, more: [(&str, Value); N]) -> Value {
+    let value = Value::from_datum(io);
     let View::Map(m) = value.view() else {
         unreachable!("an Io encodes as a record");
     };
-    let fields = m.iter().map(|(k, v)| (k.to_string(), v.into_owned()));
+    let fields = m.iter().map(|(k, v)| (k.to_string(), v.clone()));
     let more = more.into_iter().map(|(k, v)| (k.to_string(), v));
-    ValClos::map(fields.chain(more))
+    Value::map(fields.chain(more))
 }
 
 /// The closed `[elapsed: Float]` record `poll` carries in its `stopping` and
 /// `consumed` arms.
-fn elapsed_record(elapsed: std::time::Duration) -> ValClos {
-    ValClos::map(vec![(
-        "elapsed".to_string(),
-        ValClos::float(elapsed.into()),
-    )])
+fn elapsed_record(elapsed: std::time::Duration) -> Value {
+    Value::map(vec![("elapsed".to_string(), Value::float(elapsed.into()))])
 }

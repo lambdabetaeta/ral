@@ -1,64 +1,63 @@
 //! The ambient reads — the dynamic `Context` and the machine — as nullary natives.
 
 use crate::fact::{AmbientSetting, Reason, StateFailure};
-use crate::ir::ValClos;
-use crate::shell::runtime::{Error, Mooring, Settled, Shell};
+use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value};
 use crate::ty::Site;
 use std::sync::Arc;
 
-pub(super) fn cwd(shell: &Shell) -> Settled<ValClos> {
+pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
     let cwd = crate::path::to_text(shell.cwd()).map_err(|e| {
         crate::shell::runtime::invalid("cwd", crate::fact::InvalidCause::Path((&e).into()))
     })?;
-    Ok(ValClos::string(cwd))
+    Ok(Value::string(cwd))
 }
 
 /// Home as ral shows it: the spelling `~` expands to
 /// ([`crate::path::TildePath::shown`]), so `~/x` and `"!{home}/x"` are
 /// the same string on every host.
-pub(super) fn home(shell: &Shell) -> Result<ValClos, Error> {
+pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
     let home = shell.context.require_home()?;
-    Ok(ValClos::string(crate::path::shown(home)))
+    Ok(Value::string(crate::path::shown(home)))
 }
 
 /// The host environment under the overlay:
 /// [`EnvVars::visible`](crate::environ::EnvVars::visible).
-pub(super) fn env(shell: &Shell) -> ValClos {
-    ValClos::map(
+pub(super) fn env(shell: &Shell) -> Value {
+    Value::map(
         shell
             .context
             .env_overrides()
             .visible()
-            .map(|(k, v)| (k, ValClos::string(v))),
+            .map(|(k, v)| (k, Value::string(v))),
     )
 }
 
 pub(super) fn builtin_env(
-    _args: &[ValClos],
+    _args: &[Value],
     site: &Arc<Site>,
     _mooring: &Mooring,
     shell: &mut Shell,
-) -> Settled<ValClos> {
+) -> Settled<Value> {
     site.admitted("env", env(shell), shell)
 }
 
-pub(super) fn args(shell: &Shell) -> ValClos {
-    ValClos::list(
+pub(super) fn args(shell: &Shell) -> Value {
+    Value::list(
         shell
             .context
             .args
             .iter()
             .cloned()
-            .map(ValClos::string)
+            .map(Value::string)
             .collect(),
     )
 }
 
-pub(super) fn user(shell: &Shell) -> Result<ValClos, Error> {
+pub(super) fn user(shell: &Shell) -> Result<Value, Error> {
     shell
         .env_overrides()
         .user()
-        .map(ValClos::string)
+        .map(Value::string)
         .ok_or_else(|| {
             Error::new(Reason::State(Box::new(StateFailure::MissingAmbient(
                 AmbientSetting::User,
@@ -66,8 +65,8 @@ pub(super) fn user(shell: &Shell) -> Result<ValClos, Error> {
         })
 }
 
-pub(super) fn nproc() -> ValClos {
-    ValClos::int(
+pub(super) fn nproc() -> Value {
+    Value::int(
         std::thread::available_parallelism().map_or(1, |n| i64::try_from(n.get()).unwrap_or(1)),
     )
 }
@@ -75,7 +74,6 @@ pub(super) fn nproc() -> ValClos {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::VClosRef;
 
     fn new_shell() -> Shell {
         crate::test_helper::core_shell()
@@ -98,8 +96,8 @@ mod tests {
         let value = env(&shell);
         let m = value.as_map("env").expect("env must be a Map");
         assert_eq!(
-            m.get("RAL_AMBIENT_TEST_KEY").map(VClosRef::into_owned),
-            Some(ValClos::string("v"))
+            m.get("RAL_AMBIENT_TEST_KEY").cloned(),
+            Some(Value::string("v"))
         );
     }
 

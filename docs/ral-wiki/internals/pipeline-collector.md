@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 47cdda56
+verified_at_commit: f0f06629
 verified_at_date: 2026-12-17
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, Settlement::observe, drained]
 ---
@@ -20,7 +20,7 @@ Every lifecycle edge arrives as one `Event` on one channel. `Event` has six vari
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
 - `AnchorDied` and `Heard(signal)` (Unix): the anchor's death, and a signal it swallowed.
 
-A stop is not an event: the reaper answers it with `SIGCONT` and posts nothing ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]). The collector holds no sender, so a `recv` that returns `None` with a stage still live means every producer of that stage is gone; the stage then folds as unreported and re-raises like a panic, never as an absence.
+A stop is not an event: both wait paths — the reaper's scan for a watched child and a blocking `reap` for a directly awaited child — answer a stop with `SIGCONT` and post nothing ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]). The signal goes to the child and, when the child sits in a process group other than ral's own, to that group as well, because a stop usually strikes a whole group and a child resumed alone would wait on a stopped descendant; a child sharing ral's own group is resumed alone so ral's group is never signalled whole. The pipeline anchor ignores the terminal's three stop signals, so only `SIGSTOP` can stop it; Windows has no stops. The collector holds no sender, so a `recv` that returns `None` with a stage still live means every producer of that stage is gone; the stage then folds as unreported and re-raises like a panic, never as an absence.
 
 ## `step` is pure; effects are interpreted
 

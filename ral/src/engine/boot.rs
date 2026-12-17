@@ -20,7 +20,7 @@ use ral_core::path::is_absolute;
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
 use ral_core::ty::{Binders, Row, Ty, Typed as _};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{RegisterError, Shell, ValClos};
+use ral_core::{RegisterError, Shell, Value};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
     shell
         .register_hook(
             hook(),
-            ValClos::builtin(Arc::new(BOOT.clone())),
+            Value::builtin(Arc::new(BOOT.clone())),
             HookSig::Hook {
                 kind: "boot".into(),
             },
@@ -62,7 +62,7 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
 /// Spent on first use: the hook goes, so a second call finds none. The CLI's
 /// overrides land after the rc, and `--capabilities` narrows from there: rc
 /// is operator-trusted bootstrap, the user's ceiling is the last word.
-fn boot(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValClos> {
+fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.unregister_hook(&hook());
     let argument = args.first().ok_or_else(|| {
         invalid(InvalidCause::Arity(ArityFailure {
@@ -108,13 +108,13 @@ fn boot(args: &[ValClos], mooring: &Mooring, shell: &mut Shell) -> Settled<ValCl
             let diagnostic =
                 e.with_context("--capabilities")
                     .render(shell.sources(), None, shell.exit_hints());
-            return Ok(ValClos::from(
+            return Ok(Value::from(
                 BootAnswer::CapabilitiesRefused(diagnostic).encode(),
             ));
         }
         Err(escape @ Break::Escape(_)) => return Err(escape),
     }
-    Ok(ValClos::from(BootAnswer::Settled(settings).encode()))
+    Ok(Value::from(BootAnswer::Settled(settings).encode()))
 }
 
 fn invalid(cause: InvalidCause) -> Error {
@@ -146,7 +146,7 @@ mod tests {
             capabilities: vec![utf8(&profile).unwrap().to_owned()],
         };
         let answer = boot(
-            &[ValClos::from(request.encode())],
+            &[Value::from(request.encode())],
             &Mooring::adrift(),
             &mut shell,
         )
@@ -173,7 +173,7 @@ mod tests {
             register(&mut shell).unwrap();
             shell
         }
-        fn refused(args: &[ValClos]) -> Error {
+        fn refused(args: &[Value]) -> Error {
             let Err(Break::Error(error)) = boot(args, &Mooring::adrift(), &mut shell()) else {
                 panic!("expected boot refusal")
             };
@@ -191,7 +191,7 @@ mod tests {
         );
         let block = crate::testkit::eval(&mut shell(), "{ return () }");
         assert_eq!(
-            refused(&[ValClos::list(vec![block])]).reason,
+            refused(&[Value::list(vec![block])]).reason,
             invalid(InvalidCause::NonData(ral_core::fact::NonData {
                 leaf: ral_core::fact::OpaqueKind::Block,
                 nested: true

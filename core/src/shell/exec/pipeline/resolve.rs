@@ -3,20 +3,20 @@
 
 use super::super::command::{Command, Request};
 use super::super::resolve::Resolution;
-use crate::ir::{Comp, CompKind, Env, ValClos};
-use crate::shell::runtime::{Break, Settled, Shell};
+use crate::ir::{Comp, CompKind};
+use crate::shell::runtime::{Break, Env, Settled, Shell, Value};
 use std::sync::Arc;
 
 /// One stage's launch decision, frozen here and read by launch rather than
 /// re-derived.  Argv is evaluated only on the `Direct` path: a `Thread` stage
 /// re-evaluates its own inside the thread, so doing it here too would run
-/// effectful arguments twice.  Args stay `ValClos`s so launch-time
+/// effectful arguments twice.  Args stay `Value`s so launch-time
 /// `command::check_argv` applies the same shape rejection single-command exec does.
 #[derive(Debug)]
 pub(super) enum StageLaunch {
     Direct {
         command: Command<Request>,
-        args: Vec<ValClos>,
+        args: Vec<Value>,
     },
     Thread,
 }
@@ -38,7 +38,7 @@ fn resolve_launch(stage: &Comp, env: &Env, shell: &Shell) -> Settled<StageLaunch
     }
     Ok(StageLaunch::Direct {
         command,
-        args: ValClos::close_argv(&exec.argv, env, shell.sig()).map_err(|error| {
+        args: Value::close_argv(&exec.argv, env, shell.sig()).map_err(|error| {
             Break::from(error).locate(&exec.head.name().written(), stage.span, shell)
         })?,
     })

@@ -1973,10 +1973,15 @@ fn elaborator_never_wraps_exec_in_redirect() {
                 }
             }
             CompKind::If { then, else_, .. } => {
-                for arm in [then, else_] {
-                    if let ral_core::ir::Val::Thunk(node) = &arm.item {
-                        walk(node.shape(), saw_exec_with_redirects);
-                    }
+                walk(then, saw_exec_with_redirects);
+                walk(else_, saw_exec_with_redirects);
+            }
+            CompKind::Case { arms, .. } => {
+                for arm in arms {
+                    walk(
+                        ral_core::test_access::case_arm_comp(arm),
+                        saw_exec_with_redirects,
+                    );
                 }
             }
             _ => {}

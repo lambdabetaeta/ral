@@ -9,9 +9,7 @@ use crate::fact::{
     AdmissionCause, AdmissionExtraField, AdmissionFailure, AdmissionShares, AdmissionUses,
     Expected, Found, InvalidCause, ValueShape,
 };
-use crate::ir::{MapRef, VClosRef, ValClos, View};
-use crate::shell::runtime::invalid;
-use crate::shell::runtime::{Break, Settled, Shell};
+use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View, invalid};
 use crate::source::Span;
 use crate::sync::LockExt as _;
 use crate::ty::{
@@ -23,7 +21,7 @@ use std::fmt::{self, Write as _};
 // ── Fixings ─────────────────────────────────────────────────────────────
 
 /// Which side of the number/text line `value` is on, if it is on one.
-fn side(value: VClosRef<'_>) -> Option<Side> {
+fn side(value: &Value) -> Option<Side> {
     match value.view() {
         View::Int(_) | View::Float(_) => Some(Side::Number),
         View::String(_) => Some(Side::Text),
@@ -134,20 +132,20 @@ impl Site {
     ///
     /// # Errors
     /// The first place the value and the type disagree.
-    pub fn admit(&self, value: &ValClos, fixings: &Fixings) -> Result<(), Mismatch> {
+    pub fn admit(&self, value: &Value, fixings: &Fixings) -> Result<(), Mismatch> {
         Walk {
             site: self,
             fixings,
             path: Vec::new(),
         }
-        .run(self.root(), value.into(), None)
+        .run(self.root(), value, None)
     }
 
     /// `value` admitted for `operation`, or `operation`'s refusal of it.
     ///
     /// # Errors
     /// As [`Self::admit`], as [`Mismatch::refusal`] words it.
-    pub fn admitted(&self, operation: &str, value: ValClos, shell: &Shell) -> Settled<ValClos> {
+    pub fn admitted(&self, operation: &str, value: Value, shell: &Shell) -> Settled<Value> {
         self.admit(&value, shell.fixings())
             .map_err(|mismatch| mismatch.refusal(operation))?;
         Ok(value)
@@ -187,7 +185,7 @@ impl Walk<'_> {
         }
     }
 
-    fn uses(&self, value: VClosRef<'_>, expected: Expected, witness: Option<Span>) -> Mismatch {
+    fn uses(&self, value: &Value, expected: Expected, witness: Option<Span>) -> Mismatch {
         self.uses_found(value.found(), expected, witness)
     }
 
@@ -201,7 +199,7 @@ impl Walk<'_> {
     fn run(
         &mut self,
         mut id: ValIx,
-        value: VClosRef<'_>,
+        value: &Value,
         inherited: Option<Span>,
     ) -> Result<(), Mismatch> {
         let (labels, terminal) = value.peel_variants();
@@ -268,7 +266,7 @@ impl Walk<'_> {
                 | (ValShape::String, View::String(_))
                 | (ValShape::Bytes, View::Bytes(_))
                 | (ValShape::Handle(..), View::Handle(_))
-                | (ValShape::Thunk(_), View::Thunk { .. } | View::Builtin(_)) => Ok(()),
+                | (ValShape::Thunk(_), View::Thunk { .. } | View::Builtin { .. }) => Ok(()),
                 (ValShape::List(elem), View::List(items)) => {
                     for (index, item) in items.iter().enumerate() {
                         self.below(Step::At(index), |w| w.run(*elem, item, at))?;
@@ -336,7 +334,7 @@ impl Walk<'_> {
         var: u32,
         kind: Kind,
         weak: bool,
-        value: VClosRef<'_>,
+        value: &Value,
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
         if !value.heads().iter().any(|&head| kind.admits(head)) {
@@ -367,11 +365,11 @@ impl Walk<'_> {
     }
 
     /// No block or handle anywhere in `value`.
-    fn data(&mut self, value: VClosRef<'_>, at: Option<Span>) -> Result<(), Mismatch> {
+    fn data(&mut self, value: &Value, at: Option<Span>) -> Result<(), Mismatch> {
         enum Frame<'a> {
-            Root(VClosRef<'a>),
-            Index(usize, VClosRef<'a>),
-            Field(&'a str, VClosRef<'a>),
+            Root(&'a Value),
+            Index(usize, &'a Value),
+            Field(&'a str, &'a Value),
             Pop(usize),
         }
 
@@ -398,7 +396,7 @@ impl Walk<'_> {
             self.path
                 .extend(std::iter::repeat_n(Step::Payload, labels.len()));
             match terminal.view() {
-                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
+                View::Thunk { .. } | View::Builtin { .. } | View::Handle(_) => {
                     let err = self.uses(terminal, Expected::Kind(Kind::Data.into()), at);
                     self.path.truncate(saved);
                     return Err(err);
@@ -455,7 +453,7 @@ fn expected(shape: &ValShape) -> Expected {
         ValShape::Map(_) => Expected::Shape(ValueShape::Map),
         ValShape::Record(fields) => Expected::Record(fields.unique_names()),
         ValShape::Variant(_) => Expected::Shape(ValueShape::Variant),
-        ValShape::Thunk(_) => Expected::AnyOf(vec![ValueShape::Block, ValueShape::Function]),
+        ValShape::Thunk(_) => Expected::Shape(ValueShape::Block),
         ValShape::Handle(..) => Expected::Shape(ValueShape::Handle),
         ValShape::Free { kind, .. } => Expected::Kind((*kind).into()),
     }

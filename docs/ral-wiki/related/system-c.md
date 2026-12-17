@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
 against: [design/grant, design/effects-handlers, design/cbpv, design/exec, design/scoping, design/authority-tables, design/builtins]
 ---
 

@@ -1,10 +1,9 @@
 //! The user handler stack, ordered innermost-last. Scoped frames come off by
 //! handle; host-installed handler frames also come off by name.
 
-use super::Error;
+use super::{Error, Value, View};
 use crate::builtin::BuiltinEntry;
 use crate::fact::{Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape};
-use crate::ir::ValClos;
 use std::borrow::Cow;
 use std::fmt;
 
@@ -31,12 +30,12 @@ pub(crate) enum HandlerArity {
 pub struct HandlerEntry {
     pub name: Cow<'static, str>,
     pub(crate) arity: HandlerArity,
-    pub(crate) thunk: ValClos,
+    pub(crate) thunk: Value,
 }
 
 impl HandlerEntry {
     /// Build a per-name entry, unary by construction. The caller has checked the thunk.
-    pub(crate) fn ral_per_name(name: String, thunk: ValClos) -> Self {
+    pub(crate) fn ral_per_name(name: String, thunk: Value) -> Self {
         Self {
             name: Cow::Owned(name),
             arity: HandlerArity::Unary,
@@ -53,36 +52,38 @@ impl HandlerEntry {
     ///
     /// # Errors
     /// `thunk` is not a block.
-    pub fn vet(name: String, thunk: ValClos) -> Result<Self, Error> {
+    pub fn vet(name: String, thunk: Value) -> Result<Self, Error> {
         arm_closure(&thunk, &name)?;
         Ok(Self::ral_per_name(name, thunk))
     }
 }
 
-/// Whether `value` is an arm's block, builtin η residuals excluded.
+/// Whether `value` is an arm's block, natives excluded.
 ///
 /// # Errors
-/// `value` is not a block; a builtin is named, with the block that wraps it.
-fn arm_closure(value: &ValClos, subject: &str) -> Result<(), Error> {
-    value.block().map(|_| ()).ok_or_else(|| {
-        // Only a bare builtin's wrapper can be spelled from its name alone.
-        let expected = match value.residual() {
-            Some((entry, remaining)) if remaining == entry.decl.fixed_arity() => {
-                Expected::BlockNotBuiltin(entry.decl.name.to_string())
-            }
-            _ => Expected::Shape(ValueShape::Block),
-        };
-        Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "handler".into(),
-                InvalidCause::Shape(ShapeFailure {
-                    expected,
-                    found: value.found(),
-                }),
-            )
-            .field(subject.into()),
-        )))
-    })
+/// `value` is not a block; a native names itself and how to wrap it.
+fn arm_closure(value: &Value, subject: &str) -> Result<(), Error> {
+    let expected = match value.view() {
+        View::Thunk { .. } => return Ok(()),
+        View::Builtin {
+            entry,
+            supplied: [],
+        } => Expected::BlockNotBuiltin(entry.decl.name.to_string()),
+        View::Builtin { entry, .. } => {
+            Expected::BlockNotPartialBuiltin(entry.decl.name.to_string())
+        }
+        _ => Expected::Shape(ValueShape::Block),
+    };
+    Err(Error::new(Reason::Invalid(Box::new(
+        InvalidFailure::new(
+            "handler".into(),
+            InvalidCause::Shape(ShapeFailure {
+                expected,
+                found: value.found(),
+            }),
+        )
+        .field(subject.into()),
+    ))))
 }
 
 impl fmt::Debug for HandlerEntry {
@@ -109,7 +110,7 @@ pub(crate) enum FrameKind {
 pub(crate) struct HandlerFrame {
     pub(crate) entries: Vec<HandlerEntry>,
     /// `within [handler: thunk]`; `None` on persistent handler frames.
-    pub(crate) catch_all: Option<ValClos>,
+    pub(crate) catch_all: Option<Value>,
     pub(crate) kind: FrameKind,
 }
 
@@ -162,7 +163,7 @@ impl HandlerStack {
 
     /// Push a scoped `within` frame.  `Shell::with_handlers` owns the paired
     /// [`Self::remove_by_handle`].
-    pub fn push(&mut self, entries: Vec<HandlerEntry>, catch_all: Option<ValClos>) -> FrameHandle {
+    pub fn push(&mut self, entries: Vec<HandlerEntry>, catch_all: Option<Value>) -> FrameHandle {
         self.push_frame(HandlerFrame {
             entries,
             catch_all,
@@ -283,19 +284,22 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn a_residual_is_refused_as_a_handler_arm() {
+    fn a_partial_builtin_is_refused_as_a_handler_arm() {
         let mut shell = crate::test_helper::core_shell();
         let entry = shell.lookup_builtin("nth").expect("nth builtin");
-        let residual = crate::shell::evaluator::machine::apply(
-            ValClos::builtin(Arc::new(entry)),
-            vec![ValClos::int(0)],
+        let partial = crate::shell::evaluator::machine::apply(
+            &Value::builtin(Arc::new(entry)),
+            vec![Value::int(0)],
             &crate::shell::runtime::Mooring::adrift(),
             &mut shell,
         )
-        .expect("one argument leaves nth's η residual");
-        assert!(residual.residual().is_some());
-        let Err(error) = shell.install_handler("echo".into(), residual.clone()) else {
-            panic!("a residual is not a handler closure")
+        .expect("one argument leaves a partial builtin");
+        assert!(matches!(
+            partial.view(),
+            View::Builtin { supplied, .. } if supplied.len() == 1
+        ));
+        let Err(error) = shell.install_handler("echo".into(), partial.clone()) else {
+            panic!("a partial builtin is not a handler closure")
         };
         let Reason::Invalid(failure) = error.reason else {
             panic!("invalid handler closure")
@@ -305,10 +309,16 @@ mod tests {
         assert_eq!(
             failure.cause,
             InvalidCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::Block),
-                found: residual.found(),
+                expected: Expected::BlockNotPartialBuiltin("nth".into()),
+                found: partial.found(),
             })
         );
+        let described = failure.describe();
+        assert!(
+            described.contains("expected a block, got a partially applied builtin `nth`"),
+            "{described}"
+        );
+        assert!(!described.contains("got a block"), "{described}");
         assert!(!shell.has_handler("echo"));
     }
 
@@ -316,7 +326,7 @@ mod tests {
     fn a_handler_closure_expectation_excludes_natives() {
         let shell = crate::test_helper::core_shell();
         let native = crate::shell::runtime::lookup("length", &shell.env, shell.sig()).unwrap();
-        assert_eq!(native.shape(), crate::fact::ValueShape::Function);
+        assert_eq!(native.shape(), crate::fact::ValueShape::Block);
         let Err(error) = arm_closure(native, "length") else {
             panic!("a native is not a handler closure")
         };
@@ -332,5 +342,11 @@ mod tests {
                 found: native.found(),
             })
         );
+        let described = failure.describe();
+        assert!(
+            described.contains("expected a block, got the builtin `length`"),
+            "{described}"
+        );
+        assert!(!described.contains("got a block"), "{described}");
     }
 }

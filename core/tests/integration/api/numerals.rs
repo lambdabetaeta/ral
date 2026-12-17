@@ -17,6 +17,7 @@
 //! read off `Finite`'s `Display` itself, and the interactive renderer, a library
 //! function with no command name to reach it by.
 
+use ral_core::Value;
 use ral_core::data::Finite;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::ir::Val;
@@ -24,7 +25,6 @@ use ral_core::protocol::Run;
 use ral_core::shell::run::RunReport;
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::fresh_shell;
-use ral_core::{VClosRef, ValClos};
 
 const PARAMS: PrintParams = PrintParams {
     max_width: 80,
@@ -117,7 +117,7 @@ fn a_canonical_spelling_is_a_fixed_point() {
 #[test]
 fn printing_a_float_then_classifying_returns_the_same_float() {
     for f in FLOAT_PROBES {
-        let spelling = ValClos::float(finite(f)).to_string();
+        let spelling = Value::float(finite(f)).to_string();
         match ral_core::test_access::val_from_word(&spelling) {
             Val::Float(g) => assert_eq!(
                 g.get().to_bits(),
@@ -137,17 +137,11 @@ fn printing_a_float_then_classifying_returns_the_same_float() {
 /// named last resort, and `unit` is a plain word beside the `()` literal.
 #[test]
 fn the_renderer_and_the_classifier_agree_with_the_text_form() {
-    assert_eq!(
-        pretty_print(&VClosRef::from(&ValClos::float(finite(3.0))), 0, &PARAMS),
-        "3.0"
-    );
+    assert_eq!(pretty_print(&Value::float(finite(3.0)), 0, &PARAMS), "3.0");
     assert_eq!(finite(f64::MAX).to_string(), "1.7976931348623157e308");
     assert_eq!(
         ral_core::test_access::val_from_word("unit"),
         Val::String("unit".into())
     );
-    assert_eq!(
-        pretty_print(&VClosRef::from(&ValClos::UNIT), 0, &PARAMS),
-        "()"
-    );
+    assert_eq!(pretty_print(&Value::UNIT, 0, &PARAMS), "()");
 }

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: bb80a9e9
-generated_at_date: 2026-12-14
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
 

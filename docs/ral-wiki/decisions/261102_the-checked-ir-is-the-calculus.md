@@ -1,8 +1,9 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [CompKind, Prim, Val, ValClos, eval_prim, BuiltinEntry::eta, Generator::bind_rhs]
+amended_by: [decisions/261216_runtime-values-are-evaluated-data]
+verified_at_commit: f0f06629
+verified_at_date: 2026-12-17
+anchors: [CompKind, Prim, Val, Value, eval_prim, Generator::bind_rhs]
 ---
 
 # The checked IR is the calculus
@@ -15,11 +16,11 @@ The checked tree is what the evaluator runs and what the checker types. If opera
 
 ## Decision
 
-- **Control** is the CBPV core: return and force, abstraction and application, bind and sequence, recursion, conditional and case, `try`, `guard` and `capture`. Failure is the machine's `Err(Break)` state, not a computation. Application pushes one argument frame per argument and runs the head; every `let` runs its right-hand side.
+- **Control** is the CBPV core: return and force, abstraction and application, bind and sequence, recursion, conditional and case (both carrying computation arms directly), `try`, `guard` and `capture`. Failure is the machine's `Err(Break)` state, not a computation. Application pushes one argument frame per argument and runs the head; every `let` runs its right-hand side.
 - **Primitives** operate on values: every operand is a `Val`, and a primitive looks up no command and runs no computation. It may fail.
 - **Shell** forms interpret commands and scopes: execution, pipelines, redirects, `within`, `grant`, `spawn`, `gather`, `audit`, `~`, and `use`. A `use` holds a checked module linked at check time and run under the prelude alone.
 - **Every new IR form is classified into exactly one of the three.** The constructors are listed in [[map/core/ir|the IR map]]; the rule on primitives is [[invariants/a-primitive-takes-only-values|a primitive takes only values]].
-- **δ is runtime-only.** `CompKind::Builtin` is the one host-operation form that is none of the three: the elaborator writes none, a builtin forces to a λ-chain ending in δ, and δ reads its entry and arguments from the environment. A partial builtin is the boxed residual λ. A boundary builtin stays expanded over `Exec`, keeping its per-use checked site ([[decisions/260930_a-boundary-is-checked-against-its-type|a boundary is checked against its type]]).
+- **Pure compiler syntax.** The IR carries no runtime-only constructors (no bytes, builtins, handles or runtime builtin form). Forcing a builtin enters a machine focus directly, and a partial builtin is an evaluated runtime value ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]). A boundary builtin stays expanded over `Exec`, keeping its per-use checked site ([[decisions/260930_a-boundary-is-checked-against-its-type|a boundary is checked against its type]]).
 
 ## Rejected
 
@@ -33,8 +34,8 @@ The checked tree is what the evaluator runs and what the checker types. If opera
 
 ## Where
 
-- `core/src/ir.rs`: `CompKind`, `Prim`, `Val`; `core/src/ir/value.rs`: `ValClos`.
+- `core/src/ir.rs`: `CompKind`, `Prim`, `Val`; `core/src/shell/runtime/value.rs`: `Value`.
 - `core/src/shell/evaluator/expr.rs`: `eval_prim`, the exhaustive match over `Prim`; `core/src/shell/evaluator/machine.rs`: the step over `CompKind`.
-- `core/src/builtin.rs`: `BuiltinEntry::eta`; `core/src/typecheck/generate.rs`: `Generator::bind_rhs`.
+- `core/src/typecheck/generate.rs`: `Generator::bind_rhs`.
 
 See [[internals/evaluator-machine|the evaluator machine]] and [[internals/compilation-ladder|the compilation ladder]].

@@ -448,67 +448,67 @@ fn capture_program_table_refused_rows_keep_join_and_argument_hints() {
 
 #[test]
 fn capture_program_table_accepted_rows_write_and_return_as_documented() {
-    use ral_core::ValClos;
+    use ral_core::Value;
     use ral_core::protocol::Run;
     use ral_core::shell::run::RunReport;
     use ral_core::source::SourceOrigin;
 
-    let units = || ValClos::list(vec![ValClos::UNIT, ValClos::UNIT]);
+    let units = || Value::list(vec![Value::UNIT, Value::UNIT]);
     // External names are handled so these examples need neither installed tools nor network.
     let cases = [
         (
             "within [handlers: [:, hostname: { |_| echo host }]] { let h = hostname; return $h }",
             "",
             "",
-            ValClos::string("host"),
+            Value::string("host"),
         ),
         (
             "within [handlers: [:, hostname: { |_| echo host }]] { let f = { hostname }; let h = f; return $h }",
             "",
             "",
-            ValClos::string("host"),
+            Value::string("host"),
         ),
         (
             "let c = true; let x = if $c { echo a } else { warn b }; return $x",
             "",
             "",
-            ValClos::string("a"),
+            Value::string("a"),
         ),
         (
             "within [handlers: [:, mkdir: { |_| return () }]] { try { mkdir d } { |e| warn no } }",
             "",
             "",
-            ValClos::UNIT,
+            Value::UNIT,
         ),
         (
             "within [handlers: [:, curl: { |a| return () }]] { let x = curl foo; return $x }",
             "",
             "",
-            ValClos::string(""),
+            Value::string(""),
         ),
         (
             "within [handlers: [:, curl: { |_| echo fetched }]] { let u = 'url'; try { curl $u > $out } { |e| echo failed } }",
             "",
             "",
-            ValClos::UNIT,
+            Value::UNIT,
         ),
         (
             "try { each-line { |l| warn $l } << 'line' } { |e| echo failed }",
             "",
             "line\n",
-            ValClos::UNIT,
+            Value::UNIT,
         ),
         (
             "let c = true; let u = (); if $c { return $u } else { echo a }",
             "",
             "",
-            ValClos::UNIT,
+            Value::UNIT,
         ),
         (
             "each { |b| !$b } [{ echo hi }, { return () }]",
             "hi\n",
             "",
-            ValClos::UNIT,
+            Value::UNIT,
         ),
         (
             "map { |f| echo $f; return () } [1, 2]",
@@ -548,7 +548,7 @@ fn capture_program_table_accepted_rows_write_and_return_as_documented() {
         let out = dir.path().join("out");
         shell.set_var(
             "out".into(),
-            ValClos::string(out.to_str().expect("UTF-8 test path")),
+            Value::string(out.to_str().expect("UTF-8 test path")),
             out_scheme.clone(),
         );
         match shell.run(Run::captured(

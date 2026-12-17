@@ -3,7 +3,7 @@
 //! and a name ending in a separator are directories.  On Linux, a glob over a
 //! non-UTF-8 name keeps the native bytes and refuses a match it cannot show.
 
-use ral_core::ValClos;
+use ral_core::Value;
 #[cfg(unix)]
 use ral_core::View;
 #[cfg(target_os = "linux")]
@@ -20,7 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// `body` run with `dir` for its working directory.
-fn run_in(dir: &Path, body: &str) -> Settled<ValClos> {
+fn run_in(dir: &Path, body: &str) -> Settled<Value> {
     let source = format!("within [dir: '{}'] {{ {body} }}", dir.display());
     ral_core::test_helper::fresh_shell()
         .run(Run::captured(source, SourceOrigin::named("<test>")))

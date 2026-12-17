@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e05b402a
-generated_at_date: 2026-12-14
+generated_at_commit: f0f06629
+generated_at_date: 2026-12-17
 covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/testkit.rs]
 ---
 
