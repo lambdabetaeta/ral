@@ -17,7 +17,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data, checker labels and serde.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
-- A failure appears as `ErrorFact` on the wire, whose `message` and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle or block) ends `Err` with status 1.
+- A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle or block) ends `Err` with status 1.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
 - The wire and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 
@@ -58,7 +58,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 | `Terminated` stop | 143 |
 | `Aborted` stop | 131 |
 | `ReaderGone` stop | 141 |
-| `denied`, `io`, `invalid`, `evaluation`, `state`, `compile`, `launch`, `protocol`, `host`, `invariant` | 1 |
+| `denied`, `io`, `invalid`, `evaluation`, `state`, `launch`, `protocol`, `host`, `invariant` | 1 |
 | `Panic` | 101 |
 | a run refused before evaluation | 2 for a parse failure, 1 for a type failure |
 

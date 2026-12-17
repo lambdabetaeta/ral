@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
@@ -27,7 +27,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Loading and bases: `policy/`
 
-- `load.rs` runs `ral_core::shell::load::profile::load_capabilities_from_*` (`load_fragment_from_*` for `--extend`) under the flag that named the file; an `exit` or stop inside a profile becomes `PolicyFailure::EscapedLoad`. `absolute_in` anchors a command-line path at the cwd.
+- `load.rs` runs `ral_core::shell::load::profile::load_capabilities_from_*` (`load_fragment_from_*` for `--extend`) under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`. `absolute_in` anchors a command-line path at the cwd.
 - `base.rs` embeds the six bases (`include_str!` of `exarch/data/*.exarch.ral`); `Base` lists them loosest first. `parse_base` is the one parser of a base's name and `PolicyFailure::UnknownBase` offers every base. `base_value` evaluates a base to its `FOValue` in a shell at the filesystem root; it is the guest ceiling under `--vm` and in exarch-gui.
 - What each base grants is stated in `exarch/PROFILES.md` and in `exarch/data/{dangerous,reasonable,edit-only,read-only,minimal,confined}.exarch.ral`; `exarch/examples/git.exarch.ral` is the canonical `--extend`.
 - `policy/golden/default-boot-grant.md` pins the boot grant the prompt prints ([[map/exarch|exarch]], [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).

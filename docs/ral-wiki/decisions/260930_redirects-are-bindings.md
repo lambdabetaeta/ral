@@ -1,7 +1,7 @@
 ---
 status: active
 amended_by: [decisions/261006_a-file-change-is-one-fact]
-verified_at_commit: 47cdda56
+verified_at_commit: 21dcee55
 verified_at_date: 2026-12-17
 anchors: [Redirects::bind, check_outputs, RedirectState, with_redirects, Sink::same_destination]
 ---
@@ -38,6 +38,6 @@ anchors: [Redirects::bind, check_outputs, RedirectState, with_redirects, Sink::s
 
 ## Where
 
-- `Redirects::bind` (`core/src/ir/redirect.rs`) refuses a second binding; `check_outputs` (`core/src/shell/exec/redirect.rs`) refuses a second stream to one file, by `Located::same_file`.
+- `Redirects::bind` (`core/src/syntax/redirect.rs`) refuses a second binding; `check_outputs` (`core/src/shell/exec/redirect.rs`) refuses a second stream to one file, by `Located::same_file`.
 - `RedirectState` and `with_redirects` (`core/src/shell/exec/redirect.rs`) are the one interpreter; `Sink::same_destination` (`core/src/io/sink.rs`) decides when `2>&1` stays a `dup2`.
 - See also [[design/words|words]], `docs/SPEC.md` §7.4.

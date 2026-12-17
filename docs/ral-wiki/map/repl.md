@@ -1,7 +1,7 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
-covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/testkit.rs]
+covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs, ral/src/testkit.rs]
 ---
 
 # Map: repl (the ral binary)
@@ -10,7 +10,7 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/testkit.rs]
 
 ## Layers
 
-- `protocol` (`protocol.rs`, `protocol/`) — what the two halves say to each other over core's protocol: the installer tags and the boot request and answer, the rc's settings, the REPL's enquiry classes, and a plugin's manifest with its key notation. It names neither half. `protocol.rs` also spells the four session hooks both halves use: `BOOT_HOOK`, `PROMPT_HOOK`, `STARTUP_HOOK`, `EDITOR_HOOK`.
+- `protocol` (`protocol.rs`, `protocol/`) — what the two halves say to each other over core's protocol: the installer tags and the boot request and answer, the rc's settings, the REPL's enquiry classes, a plugin's manifest with its key notation, and `protocol/failure.rs` (`RalFailure` and its plain-Rust sub-enums implementing `ral_core::fact::HostCause` with `HOST = "ral"`, [[invariants/core-names-no-host|core-names-no-host]]). It names neither half. `protocol.rs` also spells the four session hooks both halves use: `BOOT_HOOK`, `PROMPT_HOOK`, `STARTUP_HOOK`, `EDITOR_HOOK`.
 - `engine` (`engine.rs`, `engine/`) — everything that runs on a `Shell`: the installers, the boot native, rc sourcing, the plugin installer, the `_ed-*` builtins and the external editor. The front-ends reach it only through `INSTALLERS` and the protocol.
 - the front-ends, `batch.rs` and `repl/` — each holds a transport, and they never reach each other.
 

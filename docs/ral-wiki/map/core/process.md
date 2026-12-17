@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -19,9 +19,9 @@ covers_paths: [core/src/process/, core/src/process.rs]
 - `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `wait`, `output` and `status` resuming stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the report socket: `Witness` is the trampoline's end, `Testimony` the parent's ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
-- `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`); it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-below-shell|core-below-shell]]).
+- `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`); it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).
 - `seccomp.rs` (Linux x86-64 and aarch64) — `Programs`, the compiled BPF stack the jail installs; `authority` compiles it ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
-- `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session`, `Domain`, `News` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
+- `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session`, `Domain`, `News`, and `RemnantRow` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 
 ## Groups, children and reaping
 
@@ -44,4 +44,3 @@ covers_paths: [core/src/process/, core/src/process.rs]
 ## Sites
 
 - `site.rs` — the declared launch, wait and jail syscall sites ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).
-- `slot.rs` (Unix) — `clobber_slot`, `dup2` onto a process-global fd for exarch's TUI stderr redirect.

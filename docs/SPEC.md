@@ -1,4 +1,4 @@
-<!-- verified_at_commit: f0f06629 -->
+<!-- verified_at_commit: 21dcee55 -->
 <!-- verified_at_date: 2026-12-17 -->
 <!-- generated_at_commit: c0905f5e -->
 <!-- generated_at_date: 2026-11-12 -->
@@ -2148,7 +2148,8 @@ receives this record:
 ]
 ```
 
-`message` is the failure's one human-readable description and `status` its
+`message` is the failure's one human-readable description (including any
+resolved boundary-admission witness coordinate) and `status` its
 process exit code, from 1 to 255. Both derive from the failure's typed cause,
 which the runtime keeps for the wire, logs and hosts and a program never reads.
 Only `fail`'s text, or a claim a program raised, is authored; every other
@@ -2172,7 +2173,7 @@ For every other cause:
 |---|---:|
 | a worker a cancel inside the session stopped, observed by `await` or `poll` | 143 |
 | a worker reached by a timeout on an enclosing scope, observed likewise | 124 |
-| a refused capability, an I/O or evaluation failure, an invalid input, unavailable state, a source that failed to load, a launch, protocol or host failure, a violated runtime invariant | 1 |
+| a refused capability, an I/O or evaluation failure, an invalid input, unavailable state, a launch, protocol or host failure, a violated runtime invariant | 1 |
 
 This table is the shell tradition's code vocabulary; it may be revisited.
 
@@ -4044,13 +4045,13 @@ pipeline edge is never an implicit diagnostic or audit channel.
 A runtime error carries a typed cause and provenance. It aborts the current
 computation until a construct such as `try` handles it. A program reads it as
 the closed record `[frame: String, message: String, status: Int, site:
-[script: String, line: Int, col: Int]]` (§8.6), whose `message` and `status` are
+[script: String, line: Int, col: Int]]` (§8.6), whose `message` (including any
+resolved boundary-admission witness coordinate) and `status` are
 derived from the cause and never stored beside it, and which carries no output
 bytes. The cause is not language data: it stays typed through `try`, `poll`,
 `audit`, hosts and the wire, and raising a record raises a claim, not that
-cause (§8.5); none is reconstructed from diagnostic text. A runtime load's `compile` summary is intrinsic, while
-its source-labelled compiler rejection remains report-only. A source rejected
-before evaluation is a static diagnostic, not a runtime failure.
+cause (§8.5); none is reconstructed from diagnostic text. A source rejected
+before evaluation is always a static diagnostic, not a runtime failure.
 
 `fail` creates a fresh raised failure; `raise` raises a record as a claim;
 `$error[message]` is its description (§8.5):
@@ -4069,19 +4070,20 @@ ordinary destinations; use `audit` when those bytes must also be retained as
 evidence. `audit`'s `` `err `` outcome and `poll`'s `` `ready `` `` `err ``
 outcome carry the same record as `try`.
 
-Hints, context prefixes, compile rejections and unwind facts stay on the live
+Hints, context prefixes and unwind facts stay on the live
 error, outside its record. A *hint* is advice a site attaches to the error as
 it unwinds; the error keeps its hints in attachment order. The failure's
 *intrinsic advice* is the ordered advice its typed cause determines, including
-signal advice and remedies for operational refusals. A process that `exited`
+signal advice, remedies for operational refusals, and advice carried by an
+opaque host failure. A process that `exited`
 also receives the session's matching exit-hints entry. Advice is recomputed
-at each render and is never stored in the record. Some host operations add
-situational advice from the cause and report-only context; that advice does
-not survive a handler's `raise`.
+at each render and is never stored in the record. A host attaches situational
+advice at its call site as a stored hint, or carries it in its host failure;
+neither survives a handler's `raise`.
 
 **Hint composition.** A refused capability's intrinsic advice precedes its stored
-hints. Other causes show stored hints, then any report-context advice, then
-intrinsic advice and the exit-hints entry. Stored hints retain attachment
+hints. Other causes show stored hints, then intrinsic advice and the exit-hints
+entry. Stored hints retain attachment
 order. None displaces another; hint text never determines failure identity or
 control flow. The compact form (§13.2) composes them identically.
 After them come one counted discard note, then an abandoned-tail note. Failed captures add their discarded byte counts,

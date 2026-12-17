@@ -1,7 +1,7 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
-covers_paths: [core/src/ir.rs, core/src/ir/op.rs, core/src/ir/pattern.rs, core/src/ir/redirect.rs, core/src/ir/tests.rs]
+covers_paths: [core/src/ir.rs, core/src/ir/tests.rs]
 ---
 
 # Map: core / IR
@@ -15,8 +15,8 @@ covers_paths: [core/src/ir.rs, core/src/ir/op.rs, core/src/ir/pattern.rs, core/s
 - `Prim` — operations on values only: `Binary`, `Negate`, `Not`, `Render`, `Concat`, `Decode`, `Index`, `Update`, `List`, `Map`; `Prim::operands` is the common traversal.
 - `Exec { head, argv, redirects, site }` with `CommandWord`/`CommandName` (the structured head) and `Argv` (list slots admitting spreads); `site` is the sealed boundary type, `None` off a boundary.
 - `Node<S>`, `Occ`, `Mentions` — a node shares its shape with the names it mentions, computed on first use; `ThunkNode`, `FieldsNode` and `GroupNode` are the aliases. Serde carries the shape alone, so a decoded node recomputes its occ.
-- `Name = Arc<str>`; `synthetic` and `is_synthetic` mint and recognise compiler-written names (`%…`).
+- `synthetic` and `is_synthetic` mint and recognise compiler-written names (`%…`).
 - `SiteMap` — rebuilds a tree with each `Exec` site replaced by its image; used when the checker seals a unit ([[map/core/typecheck|typecheck]]).
-- `ir/pattern.rs` (`Pattern`), `ir/op.rs` (`BinaryOp`), `ir/redirect.rs` (`Redirects`, which binds each stream once) — vocabulary the AST shares.
+- Shared surface vocabulary (`Name`, `Pattern`, `BinaryOp`, `Redirects`) lives below `ir` in [[map/core/syntax|syntax]].
 
 Evaluated runtime values and `Env` live in `shell/runtime/` ([[map/core/shell-state|shell-state]], [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]). The prelude bake serialises this grammar, so changing it invalidates baked blobs ([[map/core/prelude|prelude]]). Formal account: `docs/SPEC.md`.

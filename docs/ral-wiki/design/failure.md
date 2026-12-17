@@ -19,17 +19,18 @@
 - It catches failures and nothing else: `exit` and a stop bypass it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 - A command that reports through its status, such as `grep -q`, drives a branch by `try { grep -q p f; echo found } { |_| echo missing }`.
 - No `||` joins commands: it would force a precedence against `?` and `|` for a case `try` covers. The `||` inside `$[…]` is a `Bool` connective that never inspects command success.
-- `attempt` and `retry` are prelude code over `try`; `attempt` discards both result and failure.
+- `attempt` and `retry` are prelude code over `try`; `attempt` discards both result and failure, and `retry` tail-calls its body on the final attempt without `try` so the last failure's typed cause and live span survive untouched.
 
 **`guard A K R` acquires a resource, calls `K` on it, then calls `R` with the resource and the body's ending.** `R` observes the ending, `` `ok | `err record | `exited n | `stopped cause ``, and cannot consume it: no returned value suppresses a halt, and a release that halts pre-empts it ([[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]], [[decisions/261111_a-guard-acquires|a-guard-acquires]]). Log-and-continue belongs inside the release, as `try`.
 
 ## What a failure is
 
-A failure is one reason and one provenance; its message and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
+A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
 
 - `fail m` raises a claim of status 1 and chooses no process code; a script chooses its code with a top-level `exit n`.
 - `raise e` takes any record, caught, changed or hand-built, as the program's own claim, keeping its frame, message, status and site; it refuses status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-makes-a-claim|raise-makes-a-claim]]).
 - `frame` is provenance, not a subject: it may name an operation such as `index`, and a process failure names its own program.
+- Downstream host failures cross into core through `HostCause` as opaque `HostFailure` (`host`, `message`, `advice`), and a source rejected before evaluation is always a static diagnostic rather than a runtime failure ([[invariants/core-names-no-host|core-names-no-host]]).
 - An external's failure is classified in one place per stage, and blame follows where the failure arose, not its errno ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]).
 - The exit-status table lives in [[design/endings|endings]].
 

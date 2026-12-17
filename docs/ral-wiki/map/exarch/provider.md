@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 21dcee55
+generated_at_date: 2026-12-17
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 
@@ -45,7 +45,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `stream.rs`: `Pool::complete`, the streaming attempt loop; `Delta` (`Say`, `Think`, `Retry`), `StepOut`, `Served`, `step_out_from_end`, `stalled_step_out`.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.
-- `error.rs` and `error/projection.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `CancelSite`, `Fault`, `from_genai`; `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
+- `error.rs` and `error/projection.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `CancelSite`, `Fault`, `from_genai`, projecting into `crate::failure` (`ServiceFailure`, `ProviderFailure`, `GenaiFailure`, `ReqwestFailure`, `WebcFailure`, `CredentialFailure`, `ProviderRefusalCause`, `RetryableProviderCause`, with OpenRouter JSON unwrapping in `failure/response.rs`, [[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
 - `tls.rs`: the bundled-root TLS client, `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
 
 ## See also

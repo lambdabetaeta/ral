@@ -4,7 +4,7 @@
 
 ## Why
 
-- `protocol` below `engine` and `cli`: what the halves say to each other (the boot request and answer, the rc's settings, the enquiry classes, a plugin's manifest and key notation) names neither half, so both can be changed without the other.
+- `protocol` below `engine` and `cli`: what the halves say to each other (the boot request and answer, the rc's settings, the enquiry classes, a plugin's manifest, key notation, and `protocol::failure`'s `HostCause` errors) names neither half, so both can be changed without the other ([[invariants/core-names-no-host|core-names-no-host]]).
 - `engine` below `startup`, `batch` and `repl`: everything that runs on a `Shell` (the installers, the boot native, rc sourcing, the plugin installer, the `_ed-*` builtins, the external editor) reaches no front-end. A front-end therefore holds only a transport, and what it can ask of the engine is what the [[design/engine-protocol|engine protocol]] carries.
 - Only `engine` holds a `Shell`: outside `engine.rs` and `engine/`, production code names no `Shell`, `Mooring` or `Value`, so a front-end cannot grow an engine capability the protocol lacks.
 - `cli` and `surface` below `batch` and `repl`: argv parsing and the printing of surfaced values are shared without either front-end reaching the other, and `batch` and `repl` never reach each other.

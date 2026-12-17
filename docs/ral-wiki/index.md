@@ -255,7 +255,8 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text and a status.
 - [[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]] — A builtin a host cannot honour is absent from that host's table, not present and refused at call time.
 - [[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]] — Every XDG base directory resolves through one function: an absolute `XDG_*_HOME`, else the home joined with the Linux default, on every platform.
-- [[invariants/core-below-shell|core-below-shell]] — Production code in core's low modules (`authority`, `data`, `egress`, `environ`, `fact`, `host`, `io`, `own`, `path`, `process`) names no path into `shell`.
+- [[invariants/core-is-layered|core-is-layered]] — `ral-core`'s top-level production modules partition into strictly ordered `STRATA` whose edges descend or stay within a single-cycle `Knot`, and `process` names no `authority` path.
+- [[invariants/core-names-no-host|core-names-no-host]] — Production code in `ral-core` names no host builtin and no `$EXARCH_` variable, and downstream host failures live in their own crates behind `HostCause`.
 - [[invariants/exarch-is-a-dag|exarch-is-a-dag]] — Exarch's top-level modules form a directed acyclic graph, and the layered pairs fix which side of each boundary a module sits on.
 - [[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison-is-ignored-unless-the-lock-restates-the-outside]] — Every lock is taken through `crate::sync`, which ignores poison, except a lock whose guarded state restates something outside the process.
 - [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]] — Every open payload of the engine protocol is first-order data, whose type has no arm for anything else, so no handle, closure or descriptor crosses.
@@ -432,7 +433,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core/builtins|core/builtins]] — A builtin is a manifest row binding a declared scheme to a Rust body; the page points at the row type, manifest, body modules and bundled-tool table.
 - [[map/core/prelude|core/prelude]] — `core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.
 - [[map/core/exec|core/exec]] — `shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.
-- [[map/core/io|core/io]] — `io/` carries a run's bytes and the terminal's capabilities: sinks, sources, edges, frames and the terminal; this page points at its files.
+- [[map/core/io|core/io]] — `io/` carries a run's bytes and the terminal's capabilities: sinks, sources, edges and the terminal; this page points at its files.
 - [[map/core/process|core/process]] — `process/` launches, groups, reaps, jails and cancels children; this page points at its files.
 - [[map/core/path|core/path]] — `path/` turns names into held objects: the walk, handles and judgment markers, identity and collision keys, and rendering for OS rules.
 - [[map/core/authority|core/authority]] — `authority/` resolves grants into stacked layers and judges requests in process: policy, grant, guard and the grant decoder.

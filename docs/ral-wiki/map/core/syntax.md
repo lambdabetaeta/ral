@@ -1,14 +1,14 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
-covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/quote.rs, editors/]
+covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
 
 # Map: core / syntax
 
 **`core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.** Elaboration is the next phase ([[map/core/elaboration|elaboration]]); the ladder is told in [[internals/compilation-ladder|compilation-ladder]], the grammar in `docs/SPEC.md` §3 and §17.1.
 
-- `syntax.rs` — module root. `CONTROL_OPERATORS` (eight: `try`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent across every recursive value production (tag payloads included); term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
+- `syntax.rs` — module root. `Name = Arc<str>`, `CONTROL_OPERATORS` (eight: `try`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent across every recursive value production (tag payloads included); term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 - `lexer.rs` — `lex(source) -> Vec<Lexeme>`; `lex_open` reads an editor buffer under `EofPolicy::AllowOpen`, inventing no closing tokens.
   - `DelimKind` (`Brace`, `Bracket`, `Expr`), the innermost open delimiter, is the lexer's only mode: it decides whether a newline separates, whether `,` punctuates, and whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are `Token::Op(Operator)` (only inside `$[…]`; [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
   - `ends_unit` and `opens_comment` are its one other memory: a `#` where a unit just ended is refused.
@@ -20,11 +20,11 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/group
   - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).
   - `signed_numeral` reads a sign touching a numeral inside `$[…]` as that numeral's sign.
   - `require_continuation` is the one place a missing stage, branch or body is reported, incomplete only at end of input; `eat_continuation` skips newlines after a trailing `|` or `?`.
-  - `collect_trailing_redirects` gathers a stage's redirects into one `Ast::Redirected`; `Redirects::bind` ([[map/core/ir|ir]]) refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
+  - `collect_trailing_redirects` gathers a stage's redirects into one `Ast::Redirected`; `Redirects::bind` (`redirect.rs`) refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
   - `shell_assignment` refuses a `name=value` head.
 - `ast.rs` — the flat surface AST: `Ast`, `Stmt`, `Head` (a command head classified once as `Bare`, `^name`, `Path`, `TildePath` or `Value`), `ScopeAst`, `Word`, and `WordLiteral::classify`, which decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
 - `numeral.rs` — the one numeral grammar (`prefix`, `shape`), read by the lexer, `WordLiteral::classify` and `signed_numeral`.
-- `group.rs` — `parts` partitions a statement list into statements and stretches of block definitions (SPEC §5.7); `sccs` splits a stretch's dependency graph into recursive groups for the elaborator.
+- `op.rs` (`BinaryOp`, `ArithOp`, `CompareOp`, `EqOp`), `pattern.rs` (`Pattern`, `FieldPattern`), `redirect.rs` (`Redirect`, `Redirects`, `StderrTarget`, `StdinSource`, `WriteMode`) — shared surface vocabulary living below [[map/core/ir|ir]] so `syntax` and `fact` never depend on `ir`.
 - `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or `"…"` with escapes for a bidi control no raw quote may carry. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through it.
 - `highlight.rs` — `classify(src)` returns token `Class`es read off the lexer, for the exarch and synod highlighters.
 - `report.rs` — turns a `ParseError` into a `Report`; mapped in [[map/core/diagnostics|diagnostics]].

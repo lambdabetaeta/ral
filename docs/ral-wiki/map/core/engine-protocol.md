@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -16,9 +16,10 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Frames
 
-- `protocol.rs` — `Frame` and its payloads: `Attach { engine: EngineSpec, origin: Origin }`, `Root`, `Run`, `Program`, `Event`, `SessionEvent`, `WireError`, `Control`, `Report`, `Ran` and the wire `Ending`. `PROTOCOL_VERSION` is checked at attach; a mismatch refuses ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- `protocol/probe.rs` — the row records a probe is answered in. The vocabulary is `fact::Probe`, each variant stating what it takes, in every build: one type is the frame's payload and the probe a fault names. A path in a probe is the engine's own spelling, a `String`. With nothing to refuse, `Probe` has no `Raw` mirror: its structural serde is its wire form, a leaf `RawFrame::Probe` names whole.
-- `protocol/channel.rs` — `WireStream`, `WireChannel` (framing from [[map/core/io|io]]'s `frame.rs`), `poll_readable`, `set_write_deadline`, `write_or_sever` (the severance law), `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
+- `protocol.rs` — `Frame` and its payloads: `Attach { engine: EngineSpec, origin: Origin }`, `Root`, `Run`, `Program`, `Event`, `SessionEvent`, `WireError`, `Control`, `Report`, `Ran` and the wire `Ending`, plus wire-policy and identity types `CapturePolicy`, `TitlePolicy`, `HookName`, `Namespace` and `Marshalled` (keeping `protocol` below `shell` and `marshal`, [[invariants/core-is-layered|core-is-layered]]). `PROTOCOL_VERSION` is checked at attach; a mismatch refuses ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
+- `protocol/probe.rs` — the row records a probe is answered in (reading `fact::{Owner, WorkerRow, WorkerState}` and `process::RemnantRow`). The vocabulary is `fact::Probe`, each variant stating what it takes, in every build: one type is the frame's payload and the probe a fault names. A path in a probe is the engine's own spelling, a `String`. With nothing to refuse, `Probe` has no `Raw` mirror: its structural serde is its wire form, a leaf `RawFrame::Probe` names whole.
+- `protocol/frame.rs` — length-prefixed JSON frames: `encode`, `put`, `read_frame`, `FrameDump`, `FrameReadError`, and the `MAX_FRAME_LEN` (256 MiB) fuse checked before allocation at both ends (`the_fuse_is_the_same_at_both_ends`).
+- `protocol/channel.rs` — `WireStream`, `WireChannel` (framing from `protocol/frame.rs`), `poll_readable`, `set_write_deadline`, `write_or_sever` (the severance law), `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `protocol/json.rs` — the wire representation of the frames.
 - The two encodings of an `Ending` (`fact/ending.rs`, [[design/endings|endings]]): the wire's serde form is externally tagged in kebab-case (`{"exited":3}`); `Datum` (`as_datum`) encodes a language value or a stored worker ending as a `variant` record, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.
 - Every open payload is first-order: [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]].

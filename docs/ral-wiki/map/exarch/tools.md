@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 21dcee55
+generated_at_date: 2026-12-17
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/desk.rs, exarch/src/agent/desk/]
 ---
 
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 
 ## The desk
 
-- `agent/desk.rs`: `Agent::ral` builds one `RunHost { desk, apply }` per call; `ExarchDesk` reaches the agent's `Body` only through its loan, and `handle` decodes a request, dispatches it and syncs the record before answering. Verbs live in `desk/{agents,context,pins,schedules}.rs`.
+- `agent/desk.rs`: `Agent::ral` builds one `RunHost { desk, apply }` per call; `ExarchDesk` reaches the agent's `Body` only through its loan, and `handle` decodes a request, dispatches it and syncs the record before answering. Verbs live in `desk/{agents,context,pins,schedules}.rs`, raising `crate::failure::*` via `Reason::host` and attaching situational hints via `Error::with_hint` ([[invariants/core-names-no-host|core-names-no-host]]).
 - `Call` holds the call's committed `DeskAct`s: `commit_act` emits a `Display::HarnessCall` for every attempt and files a landed act for `Call::audit`, the sentence a failed run owes the model ([[map/exarch/shell-eval|shell-eval]]). Listings and reads commit none.
 - Acts render as acts, not observations ([[design/transcript-graphic|transcript-graphic]]).
 - `agent/index.rs`'s `BuiltinIndex` withholds from the prompt the verbs an agent can never use; the desk still refuses by authority.

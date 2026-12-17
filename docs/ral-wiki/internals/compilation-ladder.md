@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [compile_and_typecheck, CompileError, Unit, SessionSchemes, Phrase, Toplevel, Generator, SiteMap, compile_run]
+verified_at_commit: 21dcee55
+verified_at_date: 2026-12-17
+anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit, SessionSchemes, Phrase, Toplevel, Generator, SiteMap, compile_run, LoadError]
 ---
 
 # The compilation ladder: source to checked IR
@@ -13,15 +13,15 @@ anchors: [compile_and_typecheck, CompileError, Unit, SessionSchemes, Phrase, Top
 ## The rungs
 
 - **Text → tokens.** One lexer, whose mode is set by the innermost open delimiter ([[map/core/syntax|syntax]]).
-- **Tokens → flat AST.** The parser builds one flat `Ast`. It classifies heads (`^name`, `./x`, `~/x`, bare) and does no desugaring.
-- **AST → CBPV IR.** The elaborator is the one phase that knows surface sugar ([[map/core/elaboration|elaboration]]).
+- **Tokens → flat AST.** The parser builds one flat `Ast` over syntax's own shared forms (`Name`, operators, `Pattern`, `Redirects`). It classifies heads (`^name`, `./x`, `~/x`, bare) and does no desugaring.
+- **AST → CBPV IR.** The elaborator (`elaborate<E>`) is the one phase that knows surface sugar, parametric in its module-loading refusal `Refusal<E>` so it depends on neither the checker nor `compile` ([[map/core/elaboration|elaboration]]).
   - It enforces the [[design/cbpv|value/command split]]: an effectful sub-expression is bound to a fresh temporary, and the binds fold into `Bind` chains.
   - It resolves command heads against lexical scope.
-  - It splits each stretch of block definitions into strongly connected groups along the references resolution finds; each group lowers to an n-ary `Rec` with a projection per member.
+  - It splits each stretch of block definitions (`elaborator/group.rs`) into strongly connected groups along the references resolution finds; each group lowers to an n-ary `Rec` with a projection per member.
   - `a; b` is `Seq`; a written `let`, including `let _`, is `Bind`; destructuring becomes binds after the lambda chain, located at the parameters.
   - Collection operands hoist in written order before their assembly primitive; interpolation hoists all parts, then renders and concatenates. A value head hoists before its arguments.
-  - A spread into a written value head or a lexically bound head is refused here ([[invariants/a-spread-fills-only-an-argv|a-spread-fills-only-an-argv]]).
-  - `use` takes one written path. The loader resolves it during elaboration against the session's environment and grant, checks the module against Σ alone, and links its `Toplevel` into `Use`; a check-time chain bounds depth and refuses cycles ([[design/modules|modules]]).
+  - A spread into a written value head or a lexically bound head is refused here as `Refusal::Spread` ([[invariants/a-spread-fills-only-an-argv|a-spread-fills-only-an-argv]]); repeated plain record or map keys surface as `Refusal::DuplicateFields`. `compile.rs` lowers `Refusal<UseRefusal>` into `CompileError`.
+  - `use` takes one written path. The `Loader<'_, E>` callback resolves it during elaboration against the session's environment and grant, checks the module against Σ alone, and links its `Toplevel` into `Use`; a check-time chain bounds depth and refuses cycles ([[design/modules|modules]]).
   - The top level is a list of `Phrase`s (`Define` or `Run`). What the elaborator emits carries no parser syntax ([[invariants/a-primitive-takes-only-values|a-primitive-takes-only-values]]).
 - **IR → checked IR.** Single-pass Algorithm J builds the checked IR directly ([[internals/type-inference|type-inference]]).
   - It is the only rung that inserts `Capture` and `Decode`, at a `let` or `guard` acquisition ([[design/capture|capture]]); the evaluator executes them and does not decide where they belong.
@@ -39,6 +39,6 @@ A check is seeded from the live session: one `SessionSchemes` carrying the name-
 
 ## Entry
 
-A run registers its root text before compiling it, because linking a module may register another source before the root's check finishes (`compile_run`). Running the checked `Toplevel` is [[internals/a-run-end-to-end|a-run-end-to-end]]; the prelude's compilation is [[map/core/prelude|prelude]]; the machine is [[internals/evaluator-machine|evaluator-machine]].
+A run registers its root text before compiling it, because linking a module may register another source before the root's check finishes (`compile_run`). Host source loads (`shell::load`) return `LoadError` (`Compile { context, rejection } | Run(Break)`), keeping static compiler rejections distinct from runtime errors. Running the checked `Toplevel` is [[internals/a-run-end-to-end|a-run-end-to-end]]; the prelude's compilation is [[map/core/prelude|prelude]]; the machine is [[internals/evaluator-machine|evaluator-machine]].
 
 See also [[design/types|types]], [[map/core|core]]. The formal account is `docs/SPEC.md`.

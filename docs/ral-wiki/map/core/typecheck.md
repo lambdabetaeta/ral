@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -21,7 +21,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
   - `unify/graph.rs` — the representation boundary: `embed_ty`, `import_scheme`, `snapshot_scheme`, `snapshot_site`, and `show_tys`/`show_comps` for diagnostics.
   - `MAX_UNIFY_DEPTH` is defined in `ty/site.rs`; the unifier enforces it as `TypeTooDeep`.
 - `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: each builtin's declared scheme, closed once without a live unifier; `builtin_type_hint`.
-- `table.rs`, `table/` — `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)` with `Form::{Within, Grant, Rc}`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` the plugin `MANIFEST`.
+- `table.rs`, `table/` — `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)` with `Form::{Within, Grant, Rc}`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` holds the plugin `MANIFEST` (reading `fact::hook` rather than `shell` or `protocol`, [[invariants/core-is-layered|core-is-layered]]).
 - `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.
 - `explain.rs` — pure rendering of errors and hints from those graphs through `ty::show`.
 

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 21dcee55
+generated_at_date: 2026-12-17
 covers_paths: [desktop/]
 ---
 
@@ -39,7 +39,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; folds the host feed into `DesktopEvent`s.
+- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; folds the host feed (and `exarch::failure` persistence causes) into `DesktopEvent`s.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window

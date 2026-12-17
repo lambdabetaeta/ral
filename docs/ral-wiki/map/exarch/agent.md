@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/handle.rs, exarch/src/agent/handle/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/loan.rs, exarch/src/agent/loan/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/transaction.rs, exarch/src/bus/barrier.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -33,7 +33,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agen
 - `agent/deliberate.rs`: `Agent::deliberate` streams one provider turn; `invoke`, `answer` run its tool batch. `agent/outcome.rs`: `Outcome`, `Fault`.
 - `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: context-pressure readings and their rungs. `agent/digest.rs`: per-section caps on model-visible results.
 - `agent/command.rs`: `Agent::command` runs `Read`, `Rewrite` (`/clear`, `/evict`, `/rewind`, `/close`) and `Model`.
-- `agent/resources.rs`: the agent's `/resources` probe rows. `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.
+- `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::fact::{WorkerRow, WorkerState}` and `ral_core::process::RemnantRow`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.
 - The desk (`agent/desk.rs`, `agent/desk/`) and tool dispatch (`agent/tools.rs`) are on [[map/exarch/tools|tools]].
 
 ## Children

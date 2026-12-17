@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41a1ca7e
-generated_at_date: 2026-12-13
+generated_at_commit: 21dcee55
+generated_at_date: 2026-12-17
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -38,7 +38,7 @@ Binary-only Linux PID 1 over `guest-abi`.
 The host's user-mode TCP/IP stack and `CONNECT` gate, over `ral-core` (`NetPolicy`) and `guest-abi` (framing).
 
 - `lib.rs` — `run`; re-exports `Config`, `Session`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
-- `stack.rs` — the smoltcp poll loop and per-tunnel workers. `TUNNEL_CAP` (32) bounds opening and open tunnels; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
+- `stack.rs` — the smoltcp poll loop, per-tunnel workers, and `refusal` (policy refusal formatting). `TUNNEL_CAP` (32) bounds opening and open tunnels; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).

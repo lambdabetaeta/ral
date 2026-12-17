@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
@@ -10,13 +10,13 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 ## Lexical, reading no disk
 
-- `lex.rs`, `lex/` — the lexer: `head.rs` parses a head once (`parse_bytes`, `Parsed`, `HeadKind`, `HeadSpelling`) and every head predicate projects from it; `anchoring.rs`, `fold.rs` (the `.`/`..` fold), `join.rs`, `name.rs`, `eligibility.rs` (`grant_eligibility`, `classify_subpath`), `command.rs` (`names_a_path`).
+- `lex.rs`, `lex/` — the lexer: `head.rs` parses a head once (`parse_bytes`, `Parsed`, `HeadKind`, `HeadSpelling`) and every head predicate projects from it; `anchoring.rs`, `fold.rs` (the `.`/`..` fold), `join.rs`, `name.rs`, `eligibility.rs` (`grant_eligibility`, `classify_subpath`, `AbsolutePathRefusal`, `RelativeSubpathRefusal`), `command.rs` (`names_a_path`).
 - `rules.rs` — `PathRules`: which platform's rules a question is asked under.
 - `forms.rs` — the normal forms: `CwdPath`, `LexicalPath` (`is_discard`, `is_direct_discard`), `FrozenPath`.
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
 - `sigil.rs`, `tilde.rs` — run-time `~` and `xdg:` expansion (`SigilHead`, `TildePath`); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
 - `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `GuestPath`, `EnginePath` (whose machine a path names, [[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
-- `show.rs` — `shown`, `to_text`, `fold_for` ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]); `slug.rs` — `project_slug`; `complete.rs` — `PartialPath`, `TildeReading`.
+- `show.rs` — `shown`, `to_text`, `fold_for` ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]); `complete.rs` — `PartialPath`, `TildeReading`.
 
 ## Physical, through held objects
 

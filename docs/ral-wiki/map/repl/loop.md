@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/prompt.rs, ral/src/surface.rs, ral/src/protocol/enquiry.rs, ral/src/protocol/rc.rs, ral/src/engine/boot.rs, ral/src/engine/rc.rs, ral/src/engine/rc/]
 ---
@@ -17,7 +17,7 @@ covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, 
 - `prompt.rs` — `DEFAULT_PROMPT` is the front-end's constant; no hook is registered for it. `render(t, host, rc_prompt)` dispatches `Session/"prompt"` only when the rc set one, else starts from `DEFAULT_PROMPT`, then folds plugin `prompt` hooks over the result.
 - `protocol/rc.rs` — what the rc settles for a front-end: `RcSettings` (`edit_mode`, `bell`, `surface`, `theme`, `prompt`, `startup`), `Surface`, `Keymap` and `OutputTheme`, the value prefix and colour.
 - `engine/boot.rs` — `_ral-boot`, the native that is the `boot` session hook's value and no name in any surface: the first run of every session. It sources the rc unless `no-rc` (batch sets it), applies `--recursion-limit` and `--capabilities`, and answers a `BootAnswer`. The hook is spent on its first call.
-- `engine/rc.rs`, `engine/rc/source.rs` — the rc: `rc` locates it, `source_rc_file` evaluates it inside the boot native, `RcPlan::decode` judges its settings (`decode_theme` reads `theme:` into `OutputTheme`) and `RcPlan::apply` commits them, answering `RcSettings`; `DEFAULT_RC` is the first-run skeleton. A failed rc, profile or plugin load is printed by `report_failed_load` (`engine.rs`). The rc's keys and types are `docs/SPEC.md` §15.3; its judge-then-commit order is [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]].
+- `engine/rc.rs`, `engine/rc/source.rs` — the rc: `rc` locates it, `source_rc_file` evaluates it inside the boot native, `RcPlan::decode` judges its settings (`decode_theme` reads `theme:` into `OutputTheme`) and `RcPlan::apply` commits them, answering `RcSettings`; `DEFAULT_RC` is the first-run skeleton. A failed rc, profile or plugin load (`LoadError`) is printed by `report_failed_load` (`engine.rs`). The rc's keys and types are `docs/SPEC.md` §15.3; its judge-then-commit order is [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]].
 - `surface.rs` — how both ral frontends print a `` `watch `` line and the note for a dropped surfaced value.
 
 ## See also

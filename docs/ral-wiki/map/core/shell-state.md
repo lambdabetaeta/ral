@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -24,7 +24,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `state/host.rs`, `state/scope.rs`, `state/context.rs`, `state/cwd.rs` — the host verbs, scoped installs, env and `Resolver` verbs, and the cwd cell ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`, and `with_layer`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
-- `state/hooks.rs` — the hook table, plugin ledger and the `hook_events!` rows shared with the checker ([[map/repl/plugins|plugins]]).
+- `state/hooks.rs` — `HookTable`, `HookEntry` and `HookSig` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName`/`Namespace` in `protocol.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
 - `state/notice.rs`, `state/json.rs` — ready-boundary notices; the serialized context.
 
 ## The mooring
@@ -37,11 +37,11 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 `shell/concurrency.rs` is the module root: private submodules, one re-exported path per item, and `legible_title`. `Handle` and `HandleInner` are `ral_core`'s; `DoneEvent`, `Owner`, `ReapCause`, `ReapNotice`, `WatchEvent` and `WorkerEntry` are also named through `shell::runtime`. It imports neither the machine nor the builtins. The lifecycle is [[internals/workers|workers]]; the builtin rows over it are [[map/core/builtins|builtins]].
 
-- `concurrency/handle.rs` — `Handle` (`Live` or `Withheld`), `HandleInner` and its state, published only by its sole `CompletionPermit`; `Sample`, `pins_live_work`.
+- `concurrency/handle.rs` — `Handle` (`Live` or `Withheld`), `HandleInner` and its state, published only by its sole `CompletionPermit`; `Sample`, `pins_live_work`, and `From<Sample<()>> for HandleStatus`.
 - `concurrency/brood.rs` — `Cradle`, where a birth hangs; `Brood`, `BroodOwner` and `BroodGuard`, who answers for it; `stop_and_drain`.
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
 - `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.
-- `concurrency/registry.rs` — `WorkerRegistry` and `Roster`, the per-session directory with its cap, retention and teardown; `WorkerEntry`, `Owner`, `DoneEvent`, `WatchEvent`, `ReapNotice`.
+- `concurrency/registry.rs` — `WorkerRegistry` and `Roster`, the per-session directory with its cap, retention and teardown; `WorkerEntry`, `DoneEvent`, `WatchEvent`, `ReapNotice` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`).
 - `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_brood`, the exit rule a gather and a worker's base share.
 - `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`, `outlive`.
 
@@ -53,7 +53,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerStack`, `HandlerFrame`, `HandlerEntry` ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).
-- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting the record `try` hands its handler ([[decisions/261105_the-error-record|the-error-record]]).
+- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (resolving boundary `WitnessSite` by `FileId`) and the `ErrorRecord` `try` hands its handler ([[decisions/261105_the-error-record|the-error-record]]).
 - `audit.rs`, `audit/` — the `Audit` collector and observation fan-out ([[design/audit|audit]]).
 - `exit_hints.rs` — the (command, status) table read while diagnosing a failure.
-- `walk.rs` — `Shell::admitted_walk` and `Shell::walk_beneath` judge a directory walk's root by the live grant and return an `AdmittedWalk` over `path::tree::Walk` ([[map/core/path|path]]). An unreadable root stops the walk; `AdmittedWalk::next` yields an unreadable entry beneath it as an `Err` item and goes on.
+- `walk.rs` — `Shell::admitted_walk` judges a directory walk's root by the live grant and returns an `AdmittedWalk` over `path::tree::Walk` ([[map/core/path|path]]). An unreadable root stops the walk; `AdmittedWalk::next` yields an unreadable entry beneath it as an `Err` item and goes on.

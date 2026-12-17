@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f0f06629
+generated_at_commit: 21dcee55
 generated_at_date: 2026-12-17
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
@@ -11,11 +11,11 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 - `shell_eval/builtins.rs`: `host_surface()` returns the `HostSurface` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `INSTALLER_TAG` (`"exarch-agent"`) names it in the wire `EngineSpec`, and the prompt's builtin index reads the same surface.
 - Atoms in `builtins.rs`, by family:
   - read: `view-text`, `view-hash`.
-  - search: `grep-files`, `grep-hidden`, `explore-dir`, `find-files`. Every walk is core's (`Shell::walk_beneath` over `Walk::search`); exarch owns the matching and the ranking, and `next_read` reports an entry the walk could not read on stderr and skips it.
+  - search: `grep-files`, `grep-hidden`, `explore-dir`, `find-files`. Every walk is core's (`Shell::admitted_walk` over `Walk::search`); exarch owns the matching and the ranking, and `next_read` reports an entry the walk could not read on stderr and skips it.
   - edit: `edit-hash`, `edit-replace`. A witness is `line_hash` refined by `window_hashes`; the algorithm is [[design/hash-addressed-editing|hash-addressed-editing]], the batch rule [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]].
   - surface: `exarch-surface` is core's `builtin_surface` under exarch's name.
   - skills: `skill-list`, `skill`.
-- Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_write`, under the run's [[design/grant|grant]]. Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
+- Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_write`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
 - `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::engine_root`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`. A verb decodes the model's argument as a `Request`, enquires through the mooring's desk, and admits the answer only in the shape `Request::owed` names. `exarch-agents`, `exarch-pins` and `exarch-transcript` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
