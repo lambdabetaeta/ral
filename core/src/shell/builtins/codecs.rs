@@ -11,10 +11,10 @@
 use crate::error::Error;
 use crate::fact::{
     ArityFailure, CodecFailure, CodecFailureCsvCell, CodecFailureCsvKeys, CodecFailureJsonLine,
-    CodecFailureJsonPointer, CodecFailureNotJson, CountRule, CsvDeserializeCause, CsvPosition,
-    CsvReadFailure, CsvReadFailureDeserialize, CsvReadFailureUnequalLengths, CsvReadFailureUtf8,
-    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, JsonPointerCause,
-    JsonValueFailure, Reason, ShapeFailure, StandardStream, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailureJsonPointer, CodecFailureNotJson, CountRule, CsvPosition, CsvReadFailure,
+    CsvReadFailureUnequalLengths, CsvReadFailureUtf8, Expected, InvalidCause, InvalidFailure,
+    IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason, ShapeFailure,
+    StandardStream, Utf8Subject, ValueShape,
 };
 use crate::ir::{VClosRef, ValClos, View};
 use crate::shell::runtime::invalid;
@@ -43,7 +43,12 @@ fn read_stdin_bytes(name: &str, shell: &Shell) -> Settled<Vec<u8>> {
             )
             .with_context(name)
         })?;
+    shell.poll()?;
     Ok(bytes)
+}
+
+fn read_stdin_text(name: &str, shell: &Shell) -> Settled<String> {
+    decode_utf8_strict(read_stdin_bytes(name, shell)?, name, Utf8Subject::Input)
 }
 
 /// Channel bytes for a `from-X` decoder.  The typechecker rejects a written
@@ -71,7 +76,8 @@ fn input_bytes(args: &[ValClos], name: &str, shell: &Shell) -> Settled<Vec<u8>> 
 /// Channel text for a `from-X` decoder that needs real UTF-8: the same
 /// refusal, and the same way out of it, for every one of them.
 fn input_text(args: &[ValClos], name: &str, shell: &Shell) -> Settled<String> {
-    decode_utf8_strict(input_bytes(args, name, shell)?, name, Utf8Subject::Input)
+    no_arguments(args, name)?;
+    read_stdin_text(name, shell)
 }
 
 pub(super) fn builtin_from_bytes(args: &[ValClos], shell: &Shell) -> Settled<ValClos> {
@@ -178,7 +184,7 @@ pub(crate) fn builtin_from_json_at(
             )))),
         })
         .collect::<Result<_, _>>()?;
-    let text = decode_utf8_strict(read_stdin_bytes(NAME, shell)?, NAME, Utf8Subject::Input)?;
+    let text = read_stdin_text(NAME, shell)?;
     let document = JsonDocument::parse(text.as_bytes())
         .map_err(|e| codec(NAME, CodecFailure::JsonSyntax(e)))?;
     let mut leaf = document.root();
@@ -292,39 +298,7 @@ fn csv_failure(error: &csv::Error) -> CsvReadFailure {
             expected: (*expected_len).into(),
             got: (*len).into(),
         }),
-        csv::ErrorKind::Seek => CsvReadFailure::Seek,
-        csv::ErrorKind::Serialize(detail) => CsvReadFailure::Serialize(detail.clone()),
-        csv::ErrorKind::Deserialize { pos, err } => {
-            CsvReadFailure::Deserialize(CsvReadFailureDeserialize {
-                position: pos.as_ref().map(csv_position),
-                field: err.field().map(Into::into),
-                cause: csv_deserialize(err.kind()),
-            })
-        }
         _ => CsvReadFailure::Unclassified(error.to_string()),
-    }
-}
-
-fn csv_deserialize(cause: &csv::DeserializeErrorKind) -> CsvDeserializeCause {
-    use csv::DeserializeErrorKind as C;
-    match cause {
-        C::Message(detail) => CsvDeserializeCause::Message(detail.clone()),
-        C::Unsupported(detail) => CsvDeserializeCause::Unsupported(detail.clone()),
-        C::UnexpectedEndOfRow => CsvDeserializeCause::UnexpectedEndOfRow,
-        C::InvalidUtf8(error) => CsvDeserializeCause::InvalidUtf8(Utf8Failure {
-            valid_up_to: error.valid_up_to().into(),
-            error_len: error.error_len().map(Into::into),
-        }),
-        C::ParseBool(_) => CsvDeserializeCause::ParseBool,
-        C::ParseInt(error) => CsvDeserializeCause::ParseInt(match error.kind() {
-            std::num::IntErrorKind::Empty => crate::fact::IntegerParseCause::Empty,
-            std::num::IntErrorKind::InvalidDigit => crate::fact::IntegerParseCause::InvalidDigit,
-            std::num::IntErrorKind::PosOverflow => crate::fact::IntegerParseCause::PositiveOverflow,
-            std::num::IntErrorKind::NegOverflow => crate::fact::IntegerParseCause::NegativeOverflow,
-            std::num::IntErrorKind::Zero => crate::fact::IntegerParseCause::Zero,
-            _ => crate::fact::IntegerParseCause::Unclassified,
-        }),
-        C::ParseFloat(_) => CsvDeserializeCause::ParseFloat,
     }
 }
 
@@ -782,5 +756,114 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn cancelled_scope_stops_read_stdin_bytes_and_decoders() {
+        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::shell::runtime::{Escape, Stop};
+
+        let scope = DurableRoot::default().child();
+        scope.cancel(CancelCause::Interrupted);
+        let assert_stopped = |result: Settled<ValClos>| {
+            assert!(matches!(
+                result,
+                Err(Break::Escape(Escape::Stopped(Stop {
+                    cause: CancelCause::Interrupted,
+                    owner: Some(owner),
+                    ..
+                }))) if owner == scope.id()
+            ));
+        };
+
+        let mut shell = input(b"{");
+        shell.scope = Scope::clone(&scope);
+        assert_stopped(read_stdin_bytes("from-bytes", &shell).map(ValClos::bytes));
+
+        for bytes in [&b"{"[..], &b"1"[..]] {
+            let mut shell = input(bytes);
+            shell.scope = Scope::clone(&scope);
+            assert_stopped(builtin_from_json(
+                &[],
+                &site(&crate::ty::Ty::unit()),
+                &Mooring::adrift(),
+                &mut shell,
+            ));
+        }
+
+        let mut shell = input(b"a,b\n1\n");
+        shell.scope = Scope::clone(&scope);
+        assert_stopped(builtin_from_csv(
+            &[],
+            &site(&crate::ty::Ty::unit()),
+            &Mooring::adrift(),
+            &mut shell,
+        ));
+
+        let mut shell = input(b"first\nsecond\n");
+        shell.scope = Scope::clone(&scope);
+        assert_stopped(builtin_from_lines(&[], &shell));
+
+        let mut shell = input(b"1\n{\n");
+        shell.scope = Scope::clone(&scope);
+        assert_stopped(builtin_from_jsonl(
+            &[],
+            &site(&crate::ty::Ty::list(crate::ty::Ty::unit())),
+            &Mooring::adrift(),
+            &mut shell,
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mid_read_cancellation_stops_json_and_jsonl_instead_of_codec_failure() {
+        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::shell::runtime::{Escape, Stop};
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        for (payload, is_jsonl) in [(&b"{"[..], false), (&b"1\n{"[..], true)] {
+            let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
+            w.write_all(payload).expect("write");
+
+            let mut shell = crate::test_helper::core_shell();
+            let scope = DurableRoot::default().child();
+            shell.scope = Scope::clone(&scope);
+            shell.io.stdin = crate::io::Source::Reader(crate::io::SourceReader::pipe(r));
+
+            let canceller_scope = scope.clone();
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                canceller_scope.cancel(CancelCause::Interrupted);
+            });
+
+            let start = Instant::now();
+            let result = if is_jsonl {
+                builtin_from_jsonl(
+                    &[],
+                    &site(&crate::ty::Ty::list(crate::ty::Ty::unit())),
+                    &Mooring::adrift(),
+                    &mut shell,
+                )
+            } else {
+                builtin_from_json(
+                    &[],
+                    &site(&crate::ty::Ty::unit()),
+                    &Mooring::adrift(),
+                    &mut shell,
+                )
+            };
+            assert!(matches!(
+                result,
+                Err(Break::Escape(Escape::Stopped(Stop {
+                    cause: CancelCause::Interrupted,
+                    owner: Some(owner),
+                    ..
+                }))) if owner == scope.id()
+            ));
+            assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
+            canceller.join().expect("cancel thread");
+            drop(w);
+        }
     }
 }

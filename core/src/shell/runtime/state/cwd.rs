@@ -7,11 +7,9 @@
 //! as `Command::current_dir` and exports it as `PWD`.
 
 use super::Shell;
-use crate::fact::{InvalidCause, IoOperation, IoSubject};
-use crate::path::{CwdPath, walk_dir};
-use crate::shell::runtime::Error;
-use crate::shell::runtime::invalid;
-use crate::text::quote_native;
+use crate::fact::{InvalidCause, IoOperation};
+use crate::path::{CwdPath, Dir, Reading};
+use crate::shell::runtime::{Error, invalid};
 use std::path::PathBuf;
 
 impl Shell {
@@ -46,17 +44,12 @@ impl Shell {
     /// it lands.
     ///
     /// # Errors
-    /// If the resolved target cannot be walked, is not a directory, or is no
-    /// working directory ([`CwdPath`]).
+    /// If the grant refuses the target (or it names a reserved device), the
+    /// resolved target cannot be walked, is not a directory, or is no working
+    /// directory ([`CwdPath`]).
     pub(crate) fn apply_chdir(&mut self, target: &str) -> Result<(), Error> {
         let resolved = self.resolve(target).folded();
-        let dir = walk_dir(&resolved).map_err(|e| {
-            Error::io(
-                IoOperation::Chdir,
-                IoSubject::Path(quote_native(resolved.as_path().as_os_str())),
-                &e,
-            )
-        })?;
+        let dir = self.locate_for::<Reading, Dir>(IoOperation::Chdir, &resolved)?;
         let cwd = CwdPath::new(dir.real().as_path().to_path_buf())
             .map_err(|e| invalid("cd", InvalidCause::Path((&e).into())))?;
         self.context.cwd = cwd;
@@ -81,7 +74,16 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::fact::{IoKind, IoLeaf, Reason};
+    use crate::authority::policy::{Capabilities, FsPolicy};
+    use crate::fact::{IoKind, IoLeaf, IoSubject, Observed, Reason, Resource};
+    use crate::path::{FrozenPath, utf8};
+    use crate::shell::runtime::CapturePolicy;
+    use crate::test_helper::{layer, real};
+    use crate::text::quote_native;
+
+    fn frozen(path: &std::path::Path) -> FrozenPath {
+        FrozenPath::from_surface(utf8(path).unwrap())
+    }
 
     #[test]
     fn apply_chdir_keeps_the_requested_path_and_does_not_move_on_failure() {
@@ -108,5 +110,97 @@ mod tests {
             );
             assert_eq!(shell.cwd(), before);
         }
+    }
+
+    #[test]
+    fn apply_chdir_refuses_denied_and_unallowed_directories_without_moving() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = real(tmp.path()).as_path().to_path_buf();
+        let allowed = root.join("allowed");
+        let denied = root.join("denied");
+        let outside = root.join("outside");
+        for dir in [&allowed, &denied, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let policy = layer(Capabilities {
+            fs: Some(FsPolicy {
+                read_prefixes: vec![frozen(&allowed), frozen(&denied)],
+                deny_paths: vec![frozen(&denied)],
+                ..FsPolicy::default()
+            }),
+            ..Capabilities::default()
+        });
+
+        let mut shell = crate::test_helper::core_shell();
+        let trail = shell.with_layer(policy, |sh| {
+            sh.apply_chdir(utf8(&allowed).unwrap()).unwrap();
+            assert_eq!(sh.cwd(), allowed);
+
+            let scope = sh.local.audit.open(CapturePolicy::Off);
+            let denied_err = sh.apply_chdir(utf8(&denied).unwrap()).unwrap_err();
+            assert!(
+                matches!(&denied_err.reason, Reason::Denied(d) if !d.missing_allowance()),
+                "{denied_err}"
+            );
+            assert_eq!(sh.cwd(), allowed);
+
+            let outside_err = sh.apply_chdir(utf8(&outside).unwrap()).unwrap_err();
+            assert!(
+                matches!(&outside_err.reason, Reason::Denied(d) if d.missing_allowance()),
+                "{outside_err}"
+            );
+            assert_eq!(sh.cwd(), allowed);
+            sh.local.audit.close(scope)
+        });
+
+        assert_eq!(trail.len(), 2, "{trail:?}");
+        for (obs, expected) in trail.iter().zip([&denied, &outside]) {
+            let Observed::Check(check) = &obs.what else {
+                panic!("expected check observation, got {:?}", obs.what);
+            };
+            assert_eq!(check.resource, Resource::Fs);
+            assert_eq!(check.fields["op"], "read");
+            assert_eq!(check.fields["path"], crate::path::shown(expected.as_path()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_chdir_refuses_symlink_into_denied_directory_without_disclosing_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = real(tmp.path()).as_path().to_path_buf();
+        let allowed = root.join("allowed");
+        let secret = root.join("secret");
+        let hidden = secret.join("undisclosed-target");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&hidden).unwrap();
+        let link = allowed.join("link");
+        std::os::unix::fs::symlink(&hidden, &link).unwrap();
+
+        let policy = layer(Capabilities {
+            fs: Some(FsPolicy {
+                read_prefixes: vec![frozen(&allowed)],
+                deny_paths: vec![frozen(&secret)],
+                ..FsPolicy::default()
+            }),
+            ..Capabilities::default()
+        });
+
+        let mut shell = crate::test_helper::core_shell();
+        let trail = shell.with_layer(policy, |sh| {
+            sh.apply_chdir(utf8(&allowed).unwrap()).unwrap();
+            let scope = sh.local.audit.open(CapturePolicy::Off);
+            let err = sh.apply_chdir("link").unwrap_err();
+            assert!(matches!(err.reason, Reason::Denied(_)), "{err}");
+            assert!(!err.to_string().contains("undisclosed-target"), "{err}");
+            assert_eq!(sh.cwd(), allowed);
+            sh.local.audit.close(scope)
+        });
+
+        assert_eq!(trail.len(), 1, "{trail:?}");
+        let Observed::Check(check) = &trail[0].what else {
+            panic!("expected check observation, got {:?}", trail[0].what);
+        };
+        assert!(!check.fields["path"].contains("undisclosed-target"));
     }
 }

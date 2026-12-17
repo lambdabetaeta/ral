@@ -82,11 +82,15 @@ impl StageHandle {
     }
 
     /// A reader-gone cancel, which an external can only hear as the kill:
-    /// its process's, and its domain's, which settlement then finishes.
+    /// its process's, its payload group's, and its domain's, which settlement
+    /// then finishes.
     pub(super) fn cut(&mut self) {
         self.cancel(CancelCause::ReaderGone);
         if let StageKind::External(e) = &self.kind {
             e.watch.kill();
+            if let Some(group) = &e.payload {
+                group.kill();
+            }
             if let Some(domain) = &e.end.drain.domain {
                 let _ = domain.kill();
             }
@@ -169,20 +173,24 @@ impl StageHandle {
         StageEnd::Thread { obs, stage }
     }
 
-    /// An already-running external, for `collect.rs`'s own tests.
     #[cfg(test)]
-    pub(super) fn for_test(slot: Slot, child: crate::process::ChildHandle) -> Self {
+    fn test_external(
+        slot: Slot,
+        watch: Arc<Watch>,
+        payload: Option<GroupHandle>,
+        name: &str,
+    ) -> Self {
         Self::new(
             StageKind::External(LiveExternal {
-                watch: slot.watch(child),
-                payload: None,
+                watch,
+                payload,
                 end: ExternalEnd {
                     drain: Drain {
                         domain: None,
                         drains: Drains::default(),
                     },
                     settlement: Settlement {
-                        name: "test".to_string(),
+                        name: name.to_string(),
                         frame: None,
                         denial_pids: None,
                     },
@@ -191,6 +199,13 @@ impl StageHandle {
             None,
             slot,
         )
+    }
+
+    /// An already-running external, for `collect.rs`'s own tests.
+    #[cfg(test)]
+    pub(super) fn for_test(slot: Slot, child: crate::process::ChildHandle) -> Self {
+        let watch = slot.watch(child);
+        Self::test_external(slot, watch, None, "test")
     }
 
     /// A stage over `child`, which nobody watches for, for `step`'s
@@ -204,25 +219,7 @@ impl StageHandle {
         let watch = Arc::new(
             crate::process::ChildHandle::from_std(child).into_watch(tx, std::convert::identity),
         );
-        Self::new(
-            StageKind::External(LiveExternal {
-                watch,
-                payload: None,
-                end: ExternalEnd {
-                    drain: Drain {
-                        domain: None,
-                        drains: Drains::default(),
-                    },
-                    settlement: Settlement {
-                        name: "fake".to_string(),
-                        frame: None,
-                        denial_pids: None,
-                    },
-                },
-            }),
-            None,
-            slot,
-        )
+        Self::test_external(slot, watch, None, "fake")
     }
 
     /// No real thread, so an `Event::Returned` for it files as a real thread
@@ -232,5 +229,69 @@ impl StageHandle {
     pub(super) fn fake_thread_for_step_test(slot: Slot) -> (Self, Scope) {
         let (stage, scope) = ThreadStage::fake();
         (Self::new(StageKind::Thread(stage), None, slot), scope)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn cut_kills_an_envelopes_payload_group() {
+        let scope = crate::process::DurableRoot::default().child();
+        let spawn_sleep = || {
+            let mut launch = crate::process::Launch::new("/bin/sleep");
+            launch.arg("30");
+            launch
+                .spawn(crate::process::Placement::NewSession, &scope)
+                .expect("spawn sleep")
+                .child
+        };
+        let (env_tx, env_rx) = std::sync::mpsc::channel();
+        let (pay_tx, pay_rx) = std::sync::mpsc::channel();
+        let env_watch = Arc::new(spawn_sleep().into_watch(env_tx, std::convert::identity));
+        let pay_watch = Arc::new(spawn_sleep().into_watch(pay_tx, std::convert::identity));
+        let mut handle = StageHandle::test_external(
+            Slot {
+                ix: 0,
+                tx: std::sync::mpsc::channel().0,
+            },
+            Arc::clone(&env_watch),
+            Some(GroupHandle::led_by(Arc::clone(&pay_watch))),
+            "test",
+        );
+
+        handle.cut();
+        let env_ended = env_rx.recv_timeout(Duration::from_secs(5));
+        let pay_ended = pay_rx.recv_timeout(Duration::from_secs(5));
+        if env_ended.is_err() {
+            env_watch.kill();
+        }
+        if pay_ended.is_err() {
+            pay_watch.kill();
+        }
+        let sent = handle.sent;
+        drop(handle);
+        if let Ok(watch) = Arc::try_unwrap(env_watch) {
+            watch.reap().expect("reap envelope");
+        }
+        if let Ok(watch) = Arc::try_unwrap(pay_watch) {
+            watch.reap().expect("reap payload");
+        }
+
+        assert_eq!(sent, Some(CancelCause::ReaderGone));
+        assert_eq!(
+            env_ended,
+            Ok(WaitOutcome::Signaled(crate::process::Signal::new(
+                libc::SIGKILL
+            )))
+        );
+        assert_eq!(
+            pay_ended,
+            Ok(WaitOutcome::Signaled(crate::process::Signal::new(
+                libc::SIGKILL
+            )))
+        );
     }
 }

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 47cdda56
+verified_at_date: 2026-12-17
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, Settlement::observe, drained]
 ---
 
@@ -20,7 +20,7 @@ Every lifecycle edge arrives as one `Event` on one channel. `Event` has six vari
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
 - `AnchorDied` and `Heard(signal)` (Unix): the anchor's death, and a signal it swallowed.
 
-A stop is not an event: the reaper answers it with `SIGCONT` and posts nothing ([[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]). The collector holds no sender, so a `recv` that returns `None` with a stage still live means every producer of that stage is gone; the stage then folds as unreported and re-raises like a panic, never as an absence.
+A stop is not an event: the reaper answers it with `SIGCONT` and posts nothing ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]). The collector holds no sender, so a `recv` that returns `None` with a stage still live means every producer of that stage is gone; the stage then folds as unreported and re-raises like a panic, never as an absence.
 
 ## `step` is pure; effects are interpreted
 
@@ -55,7 +55,7 @@ The collector consumes a stop or death only when its own act caused it ([[invari
 `CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]:
 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
-2. The grace signal, once per address, where `grace_signal(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. A key the tty already delivered leaves out the pipeline's own addresses.
+2. The grace signal (`send_grace_signal`), once per address, where `grace_signal(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses.
 3. Unless the cause is `Aborted`, a wait for live thread stages, bounded by the run's cleanup grace, since one may be in a shielded cleanup whose children share the group.
 4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each envelope through its payload handle; every stage's guest domain, live or filed.
 5. An unbounded drain of the remaining events.

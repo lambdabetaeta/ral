@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a75f09f6
-verified_at_date: 2026-12-15
+verified_at_commit: 47cdda56
+verified_at_date: 2026-12-17
 anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
 ---
 
@@ -99,7 +99,7 @@ The process-wide reaper posts a child's exit onto its collector's channel, a lon
 - **`ReaderGone`, `Aborted`** kill at once with no grace: a reader-gone cut must not hand the verdict back to the producer's own disposition, and an abort has none to offer.
 - **On Windows** every graceful cause opens with Ctrl-Break, which only an owned console group takes; a pid is killed at once in the grace's place.
 
-A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown kills before it joins ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is signalled once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
+A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown kills before it joins ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
 
 ### Attribution
 

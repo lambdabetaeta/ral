@@ -13,7 +13,7 @@ use crate::ir::ValClos;
 use crate::process::domain::{Domain, Session};
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
-    TerminalHold, WaitOutcome, Watch,
+    TerminalHold, WaitOutcome, Watch, grace_signal,
 };
 use crate::shell::runtime::{AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED};
 use std::collections::HashSet;
@@ -691,16 +691,21 @@ impl CollectState {
     }
 
     /// File events while `more`, escalating on a panic (to `Aborted`) or a
-    /// stronger cause.  A bounded wait ends at once under `Aborted`; other
-    /// effects are discarded.
+    /// stronger cause, whose grace signal is sent only where it differs from
+    /// the one already sent.  A bounded wait ends at once under `Aborted`;
+    /// other effects are discarded.
     fn drain_while(&mut self, deadline: Option<Instant>, more: fn(&Self) -> bool) {
         let done = |s: &Self| deadline.is_some() && s.teardown == Some(CancelCause::Aborted);
         while more(self) && !done(self) {
             let Some(ev) = self.recv(deadline) else {
                 return;
             };
-            if let Some(Effect::CancelAll { cause }) = step(self, ev) {
-                self.escalate(cause);
+            let sent = self.teardown.and_then(grace_signal);
+            if let Some(Effect::CancelAll { cause }) = step(self, ev)
+                && self.escalate(cause)
+                && grace_signal(cause) != sent
+            {
+                self.send_grace_signal(cause);
             }
         }
     }
@@ -759,6 +764,18 @@ impl CollectState {
         }
     }
 
+    /// Send `cause`'s grace signal, if any, to every owed address; `true` if sent.
+    fn send_grace_signal(&self, cause: CancelCause) -> bool {
+        let Some(signal) = grace_signal(cause) else {
+            return false;
+        };
+        let own = self.pressed() < Some(cause) && self.group.owes(cause);
+        for address in self.addresses(own) {
+            address.signal(signal);
+        }
+        true
+    }
+
     /// Tear down for `cause`: write it on every stage, grace-signal unless the
     /// terminal delivered it, wait out shielded thread stages up to the
     /// grace, then kill and drain.  `Aborted` cuts every wait short.
@@ -770,11 +787,7 @@ impl CollectState {
         if !self.escalate(cause) {
             return;
         }
-        if let Some(signal) = crate::process::grace_signal(cause) {
-            let own = self.pressed() < Some(cause) && self.group.owes(cause);
-            for address in self.addresses(own) {
-                address.signal(signal);
-            }
+        if self.send_grace_signal(cause) {
             self.drain_until(Instant::now() + TEARDOWN_GRACE);
         }
         // A live thread stage may be in a shielded cleanup whose children
@@ -1034,3 +1047,7 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod teardown_tests;
+
+#[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod escalation_tests;

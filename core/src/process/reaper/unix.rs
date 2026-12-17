@@ -5,8 +5,9 @@
 //! pid with two `waitid` calls:
 //!
 //! 1. `WSTOPPED | WNOHANG` — a stop is *consumed* and answered with
-//!    `kill(pid, SIGCONT)` on the spot, or it would be re-reported on every
-//!    wake.  A stop never reaches a subscriber.
+//!    `SIGCONT` (to the child's foreign process group and `pid`) on the spot,
+//!    or it would be re-reported on every wake.  A stop never reaches a
+//!    subscriber.
 //! 2. `WEXITED | WNOHANG | WNOWAIT` — an exit is posted once and the pid
 //!    marked; the zombie is left for [`Watch::reap`], or the pid would be
 //!    free for reuse while its owner may still signal it.
@@ -155,23 +156,22 @@ fn scan_one(pid: u32, entry: &mut Entry) {
     if entry.poster.is_none() {
         return;
     }
-    if poll_stop(pid) {
-        // Sound here and nowhere else: `pid` is alive (it just reported a
-        // stop) and cannot be recycled, since only `Watch::reap` reaps, under
-        // the same lock this scan holds.
-        unsafe { libc::kill(pid.cast_signed(), libc::SIGCONT) };
+    let Some(target) = RawPid::from_raw(pid.cast_signed()) else {
+        return;
+    };
+    if poll_stop(target) {
+        // `target` cannot be recycled: only `Watch::reap` reaps it, after
+        // taking it off the table this scan holds locked.
+        crate::process::fork::resume_stopped(target);
     }
-    if let Some(outcome) = poll_exit(pid)
+    if let Some(outcome) = poll_exit(target)
         && let Some(poster) = entry.poster.take()
     {
         poster(outcome);
     }
 }
 
-fn poll_stop(pid: u32) -> bool {
-    let Some(target) = RawPid::from_raw(pid.cast_signed()) else {
-        return false;
-    };
+fn poll_stop(target: RawPid) -> bool {
     matches!(
         rustix::process::waitid(
             WaitId::Pid(target),
@@ -181,8 +181,7 @@ fn poll_stop(pid: u32) -> bool {
     )
 }
 
-fn poll_exit(pid: u32) -> Option<WaitOutcome> {
-    let target = RawPid::from_raw(pid.cast_signed())?;
+fn poll_exit(target: RawPid) -> Option<WaitOutcome> {
     let status = rustix::process::waitid(
         WaitId::Pid(target),
         WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
@@ -326,7 +325,7 @@ mod tests {
     /// kill's own exit, proving the stop did not wedge the entry.
     #[test]
     fn a_sigstopped_watched_child_is_running_again_when_killed() {
-        let mut child = spawn_sleep("5");
+        let child = spawn_sleep("5");
         let pid = child.id();
         let (tx, rx) = channel();
         let watch = watch(pid, tx, std::convert::identity);
@@ -338,7 +337,6 @@ mod tests {
             "SIGKILL is not a clean exit"
         );
         watch.reap().expect("reap");
-        let _ = child.kill();
     }
 
     /// Exit-then-`reap` pins the pid: `kill(pid, 0)` still succeeds between
@@ -346,27 +344,26 @@ mod tests {
     /// reaped by the scanner itself.
     #[test]
     fn exit_then_reap_pins_the_pid() {
-        let mut child = spawn_sleep("0");
+        let child = spawn_sleep("0");
         let pid = child.id();
         let (tx, rx) = channel();
         let watch = watch(pid, tx, std::convert::identity);
 
         assert!(recv_timeout(&rx).is_success());
         assert_eq!(
-            unsafe { libc::kill(pid as libc::pid_t, 0) },
+            unsafe { libc::kill(pid.cast_signed(), 0) },
             0,
             "the zombie keeps the pid valid until reap"
         );
         watch.reap().expect("reap");
-        let _ = child.kill();
     }
 
     /// Two watches on two children interleave correctly: each receives only
     /// its own exit.
     #[test]
     fn two_watches_interleave() {
-        let mut a = spawn_sleep("0");
-        let mut b = spawn_sleep("0");
+        let a = spawn_sleep("0");
+        let b = spawn_sleep("0");
         let pid_a = a.id();
         let pid_b = b.id();
         let (tx_a, rx_a) = channel();
@@ -378,8 +375,72 @@ mod tests {
         assert!(recv_timeout(&rx_b).is_success());
         watch_a.reap().expect("reap a");
         watch_b.reap().expect("reap b");
-        let _ = a.kill();
-        let _ = b.kill();
+    }
+
+    /// Stopping a watched child's own process group resumes both the leader
+    /// and its grandchild without hanging.
+    #[test]
+    fn a_sigstopped_watched_group_resumes_leader_and_grandchild() {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "exec 3<&0; (echo ready; IFS= read -r _ <&3) & wait"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        // SAFETY: `setpgid` is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn group leader");
+        let pid = child.id();
+        let gate = child.stdin.take().expect("piped stdin");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let (tx, rx) = channel();
+        let watch = watch(pid, tx, std::convert::identity);
+
+        let mut ready = [0u8; 6];
+        stdout.read_exact(&mut ready).expect("grandchild ready");
+        assert_eq!(&ready, b"ready\n");
+
+        assert_eq!(unsafe { libc::kill(-pid.cast_signed(), libc::SIGSTOP) }, 0);
+        drop(gate);
+
+        let outcome = rx.recv_timeout(Duration::from_secs(5));
+        if outcome.is_err() {
+            unsafe { libc::kill(-pid.cast_signed(), libc::SIGKILL) };
+        }
+        assert_eq!(
+            outcome.expect("event within timeout"),
+            WaitOutcome::Exited(0)
+        );
+        watch.reap().expect("reap");
+    }
+
+    /// `crate::process::reap` resumes an unwatched stopped child (both in
+    /// ral's group and leading its own) and reaps its exit.
+    #[test]
+    fn reap_resumes_a_sigstopped_unwatched_child() {
+        for own_group in [false, true] {
+            // SAFETY: only async-signal-safe syscalls run in the child.
+            let pid = match unsafe { crate::process::fork() }.expect("fork") {
+                crate::process::Forked::Child => unsafe {
+                    if own_group {
+                        let _ = libc::setpgid(0, 0);
+                    }
+                    libc::kill(libc::getpid(), libc::SIGSTOP);
+                    libc::_exit(0);
+                },
+                crate::process::Forked::Parent(pid) => pid,
+            };
+            let status = crate::process::reap(pid).expect("reap");
+            assert_eq!(status.code(), Some(0), "own_group={own_group}");
+        }
     }
 
     /// An exit code wider than a byte reads as `waitpid` reads it: bash

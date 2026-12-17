@@ -568,3 +568,73 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
     );
     assert_eq!(extra.failure.pointer, "");
 }
+
+#[test]
+fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
+    use crate::ir::{Env, block_over};
+    use crate::test_helper::deep::{deep_list, deep_map};
+
+    fn block() -> ValClos {
+        block_over(&Env::EMPTY)
+    }
+
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut u = Unifier::new();
+            let data = u.fresh_kinded(Kind::Data);
+            let s = site(&u, data);
+            let depth = 50_000;
+
+            let list = ValClos::from(deep_list(depth));
+            assert!(s.admit(&list, &Fixings::default()).is_ok());
+
+            let deep_record = ValClos::from(deep_map(depth));
+            assert!(s.admit(&deep_record, &Fixings::default()).is_ok());
+
+            let deep_thunk = (0..depth).fold(block(), |acc, _| ValClos::list(vec![acc]));
+            let mismatch = s.admit(&deep_thunk, &Fixings::default()).unwrap_err();
+            assert_eq!(mismatch.failure.pointer, "/0".repeat(depth));
+            assert_eq!(
+                mismatch.failure.cause,
+                AdmissionCause::Uses(AdmissionUses {
+                    found: Found::Block,
+                    expected: Expected::Kind(Kind::Data.into()),
+                })
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    let mut u = Unifier::new();
+    let data = u.fresh_kinded(Kind::Data);
+    let s = site(&u, data);
+    let nested = map(&[
+        (
+            "a",
+            ValClos::list(vec![
+                ValClos::int(1),
+                map(&[("ok", ValClos::list(vec![ValClos::string("yes")]))]),
+                ValClos::variant("tag", Some(block())),
+            ]),
+        ),
+        ("b", block()),
+    ]);
+    let mismatch = s.admit(&nested, &Fixings::default()).unwrap_err();
+    assert_eq!(mismatch.failure.pointer, "/a/2/payload");
+    assert_eq!(
+        mismatch.failure.cause,
+        AdmissionCause::Uses(AdmissionUses {
+            found: Found::Block,
+            expected: Expected::Kind(Kind::Data.into()),
+        })
+    );
+
+    let escaped = map(&[(
+        "k/0",
+        ValClos::list(vec![ValClos::int(1), map(&[("x~y", block())])]),
+    )]);
+    let mismatch = s.admit(&escaped, &Fixings::default()).unwrap_err();
+    assert_eq!(mismatch.failure.pointer, "/k~10/1/x~0y");
+}

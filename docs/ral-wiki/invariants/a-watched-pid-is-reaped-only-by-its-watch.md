@@ -8,7 +8,7 @@
 
 ## Why
 
-A bare pid held outside a watch is racy against reuse: a signal sent after the child was reaped could land on a stranger. Keeping the zombie until the one holder of the pid says otherwise makes the number name this child for as long as anything can use it. The reaper's own `SIGCONT` to a stopped child is sound for the same reason ([[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]).
+A bare pid held outside a watch is racy against reuse: a signal sent after the child was reaped could land on a stranger. Keeping the zombie until the one holder of the pid says otherwise makes the number name this child for as long as anything can use it. The reaper's own `SIGCONT` to a stopped child is sound for the same reason ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 
 ## Where
 

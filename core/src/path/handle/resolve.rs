@@ -78,6 +78,7 @@ impl From<LeafMode> for Mode {
 pub(in crate::path::handle) enum OnMissing {
     Fail,
     Stop,
+    Pin,
     Make,
     MakeSynced,
 }
@@ -593,26 +594,32 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
     /// `name` could not be entered, for `error`.  The lenient walks end their
     /// steps at `NotFound`, `NotADirectory` and `PermissionDenied` and fold
     /// the names left onto it, lexically, as the tail: a `..` takes the name
-    /// before it.  One that takes `name` itself has folded the stop away, and
-    /// the walk resumes from the cursor with the names after it, as though
-    /// those folded had never been spelled: `Continue`.  The strict ones fail,
+    /// before it.  Under [`OnMissing::Stop`], one that takes `name` itself has
+    /// folded the stop away, and the walk resumes from the cursor with the
+    /// names after it, as though those folded had never been spelled:
+    /// `Continue`.  Under [`OnMissing::Pin`], `name` itself is pinned as the
+    /// failed access and is never folded away.  The strict ones fail,
     /// but for an absent last name, which is a create target.  Nothing else
     /// differs between the two.
     fn stopped(&mut self, name: EntryName, error: io::Error) -> io::Result<ControlFlow<Ended>> {
         use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
         let last = self.names.is_empty();
         let tail = match (self.missing, error.kind()) {
-            (OnMissing::Stop, NotFound | NotADirectory | PermissionDenied) => {
+            (
+                missing @ (OnMissing::Stop | OnMissing::Pin),
+                NotFound | NotADirectory | PermissionDenied,
+            ) => {
                 let mut tail = vec![name];
                 while let Some(name) = self.names.pop_front() {
                     match name {
                         Name::Entry(name, _) => tail.push(name),
-                        Name::Parent => {
+                        Name::Parent if tail.len() > 1 => {
                             tail.pop();
-                            if tail.is_empty() {
-                                return Ok(ControlFlow::Continue(()));
-                            }
                         }
+                        Name::Parent if missing == OnMissing::Stop => {
+                            return Ok(ControlFlow::Continue(()));
+                        }
+                        Name::Parent => break,
                     }
                 }
                 tail
@@ -765,6 +772,19 @@ pub fn walk_lenient(rp: &LexicalPath, mode: LeafMode) -> io::Result<Trace> {
         rp.as_path(),
         mode.into(),
         OnMissing::Stop,
+        Links::Splice,
+        |_| true,
+    )
+    .map(|located| located.trace)
+}
+
+/// A failed strict walk's transcript: as [`walk_lenient`], except a `..` past
+/// the entry that stopped the walk never folds that stopped entry away.
+pub(in crate::path::handle) fn walk_failed(rp: &LexicalPath, mode: LeafMode) -> io::Result<Trace> {
+    finish(
+        rp.as_path(),
+        mode.into(),
+        OnMissing::Pin,
         Links::Splice,
         |_| true,
     )

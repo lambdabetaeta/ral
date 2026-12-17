@@ -512,6 +512,15 @@ impl<A: Authority> Located<A> {
         self.trace.real()
     }
 
+    /// Whether both name one regular file, or one absent name at which a write
+    /// would make it.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        match (self.trace.leaf_id(), other.trace.leaf_id()) {
+            (None, None) => self.real() == other.real(),
+            (here, there) => here == there && self.trace.kind() == Some(Kind::File),
+        }
+    }
+
     /// Consume the located object, releasing its handles and retaining only
     /// the resolved name. This name does not carry the object's authority.
     pub(crate) fn into_real(self) -> RealPath {

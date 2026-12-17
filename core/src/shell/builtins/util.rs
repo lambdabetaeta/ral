@@ -8,6 +8,7 @@ use crate::fact::{
 };
 use crate::io::Source;
 use crate::ir::{ValClos, View};
+use crate::process::Scope;
 use crate::shell::runtime::{Settled, Shell};
 
 /// Bytes written by number, one `Int` per byte — [`ValClos::as_bytes`] is the
@@ -69,41 +70,69 @@ pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io
     Ok(Box::new(std::io::BufReader::new(reader)))
 }
 
+fn read_lines_inner<R: std::io::BufRead>(
+    name: &'static str,
+    mut reader: R,
+    scope: Option<Scope>,
+) -> impl Iterator<Item = Settled<Vec<u8>>> {
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(n) => {
+                if let Some(Err(stop)) = scope.as_ref().map(Scope::poll) {
+                    done = true;
+                    return Some(Err(stop.into()));
+                }
+                if n == 0 {
+                    done = true;
+                    return None;
+                }
+                line.truncate(crate::io::without_terminator(&line).len());
+                Some(Ok(line))
+            }
+            Err(e) => {
+                done = true;
+                Some(Err(Error::io(
+                    IoOperation::Read,
+                    IoSubject::Stream(StandardStream::Stdin),
+                    &e,
+                )
+                .with_context(name)
+                .into()))
+            }
+        }
+    })
+}
+
 /// The one line reader: `reader` a line at a time, each stripped by
 /// [`crate::io::without_terminator`] and left undecoded, since decoding is each
 /// caller's policy.  The final line need not be terminated.
 pub(crate) fn read_lines<R: std::io::BufRead>(
     name: &'static str,
-    mut reader: R,
+    reader: R,
 ) -> impl Iterator<Item = Settled<Vec<u8>>> {
-    std::iter::from_fn(move || {
-        let mut line = Vec::new();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) => None,
-            Ok(_) => {
-                line.truncate(crate::io::without_terminator(&line).len());
-                Some(Ok(line))
-            }
-            Err(e) => Some(Err(Error::io(
-                IoOperation::Read,
-                IoSubject::Stream(StandardStream::Stdin),
-                &e,
-            )
-            .with_context(name)
-            .into())),
-        }
-    })
+    read_lines_inner(name, reader, None)
 }
 
-/// [`read_lines`] over the shell's stdin, through [`stdin_reader`].
+/// [`read_lines`] over the shell's stdin, through [`stdin_reader`], polling the
+/// shell's scope so cancellation stops iteration instead of masking as EOF.
 ///
 /// # Errors
-/// Returns `Err` if stdin cannot be resolved; each item, if its read fails.
+/// Returns `Err` if stdin cannot be resolved; each item, if its read fails or
+/// the scope is cancelled.
 pub(crate) fn stdin_lines(
     name: &'static str,
     shell: &Shell,
 ) -> Settled<impl Iterator<Item = Settled<Vec<u8>>> + use<>> {
-    Ok(read_lines(name, stdin_reader(name, shell)?))
+    Ok(read_lines_inner(
+        name,
+        stdin_reader(name, shell)?,
+        Some(shell.scope.clone()),
+    ))
 }
 
 /// [`read_lines`]' lines as a list of Strings, each decoded lossily so a line
@@ -217,5 +246,76 @@ mod stdin_tests {
             failure.cause,
             crate::io::failure(&std::io::ErrorKind::PermissionDenied.into())
         );
+    }
+
+    #[test]
+    fn stdin_lines_propagates_cancellation_instead_of_eof() {
+        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::shell::runtime::{Break, Escape, Stop};
+
+        for source in [
+            Source::Empty,
+            Source::Reader(
+                crate::io::SourceReader::from_bytes(b"first\nsecond\n".to_vec()).expect("bytes"),
+            ),
+        ] {
+            let mut shell = crate::test_helper::core_shell();
+            let scope = DurableRoot::default().child();
+            scope.cancel(CancelCause::Interrupted);
+            shell.scope = Scope::clone(&scope);
+            shell.io.stdin = source;
+
+            let mut lines = super::stdin_lines("from-lines", &shell).expect("stdin_lines");
+            assert!(matches!(
+                lines.next(),
+                Some(Err(Break::Escape(Escape::Stopped(Stop {
+                    cause: CancelCause::Interrupted,
+                    owner: Some(owner),
+                    ..
+                })))) if owner == scope.id()
+            ));
+            assert!(lines.next().is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdin_lines_stops_mid_stream_cancellation_without_yielding_partial_line() {
+        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::shell::runtime::{Break, Escape, Stop};
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
+        w.write_all(b"first\npartial").expect("write");
+
+        let mut shell = crate::test_helper::core_shell();
+        let scope = DurableRoot::default().child();
+        shell.scope = Scope::clone(&scope);
+        shell.io.stdin = Source::Reader(crate::io::SourceReader::pipe(r));
+
+        let canceller_scope = scope.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            canceller_scope.cancel(CancelCause::Interrupted);
+        });
+
+        let start = Instant::now();
+        let mut lines = super::stdin_lines("from-lines", &shell).expect("stdin_lines");
+        assert_eq!(
+            lines.next().transpose().expect("first line"),
+            Some(b"first".to_vec())
+        );
+        assert!(matches!(
+            lines.next(),
+            Some(Err(Break::Escape(Escape::Stopped(Stop {
+                cause: CancelCause::Interrupted,
+                owner: Some(owner),
+                ..
+            })))) if owner == scope.id()
+        ));
+        assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
+        canceller.join().expect("cancel thread");
+        drop(w);
     }
 }

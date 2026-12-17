@@ -94,7 +94,7 @@ mod tests {
             (
                 Some(ValClos::list(vec![ValClos::int(7)])),
                 "`some [7]",
-                "`some [...1 items]",
+                "`some [...1 item]",
             ),
         ] {
             let value = ValClos::variant("some", payload);

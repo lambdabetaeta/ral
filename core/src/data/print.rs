@@ -19,6 +19,7 @@
 
 use super::FOValue;
 use crate::syntax::quote::{quote_label, quoted};
+use crate::text::plural;
 use crate::ty::TAG_PREFIX;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -170,12 +171,7 @@ fn full<V: Printable + ?Sized>(
             bracketed(&parts, indent, params)
         }
         Shape::Variant { labels, payload } => {
-            let mut text = tag_run(&labels);
-            if let Some(p) = payload {
-                text.push(' ');
-                text.push_str(&full(&*p, indent, params, budget));
-            }
-            text
+            variant(&labels, payload, |p| full(p, indent, params, budget))
         }
         _ => shallow(val, params),
     }
@@ -294,19 +290,25 @@ fn shallow<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
         ),
         Shape::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
         Shape::List { len: 0, .. } => "[]".into(),
-        Shape::List { len, .. } => format!("[...{len} items]"),
+        Shape::List { len, .. } => format!("[...{}]", plural(len, "item")),
         Shape::Map { len: 0, .. } => "[:]".into(),
-        Shape::Map { len, .. } => format!("[:...{len} pairs]"),
-        Shape::Variant { labels, payload } => {
-            let mut text = tag_run(&labels);
-            if let Some(p) = payload {
-                text.push(' ');
-                text.push_str(&shallow(&*p, params));
-            }
-            text
-        }
+        Shape::Map { len, .. } => format!("[:...{}]", plural(len, "pair")),
+        Shape::Variant { labels, payload } => variant(&labels, payload, |p| shallow(p, params)),
         Shape::Atom(text) => text.into_owned(),
     }
+}
+
+fn variant<V: ?Sized, C: Deref<Target = V>>(
+    labels: &[&str],
+    payload: Option<C>,
+    render: impl FnOnce(&V) -> String,
+) -> String {
+    let mut text = tag_run(labels);
+    if let Some(p) = payload {
+        text.push(' ');
+        text.push_str(&render(&p));
+    }
+    text
 }
 
 /// Render `count` children, stopping once `budget` is spent — but never before
@@ -452,7 +454,7 @@ mod tests {
                     items: vec![FOValue::Int { value: 7 }].into(),
                 }),
                 "`tag [7]",
-                "`tag [...1 items]",
+                "`tag [...1 item]",
             ),
         ] {
             let value = FOValue::Variant {
@@ -717,5 +719,26 @@ mod tests {
         };
         let fence = "#".repeat((1 << 20) + 1);
         assert!(pretty_print(&value, 0, &params()).ends_with(&format!("'{fence}")));
+    }
+
+    #[test]
+    fn shallow_counts_agree_in_number() {
+        let int = || FOValue::Int { value: 1 };
+        let list = |n| FOValue::List {
+            items: (0..n).map(|_| int()).collect::<Vec<_>>().into(),
+        };
+        let map = |n| FOValue::Map {
+            entries: (0..n)
+                .map(|i| (format!("k{i}"), int()))
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        let p = params();
+        assert_eq!(shallow(&list(0), &p), "[]");
+        assert_eq!(shallow(&list(1), &p), "[...1 item]");
+        assert_eq!(shallow(&list(2), &p), "[...2 items]");
+        assert_eq!(shallow(&map(0), &p), "[:]");
+        assert_eq!(shallow(&map(1), &p), "[:...1 pair]");
+        assert_eq!(shallow(&map(2), &p), "[:...2 pairs]");
     }
 }

@@ -17,8 +17,8 @@ use crate::source::Span;
 use crate::sync::LockExt as _;
 use crate::ty::Kind;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,7 +101,7 @@ pub struct Fields {
 impl Fields {
     /// Distinct label names in spine order.
     pub(crate) fn unique_names(&self) -> Vec<String> {
-        let mut seen = std::collections::HashSet::with_capacity(self.labels.len());
+        let mut seen = HashSet::with_capacity(self.labels.len());
         self.labels
             .iter()
             .filter(|(name, _)| seen.insert(name.as_str()))
@@ -403,24 +403,22 @@ impl Nodes {
     /// Coinductive bisimilarity of two nodes, so unrolled prefixes of a cycle
     /// compare equal to the cycle.
     pub(crate) fn bisimilar(&self, a: Ix, b: Ix) -> bool {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut pending = vec![(a, b)];
         while let Some((a, b)) = pending.pop() {
             if a == b || !seen.insert((a, b)) {
                 continue;
             }
-            let heads = match (a, b) {
+            let same_head = match (a, b) {
                 (Ix::Val(x), Ix::Val(y)) => match (&self[x].shape, &self[y].shape) {
-                    (ValShape::Handle(g, _), ValShape::Handle(h, _)) => g == h,
                     (ValShape::Record(x), ValShape::Record(y))
                     | (ValShape::Variant(x), ValShape::Variant(y)) => {
-                        x.tail == y.tail
-                            && x.labels.len() == y.labels.len()
-                            && x.labels
-                                .iter()
-                                .zip(&y.labels)
-                                .all(|((l, _), (m, _))| l == m)
+                        if !align_rows(x, y, &mut pending) {
+                            return false;
+                        }
+                        continue;
                     }
+                    (ValShape::Handle(g, _), ValShape::Handle(h, _)) => g == h,
                     (ValShape::List(_), ValShape::List(_))
                     | (ValShape::Map(_), ValShape::Map(_))
                     | (ValShape::Thunk(_), ValShape::Thunk(_)) => true,
@@ -434,7 +432,7 @@ impl Nodes {
                 },
                 (Ix::Val(_), Ix::Comp(_)) | (Ix::Comp(_), Ix::Val(_)) => false,
             };
-            if !heads {
+            if !same_head {
                 return false;
             }
             pending.extend(self.children(a).zip(self.children(b)));
@@ -530,6 +528,31 @@ impl Nodes {
         }
         Ok(())
     }
+}
+
+/// Pair two rows' fields by label, preserving relative spine order for any
+/// duplicated scoped label.
+fn align_rows(x: &Fields, y: &Fields, pending: &mut Vec<(Ix, Ix)>) -> bool {
+    fn by_label(fields: &Fields) -> Vec<(&str, ValIx)> {
+        let mut pairs: Vec<_> = fields
+            .labels
+            .iter()
+            .map(|(label, ix)| (label.as_str(), *ix))
+            .collect();
+        pairs.sort_by_key(|&(label, _)| label);
+        pairs
+    }
+
+    if x.tail != y.tail || x.labels.len() != y.labels.len() {
+        return false;
+    }
+    for ((lx, ix), (ly, iy)) in by_label(x).into_iter().zip(by_label(y)) {
+        if lx != ly {
+            return false;
+        }
+        pending.push((Ix::Val(ix), Ix::Val(iy)));
+    }
+    true
 }
 
 /// `ix`'s sort and position within its array.
@@ -908,5 +931,78 @@ mod tests {
         .expect("a guarded cycle");
         assert!(graph.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(1))));
         assert!(!graph.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(2))));
+    }
+
+    #[test]
+    fn bisimilar_rows_ignore_distinct_label_order() {
+        let fields = |labels: &[(&str, usize)], tail| Fields {
+            labels: labels
+                .iter()
+                .map(|(l, ix)| ((*l).to_owned(), ValIx(*ix)))
+                .collect(),
+            tail,
+        };
+        let rec = |labels, tail| ValShape::Record(fields(labels, tail));
+        let var = |labels, tail| ValShape::Variant(fields(labels, tail));
+
+        let records = Graph::new(raw(
+            vec![
+                rec(&[("a", 2), ("b", 0)], Tail::Closed),
+                rec(&[("b", 1), ("a", 2)], Tail::Closed),
+                ValShape::Int,
+                rec(&[("a", 4), ("b", 3)], Tail::Closed),
+                ValShape::Bool,
+                rec(
+                    &[("a", 2), ("b", 5)],
+                    Tail::Open {
+                        var: 0,
+                        deep: false,
+                        weak: false,
+                    },
+                ),
+                rec(
+                    &[("b", 6), ("a", 2)],
+                    Tail::Open {
+                        var: 0,
+                        deep: false,
+                        weak: false,
+                    },
+                ),
+            ],
+            Vec::new(),
+        ))
+        .expect("guarded cyclic records");
+        assert!(records.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(1))));
+        assert!(!records.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(3))));
+        assert!(records.bisimilar(Ix::Val(ValIx(5)), Ix::Val(ValIx(6))));
+        assert!(!records.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(5))));
+
+        let variants = Graph::new(raw(
+            vec![
+                var(&[("none", 2), ("cons", 0)], Tail::Closed),
+                var(&[("cons", 1), ("none", 2)], Tail::Closed),
+                ValShape::Unit,
+                var(&[("cons", 2), ("none", 3)], Tail::Closed),
+            ],
+            Vec::new(),
+        ))
+        .expect("guarded cyclic variants");
+        assert!(variants.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(1))));
+        assert!(!variants.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(3))));
+
+        // Duplicate scoped labels keep their relative spine order.
+        let scoped = Graph::new(raw(
+            vec![
+                rec(&[("a", 3), ("b", 4), ("a", 4)], Tail::Closed),
+                rec(&[("b", 4), ("a", 3), ("a", 4)], Tail::Closed),
+                rec(&[("a", 4), ("a", 3), ("b", 4)], Tail::Closed),
+                ValShape::Int,
+                ValShape::Bool,
+            ],
+            Vec::new(),
+        ))
+        .expect("scoped records");
+        assert!(scoped.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(1))));
+        assert!(!scoped.bisimilar(Ix::Val(ValIx(0)), Ix::Val(ValIx(2))));
     }
 }

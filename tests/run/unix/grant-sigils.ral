@@ -6,15 +6,16 @@ let denial = { |body|
 let root = temp-dir
 let dir-a = "$root/a"
 let dir-b = "$root/b"
-mkdir -p $dir-a $dir-b
+mkdir -p "$dir-a/sub" $dir-b
 to-string a-pos > "$dir-a/f"
 to-string b-pos > "$dir-b/f"
 
-# `cwd .` names the directory at the grant; a chdir inside cannot widen it
+# `cwd .` names the directory at the grant; a chdir inside neither shifts nor widens it
 cd $dir-a
-echo !{grant [fs: [read: [`cwd .]]] { from-string < 'f' }}
+echo !{grant [fs: [read: [`cwd .]]] { cd sub; from-string < '../f' }}
+cd $dir-a
 let widened = denial { grant [fs: [read: [`cwd .]]] { cd $dir-b; from-string < 'f' } }
-echo !{re-match '^grant does not allow read access to ".*/b/f"$' $widened}
+echo !{re-match '^grant does not allow read access to ".*/b"$' $widened}
 
 # `gitdir` follows a .git pointer only when the git directory claims the tree back
 let linked = "$root/main/.git/worktrees/wt"

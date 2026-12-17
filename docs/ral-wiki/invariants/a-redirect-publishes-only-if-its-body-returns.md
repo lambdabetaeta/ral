@@ -13,7 +13,7 @@ A redirect is the one place a command's output replaces a file's content. Publis
 ## Where
 
 - `with_redirects`, `RedirectState::{commit, abort, abandon}`, `open_write_target`, `PendingWrite::settle` and `Fate` in `core/src/shell/exec/redirect.rs`; `StagedWrite::{publish, drop}` in `core/src/path/handle/object/write.rs`.
-- Pinned in part by `a_staged_write_publishes_under_the_held_directory` (`core/src/path/handle/tests/unix.rs`) and, on Windows, `a_dropped_or_failed_staged_write_leaves_no_sibling` (`tests/windows.rs`). No test drives a failing body through a `>` onto an existing file.
+- Pinned by the corpus program `tests/run/unix/redirect-bindings.ral`, `a_staged_write_publishes_under_the_held_directory` (`core/src/path/handle/tests/unix.rs`) and, on Windows, `a_dropped_or_failed_staged_write_leaves_no_sibling` (`tests/windows.rs`).
 
 ## See also
 

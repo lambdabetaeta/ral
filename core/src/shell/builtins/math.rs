@@ -10,8 +10,7 @@ use crate::fact::{
     Reason, RoundUnrepresentable, ShapeFailure, ValueShape,
 };
 use crate::ir::{ValClos, View};
-use crate::shell::runtime::Settled;
-use crate::shell::runtime::invalid;
+use crate::shell::runtime::{Settled, invalid};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
 const MAX_PLACES: i64 = 308;
@@ -35,31 +34,24 @@ fn to_int(name: &str, args: &[ValClos], op: fn(f64) -> f64) -> Settled<ValClos> 
 
 pub(super) fn builtin_round(args: &[ValClos]) -> Settled<ValClos> {
     let x = float("round", &args[0])?;
-    let View::Int(places) = args[1].view() else {
-        return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "round".into(),
-                InvalidCause::Shape(ShapeFailure {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: args[1].found(),
-                }),
-            )
-            .index(1usize.into()),
+    let invalid_places = |cause| {
+        Error::new(Reason::Invalid(Box::new(
+            InvalidFailure::new("round".into(), cause).index(1usize.into()),
         )))
+    };
+    let View::Int(places) = args[1].view() else {
+        return Err(invalid_places(InvalidCause::Shape(ShapeFailure {
+            expected: Expected::Shape(ValueShape::Int),
+            found: args[1].found(),
+        }))
         .into());
     };
     if !(0..=MAX_PLACES).contains(&places) {
-        return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "round".into(),
-                InvalidCause::Range(NumberRange {
-                    value: Number::Int(places),
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(MAX_PLACES),
-                }),
-            )
-            .index(1usize.into()),
-        )))
+        return Err(invalid_places(InvalidCause::Range(NumberRange {
+            value: Number::Int(places),
+            minimum: Number::Int(0),
+            maximum: Number::Int(MAX_PLACES),
+        }))
         .into());
     }
     #[allow(

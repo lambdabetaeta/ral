@@ -718,8 +718,8 @@ let empty_map = [:]
 
 A key is a label or data, and its form says which. A label is a bare name,
 a `'single-quoted'` word, or a `"double-quoted"` string with no splice.
-`true` and `false` are labels too. A computed key, such as `$key`, `"k$i"`,
-`!{f}` or `$[…]`, is data and must have type `String`. Quotes never decide
+`true` and `false` are labels too. A computed key, such as `$key`, `$r[name]`,
+`"k$i"`, `!{f}` or `$[…]`, is data and must have type `String`. Quotes never decide
 a collection's type. Keys are unique in the resulting value and iterate
 in sorted order. A literal's explicit entries, as opposed to those a spread
 brings, never repeat a key: a repeat among labels and strings that do not
@@ -1877,6 +1877,11 @@ Each standard stream may be redirected at most once; `cmd > a > b` is an error.
 Redirect order does not matter: `cmd 2>&1 > f` and `cmd > f 2>&1` both send
 standard output and standard error to `f`.
 
+A regular file takes one stream. `cmd > f 2> f` is refused before `f` is opened,
+whatever the two modes and however the two operands spell the file, a link
+included; `cmd > f 2>&1` is how both streams reach it. A device or a named pipe
+has no content for one stream to overwrite, and takes both.
+
 All redirect operands are evaluated before any file is opened. Files are then
 opened in the order stdin, stdout, stderr. Relative paths are resolved against
 the scoped working directory.
@@ -2755,7 +2760,7 @@ Environment overrides are dynamically scoped. They affect `env`, `user`, `home`,
 
 `PWD` and `OLDPWD` are deliberately absent from `env`. ral owns its working directory separately so concurrent computations never race over the process-wide current directory. Child commands receive `PWD` and their actual process working directory from this logical state, and no `OLDPWD`: ral keeps no previous directory.
 
-`cd path` changes the session’s logical working directory. It resolves `path` as every path builtin does, path-prefix sigils included. Relative paths, file operations, command lookup, and child processes all use it. A module path without a containing file uses the cwd at check time, not an earlier `cd` in the same unit (§10.3). A top-level `cd` persists into later runs; one made inside `within [dir: path]` is undone when that `within` exits (§9.2).
+`cd path` changes the session’s logical working directory. It resolves `path` as every path builtin does, path-prefix sigils included, and under a grant the directory must be readable. Relative paths, file operations, command lookup, and child processes all use it. A module path without a containing file uses the cwd at check time, not an earlier `cd` in the same unit (§10.3). A top-level `cd` persists into later runs; one made inside `within [dir: path]` is undone when that `within` exits (§9.2).
 
 A `cd` inside a function call or a forced block changes the caller's working directory, as at top level; only the body's bindings stay local.
 
@@ -3907,7 +3912,7 @@ An `_ed-*` builtin needs the verb of every operation it performs, checked before
 
 `shell` controls what the body may do to the session itself:
 
-- `` `chdir `` — change the working directory with `cd`; `within [dir: …]` scopes a directory and is judged by `fs` alone;
+- `` `chdir `` — change the working directory with `cd`, whose target `fs` must also admit for reading; `within [dir: …]` scopes a directory and is judged by `fs` alone;
 - `` `detach `` — create a process that the session stops owning (§12.6).
 
 A verb is permitted only where every layer that supplies its list names it, so nested grants intersect. A list naming every verb is neutral, like omitting the field; an empty list withholds every verb, and an unknown verb is an error listing the verbs on offer. Under an extension, as exarch's `--extend`, the base's verbs are joined by union with the extension's: a verb list has no spelling for an exclusion, so an extension can add a verb its base lacks, a base cannot withhold a verb (`detach` included) against it, and a base that omits the field keeps every verb.
@@ -4687,7 +4692,8 @@ shell words, for `sh` and for tools such as fzf that split their options that
 way. All three are explicit conversions, not an invitation for ral values to be
 re-lexed automatically.
 
-`int`, `float`, and `str` convert scalar values. `round x places` returns a
+`int`, `float`, and `str` convert scalar values; the first two ignore
+whitespace around a string's number. `round x places` returns a
 `Float`, rounds halves away from zero, and accepts 0 through 308 decimal places.
 `floor`, `ceil`, and `trunc` accept a finite, in-range `Float` and return an
 `Int`; an `Int` is already integral and is rejected at the type level.
@@ -5779,7 +5785,7 @@ word-value    ::= lexical-word
 index         ::= "[" index-key "]"         /* adjacent to a target other than $(name) */
 index-key     ::= static-key | position | computed-key
 position      ::= nonnegative-integer
-computed-key  ::= variable | spliced-double-quoted-string | expr-block | force
+computed-key  ::= (variable | spliced-double-quoted-string | expr-block | force) index*
 force         ::= "!" variable index* | "!" primary
 variable      ::= "$" identifier | "$(" identifier ")"
 expr-block    ::= "$[" expression "]"

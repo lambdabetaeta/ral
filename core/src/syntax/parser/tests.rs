@@ -819,6 +819,70 @@ fn a_delimited_name_takes_no_postfix_keys() {
 }
 
 #[test]
+fn nested_computed_index_keys() {
+    let idx = |target: Ast, key: IndexKey| Ast::Index {
+        target: Spanned::synthetic_boxed(target),
+        keys: vec![Spanned::synthetic(key)],
+    };
+    let force = |inner: Ast| Ast::Force(Spanned::synthetic_boxed(inner));
+    let block_f = Ast::Block(body(vec![plain("f")]));
+
+    let cases = [
+        (
+            "$m[$r[k]]",
+            idx(Ast::Variable("r".into()), IndexKey::Label("k".into())),
+        ),
+        (
+            "$m[$xs[0]]",
+            idx(Ast::Variable("xs".into()), IndexKey::Position(0)),
+        ),
+        (
+            "$m[!{f}[k]]",
+            idx(force(block_f), IndexKey::Label("k".into())),
+        ),
+        (
+            "$m[!$f[k]]",
+            force(idx(Ast::Variable("f".into()), IndexKey::Label("k".into()))),
+        ),
+    ];
+
+    for (src, key_ast) in cases {
+        let expected = idx(Ast::Variable("m".into()), IndexKey::Data(Box::new(key_ast)));
+        assert_eq!(
+            unwrap_stmts(parse(src).unwrap()),
+            vec![expected.clone()],
+            "{src}"
+        );
+        let interp = format!("\"{src}\"");
+        assert_eq!(
+            unwrap_stmts(parse(&interp).unwrap()),
+            vec![Ast::Interpolation(vec![sp(expected)])],
+            "{interp}"
+        );
+    }
+}
+
+#[test]
+fn invalid_index_keys_keep_diagnostics() {
+    for src in ["$m[{a}]", "$m[[a]]", "$m[()]"] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            err.message.contains("expected a value, found"),
+            "{src}: {}",
+            err.message
+        );
+    }
+    let err = parse("$m[$(r)[k]]").expect_err("delimited key takes no index");
+    assert!(
+        matches!(err.kind, ParseErrorKind::Touching { .. }),
+        "{err:?}"
+    );
+    for src in ["$m[`a]", "$m[a/b]", "$m[~/b]", "$m[-1]", "$m[1.5]"] {
+        parse(src).expect_err(src);
+    }
+}
+
+#[test]
 fn pattern_rejects_duplicate_names() {
     for src in [
         "let [x, x] = [1, 2]",
@@ -949,6 +1013,159 @@ fn parse_computed_key_disambiguates_to_map() {
                 value: sp(plain("2")),
             },
         ])]
+    );
+}
+
+#[test]
+fn computed_map_keys_parse_alone_mixed_and_under_map_prefix() {
+    let idx = |target: Ast, key: IndexKey| Ast::Index {
+        target: Spanned::synthetic_boxed(target),
+        keys: vec![Spanned::synthetic(key)],
+    };
+    let force = |inner: Ast| Ast::Force(Spanned::synthetic_boxed(inner));
+    let block_f = Ast::Block(body(vec![plain("f")]));
+
+    let keys = [
+        ("$['k']", Ast::Literal("k".into())),
+        ("!{f}", force(block_f.clone())),
+        ("!$f", force(Ast::Variable("f".into()))),
+        (
+            "$r[k]",
+            idx(Ast::Variable("r".into()), IndexKey::Label("k".into())),
+        ),
+        ("!{f}[k]", idx(force(block_f), IndexKey::Label("k".into()))),
+        (
+            "!$f[k]",
+            force(idx(Ast::Variable("f".into()), IndexKey::Label("k".into()))),
+        ),
+    ];
+
+    for (raw, key_ast) in &keys {
+        let alone = format!("[{raw}: 1]");
+        assert_eq!(
+            unwrap_stmts(parse(&alone).unwrap()),
+            vec![Ast::Map(vec![MapEntry::Entry {
+                key: sp(key_ast.clone()),
+                value: sp(plain("1")),
+            }])],
+            "{alone}"
+        );
+
+        let after_static = format!("[a: 1, {raw}: 2]");
+        assert_eq!(
+            unwrap_stmts(parse(&after_static).unwrap()),
+            vec![Ast::Map(vec![
+                MapEntry::Entry {
+                    key: sp(Ast::Literal("a".into())),
+                    value: sp(plain("1")),
+                },
+                MapEntry::Entry {
+                    key: sp(key_ast.clone()),
+                    value: sp(plain("2")),
+                },
+            ])],
+            "{after_static}"
+        );
+
+        let before_static = format!("[{raw}: 1, a: 2]");
+        assert_eq!(
+            unwrap_stmts(parse(&before_static).unwrap()),
+            vec![Ast::Map(vec![
+                MapEntry::Entry {
+                    key: sp(key_ast.clone()),
+                    value: sp(plain("1")),
+                },
+                MapEntry::Entry {
+                    key: sp(Ast::Literal("a".into())),
+                    value: sp(plain("2")),
+                },
+            ])],
+            "{before_static}"
+        );
+
+        let under_prefix = format!("[:, {raw}: 1, a: 2]");
+        assert_eq!(
+            unwrap_stmts(parse(&under_prefix).unwrap()),
+            vec![Ast::Map(vec![
+                MapEntry::Entry {
+                    key: sp(key_ast.clone()),
+                    value: sp(plain("1")),
+                },
+                MapEntry::Entry {
+                    key: sp(Ast::Literal("a".into())),
+                    value: sp(plain("2")),
+                },
+            ])],
+            "{under_prefix}"
+        );
+
+        let as_list = format!("[{raw}]");
+        assert_eq!(
+            unwrap_stmts(parse(&as_list).unwrap()),
+            vec![Ast::List(vec![ListElem::Single(sp(key_ast.clone()))])],
+            "{as_list}"
+        );
+    }
+
+    let combined = "[:, $['k']: 1, !{f}: 2, !$f: 3, $r[k]: 4, !{f}[k]: 5, a: 6]";
+    let ast = unwrap_stmts(parse(combined).unwrap());
+    assert!(matches!(&ast[0], Ast::Map(entries) if entries.len() == 6));
+}
+
+#[test]
+fn invalid_map_keys_and_pattern_computed_keys_are_rejected() {
+    for src in [
+        "[{a}: 1]",
+        "[[a]: 1]",
+        "[(): 1]",
+        "[a[0]: 1]",
+        "[\"a\"[0]: 1]",
+        "within [$['dir']: '/'] { echo }",
+        "within [!{f}: '/'] { echo }",
+        "within [$r[k]: '/'] { echo }",
+        "let [$['k']: x] = $m",
+        "let [!{f}: x] = $m",
+        "let [!$f: x] = $m",
+        "let [$r[k]: x] = $m",
+        "let [!{f}[k]: x] = $m",
+    ] {
+        parse(src).expect_err(src);
+    }
+
+    let num_err = parse("[123: 1]").expect_err("numeric map key");
+    assert!(
+        num_err
+            .message
+            .contains("is a number, and a key is a name or a string"),
+        "{}",
+        num_err.message
+    );
+
+    let symbol = parse("[@: 1]").expect_err("a symbol is no key");
+    assert!(
+        matches!(&symbol.kind, ParseErrorKind::Plain { hint: Some(h) } if h.contains("`$var`")),
+        "{symbol:?}"
+    );
+
+    let missing_val = parse("[$r[k]: ]").expect_err("missing map value");
+    assert!(
+        missing_val
+            .message
+            .contains("this key has no value after its `:`"),
+        "{}",
+        missing_val.message
+    );
+
+    let spaced = parse("[$r [k]: 1]").expect_err("space before index");
+    assert!(
+        matches!(spaced.kind, ParseErrorKind::EntryRuns { .. }),
+        "{spaced:?}"
+    );
+
+    let delimited = parse("[$(r)[k]: 1]").expect_err("delimited key takes no index");
+    assert!(
+        matches!(delimited.kind, ParseErrorKind::Touching { .. }),
+        "{delimited:?}"
     );
 }
 

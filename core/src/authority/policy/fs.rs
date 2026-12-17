@@ -484,7 +484,8 @@ impl GrantStack {
 
     /// Judge a walk of `rp` that failed with `error`, at the link it looped
     /// at or else at the name walked leniently: a denied name that names
-    /// nothing is still denied.  The discard device is exempt.
+    /// nothing is still denied.  The direct discard device (with no `..`
+    /// traversal) is exempt.
     ///
     /// # Errors
     /// The stack's refusal; the lenient walk's failure, where it ends no steps.
@@ -495,7 +496,7 @@ impl GrantStack {
         rp: &LexicalPath,
         error: &io::Error,
     ) -> Result<(), LocateError> {
-        if rp.is_discard() {
+        if rp.is_direct_discard() {
             return Ok(());
         }
         let trace = failure_trace(rp, error).map_err(LocateError::Io)?;
@@ -1132,6 +1133,34 @@ mod tests {
                 "{open:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn judge_failure_exempts_direct_discard_and_judges_parent_traversals() {
+        let (_tmp, root) = tmp();
+        let work = made(&root, "work");
+        let secret = made(&root, "secret");
+        let link = work.join("l");
+        link_dir(&secret.join("missing"), &link);
+        let depth = root.components().count() - 1;
+        let ups: PathBuf = std::iter::repeat_n("..", depth + 2).collect();
+        let indirect = LexicalPath::absolute(&link.join(ups).join("dev/null")).unwrap();
+        let direct = LexicalPath::absolute_str("/dev/null").unwrap();
+        assert!(indirect.is_discard() && !indirect.is_direct_discard());
+        assert!(direct.is_direct_discard());
+
+        let grants = reading_all_but(&root, &["secret"]);
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        assert!(
+            grants
+                .judge_failure(&Baseline::default(), FsOp::Read, &direct, &not_found)
+                .is_ok()
+        );
+        assert!(matches!(
+            grants.judge_failure(&Baseline::default(), FsOp::Read, &indirect, &not_found),
+            Err(LocateError::Refused(_))
+        ));
     }
 
     #[test]

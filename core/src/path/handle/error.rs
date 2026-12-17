@@ -1,4 +1,5 @@
-use super::{LeafMode, RealPath, Trace, walk_lenient};
+use super::object::resolve::walk_failed;
+use super::{LeafMode, RealPath, Trace};
 use crate::path::LexicalPath;
 use std::fmt;
 use std::io;
@@ -37,14 +38,14 @@ pub(crate) fn loop_trace(e: &io::Error) -> Option<&Trace> {
 }
 
 /// What a failed walk of `path` leaves to judge before its error is told: the
-/// link it looped at, else the name walked leniently.
+/// link it looped at, else the name walked to the entry where it stopped.
 ///
 /// # Errors
-/// The lenient walk's, where it ends no steps: nothing walked, nothing to judge.
+/// The failure walk's, where it ends no steps: nothing walked, nothing to judge.
 pub(crate) fn failure_trace(path: &LexicalPath, error: &io::Error) -> io::Result<Trace> {
     loop_trace(error)
         .cloned()
-        .map_or_else(|| walk_lenient(path, LeafMode::Follow), Ok)
+        .map_or_else(|| walk_failed(path, LeafMode::Follow), Ok)
 }
 
 /// Whether `e` is the walk's `ELOOP`: a link met where none is allowed, or a

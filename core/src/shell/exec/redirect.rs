@@ -12,13 +12,16 @@
 //! object the grant judged, and paths resolve against the shell's scoped cwd.
 
 use crate::authority::policy::FsOp;
-use crate::fact::{IoOperation, IoSubject, Read, Write};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
 use crate::ir::{Redirects, StderrTarget, StdinSource, ValClos, WriteMode};
 use crate::path::{
-    Kind, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing, open_discard,
+    Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
+    open_discard,
 };
-use crate::shell::runtime::{Bytes, Error, Mooring, Observed, Settled, Shell, WriteOutcome};
+use crate::shell::runtime::{
+    Bytes, Error, Mooring, Observed, Settled, Shell, WriteOutcome, invalid,
+};
 use crate::source::Span;
 use crate::text::quote_native;
 use std::ffi::OsStr;
@@ -171,6 +174,7 @@ fn open_targets(
     let stdin = (redirects.stdin.as_ref())
         .map(|stdin| open_stdin_source(stdin, mooring, shell))
         .transpose()?;
+    check_outputs(redirects, mooring, shell)?;
     let stdout = (redirects.stdout.as_ref())
         .map(|(mode, path)| open_output_sink(path, *mode, mooring, shell, writes))
         .transpose()?;
@@ -230,18 +234,54 @@ fn open_stdin_source(
     Ok(Source::Reader(reader))
 }
 
-/// Open a stdout or stderr target as a sink, pushing its write onto
-/// `writes`.  A failed open is observed here, since it never reaches a
-/// settle.
-fn open_output_sink(
+/// Locate both output files before either is opened, so that a refused one
+/// leaves the other untouched, and refuse one file bound to both streams:
+/// only `2>&1` shares it.
+///
+/// Each open locates its own file again: opening stdout may wait on a FIFO,
+/// and stderr's name can change meanwhile.
+fn check_outputs(
+    redirects: &Redirects<String>,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<()> {
+    let (Some((out_mode, out)), Some(StderrTarget::File(err_mode, err))) =
+        (&redirects.stdout, &redirects.stderr)
+    else {
+        return Ok(());
+    };
+    let stdout = observing_failure(out, *out_mode, mooring, shell, |shell| {
+        locate_output(out, shell)
+    })?;
+    observing_failure(err, *err_mode, mooring, shell, |shell| {
+        match (stdout, locate_output(err, shell)?) {
+            (Some(stdout), Some(stderr)) if stdout.same_file(&stderr) => {
+                Err(invalid("redirect", InvalidCause::SharedOutput(err.clone())).into())
+            }
+            _ => Ok(()),
+        }
+    })
+}
+
+/// The object a write to `path` is judged on, `None` for the discard device.
+fn locate_output(path: &str, shell: &mut Shell) -> Settled<Option<Located<Writing>>> {
+    let rp = shell.resolve(path);
+    if rp.is_discard() {
+        return Ok(None);
+    }
+    shell.locate(&rp).map(Some)
+}
+
+/// Run `attempt` at `path`, observing its failure as a failed write, since it
+/// never reaches a settle.
+fn observing_failure<T>(
     path: &str,
     mode: WriteMode,
     mooring: &Mooring,
     shell: &mut Shell,
-    writes: &mut Vec<PendingWrite>,
-) -> Settled<Sink> {
-    let heard = shell.listening(mooring);
-    let (writer, write) = open_write_target(path, mode, heard, shell).inspect_err(|_| {
+    attempt: impl FnOnce(&mut Shell) -> Settled<T>,
+) -> Settled<T> {
+    attempt(shell).inspect_err(|_| {
         let failed = Write {
             path: path.to_owned(),
             mode,
@@ -250,6 +290,21 @@ fn open_output_sink(
             old_bytes: None,
         };
         shell.observe(mooring, Observed::Write(failed));
+    })
+}
+
+/// Open a stdout or stderr target as a sink, pushing its write onto
+/// `writes`.
+fn open_output_sink(
+    path: &str,
+    mode: WriteMode,
+    mooring: &Mooring,
+    shell: &mut Shell,
+    writes: &mut Vec<PendingWrite>,
+) -> Settled<Sink> {
+    let heard = shell.listening(mooring);
+    let (writer, write) = observing_failure(path, mode, mooring, shell, |shell| {
+        open_write_target(path, mode, heard, shell)
     })?;
     writes.extend(write);
     Ok(Sink::File(Arc::new(writer)))
@@ -266,14 +321,12 @@ fn open_write_target(
     heard: bool,
     shell: &mut Shell,
 ) -> Settled<(File, Option<PendingWrite>)> {
-    let rp = shell.resolve(path);
-    if rp.is_discard() {
+    let Some(located) = locate_output(path, shell)? else {
         return Ok((
             open_discard().map_err(io_error(IoOperation::Open, path))?,
             None,
         ));
-    }
-    let located = shell.locate::<Writing>(&rp)?;
+    };
     let streaming = match mode {
         WriteMode::Append => Some(Streaming::Append),
         WriteMode::Stream => Some(Streaming::Truncate),
@@ -492,3 +545,7 @@ fn io_error(operation: IoOperation, name: &str) -> impl Fn(io::Error) -> Error +
         )
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests;

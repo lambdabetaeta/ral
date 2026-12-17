@@ -253,20 +253,30 @@ impl LexicalPath {
         shown(&self.0)
     }
 
-    /// True iff this path names the host's discard device — `/dev/null` on
-    /// Unix, `\\.\NUL` on Windows ([`super::device::is_discard_device`] holds both
-    /// tables).
+    /// True iff this path names the host's discard device once folded —
+    /// `/dev/null` on Unix, `\\.\NUL` on Windows ([`super::device::is_discard_device`]
+    /// holds both tables).
     ///
-    /// The one question two checks ask about such a write: the in-process
-    /// guard (`Shell::locate`), which calls it no *access*, and the
-    /// observation fan-out (`Shell::observe_stamped`), which calls
-    /// it no *mutation* — nothing changed in the world, so nothing is
-    /// reported.
+    /// Asked where the target itself is discarded without resolving an access
+    /// (`Shell::observe_stamped`, redirect targets); failure judgment asks
+    /// [`is_direct_discard`](Self::is_direct_discard).
     pub(crate) fn is_discard(&self) -> bool {
         super::device::is_discard_device(
             self.folded_name().as_os_str().as_encoded_bytes(),
             PathRules::HOST,
         )
+    }
+
+    /// True iff this path names the discard device with no `..` component
+    /// that a walk could traverse across a link before folding.
+    pub(crate) fn is_direct_discard(&self) -> bool {
+        !self
+            .0
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|&b| PathRules::HOST.is_separator(char::from(b)))
+            .any(|part| part == b"..")
+            && self.is_discard()
     }
 
     /// The refusal owed this path if, on Windows, its last component is a DOS
@@ -561,5 +571,43 @@ mod tests {
         );
         assert_ne!(raw, lossy);
         assert_eq!(raw.name(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_discard_rejects_parent_traversal() {
+        use super::LexicalPath;
+
+        for direct in ["/dev/null", "/dev/./null", "//dev//null/"] {
+            let rp = LexicalPath::absolute_str(direct).unwrap();
+            assert!(rp.is_discard(), "{direct}");
+            assert!(rp.is_direct_discard(), "{direct}");
+        }
+        for indirect in ["/work/l/../../dev/null", "/dev/../dev/null"] {
+            let rp = LexicalPath::absolute_str(indirect).unwrap();
+            assert!(rp.is_discard(), "{indirect}");
+            assert!(!rp.is_direct_discard(), "{indirect}");
+        }
+        for non_discard in ["/dev/null/..", "/tmp/null"] {
+            let rp = LexicalPath::absolute_str(non_discard).unwrap();
+            assert!(!rp.is_discard(), "{non_discard}");
+            assert!(!rp.is_direct_discard(), "{non_discard}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_discard_rejects_parent_traversal_windows() {
+        use super::LexicalPath;
+
+        for direct in [r"\\.\NUL", "//./nul"] {
+            let rp = LexicalPath::absolute_str(direct).unwrap();
+            assert!(rp.is_discard(), "{direct}");
+            assert!(rp.is_direct_discard(), "{direct}");
+        }
+        for non_direct in [r"C:\work\l\..\..\NUL", r"\\.\a\..\NUL"] {
+            let rp = LexicalPath::absolute_str(non_direct).unwrap();
+            assert!(!rp.is_direct_discard(), "{non_direct}");
+        }
     }
 }

@@ -4,14 +4,17 @@
 //! effect abstains, so a check passes unless some layer withholds.
 
 use crate::authority::guard::{Denial, check_device_name, check_flag, fs_denial};
-use crate::authority::policy::{Baseline, Flag, FsOp, GrantLayer, LocateError};
+use crate::authority::policy::{Baseline, Flag, FsOp, GrantLayer, LocateError, Refused};
 use crate::authority::sandbox::SandboxProjection;
 use crate::fact::{IoOperation, IoSubject, Reason};
-use crate::path::is_loop;
-use crate::path::{Dir, LeafMode, LexicalPath, Located, Op, Trace, walk};
+use crate::path::{Dir, Handle, LeafMode, LexicalPath, Located, Op, Trace, is_loop, walk};
 use crate::shell::runtime::{Break, Check, Error, Mooring, Resource, Settled, Shell};
 use std::collections::BTreeMap;
 use std::io;
+
+fn denied(denial: Denial) -> Error {
+    Error::new(Reason::Denied(Box::new(denial)))
+}
 
 impl Shell {
     /// Check a boolean capability: `Err` if a layer of the active stack
@@ -20,25 +23,19 @@ impl Shell {
     /// # Errors
     /// `Err` if a layer of the active stack withholds it.
     pub fn check(&self, flag: Flag, who: &str) -> Settled<()> {
-        check_flag(&self.context.grants, flag, who)
-            .map_err(|denial| Error::new(Reason::Denied(Box::new(denial))).into())
+        check_flag(&self.context.grants, flag, who).map_err(|denial| denied(denial).into())
     }
 
-    /// Record `check` and mint the `Break` that refuses.  Its callers hold no
-    /// `Mooring`, so the denial reaches the trail alone.
-    fn refused(&mut self, denial: Denial) -> Break {
+    fn record_refusal(&mut self, mooring: Option<&Mooring>, denial: Denial) -> Error {
         if let Some(check) = denial.audit_check() {
-            self.record_check(None, check);
+            self.record_check(mooring, check);
         }
-        Error::new(Reason::Denied(Box::new(denial))).into()
+        denied(denial)
     }
 
     /// Record an exec `denial` against `mooring` and mint the `Break` that refuses.
     pub(crate) fn exec_refused(&mut self, denial: Denial, mooring: &Mooring) -> Break {
-        if let Some(check) = denial.audit_check() {
-            self.record_check(Some(mooring), check);
-        }
-        Error::new(Reason::Denied(Box::new(denial))).into()
+        self.record_refusal(Some(mooring), denial).into()
     }
 
     /// The baseline every fs judgment of this shell reads: its runtime's.
@@ -57,36 +54,52 @@ impl Shell {
     }
 
     fn judge_named<O: Op>(&mut self, located: Located, path: &LexicalPath) -> Settled<Located<O>> {
-        let verdict = (self.context.grants)
+        (self.context.grants)
             .judge::<O, _>(self.baseline(), located)
-            .map_err(|refused| fs_denial(&self.context.grants, refused, O::FS, path));
-        verdict.map_err(|denial| self.refused(denial))
+            .map_err(|refused| self.refuse_fs::<O>(path, refused).into())
+    }
+
+    fn refuse_fs<O: Op>(&mut self, path: &LexicalPath, refused: Refused) -> Error {
+        let denial = fs_denial(&self.context.grants, refused, O::FS, path);
+        self.record_refusal(None, denial)
+    }
+
+    fn io_failure(operation: IoOperation, path: &LexicalPath, e: &io::Error) -> Error {
+        Error::io(
+            operation,
+            IoSubject::Path(crate::text::quote_native(path.as_path().as_os_str())),
+            e,
+        )
     }
 
     /// The stack's verdict on `path` raised: a refusal worded and recorded; a
     /// walk failure phrased with the name as written.
     fn raised<O: Op, T>(
         &mut self,
+        operation: IoOperation,
         path: &LexicalPath,
         verdict: Result<T, LocateError>,
-    ) -> Settled<T> {
+    ) -> Result<T, Error> {
         match verdict {
             Ok(found) => Ok(found),
-            Err(LocateError::Io(e)) => Err(Self::walk_failure(path, &e)),
-            Err(LocateError::Refused(refused)) => {
-                let denial = fs_denial(&self.context.grants, refused, O::FS, path);
-                Err(self.refused(denial))
-            }
+            Err(LocateError::Io(e)) => Err(Self::io_failure(operation, path, &e)),
+            Err(LocateError::Refused(refused)) => Err(self.refuse_fs::<O>(path, refused)),
         }
     }
 
-    fn walk_failure(path: &LexicalPath, e: &io::Error) -> Break {
-        Error::io(
-            IoOperation::Walk,
-            IoSubject::Path(crate::text::quote_native(path.as_path().as_os_str())),
-            e,
-        )
-        .into()
+    /// Walk `path` to an `H`, judge it for `O`, and report I/O failures under
+    /// `operation`.
+    ///
+    /// # Errors
+    /// As [`locate`](Self::locate), preserving `operation` on walk I/O failure.
+    pub(crate) fn locate_for<O: Op, H: Handle>(
+        &mut self,
+        operation: IoOperation,
+        path: &LexicalPath,
+    ) -> Result<H::As<O>, Error> {
+        check_device_name(path).map_err(denied)?;
+        let verdict = (self.context.grants).locate::<O, H>(self.baseline(), path);
+        self.raised::<O, _>(operation, path, verdict)
     }
 
     /// The fs check: walk `path` to the object it names, symlink-free, and
@@ -101,9 +114,7 @@ impl Shell {
     /// I/O error, phrased with the name as written; or the refusal of a
     /// reserved device name.
     pub fn locate<O: Op>(&mut self, path: &LexicalPath) -> Settled<Located<O>> {
-        check_device_name(path).map_err(|denial| Error::new(Reason::Denied(Box::new(denial))))?;
-        let verdict = (self.context.grants).locate::<O, Located>(self.baseline(), path);
-        self.raised::<O, _>(path, verdict)
+        Ok(self.locate_for::<O, Located>(IoOperation::Walk, path)?)
     }
 
     /// [`locate`](Self::locate) for a directory entered.
@@ -111,9 +122,7 @@ impl Shell {
     /// # Errors
     /// As [`locate`](Self::locate).
     pub fn locate_dir<O: Op>(&mut self, path: &LexicalPath) -> Settled<Dir<O>> {
-        check_device_name(path).map_err(|denial| Error::new(Reason::Denied(Box::new(denial))))?;
-        let verdict = (self.context.grants).locate::<O, Dir>(self.baseline(), path);
-        self.raised::<O, _>(path, verdict)
+        Ok(self.locate_for::<O, Dir>(IoOperation::Walk, path)?)
     }
 
     /// [`locate`](Self::locate) for a probe, which must tell *absent* from
@@ -134,14 +143,14 @@ impl Shell {
         path: &LexicalPath,
         leaf: LeafMode,
     ) -> Settled<Option<Located<O>>> {
-        check_device_name(path).map_err(|denial| Error::new(Reason::Denied(Box::new(denial))))?;
+        check_device_name(path).map_err(denied)?;
         let located = match walk(path, leaf) {
             Ok(located) => located,
             Err(e) => {
                 let verdict = (self.context.grants).judge_failure(self.baseline(), O::FS, path, &e);
-                self.raised::<O, _>(path, verdict)?;
+                self.raised::<O, _>(IoOperation::Walk, path, verdict)?;
                 return if is_loop(&e) {
-                    Err(Self::walk_failure(path, &e))
+                    Err(Self::io_failure(IoOperation::Walk, path, &e).into())
                 } else {
                     Ok(None)
                 };
@@ -151,10 +160,12 @@ impl Shell {
         Ok(held.stat().is_some().then_some(held))
     }
 
-    /// [`locate`](Self::locate) as a predicate: `None` where the walk fails
-    /// or the grant refuses, so a scan skips what it may not read instead of
-    /// aborting.  One off-limits entry must not blank a whole listing.
+    /// [`locate`](Self::locate) as a predicate: `None` where the walk fails,
+    /// the name is a reserved device, or the grant refuses, so a scan skips
+    /// what it may not read instead of aborting.  One off-limits entry must
+    /// not blank a whole listing.
     pub fn locate_if_admitted<O: Op>(&mut self, path: &LexicalPath) -> Option<Located<O>> {
+        check_device_name(path).ok()?;
         let located = walk(path, LeafMode::Follow).ok()?;
         (self.context.grants)
             .judge::<O, _>(self.baseline(), located)
@@ -225,14 +236,17 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::authority::policy::{Capabilities, FsPolicy};
+    use crate::path::{FrozenPath, Reading};
+    use crate::test_helper::layer;
+
+    fn frozen(p: &std::path::Path) -> FrozenPath {
+        FrozenPath::from_surface(crate::path::utf8(p).unwrap())
+    }
 
     /// A discard spelling that walks elsewhere is judged where it walks.
     #[test]
     fn a_spelling_folding_to_the_discard_device_is_judged_where_it_walks() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
-        use crate::path::{FrozenPath, Reading};
-        use crate::test_helper::layer;
-
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let depth = root.components().count() - 1;
@@ -246,7 +260,6 @@ mod tests {
         let spelling = root.join("work/l").join(ups).join("dev/null");
         let rp = LexicalPath::absolute(&spelling).unwrap();
         assert!(rp.is_discard(), "{}", spelling.display());
-        let frozen = |p: &std::path::Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
         let layer = layer(Capabilities {
             fs: Some(FsPolicy {
                 read_prefixes: vec![frozen(&root)],
@@ -259,5 +272,64 @@ mod tests {
         let refused = shell.with_layer(layer, |sh| sh.locate::<Reading>(&rp).err());
         let refused = refused.expect("the walk lands on the denied secret");
         assert!(refused.to_string().contains("denied"), "{refused}");
+    }
+
+    /// A spelling folding to `/dev/null` via `..` that fails in an excluded
+    /// absent or looping subtree is refused, never leaked as `Ok(None)` or `ELOOP`.
+    #[test]
+    fn locate_existing_refuses_a_discard_spelling_failing_in_a_denied_subtree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let depth = root.components().count() - 1;
+        let ups: std::path::PathBuf = std::iter::repeat_n("..", depth + 2).collect();
+        let work = root.join("work");
+        let secret = root.join("secret");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::os::unix::fs::symlink(secret.join("cycle"), secret.join("cycle")).unwrap();
+
+        let policy = Capabilities {
+            fs: Some(FsPolicy {
+                read_prefixes: vec![frozen(std::path::Path::new("/"))],
+                deny_paths: vec![frozen(&secret)],
+                ..FsPolicy::default()
+            }),
+            ..Capabilities::default()
+        };
+
+        for (name, target, hidden_leaf) in [
+            ("absent_link", secret.join("missing"), "missing"),
+            ("loop_link", secret.join("cycle"), "cycle"),
+        ] {
+            let link = work.join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let spelling = link.join(&ups).join("dev/null");
+            let rp = LexicalPath::absolute(&spelling).unwrap();
+            assert!(rp.is_discard(), "{}", spelling.display());
+            assert!(!rp.is_direct_discard(), "{}", spelling.display());
+
+            let mut shell = crate::test_helper::core_shell();
+            let outcome = shell.with_layer(layer(policy.clone()), |sh| {
+                sh.locate_existing::<Reading>(&rp, LeafMode::Follow)
+            });
+            let Err(Break::Error(error)) = outcome else {
+                panic!("{name}: expected refusal");
+            };
+            let Reason::Denied(denial) = &error.reason else {
+                panic!("{name}: expected Reason::Denied, got {:?}", error.reason);
+            };
+            assert!(!denial.missing_allowance(), "{name}: {error}");
+            assert!(!error.to_string().contains(hidden_leaf), "{name}: {error}");
+        }
+
+        let open_link = work.join("open_link");
+        std::os::unix::fs::symlink(work.join("missing"), &open_link).unwrap();
+        let open_rp = LexicalPath::absolute(&open_link.join(&ups).join("dev/null")).unwrap();
+        assert!(open_rp.is_discard());
+        let mut shell = crate::test_helper::core_shell();
+        let outcome = shell.with_layer(layer(policy), |sh| {
+            sh.locate_existing::<Reading>(&open_rp, LeafMode::Follow)
+        });
+        assert!(matches!(outcome, Ok(None)));
     }
 }

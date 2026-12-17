@@ -116,18 +116,6 @@ impl NumberFault {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
-pub enum IntegerParseCause {
-    Empty,
-    InvalidDigit,
-    PositiveOverflow,
-    NegativeOverflow,
-    Zero,
-    Unclassified,
-}
-label!(IntegerParseCause);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
 pub enum ValueShape {
     Unit,
     Bool,

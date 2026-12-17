@@ -189,13 +189,6 @@ pub(crate) fn parse_with(
 
 // ── Parser ───────────────────────────────────────────────────────────────
 
-/// A literal admits computed keys; a pattern needs written names.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyAlphabet {
-    Label,
-    Data,
-}
-
 /// Loop-body verdict for [`Parser::parse_bracket_items`]: keep going after
 /// this item, or treat it as the last one.
 enum SepFlow {
@@ -1192,11 +1185,8 @@ impl Parser {
             });
         }
 
-        // Same key alphabet as a map literal minus the data keys, which a
-        // pattern cannot bind through.
-        let is_record = self.key_colon_here(KeyAlphabet::Label);
-
-        if is_record {
+        // Written keys only; tags and spliced strings reach `parse_static_key` for refusal.
+        if self.key_colon_here() {
             self.parse_record_pattern()
         } else {
             self.parse_list_pattern()
@@ -1276,27 +1266,21 @@ impl Parser {
 
     /// A written field name.
     fn parse_static_key(&mut self) -> Result<String, ParseError> {
-        match self.peek().clone() {
-            Token::Word(Word::Plain(k)) if lexer::is_ident(&k) => {
-                self.advance();
-                Ok(k)
+        let key = match self.peek() {
+            Token::Word(Word::Plain(k)) if lexer::is_ident(k) => k.clone(),
+            Token::SingleQuoted(k) => k.clone(),
+            Token::DoubleQuoted(parts) => constant_string(parts)
+                .ok_or_else(|| self.error("a pattern's key is written out; \"…$x…\" is computed"))?
+                .to_owned(),
+            Token::Tag(label) => return Err(self.invalid_tag_key(label)),
+            _ => {
+                return Err(self.error("expected a key").with_hint(
+                    "a key is a name, a 'quoted string' or a \"string\", as in `[name: x]`",
+                ));
             }
-            Token::SingleQuoted(k) => {
-                self.advance();
-                Ok(k)
-            }
-            Token::DoubleQuoted(parts) => {
-                let Some(key) = constant_string(&parts) else {
-                    return Err(self.error("a pattern's key is written out; \"…$x…\" is computed"));
-                };
-                self.advance();
-                Ok(key.to_owned())
-            }
-            Token::Tag(label) => Err(self.invalid_tag_key(&label)),
-            _ => Err(self.error("expected a key").with_hint(
-                "a key is a name, a 'quoted string' or a \"string\", as in `[name: x]`",
-            )),
-        }
+        };
+        self.advance();
+        Ok(key)
     }
 
     fn invalid_tag_key(&self, label: &str) -> ParseError {
@@ -1310,35 +1294,33 @@ impl Parser {
         ))
     }
 
-    /// A literal key: written name or computed string.
-    fn parse_map_key(&mut self) -> Result<MapKeyForm, ParseError> {
-        match self.peek().clone() {
-            Token::DoubleQuoted(parts) if constant_string(&parts).is_none() => {
-                Ok(MapKeyForm::Data(self.spanned(|p| {
-                    let at = p.span();
-                    p.advance();
-                    Self::parse_interpolation_parts(&parts, at)
-                })?))
-            }
-            Token::SingleQuoted(_) | Token::Tag(_) | Token::DoubleQuoted(_) => {
-                Ok(MapKeyForm::Label(self.spanned(Self::parse_static_key)?))
-            }
-            Token::Word(Word::Plain(k)) if lexer::is_ident(&k) => {
-                Ok(MapKeyForm::Label(self.spanned(Self::parse_static_key)?))
-            }
-            Token::Variable { name, .. } => Ok(MapKeyForm::Data(self.spanned(|p| {
-                p.advance();
-                Ok(Ast::Variable(name))
-            })?)),
-            Token::Word(Word::Plain(k)) if WordLiteral::classify(&k).is_some() => Err(self
-                .error(format!(
+    /// Tokens that open a computed key (`$var`, `"…$x…"`, `$[…]`, `!…`),
+    /// excluding constant strings and bare `{…}`/`[…]`/`()`.
+    fn at_computed_key(&self) -> bool {
+        match self.peek() {
+            Token::Variable { .. } | Token::Expr(_) | Token::Bang => true,
+            Token::DoubleQuoted(parts) => constant_string(parts).is_none(),
+            _ => false,
+        }
+    }
+
+    /// Written key in a literal, which a computed one could have stood for.
+    fn parse_label_key(&mut self) -> Result<Spanned<String>, ParseError> {
+        if let Token::Word(Word::Plain(k)) = self.peek()
+            && !lexer::is_ident(k)
+        {
+            return Err(if WordLiteral::classify(k).is_some() {
+                self.error(format!(
                     "`{k}` is a number, and a key is a name or a string"
                 ))
-                .with_hint(format!("quote it: `'{k}': value`"))),
-            _ => Err(self.error("expected a key").with_hint(
-                "a key is a name, a 'quoted string', a \"string\" or `$var`, as in `[name: 1]`",
-            )),
+                .with_hint(format!("quote it: `'{k}': value`"))
+            } else {
+                self.error("expected a key").with_hint(
+                    "a key is a name, a 'quoted string', a \"string\" or `$var`, as in `[name: 1]`",
+                )
+            });
         }
+        self.spanned(Self::parse_static_key)
     }
 
     /// primary = word | tag | block | collection
@@ -1377,49 +1359,52 @@ impl Parser {
 
     /// `atom = primary ('[' index-key ']')*`
     ///
-    /// A run of postfix keys becomes one flat `Ast::Index`, never a nest of
-    /// single-key ones.  `$(name)` marks the end of a name and takes none,
-    /// forced or not.
+    /// Postfix keys flatten into one `Ast::Index`. `$(name)` ends a name and takes none.
     fn parse_atom_unchecked(&mut self) -> Result<Ast, ParseError> {
         let delimited = self.at_delimited_name();
         let (node_span, node) = self.capture_span(Self::parse_primary)?;
         if delimited {
             return Ok(node);
         }
-        let mut new_keys = Vec::new();
+        let mut keys = Vec::new();
         while self.peek() == &Token::LBracket && self.glued(self.pos) {
-            // Brackets included, so the caret underlines what the user wrote.
-            let (span, k) = self.capture_span(|p| {
+            // Include brackets in the key span.
+            keys.push(self.spanned(|p| {
                 p.advance();
                 if p.peek() == &Token::RBracket {
                     return Err(p.error("an index needs a key: `$x[name]` or `$x[0]`"));
                 }
-                let k = p.parse_index_key()?;
+                let key = p.parse_index_key()?;
                 p.expect(&Token::RBracket)?;
-                Ok(k)
-            })?;
-            new_keys.push(Spanned::new(span, k));
+                Ok(key)
+            })?);
         }
-        if new_keys.is_empty() {
+        if keys.is_empty() {
             return Ok(node);
         }
         Ok(Ast::Index {
             target: Spanned::boxed(node_span, node),
-            keys: new_keys,
+            keys,
         })
     }
 
     fn parse_index_key(&mut self) -> Result<IndexKey, ParseError> {
-        match self.peek().clone() {
-            _ if let Some(numeral) = self.signed_numeral() => Err(self.invalid_position(&numeral)),
+        // Parse computed keys as atoms so postfix `[...]` chains stay attached.
+        if self.at_computed_key() {
+            return self.parse_atom().map(|ast| IndexKey::Data(Box::new(ast)));
+        }
+        if let Some(numeral) = self.signed_numeral() {
+            return Err(self.invalid_position(&numeral));
+        }
+        match self.peek() {
             Token::Word(Word::Plain(word)) => {
-                let key = match numeral::shape(&word) {
+                let key = match numeral::shape(word) {
                     Some(Shape::Int) => IndexKey::Position(
                         word.parse::<usize>()
-                            .map_err(|_| self.invalid_position(&word))?,
+                            .map_err(|_| self.invalid_position(word))?,
                     ),
-                    Some(Shape::Float) => return Err(self.invalid_position(&word)),
-                    None => IndexKey::Label(word),
+                    Some(Shape::Float) => return Err(self.invalid_position(word)),
+                    None => IndexKey::Label(word.clone()),
                 };
                 self.advance();
                 Ok(key)
@@ -1430,20 +1415,10 @@ impl Parser {
             Token::Word(Word::Tilde(path)) => Err(self
                 .error("a tilde word is not an index key; quote a field name")
                 .with_hint(format!("quote it: `$r['{}']`", path.to_literal()))),
-            Token::SingleQuoted(label) => {
-                self.advance();
-                Ok(IndexKey::Label(label))
+            Token::SingleQuoted(_) | Token::DoubleQuoted(_) | Token::Tag(_) => {
+                self.parse_static_key().map(IndexKey::Label)
             }
-            Token::DoubleQuoted(parts) => {
-                let at = self.span();
-                self.advance();
-                Ok(match Self::parse_interpolation_parts(&parts, at)? {
-                    Ast::Literal(label) => IndexKey::Label(label),
-                    ast => IndexKey::Data(Box::new(ast)),
-                })
-            }
-            Token::Tag(label) => Err(self.invalid_tag_key(&label)),
-            _ => self.parse_word().map(|ast| IndexKey::Data(Box::new(ast))),
+            _ => Err(self.unexpected_value()),
         }
     }
 
@@ -1757,8 +1732,6 @@ impl Parser {
                 self.advance();
                 parse_expr_block(tokens, at)
             }
-            Token::Caret => Err(self.error("`^name` stands only at the head of a command")),
-            Token::Colon => Err(self.stray_colon()),
             Token::Bang => self.parse_bang(),
             Token::Tag(label) => {
                 self.advance();
@@ -1770,7 +1743,15 @@ impl Parser {
                 };
                 Ok(Ast::Tag { label, payload })
             }
-            found => Err(self.error(format!("expected a value, found {found}"))),
+            _ => Err(self.unexpected_value()),
+        }
+    }
+
+    fn unexpected_value(&self) -> ParseError {
+        match self.peek() {
+            Token::Caret => self.error("`^name` stands only at the head of a command"),
+            Token::Colon => self.stray_colon(),
+            found => self.error(format!("expected a value, found {found}")),
         }
     }
 
@@ -1800,13 +1781,9 @@ impl Parser {
         }
     }
 
-    /// force = '!' variable index* | '!' primary — both callers leave the `!`
-    /// for us, so the span starts there.
+    /// `force = '!' variable index* | '!' primary`
     ///
-    /// A dereference reaches over its keys, so `!$p[tail]` forces the field
-    /// that `$p[tail]` names.  Any other primary is forced first: leaving its
-    /// postfix `[k]` to the enclosing `parse_atom` makes `!{cmd}[k]` select
-    /// from the forced result.
+    /// `!$p[k]` forces the indexed field; `!{cmd}[k]` leaves `[k]` to `parse_atom_unchecked`.
     fn parse_bang(&mut self) -> Result<Ast, ParseError> {
         let (span, inner) = self.capture_span(|p| {
             let bang = p.span();
@@ -1928,20 +1905,20 @@ impl Parser {
             self.attached(SPREAD_ATTACHES)?;
             return Ok(CollectionItem::Spread(self.parse_entry_value()?));
         }
-        if self.key_colon_here(KeyAlphabet::Data) {
-            let key = self.parse_map_key()?;
-            self.expect(&Token::Colon)?;
-            if matches!(self.peek(), Token::Comma | Token::RBracket) {
-                return Err(ParseError::new(
-                    Some(self.prev_byte_span()),
-                    "this key has no value after its `:`",
-                )
-                .with_hint("write the value after the `:`, as in `[name: 1]`"));
+        if self.at_computed_key() {
+            let first = self.pos;
+            let (span, ast) = self.capture_span(Self::parse_atom)?;
+            if self.eat(&Token::Colon) {
+                return self.finish_entry(MapKeyForm::Data(Spanned::new(span, ast)));
             }
-            return Ok(CollectionItem::Entry {
-                key,
-                value: self.parse_entry_value()?,
-            });
+            return self
+                .finish_entry_value(first, span, ast)
+                .map(CollectionItem::Elem);
+        }
+        if self.key_colon_here() {
+            let key = MapKeyForm::Label(self.parse_label_key()?);
+            self.expect(&Token::Colon)?;
+            return self.finish_entry(key);
         }
         if let Token::Word(Word::Plain(word)) = self.peek()
             && let Some(key) = word.strip_suffix(':')
@@ -1952,12 +1929,33 @@ impl Parser {
         Ok(CollectionItem::Elem(self.parse_entry_value()?))
     }
 
-    /// An entry is one atom: a command written as one — arguments, a pipe, a
-    /// `?` or a redirect after its first value — is refused with the readings
-    /// it may have meant.
+    fn finish_entry(&mut self, key: MapKeyForm) -> Result<CollectionItem, ParseError> {
+        if matches!(self.peek(), Token::Comma | Token::RBracket) {
+            return Err(ParseError::new(
+                Some(self.prev_byte_span()),
+                "this key has no value after its `:`",
+            )
+            .with_hint("write the value after the `:`, as in `[name: 1]`"));
+        }
+        Ok(CollectionItem::Entry {
+            key,
+            value: self.parse_entry_value()?,
+        })
+    }
+
+    /// An entry is one atom; a trailing argument, pipe, `?`, or redirect is refused.
     fn parse_entry_value(&mut self) -> Result<Spanned<Ast>, ParseError> {
         let first = self.pos;
         let (head, value) = self.capture_span(Self::parse_atom)?;
+        self.finish_entry_value(first, head, value)
+    }
+
+    fn finish_entry_value(
+        &self,
+        first: usize,
+        head: Span,
+        value: Ast,
+    ) -> Result<Spanned<Ast>, ParseError> {
         if !continues_command(self.peek()) {
             return Ok(Spanned::new(head, value));
         }
@@ -1995,20 +1993,16 @@ impl Parser {
         last
     }
 
-    /// In patterns, tags and spliced strings reach `parse_static_key` for refusal.
-    fn key_colon_here(&self, alphabet: KeyAlphabet) -> bool {
-        let at = |i: usize| self.tokens.get(self.pos + i).map(|l| &l.token);
-        let is_key = match at(0) {
-            Some(
-                Token::Word(Word::Plain(_))
+    /// Written key candidate before `:`; tags and spliced strings in patterns
+    /// reach `parse_static_key` for refusal.
+    fn key_colon_here(&self) -> bool {
+        matches!(
+            self.peek(),
+            Token::Word(Word::Plain(_))
                 | Token::SingleQuoted(_)
                 | Token::Tag(_)
-                | Token::DoubleQuoted(_),
-            ) => true,
-            Some(Token::Variable { .. }) => alphabet == KeyAlphabet::Data,
-            _ => false,
-        };
-        is_key && matches!(at(1), Some(Token::Colon))
+                | Token::DoubleQuoted(_)
+        ) && self.peek_at(1) == &Token::Colon
     }
 
     /// Lower the segments of a double-quoted string.  A splice is the tokens
@@ -2308,7 +2302,10 @@ impl Literal {
                 Ok(Self::Map(entries))
             }
             (Self::Map(mut entries), CollectionItem::Entry { key, value }) => {
-                entries.push(map_entry(key, value));
+                entries.push(MapEntry::Entry {
+                    key: key.into_ast(),
+                    value,
+                });
                 Ok(Self::Map(entries))
             }
         }
@@ -2368,13 +2365,6 @@ fn constant_string(parts: &[Spanned<StringPart>]) -> Option<&str> {
             },
         ] => Some(s),
         _ => None,
-    }
-}
-
-fn map_entry(key: MapKeyForm, value: Spanned<Ast>) -> MapEntry {
-    MapEntry::Entry {
-        key: key.into_ast(),
-        value,
     }
 }
 
@@ -2471,8 +2461,7 @@ fn is_reserved(s: &str) -> bool {
     crate::syntax::is_keyword(s) || matches!(s, "true" | "false")
 }
 
-/// A literal's key before its entry is built: a label, which a record may
-/// hold, or data (`"…"`, `$name`), which makes the literal a map.
+/// A literal's key before its entry is built: a static label or computed data.
 enum MapKeyForm {
     Label(Spanned<String>),
     Data(Spanned<Ast>),

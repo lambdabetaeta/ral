@@ -3,8 +3,8 @@
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
-    Count, CountRule, DataStep, Expected, Found, IntOrFloat, IntegerParseCause, JsonSyntaxFailure,
-    Number, NumberFault, NumberOrText, OpaqueKind, RegexFailure, ReservedVar, ShapeFailure,
+    Count, CountRule, DataStep, Expected, Found, IntOrFloat, JsonSyntaxFailure, Number,
+    NumberFault, NumberOrText, OpaqueKind, RegexFailure, ReservedVar, ShapeFailure,
     UnexpectedPayload, UnknownField, UnknownTag, Utf8Failure, ValueShape,
 };
 use crate::authority::grant::freeze::{Anchor, Place, Selector};
@@ -125,13 +125,15 @@ pub enum InvalidCause {
     EmptyPath,
     ReservedEnvironment(ReservedVar),
     ZeroStatus,
+    /// Standard error's target, the file standard output already writes.
+    SharedOutput(String),
     Admission(AdmissionFailure),
     Decode(DecodeFailure),
     Path(PathFailure),
     Grant(GrantFailure),
     Codec(CodecFailure),
 }
-variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
+variant!(InvalidCause { Shape(ShapeFailure): "shape", Arity(ArityFailure): "arity", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field", DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload", UnexpectedPayload(UnexpectedPayload): "unexpected-payload", Range(NumberRange): "range", AddressableRange(AddressableRange): "addressable-range", HalfOpenRange(HalfOpenRange): "half-open-range", NonData(NonData): "non-data", TitleRequired: "title-required", Empty: "empty", Multiline(Multiline): "multiline", Number(NumberFailure): "number", NonIntegral(Finite): "non-integral", IntegerRange(Finite): "integer-range", EmptyPath: "empty-path", ReservedEnvironment(ReservedVar): "reserved-environment", ZeroStatus: "zero-status", SharedOutput(String): "shared-output", Admission(AdmissionFailure): "admission", Decode(DecodeFailure): "decode", Path(PathFailure): "path", Grant(GrantFailure): "grant", Codec(CodecFailure): "codec" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionFailure {
@@ -398,24 +400,9 @@ pub enum CsvReadFailure {
     Io(IoCause),
     Utf8(CsvReadFailureUtf8),
     UnequalLengths(CsvReadFailureUnequalLengths),
-    Seek,
-    Serialize(String),
-    Deserialize(CsvReadFailureDeserialize),
     Unclassified(String),
 }
-variant!(CsvReadFailure { Io(IoCause): "io", Utf8(CsvReadFailureUtf8): "utf8", UnequalLengths(CsvReadFailureUnequalLengths): "unequal-lengths", Seek: "seek", Serialize(String): "serialize", Deserialize(CsvReadFailureDeserialize): "deserialize", Unclassified(String): "unclassified" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CsvDeserializeCause {
-    Message(String),
-    Unsupported(String),
-    UnexpectedEndOfRow,
-    InvalidUtf8(Utf8Failure),
-    ParseBool,
-    ParseInt(IntegerParseCause),
-    ParseFloat,
-}
-variant!(CsvDeserializeCause { Message(String): "message", Unsupported(String): "unsupported", UnexpectedEndOfRow: "unexpected-end-of-row", InvalidUtf8(Utf8Failure): "invalid-utf8", ParseBool: "parse-bool", ParseInt(IntegerParseCause): "parse-int", ParseFloat: "parse-float" });
+variant!(CsvReadFailure { Io(IoCause): "io", Utf8(CsvReadFailureUtf8): "utf8", UnequalLengths(CsvReadFailureUnequalLengths): "unequal-lengths", Unclassified(String): "unclassified" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSigilFailureTilde {
@@ -683,18 +670,6 @@ record!(CsvReadFailureUnequalLengths {
     got: "got"
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CsvReadFailureDeserialize {
-    pub position: Option<CsvPosition>,
-    pub field: Option<Count>,
-    pub cause: CsvDeserializeCause,
-}
-record!(CsvReadFailureDeserialize {
-    position: "position",
-    field: "field",
-    cause: "cause"
-});
-
 impl InvalidFailure {
     pub fn describe(&self) -> String {
         if let Some((index, found, _)) = self.argv_refusal() {
@@ -852,6 +827,9 @@ impl InvalidCause {
                 }
             ),
             Self::ZeroStatus => "a failure's status is 1 to 255; 0 is success".to_owned(),
+            Self::SharedOutput(path) => {
+                format!("standard output is already redirected to the file {path:?}")
+            }
             Self::Admission(cause) => cause.describe(),
             Self::Decode(cause) => cause.describe(),
             Self::Path(cause) => cause.describe(),
@@ -1252,30 +1230,7 @@ impl CsvReadFailure {
             Self::Io(value) => format!("CSV reading failed: {}", value.describe()),
             Self::Utf8(value) => value.describe(),
             Self::UnequalLengths(value) => value.describe(),
-            Self::Seek => {
-                "CSV reading failed because the reader was seeked before its headers were read"
-                    .to_owned()
-            }
-            Self::Serialize(value) => format!("CSV serialization failed: {value}"),
-            Self::Deserialize(value) => value.describe(),
             Self::Unclassified(value) => format!("CSV reading failed: {value}"),
-        }
-    }
-}
-
-impl CsvDeserializeCause {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Message(value) => value.clone(),
-            Self::Unsupported(value) => format!("unsupported CSV conversion: {value}"),
-            Self::UnexpectedEndOfRow => "unexpected end of row".to_owned(),
-            Self::InvalidUtf8(value) => format!("invalid UTF-8: {}", value.describe()),
-            Self::ParseBool => "cannot parse a boolean".to_owned(),
-            Self::ParseInt(value) => format!(
-                "cannot parse an integer: {}",
-                <&str>::from(*value).to_owned()
-            ),
-            Self::ParseFloat => "cannot parse a Float".to_owned(),
         }
     }
 }
@@ -1691,21 +1646,6 @@ impl CsvReadFailureUnequalLengths {
             "{subject} has {}, but the header has {}{position}",
             plural(self.got.to_u64(), "field"),
             plural(self.expected.to_u64(), "field")
-        )
-    }
-}
-
-impl CsvReadFailureDeserialize {
-    pub fn describe(&self) -> String {
-        let field = self
-            .field
-            .map_or_else(String::new, |field| format!(" for field {field}"));
-        let position = self.position.as_ref().map_or_else(String::new, |position| {
-            format!(" ({})", position.describe())
-        });
-        format!(
-            "CSV deserialization failed{field}{position}: {}",
-            self.cause.describe()
         )
     }
 }
@@ -2225,6 +2165,10 @@ impl InvalidCause {
                 .into_iter()
                 .collect(),
             Self::ZeroStatus => vec!["to succeed, use `return`".into()],
+            Self::SharedOutput(_) => vec![
+                "to send standard error there too, write `2>&1` in place of its own redirect"
+                    .into(),
+            ],
             Self::Grant(cause) => cause.advice(),
             Self::Codec(cause) => cause.advice(),
             _ => Vec::new(),

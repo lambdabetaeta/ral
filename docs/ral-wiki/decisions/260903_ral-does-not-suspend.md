@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/260905_one-delivery-path]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 47cdda56
+verified_at_date: 2026-12-17
 anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 ---
 
@@ -17,9 +17,9 @@ anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 
 ## Decision
 
-- **Every stop is answered with `SIGCONT` by the reaper's own scan and posted to nobody** ([[invariants/a-stop-is-answered-by-the-reaper|a-stop-is-answered-by-the-reaper]]). An outcome has no stop case, so no collector, pipeline or lone waiter can represent one.
+- **Every stop is answered with `SIGCONT` by the wait that sees it, and posted to nobody** ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]). An outcome has no stop case, so no collector, pipeline or lone waiter can represent one.
 - **Ctrl-Z visibly does nothing.** Clearing `VSUSP` on the tty is not enough: `vim` reads a literal `^Z` and raises `SIGTSTP` on itself regardless of the terminal's special characters, so any rule that cancels the pipeline on a stop would kill the editor on a habitual keystroke. Answering every stop with `SIGCONT` stops it, resumes it within the same wait, and it redraws. `kill -STOP` from outside is undone the same way.
-- **The anchor ignores `SIGTSTP`, `SIGTTIN` and `SIGTTOU`**, so it never stops and needs no resuming.
+- **The anchor ignores `SIGTSTP`, `SIGTTIN` and `SIGTTOU`**, so no key stops it.
 - **`SIGTTIN` cannot cycle** (stop, `CONT`, re-read, stop) while nothing ral launches reads the controlling terminal from a non-foreground group. The precondition is enforced where terminal input is routed, not where the signal lands: terminal input is withheld from a child placed in a fresh session, which has no terminal.
 - **No write outlives the frame that staged it.** Because no wait can stall on a stop, a redirect's staged write is committed or aborted when its redirect ends ([[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]]).
 - **Unaffected:** the terminal loan and `tcsetpgrp`, the terminal lease ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]), the anchor as pgid-keeper and Ctrl-C witness, cancellation with grace, thread stages ([[decisions/260902_stages-are-threads|stages-are-threads]]) and the collector's fold ([[internals/pipeline-execution|pipeline-execution]]).
@@ -38,7 +38,7 @@ anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 
 ## Where
 
-- `core/src/process/reaper/unix.rs`: `scan_one`.
+- `core/src/process/reaper/unix.rs`: `scan_one`; `core/src/process/fork.rs`: `reap`, `resume_stopped`.
 - `core/src/shell/exec/pipeline/anchor.rs`: the anchor's ignored signals.
 - `core/src/process/terminal/job_control.rs`: `Placement::input`.
 - `core/src/shell/exec/redirect.rs`: `PendingWrite`.

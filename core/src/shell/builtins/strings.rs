@@ -8,12 +8,10 @@ use crate::fact::{
     ValueShape,
 };
 use crate::ir::{ValClos, View};
-use crate::shell::runtime::Settled;
-use crate::shell::runtime::invalid;
+use crate::shell::runtime::{Settled, invalid};
 use std::borrow::Cow;
 
-use super::util::regex_failure;
-use super::util::{lossy_line_list, read_lines};
+use super::util::{lossy_line_list, read_lines, regex_failure};
 
 /// Decode a `ValClos` as a `usize` index.
 pub(super) fn as_index(v: &ValClos, operation: &str, argument: usize) -> Settled<usize> {
@@ -315,6 +313,13 @@ fn number_failure(operation: &str, text: &str, target: IntOrFloat, why: NumberFa
     )
 }
 
+fn expected_numeric(operation: &str, value: &ValClos) -> Error {
+    value.expected(
+        operation,
+        Expected::AnyOf(vec![ValueShape::String, ValueShape::Int, ValueShape::Float]),
+    )
+}
+
 pub(super) fn builtin_to_int(args: &[ValClos]) -> Settled<ValClos> {
     match args[0].view() {
         View::Int(n) => Ok(ValClos::int(n)),
@@ -332,12 +337,7 @@ pub(super) fn builtin_to_int(args: &[ValClos]) -> Settled<ValClos> {
             };
             number_failure("int", s, IntOrFloat::Int, why).into()
         }),
-        _ => Err(args[0]
-            .expected(
-                "int",
-                Expected::AnyOf(vec![ValueShape::String, ValueShape::Int, ValueShape::Float]),
-            )
-            .into()),
+        _ => Err(expected_numeric("int", &args[0]).into()),
     }
 }
 
@@ -345,21 +345,15 @@ pub(super) fn builtin_to_float(args: &[ValClos]) -> Settled<ValClos> {
     match args[0].view() {
         View::Int(n) => Ok(ValClos::float(Finite::from(n))),
         View::Float(f) => Ok(ValClos::float(f)),
-        View::String(s) => match s.parse::<f64>().map(Finite::new) {
-            Ok(Some(f)) => Ok(ValClos::float(f)),
-            Ok(None) => {
-                Err(number_failure("float", s, IntOrFloat::Float, NumberFault::NonFinite).into())
-            }
-            Err(_) => {
-                Err(number_failure("float", s, IntOrFloat::Float, NumberFault::Syntax).into())
-            }
-        },
-        _ => Err(args[0]
-            .expected(
-                "float",
-                Expected::AnyOf(vec![ValueShape::String, ValueShape::Int, ValueShape::Float]),
-            )
-            .into()),
+        View::String(s) => {
+            let why = match s.trim().parse::<f64>().map(Finite::new) {
+                Ok(Some(f)) => return Ok(ValClos::float(f)),
+                Ok(None) => NumberFault::NonFinite,
+                Err(_) => NumberFault::Syntax,
+            };
+            Err(number_failure("float", s, IntOrFloat::Float, why).into())
+        }
+        _ => Err(expected_numeric("float", &args[0]).into()),
     }
 }
 
@@ -460,6 +454,26 @@ mod tests {
                 InvalidCause::Shape(_)
             ));
         }
+        assert_eq!(
+            builtin_to_int(&[ValClos::string(" 42\n")]).unwrap(),
+            ValClos::int(42)
+        );
+        assert_eq!(
+            builtin_to_float(&[ValClos::string(" 3.5\n")]).unwrap(),
+            ValClos::float(Finite::new(3.5).unwrap())
+        );
+        assert_eq!(
+            builtin_to_float(&[ValClos::string("\t-2.25 ")]).unwrap(),
+            ValClos::float(Finite::new(-2.25).unwrap())
+        );
+        assert_eq!(
+            refusal(builtin_to_float(&[ValClos::string("  bad\n")])).cause,
+            InvalidCause::Number(NumberFailure {
+                text: "  bad\n".into(),
+                target: IntOrFloat::Float,
+                why: NumberFault::Syntax,
+            })
+        );
     }
 
     #[test]

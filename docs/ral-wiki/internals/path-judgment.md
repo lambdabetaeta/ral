@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5921eff0
-verified_at_date: 2026-12-15
+verified_at_commit: 47cdda56
+verified_at_date: 2026-12-17
 anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, Hold, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
 
@@ -30,7 +30,7 @@ The flow is four steps:
 
 **Possession is separate from evidence, and the handle's type says who vouched for it.** `Dir` is an open directory and `Located` an object named exactly; neither has `Clone`, and the operations that end an object's use take it by value. The walk returns them `Unjudged`; only a verdict from `GrantStack::judge` (or `ReadRegion::judge`, for a walk that judges many objects against one fold) stamps them `Reading` or `Writing`, so `walk(p)?.read()` does not compile ([[invariants/a-handle-is-used-only-as-far-as-it-was-judged|a-handle-is-used-only-as-far-as-it-was-judged]]).
 
-The entry is `Shell::locate` (and `locate_dir`, `locate_existing`, `locate_if_admitted`): walk, then `GrantStack::judge` on the transcript, then the handle. These shell adapters live in `shell/runtime/state/checks.rs`; `authority::guard` returns diagnostic data and the adapter records a denial and raises its runtime error. Every write is a `locate`.
+The entry is `Shell::locate` (and `locate_for`, `locate_dir`, `locate_existing`, `locate_if_admitted`): walk, then `GrantStack::judge` on the transcript, then the handle. `cd` (`apply_chdir`) and `within [dir: …]` both locate their target directory for `Reading` before updating the logical cwd. These shell adapters live in `shell/runtime/state/checks.rs`; `authority::guard` returns diagnostic data and the adapter records a denial and raises its runtime error. Every write is a `locate`.
 
 **One method per polarity decides whether a rule covers an access.**
 
@@ -41,8 +41,8 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 
 **A failed walk's diagnostic is judged before it is disclosed.**
 
-- `failure_trace` supplies the one evidence: the transcript ending at the actual link where the budget was spent; otherwise the name walked leniently.
-- `GrantStack::locate` judges it for the requested operation through `judge_failure`, so a denied absent name reads as denied, just as a present object there would, and a caller with no shell is held to it too. Heads judge it for running through `check_exec_name`.
+- `failure_trace` supplies the one evidence: the transcript ending at the actual link where the budget was spent; otherwise `walk_failed`, which walks as far as the disk goes and pins the entry where the walk stopped without folding that entry away under a trailing `..`.
+- `GrantStack::locate` judges it for the requested operation through `judge_failure` (exempting only direct discard spellings without `..`, via `LexicalPath::is_direct_discard`), so a denied absent name or traversal through a denied link reads as denied, just as a present object there would, and a caller with no shell is held to it too. Heads judge it for running through `check_exec_name`.
 - A module names one file, a plugin included; its `locate` judges that path before disclosing its kind or reading it.
 - Admission authorizes disclosure only, preserving the walk's error; it permits no operation through an unresolved name.
 

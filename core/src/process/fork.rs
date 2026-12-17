@@ -30,12 +30,33 @@ pub(crate) unsafe fn fork() -> io::Result<Forked> {
     }
 }
 
-/// Block until `pid`, this process's child, ends, and consume its zombie; a
-/// stop is no end.
+/// Resume `pid`, a stopped child not yet reaped, and, if it belongs to a
+/// foreign process group, its whole group.
+pub(in crate::process) fn resume_stopped(pid: Pid) {
+    let raw = pid.as_raw_pid();
+    // SAFETY: `pid` is unreaped, so neither it nor its group's number is
+    // recycled; only a positive foreign pgid is negated.
+    unsafe {
+        let pgid = libc::getpgid(raw);
+        if pgid > 0 && pgid != libc::getpgrp() {
+            libc::kill(-pgid, libc::SIGCONT);
+        }
+        libc::kill(raw, libc::SIGCONT);
+    }
+}
+
+/// Block until `pid`, this process's child, ends, resuming any stop until it
+/// exits and consuming its zombie.
 pub(crate) fn reap(pid: Pid) -> io::Result<ExitStatus> {
     use rustix::process::{WaitOptions, waitpid};
     use std::os::unix::process::ExitStatusExt;
-    let (_, status) = rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::empty()))?
-        .expect("a blocking wait returns its child");
-    Ok(ExitStatus::from_raw(status.as_raw()))
+    loop {
+        let (_, status) = rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::UNTRACED))?
+            .expect("a blocking wait returns its child");
+        if status.stopped() {
+            resume_stopped(pid);
+            continue;
+        }
+        return Ok(ExitStatus::from_raw(status.as_raw()));
+    }
 }

@@ -21,3 +21,5 @@ x
 external-failed
 block-failed
 keep
+redirect: standard output is already redirected to the file "D/j"
+keep

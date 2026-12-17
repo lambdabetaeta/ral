@@ -38,4 +38,9 @@ try { /bin/sh -c 'echo clobbered; exit 1' > "$d/j" } { |_| echo external-failed 
 try { !{ /bin/sh -c 'echo clobbered'; /bin/sh -c 'exit 1' } > "$d/j" } { |_| echo block-failed }
 echo !{from-string < "$d/j"}
 
+# One file takes one stream: `2>&1` shares it, a second redirect is refused.
+let shared = try { /bin/sh -c $both > "$d/j" 2> "$d/j"; return '' } { |e| return $e[message] }
+echo !{string-replace $d 'D' $shared}
+echo !{from-string < "$d/j"}
+
 rm -rf $d

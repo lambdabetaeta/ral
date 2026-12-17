@@ -18,7 +18,7 @@ use crate::ty::{
     Fields, Fixed, Fixings, Head, Kind, Side, Site, Tail, UnitId, ValIx, ValShape, on_graph_stack,
 };
 use std::collections::HashSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 // ── Fixings ─────────────────────────────────────────────────────────────
 
@@ -111,12 +111,20 @@ pub(crate) fn pointer_token(token: &str) -> String {
 }
 
 fn pointer_of(path: &[Step]) -> String {
-    path.iter()
-        .map(|step| match step {
-            Step::Key(key) => format!("/{}", pointer_token(key)),
-            Step::At(index) => format!("/{index}"),
-        })
-        .collect()
+    let mut out = String::new();
+    for step in path {
+        match step {
+            Step::Key(key) => {
+                out.push('/');
+                out.push_str(&pointer_token(key));
+            }
+            Step::At(index) => {
+                let _ = write!(out, "/{index}");
+            }
+            Step::Payload => out.push_str("/payload"),
+        }
+    }
+    out
 }
 
 // ── Site ────────────────────────────────────────────────────────────────
@@ -127,7 +135,12 @@ impl Site {
     /// # Errors
     /// The first place the value and the type disagree.
     pub fn admit(&self, value: &ValClos, fixings: &Fixings) -> Result<(), Mismatch> {
-        self.walk(self.root(), value.into(), fixings)
+        Walk {
+            site: self,
+            fixings,
+            path: Vec::new(),
+        }
+        .run(self.root(), value.into(), None)
     }
 
     /// `value` admitted for `operation`, or `operation`'s refusal of it.
@@ -139,22 +152,15 @@ impl Site {
             .map_err(|mismatch| mismatch.refusal(operation))?;
         Ok(value)
     }
-
-    fn walk(&self, id: ValIx, value: VClosRef<'_>, fixings: &Fixings) -> Result<(), Mismatch> {
-        Walk {
-            site: self,
-            fixings,
-            path: Vec::new(),
-        }
-        .run(id, value, None)
-    }
 }
 
 // ── Admission ───────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 enum Step {
     Key(String),
     At(usize),
+    Payload,
 }
 
 struct Walk<'a> {
@@ -212,7 +218,7 @@ impl Walk<'_> {
                             .iter()
                             .find(|(name, _)| name == label.as_ref())
                         {
-                            self.path.push(Step::Key("payload".into()));
+                            self.path.push(Step::Payload);
                             id = *next;
                             continue;
                         }
@@ -249,7 +255,7 @@ impl Walk<'_> {
                     }
                 }
                 self.path
-                    .extend((index..labels.len()).map(|_| Step::Key("payload".into())));
+                    .extend(std::iter::repeat_n(Step::Payload, labels.len() - index));
                 return self.data(terminal, at);
             }
             let node = &self.site[id];
@@ -271,7 +277,7 @@ impl Walk<'_> {
                 }
                 (ValShape::Map(elem), View::Map(entries)) => {
                     for (key, item) in entries.iter() {
-                        self.below(Step::Key(key.to_string()), |w| w.run(*elem, item, at))?;
+                        self.below(Step::Key(key.to_owned()), |w| w.run(*elem, item, at))?;
                     }
                     Ok(())
                 }
@@ -317,7 +323,7 @@ impl Walk<'_> {
                     ));
                 }
                 Tail::Open { deep: true, .. } => {
-                    self.below(Step::Key(key.to_string()), |w| w.data(item, at))?;
+                    self.below(Step::Key(key.to_owned()), |w| w.data(item, at))?;
                 }
                 Tail::Open { deep: false, .. } => {}
             }
@@ -362,36 +368,77 @@ impl Walk<'_> {
 
     /// No block or handle anywhere in `value`.
     fn data(&mut self, value: VClosRef<'_>, at: Option<Span>) -> Result<(), Mismatch> {
-        let (labels, terminal) = value.peel_variants();
+        enum Frame<'a> {
+            Root(VClosRef<'a>),
+            Index(usize, VClosRef<'a>),
+            Field(&'a str, VClosRef<'a>),
+            Pop(usize),
+        }
+
         let saved = self.path.len();
-        self.path
-            .extend(labels.iter().map(|_| Step::Key("payload".into())));
-        let result = (|| match terminal.view() {
-            View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
-                Err(self.uses(terminal, Expected::Kind(Kind::Data.into()), at))
-            }
-            View::List(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    self.below(Step::At(index), |w| w.data(item, at))?;
+        let mut pending = vec![Frame::Root(value)];
+        while let Some(frame) = pending.pop() {
+            let frame_saved = self.path.len();
+            let value = match frame {
+                Frame::Pop(len) => {
+                    self.path.truncate(len);
+                    continue;
                 }
-                Ok(())
-            }
-            View::Map(entries) => {
-                for (key, item) in entries.iter() {
-                    self.below(Step::Key(key.to_string()), |w| w.data(item, at))?;
+                Frame::Root(value) => value,
+                Frame::Index(index, value) => {
+                    self.path.push(Step::At(index));
+                    value
                 }
-                Ok(())
+                Frame::Field(key, value) => {
+                    self.path.push(Step::Key(key.to_owned()));
+                    value
+                }
+            };
+            let (labels, terminal) = value.peel_variants();
+            self.path
+                .extend(std::iter::repeat_n(Step::Payload, labels.len()));
+            match terminal.view() {
+                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
+                    let err = self.uses(terminal, Expected::Kind(Kind::Data.into()), at);
+                    self.path.truncate(saved);
+                    return Err(err);
+                }
+                View::List(items) if !items.is_empty() => {
+                    if self.path.len() > frame_saved {
+                        pending.push(Frame::Pop(frame_saved));
+                    }
+                    pending.extend(
+                        items
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(index, item)| Frame::Index(index, item)),
+                    );
+                }
+                View::Map(entries) if !entries.is_empty() => {
+                    if self.path.len() > frame_saved {
+                        pending.push(Frame::Pop(frame_saved));
+                    }
+                    pending.extend(
+                        entries
+                            .iter()
+                            .rev()
+                            .map(|(key, item)| Frame::Field(key, item)),
+                    );
+                }
+                View::Variant { .. } => unreachable!("peeling tags leaves a nonvariant terminal"),
+                View::List(_)
+                | View::Map(_)
+                | View::Unit
+                | View::Bool(_)
+                | View::Int(_)
+                | View::Float(_)
+                | View::String(_)
+                | View::Bytes(_) => self.path.truncate(frame_saved),
             }
-            View::Variant { .. } => unreachable!("peeling tags leaves a nonvariant terminal"),
-            View::Unit
-            | View::Bool(_)
-            | View::Int(_)
-            | View::Float(_)
-            | View::String(_)
-            | View::Bytes(_) => Ok(()),
-        })();
+        }
         self.path.truncate(saved);
-        result
+        Ok(())
     }
 }
 
