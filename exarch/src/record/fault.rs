@@ -271,9 +271,7 @@ fn prettify_embedded_json(s: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::{
-        GenaiFailure, GenaiFailureHttpError, ServiceCause, ServiceFailure, ServiceOperation,
-    };
+    use crate::failure::{GenaiFailure, ServiceCause, ServiceFailure, ServiceOperation};
 
     #[test]
     fn typed_service_evidence_renders_ordered_fields_and_derived_remedies() {
@@ -283,15 +281,13 @@ mod tests {
                 service: "service-a".into(),
                 operation: ServiceOperation::Chat,
                 context: Vec::new(),
-                cause: Box::new(ServiceCause::Genai(GenaiFailure::HttpError(
-                    GenaiFailureHttpError {
-                        status: 401,
-                        canonical_reason: "Unauthorized".into(),
-                        body: r#"{"error":{"type":"auth","code":"expired","message":"sign in"}}"#
-                            .into(),
-                        headers: Vec::new(),
-                    },
-                ))),
+                cause: Box::new(ServiceCause::Genai(GenaiFailure::HttpError {
+                    status: 401,
+                    canonical_reason: "Unauthorized".into(),
+                    body: r#"{"error":{"type":"auth","code":"expired","message":"sign in"}}"#
+                        .into(),
+                    headers: Vec::new(),
+                })),
             },
         };
         let readout = Readout::fatal(&error);

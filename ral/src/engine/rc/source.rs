@@ -118,7 +118,7 @@ fn rc_config(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::protocol::failure::{PluginFailure, PluginFailureRepeatedHook};
+    use crate::protocol::failure::PluginFailure;
     use ral_core::test_helper::rc_source;
 
     /// Write `src` as a startup file, returning the tempdir (keeping the
@@ -218,12 +218,10 @@ mod tests {
             ])
         );
         let (outcome, shell) = applied(&src);
-        let repeated = crate::protocol::manifest::refusal(PluginFailure::RepeatedHook(
-            PluginFailureRepeatedHook {
-                plugin: "p".into(),
-                event: "chpwd".into(),
-            },
-        ));
+        let repeated = crate::protocol::manifest::refusal(PluginFailure::RepeatedHook {
+            plugin: "p".into(),
+            event: "chpwd".into(),
+        });
         assert!(
             matches!(
                 &outcome,

@@ -15,9 +15,8 @@ mod session;
 pub use session::CredentialHandle;
 
 use crate::failure::{
-    RefreshFailure, RefreshFailureResponse, RefreshResponseBody, RefreshResponseBodyDetail,
-    RefreshResponseDetail, RefreshResponseDetailText, RefreshServiceResponse, ServiceCause,
-    ServiceFailure, ServiceOperation,
+    RefreshFailure, RefreshResponseBody, RefreshResponseDetail, RefreshServiceResponse,
+    ServiceCause, ServiceFailure, ServiceOperation,
 };
 use crate::provider::error::{body_detail, error_object, reqwest_failure, service_from_reqwest};
 use crate::provider::identity::{self, Account, AccountId, Login};
@@ -839,10 +838,10 @@ async fn submit_refresh<T: JsonDecode>(
         )))
     })?;
     typed_json::from_slice(&bytes).map_err(|cause| {
-        RefreshError::Ambiguous(RefreshFailure::Response(RefreshFailureResponse {
+        RefreshError::Ambiguous(RefreshFailure::Response {
             status: u32::from(status.as_u16()),
             cause,
-        }))
+        })
     })
 }
 
@@ -971,18 +970,18 @@ pub(super) fn refresh_failure(
     };
     RefreshServiceResponse {
         status: u32::from(status.as_u16()),
-        body: RefreshResponseBody::Detail(RefreshResponseBodyDetail {
+        body: RefreshResponseBody::Detail {
             code: code.map(str::to_owned),
             detail,
-        }),
+        },
     }
 }
 
 fn text_detail(detail: &str) -> RefreshResponseDetail {
-    RefreshResponseDetail::Text(RefreshResponseDetailText {
+    RefreshResponseDetail::Text {
         preview: detail.chars().take(200).collect(),
         truncated: detail.chars().count() > 200,
-    })
+    }
 }
 
 pub(super) fn http_client() -> Result<reqwest::Client, String> {

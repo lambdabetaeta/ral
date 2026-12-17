@@ -9,10 +9,7 @@
 //! section lists nothing the builtins cannot load.
 
 use crate::failure::{
-    ExarchFailure, FrontmatterFailure, FrontmatterFailureDirectoryNameMismatch,
-    FrontmatterFailureFieldShape, FrontmatterFailureInvalidName, FrontmatterFailureNotMapping,
-    PodKind, SkillFailure, SkillFailureFrontmatter, SkillFailureRead, SkillFailureYaml, SkillField,
-    SkillPlace,
+    ExarchFailure, FrontmatterFailure, PodKind, SkillFailure, SkillField, SkillPlace,
 };
 use gray_matter::Matter;
 use gray_matter::engine::YAML;
@@ -248,32 +245,24 @@ fn skill_from_frontmatter(
     place: &SkillPlace,
 ) -> Result<Skill, SkillFailure> {
     let parsed = parse_frontmatter(raw, dir_name, place)?;
-    let refused = |cause| {
-        SkillFailure::Frontmatter(SkillFailureFrontmatter {
-            name: dir_name.into(),
-            place: place.clone(),
-            cause,
-        })
+    let refused = |cause| SkillFailure::Frontmatter {
+        name: dir_name.into(),
+        place: place.clone(),
+        cause,
     };
     let data = match parsed.data {
         Some(gray_matter::Pod::Hash(data)) => data,
         None => return Err(refused(FrontmatterFailure::Missing)),
         Some(other) => {
-            return Err(refused(FrontmatterFailure::NotMapping(
-                FrontmatterFailureNotMapping {
-                    found: pod_kind(&other),
-                },
-            )));
+            return Err(refused(FrontmatterFailure::NotMapping(pod_kind(&other))));
         }
     };
     let field = |key, field| match data.get(key) {
         Some(gray_matter::Pod::String(value)) => Ok(value.clone()),
-        Some(other) => Err(refused(FrontmatterFailure::FieldShape(
-            FrontmatterFailureFieldShape {
-                field,
-                found: pod_kind(other),
-            },
-        ))),
+        Some(other) => Err(refused(FrontmatterFailure::FieldShape {
+            field,
+            found: pod_kind(other),
+        })),
         None => Err(refused(FrontmatterFailure::MissingField(field))),
     };
     let (name, description) = (
@@ -281,17 +270,13 @@ fn skill_from_frontmatter(
         field("description", SkillField::Description)?,
     );
     if !valid_skill_name(&name) {
-        return Err(refused(FrontmatterFailure::InvalidName(
-            FrontmatterFailureInvalidName { name },
-        )));
+        return Err(refused(FrontmatterFailure::InvalidName(name)));
     }
     if name != dir_name {
-        return Err(refused(FrontmatterFailure::DirectoryNameMismatch(
-            FrontmatterFailureDirectoryNameMismatch {
-                declared: name,
-                directory: dir_name.into(),
-            },
-        )));
+        return Err(refused(FrontmatterFailure::DirectoryNameMismatch {
+            declared: name,
+            directory: dir_name.into(),
+        }));
     }
     Ok(Skill { name, description })
 }
@@ -313,13 +298,13 @@ fn parse_frontmatter(
     name: &str,
     place: &SkillPlace,
 ) -> Result<gray_matter::ParsedEntity<gray_matter::Pod>, SkillFailure> {
-    Matter::<YAML>::new().parse(raw).map_err(|error| {
-        SkillFailure::Yaml(SkillFailureYaml {
+    Matter::<YAML>::new()
+        .parse(raw)
+        .map_err(|error| SkillFailure::Yaml {
             name: name.into(),
             place: place.clone(),
             detail: error.to_string(),
         })
-    })
 }
 
 /// The whole of a skill's `SKILL.md`, read through the handle that was judged.
@@ -329,11 +314,11 @@ fn read_skill_file(found: &Found) -> Result<String, Error> {
         Source::Builtin(text) => return Ok((*text).to_owned()),
     };
     let failure = |error: std::io::Error| {
-        refusal(SkillFailure::Read(SkillFailureRead {
+        refusal(SkillFailure::Read {
             name: found.name.clone(),
             place: found.failure_place(),
             cause: ral_core::io::failure(&error),
-        }))
+        })
     };
     let mut raw = Vec::new();
     let mut file = held.read().map_err(failure)?;

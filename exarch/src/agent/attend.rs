@@ -9,7 +9,7 @@ use crate::bus::{
     AgentOutcome, Emitter, Next, RebindOutcome, RebindRequest, Rest, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
-use crate::failure::{HelperFailure, ScheduleFailure, ScheduleFailureRecording};
+use crate::failure::{HelperFailure, ScheduleFailure};
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
     AgentState, ChildFailure, ChildStatus, Forensic, QuiesceReason, Transient, Unavailable,
@@ -275,22 +275,18 @@ impl Agent {
             .transact(|txn| {
                 body.schedules
                     .unschedule(txn, RESUME_LABEL)
-                    .map_err(|failure| {
-                        ScheduleFailure::Recording(ScheduleFailureRecording {
-                            label: Some(RESUME_LABEL.into()),
-                            trigger: Some(Trigger::At(resets_at).describe()),
-                            cause: failure.failure(),
-                        })
+                    .map_err(|failure| ScheduleFailure::Recording {
+                        label: Some(RESUME_LABEL.into()),
+                        trigger: Some(Trigger::At(resets_at).describe()),
+                        cause: failure.failure(),
                     })?;
                 body.schedules
                     .schedule(txn, Trigger::At(resets_at), prompt, RESUME_LABEL.into())
             })
-            .map_err(|failure| {
-                ScheduleFailure::Recording(ScheduleFailureRecording {
-                    label: Some(RESUME_LABEL.into()),
-                    trigger: Some(Trigger::At(resets_at).describe()),
-                    cause: failure.failure(),
-                })
+            .map_err(|failure| ScheduleFailure::Recording {
+                label: Some(RESUME_LABEL.into()),
+                trigger: Some(Trigger::At(resets_at).describe()),
+                cause: failure.failure(),
             })
             .flatten();
         match scheduled {

@@ -523,10 +523,10 @@ fn message_role(message: &ChatMessage) -> Role {
 }
 
 fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ContextFailure {
-    ContextFailure::TurnNotRecorded(crate::failure::ContextFailureTurnNotRecorded {
+    ContextFailure::TurnNotRecorded {
         turn: turn.into(),
         reach: reach.map(Into::into),
-    })
+    }
 }
 
 /// Brackets every synthetic nudge and preface, so the model can tell a system

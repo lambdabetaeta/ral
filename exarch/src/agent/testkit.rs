@@ -613,24 +613,20 @@ impl Drop for ReleaseOnDrop {
 
 /// An actual service response, independent of local lifecycle failures.
 pub(crate) fn service_response(status: u16, body: &str) -> crate::failure::ServiceFailure {
-    use crate::failure::{
-        GenaiFailure, GenaiFailureHttpError, ServiceCause, ServiceFailure, ServiceOperation,
-    };
+    use crate::failure::{GenaiFailure, ServiceCause, ServiceFailure, ServiceOperation};
     ServiceFailure {
         service: "test-service".into(),
         operation: ServiceOperation::Chat,
         context: vec![],
-        cause: Box::new(ServiceCause::Genai(GenaiFailure::HttpError(
-            GenaiFailureHttpError {
-                status: u32::from(status),
-                canonical_reason: reqwest::StatusCode::from_u16(status)
-                    .unwrap()
-                    .canonical_reason()
-                    .unwrap_or("")
-                    .into(),
-                body: body.into(),
-                headers: vec![],
-            },
-        ))),
+        cause: Box::new(ServiceCause::Genai(GenaiFailure::HttpError {
+            status: u32::from(status),
+            canonical_reason: reqwest::StatusCode::from_u16(status)
+                .unwrap()
+                .canonical_reason()
+                .unwrap_or("")
+                .into(),
+            body: body.into(),
+            headers: vec![],
+        })),
     }
 }

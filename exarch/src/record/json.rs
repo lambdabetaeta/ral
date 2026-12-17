@@ -10,7 +10,7 @@ use super::{
 use crate::card::{Diff, Hunk, Row};
 use crate::failure::{
     CredentialFailure, DecodeRefusal, ProviderRefusalCause, RecordingFailure,
-    RetryableProviderCause, SealSpellingFailure, ServiceFailure, TimestampParseFailure,
+    RetryableProviderCause, ServiceFailure,
 };
 use crate::provider::{CancelSite, CutShort, Limit, Refusal, Usage};
 use genai::chat::{

@@ -1,8 +1,8 @@
 //! Pure domain leaves beneath the record mirrors.
 use super::{
     Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeCause,
-    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, SealSpellingFailure, Serialize, Span,
-    Sum, TimestampParseFailure, UnknownField, Via, duplicate, length, missing,
+    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, Serialize, Span, Sum, UnknownField, Via,
+    duplicate, length, missing,
 };
 
 #[derive(Debug, Serialize)]
@@ -75,9 +75,7 @@ impl Mirror for RawSum {
             Ok(())
         } else {
             Err(DecodeFailure::new(DecodeCause::host(
-                &DecodeRefusal::SealSpelling(SealSpellingFailure {
-                    text: self.0.clone(),
-                }),
+                &DecodeRefusal::SealSpelling(self.0.clone()),
             )))
         }
     }
@@ -147,12 +145,10 @@ pub(crate) struct RawTimestamp(String);
 impl RawTimestamp {
     fn parse(&self) -> Result<jiff::Timestamp, DecodeFailure> {
         self.0.parse::<jiff::Timestamp>().map_err(|error| {
-            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Timestamp(
-                TimestampParseFailure {
-                    text: self.0.clone(),
-                    detail: error.to_string(),
-                },
-            )))
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Timestamp {
+                text: self.0.clone(),
+                detail: error.to_string(),
+            }))
         })
     }
 }

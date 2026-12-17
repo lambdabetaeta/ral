@@ -294,9 +294,13 @@ async fn failed_persistence_keeps_the_successor_and_retries_only_its_write() {
     state.make_dir(TOKEN_FILE).unwrap();
     request.reply.send(FRESH).unwrap();
     let error = refreshing.await.unwrap().unwrap_err();
-    assert!(
-        matches!(error.cause, CredentialCause::Store(ref store) if store.operation == CredentialStoreOperation::PersistFreshRotation)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Store {
+            operation: CredentialStoreOperation::PersistFreshRotation,
+            ..
+        }
+    ));
     assert_eq!(handle.snapshot().refresh_token, "r1");
     std::fs::remove_dir(state.path().join(TOKEN_FILE)).unwrap();
     write_all_at(&state, None, &[token()]).unwrap();
@@ -342,9 +346,13 @@ async fn a_refresh_that_was_never_submitted_leaves_the_account_usable() {
         crate::failure::ServiceOperation::RefreshRequest,
     );
     let error = retry_after(RefreshError::NotSubmitted(RefreshFailure::Service(cause))).await;
-    assert!(
-        matches!(error.cause, CredentialCause::Refresh(ref failure) if failure.outcome == RefreshOutcome::NotSubmitted)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Refresh {
+            outcome: RefreshOutcome::NotSubmitted,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -361,9 +369,13 @@ async fn a_refresh_the_issuer_rejected_leaves_the_account_usable() {
         cause: Box::new(crate::failure::ServiceCause::RefreshResponse(response)),
     };
     let error = retry_after(RefreshError::Rejected(RefreshFailure::Service(cause))).await;
-    assert!(
-        matches!(error.cause, CredentialCause::Refresh(ref failure) if failure.outcome == RefreshOutcome::Rejected)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Refresh {
+            outcome: RefreshOutcome::Rejected,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -378,9 +390,13 @@ async fn an_ambiguous_exchange_is_not_replayed() {
     // The issuer hangs up on a request it has fully received.
     drop(issuer.request().await.reply);
     let error = refreshing.await.unwrap().unwrap_err();
-    assert!(
-        matches!(error.cause, CredentialCause::Refresh(ref failure) if failure.outcome == RefreshOutcome::Ambiguous)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Refresh {
+            outcome: RefreshOutcome::Ambiguous,
+            ..
+        }
+    ));
     assert_eq!(
         credential(&handle),
         CredentialState::Live(Live::Uncertain(token()))
@@ -768,9 +784,13 @@ async fn unreadable_store_and_removed_account_have_distinct_preparation_causes()
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(error.cause, CredentialCause::Store(ref store) if store.operation == CredentialStoreOperation::Read)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Store {
+            operation: CredentialStoreOperation::Read,
+            ..
+        }
+    ));
     write_all_at(&state, None, &[]).unwrap();
     let error = handle
         .prepare_until(
@@ -796,7 +816,11 @@ async fn opening_the_lease_preserves_its_owned_file_cause() {
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(error.cause, CredentialCause::Store(ref store) if store.operation == CredentialStoreOperation::OpenLease)
-    );
+    assert!(matches!(
+        error.cause,
+        CredentialCause::Store {
+            operation: CredentialStoreOperation::OpenLease,
+            ..
+        }
+    ));
 }

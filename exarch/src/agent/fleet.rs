@@ -6,7 +6,7 @@ use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::agent::{Admission, AgentHandle, EngineLost, Factory};
 use crate::bus::Barrier;
 use crate::enquiry::check_name;
-use crate::failure::{AgentFailure, AgentFailureNameTaken, AgentNameFailure};
+use crate::failure::{AgentFailure, describe_invalid_agent_name};
 use crate::provider::{Bureau, Toolset, roles::Roles};
 use crate::record::AgentId;
 use ral_core::carrier::Severed;
@@ -304,13 +304,13 @@ impl Registry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unborn {
     NameTaken(String),
-    NameMalformed(AgentNameFailure),
+    NameMalformed(String),
 }
 impl Unborn {
     pub(crate) fn failure(self) -> AgentFailure {
         match self {
-            Self::NameTaken(name) => AgentFailure::NameTaken(AgentFailureNameTaken { name }),
-            Self::NameMalformed(cause) => AgentFailure::NameMalformed(cause),
+            Self::NameTaken(name) => AgentFailure::NameTaken(name),
+            Self::NameMalformed(name) => AgentFailure::NameMalformed(name),
         }
     }
 }
@@ -321,7 +321,7 @@ impl fmt::Display for Unborn {
                 f,
                 "an agent already bears the name '{name}': pick another, or wait for it to end. Names stay reserved through teardown; agents lists yours."
             ),
-            Self::NameMalformed(why) => f.write_str(&why.describe()),
+            Self::NameMalformed(name) => f.write_str(&describe_invalid_agent_name(name)),
         }
     }
 }

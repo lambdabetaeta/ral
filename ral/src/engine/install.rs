@@ -20,9 +20,7 @@ use ral_core::{ListRef, RegisterError, Shell, Value, View};
 
 use super::report_failed_load;
 use crate::protocol::enquiry::Enquiry;
-use crate::protocol::failure::{
-    PluginFailure, PluginFailureAlreadyLoaded, PluginFailureRepeatedHook,
-};
+use crate::protocol::failure::PluginFailure;
 use crate::protocol::manifest::{KeySpec, Manifest, keybinding_refusal, refusal};
 
 /// Why a manifest's shape needs no check here.
@@ -78,12 +76,10 @@ fn parse_hooks(plugin: &str, hooks: &Value) -> Result<(Vec<HookEvent>, Vec<Value
                 .parse::<HookEvent>()
                 .unwrap_or_else(|_| unreachable!("{TYPED}"));
             if events.contains(&event) {
-                return Err(refusal(PluginFailure::RepeatedHook(
-                    PluginFailureRepeatedHook {
-                        plugin: plugin.into(),
-                        event: <&str>::from(event).into(),
-                    },
-                )));
+                return Err(refusal(PluginFailure::RepeatedHook {
+                    plugin: plugin.into(),
+                    event: <&str>::from(event).into(),
+                }));
             }
             events.push(event);
             closures.push(payload.clone());
@@ -143,9 +139,7 @@ pub(crate) fn vet(
             let (manifest, (hook_closures, keybinding_closures, handlers)) = parse(value)?;
             let name = &manifest.name;
             if plugins.iter().any(|p| p.manifest.name == *name) {
-                return Err(refusal(PluginFailure::AlreadyLoaded(
-                    PluginFailureAlreadyLoaded { name: name.clone() },
-                )));
+                return Err(refusal(PluginFailure::AlreadyLoaded(name.clone())));
             }
             let named = |e: Error| e.with_context(format!("plugin '{name}'"));
             let defined = |handler: &str| {
@@ -270,9 +264,7 @@ fn settle(
 mod tests {
     use super::*;
     use crate::protocol::failure::{
-        BuiltinKeyAction, KeyNotationFailure, KeyNotationFailureShiftedCharacter,
-        KeybindingFailure, KeybindingFailureNotation, KeybindingFailureSequencePrefix,
-        KeybindingFailureUnguardedBuiltinShadow, RalFailure,
+        BuiltinKeyAction, KeyNotationFailure, KeybindingFailure, RalFailure,
     };
     use crate::repl::{PluginRuntime, ReplHost, line_run, lock};
     use crate::testkit::{booted, eval, in_temp, listing, prelude_runtime, unit_thunk};
@@ -312,10 +304,10 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            refusal(PluginFailure::RepeatedHook(PluginFailureRepeatedHook {
+            refusal(PluginFailure::RepeatedHook {
                 plugin: "p".into(),
                 event: "chpwd".into(),
-            }))
+            })
             .reason
         );
 
@@ -325,10 +317,7 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            refusal(PluginFailure::AlreadyLoaded(PluginFailureAlreadyLoaded {
-                name: "p".into(),
-            }))
-            .reason
+            refusal(PluginFailure::AlreadyLoaded("p".into())).reason
         );
 
         for list in [
@@ -359,15 +348,15 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            keybinding_refusal(KeybindingFailure::Notation(KeybindingFailureNotation {
+            keybinding_refusal(KeybindingFailure::Notation {
                 key: "shift-a".into(),
-                cause: KeyNotationFailure::ShiftedCharacter(KeyNotationFailureShiftedCharacter {
+                cause: KeyNotationFailure::ShiftedCharacter {
                     chord: "shift-a".into(),
                     character: "a".into(),
                     control: false,
                     alt: false,
-                }),
-            }))
+                },
+            })
             .reason
         );
         assert_eq!(error.context(), Some("plugin 'p'"));
@@ -615,12 +604,10 @@ mod tests {
             let err = parse_entry(&keybinding_entry(key, Guard::Always)).unwrap_err();
             assert_keybinding_refusal(
                 &err,
-                KeybindingFailure::UnguardedBuiltinShadow(
-                    KeybindingFailureUnguardedBuiltinShadow {
-                        key: key.into(),
-                        action,
-                    },
-                ),
+                KeybindingFailure::UnguardedBuiltinShadow {
+                    key: key.into(),
+                    action,
+                },
             );
             assert!(
                 err.reason
@@ -673,12 +660,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         for key in ["escape escape", "ctrl-alt-x y"] {
             let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();
-            assert_keybinding_refusal(
-                &err,
-                KeybindingFailure::SequencePrefix(KeybindingFailureSequencePrefix {
-                    key: key.into(),
-                }),
-            );
+            assert_keybinding_refusal(&err, KeybindingFailure::SequencePrefix(key.into()));
             assert!(
                 err.reason
                     .advice()
@@ -695,15 +677,15 @@ mod tests {
         let err = parse_entry(&keybinding_entry("shift-a", when("x"))).unwrap_err();
         assert_keybinding_refusal(
             &err,
-            KeybindingFailure::Notation(KeybindingFailureNotation {
+            KeybindingFailure::Notation {
                 key: "shift-a".into(),
-                cause: KeyNotationFailure::ShiftedCharacter(KeyNotationFailureShiftedCharacter {
+                cause: KeyNotationFailure::ShiftedCharacter {
                     chord: "shift-a".into(),
                     character: "a".into(),
                     control: false,
                     alt: false,
-                }),
-            }),
+                },
+            },
         );
         assert!(err.reason.advice().iter().any(|hint| hint.contains("'A'")));
         parse_entry(&keybinding_entry("shift-f5", Guard::Always)).unwrap();

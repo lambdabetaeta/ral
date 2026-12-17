@@ -313,9 +313,7 @@ mod tests {
         assert!(through.get() > first);
         recorder.assert_synced_through(through.get());
         let failure = before_request(None, None, &mut delta, &mut || {
-            Err(RecordingFailure::CellPoisoned(
-                crate::failure::RecordingFailureCellPoisoned { agent: 1u64.into() },
-            ))
+            Err(RecordingFailure::CellPoisoned(1u64.into()))
         })
         .unwrap_err();
         assert!(matches!(failure, ProviderError::Unavailable(_)));

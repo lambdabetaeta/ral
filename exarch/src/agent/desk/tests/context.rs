@@ -355,16 +355,16 @@ fn context_evict_refuses_a_note_that_is_not_one_short_line() {
             append_prompt_and_answer(log, "one", "answer");
             append_prompt_and_answer(log, "two", "answer");
         }
-        use crate::failure::{DecodeRefusal, NoteFailure, NoteFailureTooLong};
+        use crate::failure::{DecodeRefusal, NoteFailure};
         let long = "x".repeat(241);
         let cases = [
             ("", NoteFailure::Empty),
             (
                 long.as_str(),
-                NoteFailure::TooLong(NoteFailureTooLong {
+                NoteFailure::TooLong {
                     bytes: 241u64.into(),
                     limit: 240u64.into(),
-                }),
+                },
             ),
             ("line one\nline two", NoteFailure::Multiline),
             ("line one\rline two", NoteFailure::Multiline),
@@ -500,7 +500,7 @@ fn the_index_and_grep_name_items_by_span() {
 
 #[test]
 fn context_requests_keep_refusal_separate_from_recording_unavailability() {
-    use crate::failure::{ContextFailure, ContextFailureCurrentlyWritten, ExarchFailure};
+    use crate::failure::{ContextFailure, ExarchFailure};
     use ral_core::fact::Reason;
     with_desk(|desk, _| {
         let error = desk
@@ -556,7 +556,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
         assert_eq!(
             uncontextualized.reason,
             Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
-                ContextFailureCurrentlyWritten { turn: 3u64.into() }
+                3u64.into()
             )))
         );
         assert_eq!(uncontextualized.context(), None);
@@ -585,7 +585,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
-                    ContextFailureCurrentlyWritten { turn: 3u64.into() }
+                    3u64.into()
                 )))
             );
             assert_eq!(error.context(), Some(context));

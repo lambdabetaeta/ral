@@ -457,10 +457,10 @@ fn a_reader_reads_each_record_of_each_commit_and_refuses_a_stale_locus() {
     let refusal = reader.record(&beyond).unwrap_err();
     assert_eq!(
         refusal,
-        RecordReadFailure::MissingLocusRecord(RecordReadFailureMissingLocusRecord {
+        RecordReadFailure::MissingLocusRecord {
             commit: 1u64.into(),
             index: 3usize.into(),
-        })
+        }
     );
     let mut bytes = terminated(commit_line(&[error("prepended")]));
     bytes.extend(std::fs::read(&path).unwrap());
@@ -470,9 +470,7 @@ fn a_reader_reads_each_record_of_each_commit_and_refuses_a_stale_locus() {
         .unwrap_err();
     assert_eq!(
         refusal,
-        RecordReadFailure::LocusSealMismatch(RecordReadFailureLocusSealMismatch {
-            commit: commit.number().into(),
-        })
+        RecordReadFailure::LocusSealMismatch(commit.number().into())
     );
 }
 
@@ -490,9 +488,7 @@ fn a_reader_refuses_a_stale_range_before_parsing_its_records() {
         .unwrap_err();
     assert_eq!(
         refusal,
-        RecordReadFailure::LocusSealMismatch(RecordReadFailureLocusSealMismatch {
-            commit: commit.number().into(),
-        })
+        RecordReadFailure::LocusSealMismatch(commit.number().into())
     );
 }
 
@@ -649,10 +645,10 @@ fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
         assert!(fault.damaged());
         assert_eq!(
             fault.failure(),
-            RecordLineFailure::SealMismatch(RecordLineFailureSealMismatch {
+            RecordLineFailure::SealMismatch {
                 sealed: sealed.into(),
                 actual: Sum::of(b"false").to_string(),
-            })
+            }
         );
     }
 
@@ -681,10 +677,10 @@ fn locus_reader_reports_typed_records_only_after_both_seals_agree() {
     let mut reader = LocusReader::new(File::open(&path).unwrap());
     assert_eq!(
         reader.record(&locus).unwrap_err(),
-        RecordReadFailure::Line(RecordReadFailureLine {
+        RecordReadFailure::Line {
             commit: 7u64.into(),
             cause: expected,
-        })
+        }
     );
     let stale = Locus {
         sum: Sum::of(b"stale"),
@@ -692,9 +688,7 @@ fn locus_reader_reports_typed_records_only_after_both_seals_agree() {
     };
     assert_eq!(
         reader.record(&stale).unwrap_err(),
-        RecordReadFailure::LocusSealMismatch(RecordReadFailureLocusSealMismatch {
-            commit: 7u64.into(),
-        })
+        RecordReadFailure::LocusSealMismatch(7u64.into())
     );
 }
 
@@ -736,11 +730,11 @@ fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
             started,
         ))))
         .unwrap_err();
-    let RecordingFailure::Recording(recording) = failure.failure() else {
+    let RecordingFailure::Recording { stage, cause, .. } = failure.failure() else {
         panic!("append failure")
     };
-    assert_eq!(recording.stage, RecordingStage::Append);
-    let IoLeaf::JsonEncoding(cause) = recording.cause.leaf.as_ref() else {
+    assert_eq!(stage, RecordingStage::Append);
+    let IoLeaf::JsonEncoding(cause) = cause.leaf.as_ref() else {
         panic!("typed encoding cause")
     };
     assert_eq!(

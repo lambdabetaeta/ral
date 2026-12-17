@@ -16,11 +16,7 @@
 
 use super::{Commit, Cursor, Locus, NonEmpty, Publish, RECORD, Record, Recorded, Sum, Transient};
 use crate::app::now_unix_ms;
-use crate::failure::{
-    RecordLineFailure, RecordLineFailureSealMismatch, RecordReadFailure, RecordReadFailureLine,
-    RecordReadFailureLocusSealMismatch, RecordReadFailureMissingLocusRecord, RecordingFailure,
-    RecordingFailureCellPoisoned, RecordingFailureRecording, RecordingStage,
-};
+use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use ral_core::data::json::JsonRef;
 use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
@@ -54,12 +50,10 @@ impl Unsealed {
         match self {
             Self::Syntax(cause) => RecordLineFailure::JsonSyntax(cause.clone()),
             Self::Shape(cause) => RecordLineFailure::InvalidEnvelope(cause.clone()),
-            Self::Sum { sealed, actual } => {
-                RecordLineFailure::SealMismatch(RecordLineFailureSealMismatch {
-                    sealed: sealed.clone(),
-                    actual: actual.to_string(),
-                })
-            }
+            Self::Sum { sealed, actual } => RecordLineFailure::SealMismatch {
+                sealed: sealed.clone(),
+                actual: actual.to_string(),
+            },
             Self::Records(cause) => RecordLineFailure::InvalidRecords(cause.clone()),
         }
     }
@@ -187,7 +181,7 @@ impl Unavailable {
                 record,
                 cause,
                 syncing,
-            } => RecordingFailure::Recording(RecordingFailureRecording {
+            } => RecordingFailure::Recording {
                 record: record.as_ref().map(ral_core::path::shown),
                 stage: if *syncing {
                     RecordingStage::Sync
@@ -195,12 +189,8 @@ impl Unavailable {
                     RecordingStage::Append
                 },
                 cause: ral_core::io::failure(cause),
-            }),
-            Failure::CellPoisoned(agent) => {
-                RecordingFailure::CellPoisoned(RecordingFailureCellPoisoned {
-                    agent: agent.get().into(),
-                })
-            }
+            },
+            Failure::CellPoisoned(agent) => RecordingFailure::CellPoisoned(agent.get().into()),
         }
     }
 
@@ -831,11 +821,9 @@ impl LocusReader {
             .iter()
             .nth(index)
             .map(Recorded::value)
-            .ok_or_else(|| {
-                RecordReadFailure::MissingLocusRecord(RecordReadFailureMissingLocusRecord {
-                    commit: number.into(),
-                    index: index.into(),
-                })
+            .ok_or_else(|| RecordReadFailure::MissingLocusRecord {
+                commit: number.into(),
+                index: index.into(),
             })
     }
 
@@ -854,17 +842,13 @@ impl LocusReader {
         match buf.strip_suffix(b"\n").map(unseal) {
             Some(Ok(line)) if line.sum == locus.sum() => {
                 commit_of(line.sum, line.body(), number, bytes).map_err(|fault| {
-                    RecordReadFailure::Line(RecordReadFailureLine {
+                    RecordReadFailure::Line {
                         commit: number.into(),
                         cause: fault.failure(),
-                    })
+                    }
                 })
             }
-            _ => Err(RecordReadFailure::LocusSealMismatch(
-                RecordReadFailureLocusSealMismatch {
-                    commit: number.into(),
-                },
-            )),
+            _ => Err(RecordReadFailure::LocusSealMismatch(number.into())),
         }
     }
 }

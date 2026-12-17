@@ -412,11 +412,7 @@ fn a_poisoned_cell_latches_an_actionable_failure_and_refuses_posts() {
     let failure = address.transact(|_| ()).unwrap_err();
     assert_eq!(
         failure.failure(),
-        crate::failure::RecordingFailure::CellPoisoned(
-            crate::failure::RecordingFailureCellPoisoned {
-                agent: address.0.id.get().into()
-            },
-        )
+        crate::failure::RecordingFailure::CellPoisoned(address.0.id.get().into())
     );
     assert!(address.status().is_err());
     assert!(!address.is_live());

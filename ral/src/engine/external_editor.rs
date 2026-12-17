@@ -18,8 +18,7 @@ use ral_core::{RegisterError, Shell, Value};
 
 use crate::protocol::EDITOR_HOOK;
 use crate::protocol::failure::{
-    EditorFailure, EditorFailureDraft, EditorFailureWorkspace, EditorWorkspaceFailure,
-    EditorWorkspaceFailureExpectedRegularFile, EditorWorkspaceStep, RalFailure,
+    EditorFailure, EditorWorkspaceFailure, EditorWorkspaceStep, RalFailure,
 };
 
 const NAME: &str = "_external-editor";
@@ -57,11 +56,11 @@ fn failure(cause: EditorFailure) -> Break {
 }
 
 fn workspace_io(step: EditorWorkspaceStep, path: Option<String>, source: &io::Error) -> Break {
-    failure(EditorFailure::Workspace(EditorFailureWorkspace {
+    failure(EditorFailure::Workspace {
         step,
         path,
         cause: EditorWorkspaceFailure::Io(ral_core::io::failure(source)),
-    }))
+    })
 }
 
 fn path_failure(source: &ral_core::path::NotUtf8) -> Break {
@@ -97,10 +96,10 @@ struct Workspace {
 impl Workspace {
     fn create(shell: &mut Shell, text: &str) -> Settled<Self> {
         let bytes = admit_draft(text).map_err(|cause| {
-            failure(EditorFailure::Draft(EditorFailureDraft {
+            failure(EditorFailure::Draft {
                 operation: DraftOperation::Write,
                 cause,
-            }))
+            })
         })?;
         let temp_path = ral_core::host::temp_dir();
         let temp = ral_core::path::utf8(&temp_path).map_err(|e| path_failure(&e))?;
@@ -229,13 +228,13 @@ impl Workspace {
             .into_dir()
             .map_err(|target| {
                 let path = quote_native(target.real().as_path().as_os_str());
-                failure(EditorFailure::Workspace(EditorFailureWorkspace {
+                failure(EditorFailure::Workspace {
                     step: EditorWorkspaceStep::InspectBuffer,
                     path: Some(path.clone()),
                     cause: EditorWorkspaceFailure::Io(IoCause::new(IoLeaf::Path(
                         PathIoLeaf::NotDirectory(path),
                     ))),
-                }))
+                })
             })?;
         let target = directory
             .locate(&self.file, LeafMode::NoFollow)
@@ -254,15 +253,13 @@ impl Workspace {
             })?;
         let target = shell.judge::<Reading>(target)?;
         if target.stat().is_none_or(|stat| stat.kind != Kind::File) {
-            return Err(failure(EditorFailure::Workspace(EditorFailureWorkspace {
+            return Err(failure(EditorFailure::Workspace {
                 step: EditorWorkspaceStep::InspectBuffer,
                 path: Some(quote_native(target.real().as_path().as_os_str())),
                 cause: EditorWorkspaceFailure::ExpectedRegularFile(
-                    EditorWorkspaceFailureExpectedRegularFile {
-                        found: target.stat().map(|stat| stat.kind),
-                    },
+                    target.stat().map(|stat| stat.kind),
                 ),
-            })));
+            }));
         }
         let file = target.read().map_err(|e| {
             workspace_io(
@@ -272,10 +269,10 @@ impl Workspace {
             )
         })?;
         read_draft(file).map_err(|cause| {
-            failure(EditorFailure::Draft(EditorFailureDraft {
+            failure(EditorFailure::Draft {
                 operation: DraftOperation::Read,
                 cause,
-            }))
+            })
         })
     }
 }
@@ -327,14 +324,12 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Draft(
-                EditorFailureDraft {
-                    operation: DraftOperation::Write,
-                    cause: ral_core::fact::DraftFailure::TooLarge {
-                        limit: ral_core::external_editor::MAX_DRAFT_BYTES.into(),
-                    },
-                }
-            )))
+            Reason::host(&RalFailure::Editor(EditorFailure::Draft {
+                operation: DraftOperation::Write,
+                cause: ral_core::fact::DraftFailure::TooLarge {
+                    limit: ral_core::external_editor::MAX_DRAFT_BYTES.into(),
+                },
+            }))
         );
     }
 
@@ -531,15 +526,13 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Draft(
-                EditorFailureDraft {
-                    operation: DraftOperation::Read,
-                    cause: ral_core::fact::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
-                        valid_up_to: 0_usize.into(),
-                        error_len: Some(1_usize.into()),
-                    }),
-                }
-            )))
+            Reason::host(&RalFailure::Editor(EditorFailure::Draft {
+                operation: DraftOperation::Read,
+                cause: ral_core::fact::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
+                    valid_up_to: 0_usize.into(),
+                    error_len: Some(1_usize.into()),
+                }),
+            }))
         );
         workspace.finish(&mut shell, Ok(())).unwrap();
     }
@@ -667,17 +660,11 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Workspace(
-                EditorFailureWorkspace {
-                    step: EditorWorkspaceStep::InspectBuffer,
-                    path: Some(quote_native(OsStr::new(&path))),
-                    cause: EditorWorkspaceFailure::ExpectedRegularFile(
-                        EditorWorkspaceFailureExpectedRegularFile {
-                            found: Some(Kind::Symlink),
-                        }
-                    ),
-                }
-            )))
+            Reason::host(&RalFailure::Editor(EditorFailure::Workspace {
+                step: EditorWorkspaceStep::InspectBuffer,
+                path: Some(quote_native(OsStr::new(&path))),
+                cause: EditorWorkspaceFailure::ExpectedRegularFile(Some(Kind::Symlink)),
+            }))
         );
         workspace.finish(&mut shell, Ok(())).unwrap();
         assert_eq!(

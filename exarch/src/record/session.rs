@@ -16,10 +16,7 @@ use super::{
     Record, Recorded, Role, Schedules, Selected, Started, ToolResult, Transcript, Unavailable,
     Voice,
 };
-use crate::failure::{
-    ContextFailure, ContextFailureAssistantRole, ContextOperation, ExarchFailure,
-    ProviderMessageRole,
-};
+use crate::failure::{ContextFailure, ContextOperation, ExarchFailure, ProviderMessageRole};
 use crate::record::AgentId;
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::error::Error;
@@ -543,13 +540,11 @@ impl AgentLog {
         }
         if message.role != ChatRole::Assistant {
             return Err(Uncommitted::Refused(ContextFailure::AssistantRole(
-                ContextFailureAssistantRole {
-                    found: match message.role {
-                        ChatRole::System => ProviderMessageRole::System,
-                        ChatRole::User => ProviderMessageRole::User,
-                        ChatRole::Assistant => ProviderMessageRole::Assistant,
-                        ChatRole::Tool => ProviderMessageRole::Tool,
-                    },
+                match message.role {
+                    ChatRole::System => ProviderMessageRole::System,
+                    ChatRole::User => ProviderMessageRole::User,
+                    ChatRole::Assistant => ProviderMessageRole::Assistant,
+                    ChatRole::Tool => ProviderMessageRole::Tool,
                 },
             )));
         }

@@ -1,10 +1,7 @@
 use super::render::render_eviction;
 use super::table::holder;
 use super::*;
-use crate::failure::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureStraddledEviction,
-    ContextFailureWithdrawn, WithdrawalEvidence,
-};
+use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
     AgentId, AgentLog, GrepHit, Inherited, RECORD, Seq, ToolResult, Voice, fixture_dir,
 };
@@ -388,10 +385,10 @@ fn a_run_cutting_an_eviction_is_refused() {
     for (from, to) in [(4, 5), (2, 3)] {
         assert_eq!(
             context.resolve_cut(span(from, to)).unwrap_err(),
-            ContextFailure::StraddledEviction(ContextFailureStraddledEviction {
+            ContextFailure::StraddledEviction {
                 requested: span(from, to).into(),
                 covering: span(3, 4).into()
-            })
+            }
         );
     }
 }
@@ -499,10 +496,10 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
     );
     assert_eq!(
         context.rewindable(6).unwrap_err(),
-        ContextFailure::StraddledEviction(ContextFailureStraddledEviction {
+        ContextFailure::StraddledEviction {
             requested: span(6, 6).into(),
             covering: span(5, 6).into()
-        })
+        }
     );
     assert!(matches!(
         step(&mut context, Transcript::Rewound { anchor: 2 }),
@@ -529,10 +526,10 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
     assert!(context.token_measure_is_stale(0));
     assert_eq!(
         context.rewindable(6).unwrap_err(),
-        ContextFailure::Withdrawn(ContextFailureWithdrawn {
+        ContextFailure::Withdrawn {
             turn: 6u64.into(),
             evidence: WithdrawalEvidence::EarliestRetained(1u64.into())
-        })
+        }
     );
     context
         .rewindable(1)
@@ -548,10 +545,10 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
     assert_eq!(context.next_id(), 7);
     assert_eq!(
         context.rewindable(1).unwrap_err(),
-        ContextFailure::Withdrawn(ContextFailureWithdrawn {
+        ContextFailure::Withdrawn {
             turn: 1u64.into(),
             evidence: WithdrawalEvidence::NothingRetained
-        })
+        }
     );
     for (anchor, said) in [(1, "already withdrawn"), (9, "never recorded")] {
         assert!(
@@ -765,7 +762,7 @@ fn a_cut_refuses_the_unclosed_turn() {
     context.state = State::AwaitingAssistantAfterUser;
     assert_eq!(
         context.resolve_cut(span(2, 2)).unwrap_err(),
-        ContextFailure::CurrentlyWritten(ContextFailureCurrentlyWritten { turn: 2u64.into() })
+        ContextFailure::CurrentlyWritten(2u64.into())
     );
     assert_eq!(
         context.resolve_cut(span(9, 9)).unwrap_err(),
@@ -984,10 +981,17 @@ fn an_unreadable_parent_refuses_the_link_and_changes_nothing() {
     };
     let named = sessions.path().join(source.to_string()).join(RECORD);
     assert!(
-        matches!(error, ContextFailure::ReadBack(ref failure)
-        if failure.turn == 1u64.into() && failure.source == source.get().into()
-            && failure.record == ral_core::text::quote_native(named.as_os_str())
-            && matches!(failure.cause, crate::failure::RecordReadFailure::Io(_))),
+        matches!(
+            &error,
+            ContextFailure::ReadBack {
+                turn,
+                source: actual_source,
+                record,
+                cause: crate::failure::RecordReadFailure::Io(_),
+            } if *turn == 1u64.into()
+                && *actual_source == source.get().into()
+                && *record == ral_core::text::quote_native(named.as_os_str())
+        ),
         "{error:?}"
     );
     assert_eq!(context.log_len(), 0);

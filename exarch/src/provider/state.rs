@@ -272,7 +272,7 @@ mod tests {
     /// A via the flag would refuse is refused in the file too, at its field.
     #[test]
     fn a_saved_via_is_checked_as_the_flag_is() {
-        use crate::failure::{ViaFailure, ViaFailureDuplicateTag};
+        use crate::failure::ViaFailure;
         use ral_core::fact::{DataStep, OwnJsonCause};
         use ral_core::own::OwnError;
         let dir = tmp_dir();
@@ -288,7 +288,7 @@ mod tests {
         else {
             panic!("a repeated tag is a decode failure");
         };
-        let repeated = ViaFailure::DuplicateTag(ViaFailureDuplicateTag { tag: "a".into() });
+        let repeated = ViaFailure::DuplicateTag("a".into());
         assert_eq!(Via::parse("a,a"), Err(repeated.describe()));
         assert_eq!(
             *failure.cause,

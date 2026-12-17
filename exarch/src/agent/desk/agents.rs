@@ -7,11 +7,7 @@ use crate::agent::{Agent, Body};
 use crate::bus::{AgentMessage, Input, Refused};
 use crate::enquiry::{Deposit, Message, Name, Selection, Start};
 use crate::failure::{
-    AgentFailure, AgentFailureEnded, AgentFailureNoLiveAgent, AgentFailureNotDescendant,
-    AgentFailureNotOwned, AgentFailureQueuedUnsynced, AgentFailureReplyAbsent,
-    AgentFailureReplyFailed, AgentFailureReplyPending, AgentFailureReplyStopped,
-    AgentFailureReplyUnavailable, AgentFailureResting, AgentFailureSelfMessage, EngineCause,
-    EngineFailure, EngineStep, ExarchFailure, HelperFailure,
+    AgentFailure, EngineCause, EngineFailure, EngineStep, ExarchFailure, HelperFailure,
 };
 use crate::provider::Provider;
 use crate::record::{Born, ChildFailure, ChildStatus, Memory};
@@ -68,10 +64,12 @@ impl ExarchDesk {
         let s = &self.call;
         match model {
             Selection::Inherit => Ok(body.client.clone()),
-            Selection::Role(name) => s.fleet.launch.roles.get(name).map_err(|why| {
-                agent_failure(AgentFailure::UnknownProviderRole(why))
-                    .with_context("exarch-agents `start")
-            }),
+            Selection::Role(name) => s
+                .fleet
+                .launch
+                .roles
+                .get(name)
+                .map_err(|why| agent_failure(why).with_context("exarch-agents `start")),
         }
     }
 
@@ -178,9 +176,7 @@ impl ExarchDesk {
                     };
                     Ok(Said::new(text.clone(), text))
                 }
-                None => Err(AgentFailure::NotDescendant(AgentFailureNotDescendant {
-                    name: name.into(),
-                })),
+                None => Err(AgentFailure::NotDescendant(name.into())),
             },
         };
         self.conclude(&body, DeskAct::Stop, name, verdict)
@@ -201,9 +197,7 @@ impl ExarchDesk {
                 };
                 Ok(Said::new("", format!("agent '{name}' {outcome}")))
             }
-            None => Err(AgentFailure::NotOwned(AgentFailureNotOwned {
-                name: name.into(),
-            })),
+            None => Err(AgentFailure::NotOwned(name.into())),
         };
         self.conclude(&body, DeskAct::Dismiss, name, verdict)
     }
@@ -212,28 +206,18 @@ impl ExarchDesk {
         let body = self.loan.get().ok_or_else(no_desk)?;
         let call = &self.call;
         let verdict = match call.fleet.registry.resolve(&name) {
-            None => Err(AgentFailure::NoLiveAgent(AgentFailureNoLiveAgent {
-                name: name.clone(),
-            })),
-            Some(to) if to.id() == call.handle.id() => {
-                Err(AgentFailure::SelfMessage(AgentFailureSelfMessage {
-                    name: name.clone(),
-                }))
-            }
+            None => Err(AgentFailure::NoLiveAgent(name.clone())),
+            Some(to) if to.id() == call.handle.id() => Err(AgentFailure::SelfMessage(name.clone())),
             Some(to) => {
                 let said = Said::new(text.clone(), format!("sent message to agent '{name}'"));
                 match to.message(&call.handle, text) {
                     Ok(()) => Ok(said),
-                    Err(Refused::Ended) => Err(AgentFailure::Ended(AgentFailureEnded {
-                        name: name.clone(),
-                    })),
+                    Err(Refused::Ended) => Err(AgentFailure::Ended(name.clone())),
                     Err(Refused::Unsynced(why)) => {
-                        let error = agent_failure(AgentFailure::QueuedUnsynced(
-                            AgentFailureQueuedUnsynced {
-                                name: name.clone(),
-                                cause: why.failure(),
-                            },
-                        ));
+                        let error = agent_failure(AgentFailure::QueuedUnsynced {
+                            name: name.clone(),
+                            cause: why.failure(),
+                        });
                         let message = error.plain();
                         call.commit_act(
                             &body,
@@ -250,10 +234,10 @@ impl ExarchDesk {
                     Err(Refused::Resting) => {
                         let parent = to.parent().expect("a resting helper has a parent");
                         let parent = &parent.0.name;
-                        Err(AgentFailure::Resting(AgentFailureResting {
+                        Err(AgentFailure::Resting {
                             name: name.clone(),
                             parent: parent.clone(),
-                        }))
+                        })
                     }
                 }
             }
@@ -315,32 +299,24 @@ impl ExarchDesk {
     pub(super) fn agent_read(&self, name: String) -> Result<FOValue, Error> {
         let body = self.loan.get().ok_or_else(no_desk)?;
         let content = match body.nursery.named(&name) {
-            None => Err(agent_failure(AgentFailure::NotOwned(
-                AgentFailureNotOwned { name: name.clone() },
-            ))),
+            None => Err(agent_failure(AgentFailure::NotOwned(name.clone()))),
             Some(helper) => {
                 let live = helper.is_live();
                 match helper.status() {
-                    Err(why) => Err(agent_failure(AgentFailure::ReplyUnavailable(
-                        AgentFailureReplyUnavailable {
-                            name: name.clone(),
-                            cause: why.failure(),
-                        },
-                    ))),
-                    Ok(status) if live && status.reply_pending() => Err(agent_failure(
-                        AgentFailure::ReplyPending(AgentFailureReplyPending { name: name.clone() }),
-                    )),
+                    Err(why) => Err(agent_failure(AgentFailure::ReplyUnavailable {
+                        name: name.clone(),
+                        cause: why.failure(),
+                    })),
+                    Ok(status) if live && status.reply_pending() => {
+                        Err(agent_failure(AgentFailure::ReplyPending(name.clone())))
+                    }
                     Ok(status) => match status.report {
                         Some(ChildStatus::Replied(reply)) => Ok(reply),
                         Some(ChildStatus::Failed(failure)) => Err(reply_failure(&name, failure)),
                         Some(ChildStatus::Stopped) => {
-                            Err(agent_failure(AgentFailure::ReplyStopped(
-                                AgentFailureReplyStopped { name: name.clone() },
-                            )))
+                            Err(agent_failure(AgentFailure::ReplyStopped(name.clone())))
                         }
-                        None => Err(agent_failure(AgentFailure::ReplyAbsent(
-                            AgentFailureReplyAbsent { name: name.clone() },
-                        ))),
+                        None => Err(agent_failure(AgentFailure::ReplyAbsent(name.clone()))),
                     },
                 }
             }
@@ -382,8 +358,8 @@ fn reply_failure(name: &str, failure: ChildFailure) -> Error {
         ChildFailure::Cause(cause) => cause,
         ChildFailure::Panicked(_) => HelperFailure::Panicked,
     };
-    agent_failure(AgentFailure::ReplyFailed(AgentFailureReplyFailed {
+    agent_failure(AgentFailure::ReplyFailed {
         name: name.into(),
-        cause,
-    }))
+        cause: Box::new(cause),
+    })
 }

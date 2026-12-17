@@ -4,19 +4,19 @@ use super::ServiceFailure;
 use serde_json::{Map, Value};
 
 impl ServiceFailure {
-    pub const BODY_DETAIL_CAP: usize = 200;
+    pub(crate) const BODY_DETAIL_CAP: usize = 200;
 
-    pub fn response_error_object(body: &Value) -> Option<&Map<String, Value>> {
+    pub(crate) fn response_error_object(body: &Value) -> Option<&Map<String, Value>> {
         body.get("error")
             .and_then(Value::as_object)
             .or_else(|| body.as_object())
     }
 
-    pub fn response_message(body: &Value) -> Option<&str> {
+    pub(crate) fn response_message(body: &Value) -> Option<&str> {
         Self::response_error_object(body)?.get("message")?.as_str()
     }
 
-    pub fn response_body(body: Value) -> Value {
+    pub(crate) fn response_body(body: Value) -> Value {
         let Some(metadata) = Self::response_error_object(&body).and_then(|o| o.get("metadata"))
         else {
             return body;
@@ -45,7 +45,7 @@ impl ServiceFailure {
     }
 
     /// Normalize line boundaries before capping, including parsed messages.
-    pub fn response_summary(text: &str) -> String {
+    pub(crate) fn response_summary(text: &str) -> String {
         let mut chars = text
             .split(['\r', '\n'])
             .map(str::trim)
@@ -63,7 +63,7 @@ impl ServiceFailure {
         }
     }
 
-    pub fn response_detail(body: &str) -> String {
+    pub(crate) fn response_detail(body: &str) -> String {
         let trimmed = body.trim();
         let parsed = serde_json::from_str::<Value>(body)
             .ok()

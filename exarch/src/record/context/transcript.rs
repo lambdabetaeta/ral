@@ -9,9 +9,7 @@ use super::{
     Body, Context, ItemKind, Linked, Location, Pointer, Span, Turn, chat_messages,
     not_recorded_refusal_turn,
 };
-use crate::failure::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureReadBack, RecordReadFailure,
-};
+use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
 use crate::record::{
@@ -311,9 +309,7 @@ impl Context {
                 return Err(not_recorded_refusal_turn(id, self.reach()));
             }
             if self.unclosed_turn() == Some(id) {
-                return Err(ContextFailure::CurrentlyWritten(
-                    ContextFailureCurrentlyWritten { turn: id.into() },
-                ));
+                return Err(ContextFailure::CurrentlyWritten(id.into()));
             }
         }
         Ok(named.into_iter().collect())
@@ -562,10 +558,10 @@ fn read_back_refusal(
     path: &std::path::Path,
     cause: RecordReadFailure,
 ) -> ContextFailure {
-    ContextFailure::ReadBack(ContextFailureReadBack {
+    ContextFailure::ReadBack {
         turn: turn.into(),
         source: source.get().into(),
         record: ral_core::text::quote_native(path.as_os_str()),
         cause,
-    })
+    }
 }

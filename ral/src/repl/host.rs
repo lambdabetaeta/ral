@@ -371,10 +371,7 @@ mod tests {
     }
     #[test]
     fn plugin_notifications_keep_lifecycle_and_keybinding_facts() {
-        use crate::protocol::failure::{
-            KeyNotationFailure, KeybindingFailure, KeybindingFailureNotation, PluginFailure,
-            PluginFailureAlreadyLoaded,
-        };
+        use crate::protocol::failure::{KeyNotationFailure, KeybindingFailure, PluginFailure};
         use crate::protocol::manifest::{KeySpec, Manifest};
         use ral_core::shell::runtime::Guard;
         let host = ReplHost::new(Arc::default());
@@ -394,7 +391,7 @@ mod tests {
         assert_eq!(
             error.reason,
             Reason::host(&RalFailure::Plugin(PluginFailure::AlreadyLoaded(
-                PluginFailureAlreadyLoaded { name: "p".into() }
+                "p".into()
             )))
         );
         let error = host
@@ -412,12 +409,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::host(&RalFailure::Keybinding(KeybindingFailure::Notation(
-                KeybindingFailureNotation {
-                    key: String::new(),
-                    cause: KeyNotationFailure::Empty,
-                }
-            )))
+            Reason::host(&RalFailure::Keybinding(KeybindingFailure::Notation {
+                key: String::new(),
+                cause: KeyNotationFailure::Empty,
+            }))
         );
         assert_eq!(
             super::super::plugin::lock(&host.runtime)

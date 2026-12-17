@@ -16,11 +16,8 @@ use crate::bus::AgentAddress;
 use crate::bus::{ScheduleId, Txn, WeakAgentAddress};
 use crate::clock;
 use crate::failure::{
-    CronCause, CronCauseField, CronCauseFieldCount, CronFailure, CronField, CronFieldCause,
-    CronFieldCauseDescendingRange, CronFieldCauseInvalidStep, CronFieldCauseOutOfRange,
-    CronFieldCauseUnknownValue, DurationCause, DurationCauseInvalidCount, DurationCauseUnknownUnit,
-    DurationFailure, ScheduleFailure, ScheduleFailureDuplicateLiveLabel,
-    ScheduleFailureNoFutureOccurrence, ScheduleFailureRecording,
+    CronCause, CronFailure, CronField, CronFieldCause, DurationCause, DurationFailure,
+    ScheduleFailure,
 };
 use crate::record::{Schedule, Unavailable};
 use jiff::civil::DateTime;
@@ -93,19 +90,17 @@ impl CronSchedule {
         if fields.len() != 5 {
             return Err(CronFailure {
                 expression: expr.into(),
-                cause: CronCause::FieldCount(CronCauseFieldCount {
-                    got: fields.len().into(),
-                }),
+                cause: CronCause::FieldCount(fields.len().into()),
             });
         }
         let parse = |index: usize, field: CronField, min: u8, max: u8, names: &[(&str, u8)]| {
             parse_field(fields[index], min, max, names).map_err(|cause| CronFailure {
                 expression: expr.into(),
-                cause: CronCause::Field(CronCauseField {
+                cause: CronCause::Field {
                     field,
                     specification: fields[index].into(),
                     cause,
-                }),
+                },
             })
         };
         let minute = parse(0, CronField::Minute, 0, 59, &[])?;
@@ -205,11 +200,9 @@ fn parse_field(spec: &str, min: u8, max: u8, names: &[(&str, u8)]) -> Result<u64
     for part in spec.split(',') {
         let (range, step) = match part.split_once('/') {
             Some((r, s)) => {
-                let step: u8 = s.parse().map_err(|error| {
-                    CronFieldCause::InvalidStep(CronFieldCauseInvalidStep {
-                        text: s.into(),
-                        fault: number_fault(&error),
-                    })
+                let step: u8 = s.parse().map_err(|error| CronFieldCause::InvalidStep {
+                    text: s.into(),
+                    fault: number_fault(&error),
                 })?;
                 if step == 0 {
                     return Err(CronFieldCause::ZeroStep);
@@ -228,13 +221,11 @@ fn parse_field(spec: &str, min: u8, max: u8, names: &[(&str, u8)]) -> Result<u64
             if part.contains('/') { (v, max) } else { (v, v) }
         };
         if lo > hi {
-            return Err(CronFieldCause::DescendingRange(
-                CronFieldCauseDescendingRange {
-                    range: range.into(),
-                    from: lo,
-                    to: hi,
-                },
-            ));
+            return Err(CronFieldCause::DescendingRange {
+                range: range.into(),
+                from: lo,
+                to: hi,
+            });
         }
         let mut v = lo;
         loop {
@@ -259,19 +250,17 @@ fn resolve(tok: &str, min: u8, max: u8, names: &[(&str, u8)]) -> Result<u8, Cron
             .iter()
             .find(|(name, _)| *name == lower)
             .map(|(_, n)| *n)
-            .ok_or_else(|| {
-                CronFieldCause::UnknownValue(CronFieldCauseUnknownValue {
-                    token: tok.into(),
-                    offered: names.iter().map(|(name, _)| (*name).into()).collect(),
-                })
+            .ok_or_else(|| CronFieldCause::UnknownValue {
+                token: tok.into(),
+                offered: names.iter().map(|(name, _)| (*name).into()).collect(),
             })?
     };
     if v < min || v > max {
-        return Err(CronFieldCause::OutOfRange(CronFieldCauseOutOfRange {
+        return Err(CronFieldCause::OutOfRange {
             token: tok.into(),
             minimum: min,
             maximum: max,
-        }));
+        });
     }
     Ok(v)
 }
@@ -362,10 +351,10 @@ pub fn parse_duration(s: &str) -> Result<Duration, DurationFailure> {
             .ok_or_else(|| failure(DurationCause::MissingUnit))?,
     );
     let n: u64 = num.parse().map_err(|error| {
-        failure(DurationCause::InvalidCount(DurationCauseInvalidCount {
+        failure(DurationCause::InvalidCount {
             text: num.into(),
             fault: number_fault(&error),
-        }))
+        })
     })?;
     let mult: u64 = match unit.trim() {
         "s" => 1,
@@ -373,9 +362,7 @@ pub fn parse_duration(s: &str) -> Result<Duration, DurationFailure> {
         "h" => 3600,
         "d" => 86_400,
         other => {
-            return Err(failure(DurationCause::UnknownUnit(
-                DurationCauseUnknownUnit { unit: other.into() },
-            )));
+            return Err(failure(DurationCause::UnknownUnit(other.into())));
         }
     };
     let secs = n
@@ -484,11 +471,9 @@ impl ScheduleRegistry {
         label: String,
     ) -> Result<ScheduleReceipt, ScheduleFailure> {
         let now = Timestamp::now();
-        let next = trigger.next_after(now).ok_or_else(|| {
-            ScheduleFailure::NoFutureOccurrence(ScheduleFailureNoFutureOccurrence {
-                trigger: trigger.describe(),
-            })
-        })?;
+        let next = trigger
+            .next_after(now)
+            .ok_or_else(|| ScheduleFailure::NoFutureOccurrence(trigger.describe()))?;
         let schedule = Schedule {
             prompt,
             trigger: trigger.describe(),
@@ -496,16 +481,15 @@ impl ScheduleRegistry {
             next_unix_ms: unix_ms(next),
             fires: 0,
         };
-        if !txn.schedule(label.clone(), schedule).map_err(|why| {
-            ScheduleFailure::Recording(ScheduleFailureRecording {
+        if !txn
+            .schedule(label.clone(), schedule)
+            .map_err(|why| ScheduleFailure::Recording {
                 label: Some(label.clone()),
                 trigger: Some(trigger.describe()),
                 cause: why.failure(),
-            })
-        })? {
-            return Err(ScheduleFailure::DuplicateLiveLabel(
-                ScheduleFailureDuplicateLiveLabel { label },
-            ));
+            })?
+        {
+            return Err(ScheduleFailure::DuplicateLiveLabel(label));
         }
         let id = ScheduleId::new(self.next_id);
         self.next_id += 1;
@@ -826,12 +810,7 @@ mod tests {
             "nightly",
         )
         .expect_err("a duplicate label must be refused");
-        assert_eq!(
-            err,
-            ScheduleFailure::DuplicateLiveLabel(ScheduleFailureDuplicateLiveLabel {
-                label: "nightly".into()
-            })
-        );
+        assert_eq!(err, ScheduleFailure::DuplicateLiveLabel("nightly".into()));
         assert_eq!(listed(&mailbox).len(), 1);
     }
 
@@ -1585,22 +1564,19 @@ mod tests {
             ("20", DurationCause::MissingUnit),
             (
                 "h",
-                DurationCause::InvalidCount(DurationCauseInvalidCount {
+                DurationCause::InvalidCount {
                     text: String::new(),
                     fault: NumberFault::Syntax,
-                }),
+                },
             ),
             (
                 "18446744073709551616s",
-                DurationCause::InvalidCount(DurationCauseInvalidCount {
+                DurationCause::InvalidCount {
                     text: "18446744073709551616".into(),
                     fault: NumberFault::OutOfRange,
-                }),
+                },
             ),
-            (
-                "2x",
-                DurationCause::UnknownUnit(DurationCauseUnknownUnit { unit: "x".into() }),
-            ),
+            ("2x", DurationCause::UnknownUnit("x".into())),
             ("0s", DurationCause::Zero),
             ("18446744073709551615d", DurationCause::Overflow),
         ] {
@@ -1637,9 +1613,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error,
-            ScheduleFailure::NoFutureOccurrence(ScheduleFailureNoFutureOccurrence {
-                trigger: format!("after {}", fmt_duration(Duration::MAX)),
-            })
+            ScheduleFailure::NoFutureOccurrence(format!("after {}", fmt_duration(Duration::MAX)))
         );
         assert!(registry.by_label.is_empty());
         assert!(mailbox.transact(|txn| txn.schedules().is_empty()).unwrap());

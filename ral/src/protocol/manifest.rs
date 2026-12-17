@@ -1,11 +1,7 @@
 //! A plugin's manifest as the engine tells the host, and the keybinding
 //! validation both ends run (SPEC §15.5).
 
-use super::failure::{
-    KeybindingFailure, KeybindingFailureGuardRegex, KeybindingFailureNotation,
-    KeybindingFailureReservedAction, KeybindingFailureSequencePrefix,
-    KeybindingFailureUnguardedBuiltinShadow, PluginFailure, RalFailure,
-};
+use super::failure::{KeybindingFailure, PluginFailure, RalFailure};
 use super::keys::{CTRL_X, KeyChord, builtin_action, parse_key_notation, reserved_action};
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -57,45 +53,39 @@ impl KeySpec {
     /// fit.
     pub(crate) fn bind(&self) -> Result<KeyBinding, KeybindingFailure> {
         let key = &self.key;
-        let chords = parse_key_notation(key).map_err(|cause| {
-            KeybindingFailure::Notation(KeybindingFailureNotation {
-                key: key.clone(),
-                cause,
-            })
+        let chords = parse_key_notation(key).map_err(|cause| KeybindingFailure::Notation {
+            key: key.clone(),
+            cause,
         })?;
         if let Some(action) = reserved_action(&chords) {
-            return Err(KeybindingFailure::ReservedAction(
-                KeybindingFailureReservedAction {
-                    key: key.clone(),
-                    action,
-                },
-            ));
+            return Err(KeybindingFailure::ReservedAction {
+                key: key.clone(),
+                action,
+            });
         }
         if chords.len() > 1 && chords[0] != CTRL_X {
-            return Err(KeybindingFailure::SequencePrefix(
-                KeybindingFailureSequencePrefix { key: key.clone() },
-            ));
+            return Err(KeybindingFailure::SequencePrefix(key.clone()));
         }
-        let guard = match &self.guard {
-            Guard::Always => None,
-            Guard::When(pattern) => Some(regex::Regex::new(pattern).map_err(|error| {
-                KeybindingFailure::GuardRegex(KeybindingFailureGuardRegex {
-                    key: key.clone(),
-                    pattern: pattern.clone(),
-                    cause: ral_core::shell::builtins::util::regex_failure(pattern, &error).cause,
-                })
-            })?),
-        };
+        let guard =
+            match &self.guard {
+                Guard::Always => None,
+                Guard::When(pattern) => Some(regex::Regex::new(pattern).map_err(|error| {
+                    KeybindingFailure::GuardRegex {
+                        key: key.clone(),
+                        pattern: pattern.clone(),
+                        cause: ral_core::shell::builtins::util::regex_failure(pattern, &error)
+                            .cause,
+                    }
+                })?),
+            };
         if guard.is_none()
             && let [chord] = chords.as_slice()
             && let Some(action) = builtin_action(*chord)
         {
-            return Err(KeybindingFailure::UnguardedBuiltinShadow(
-                KeybindingFailureUnguardedBuiltinShadow {
-                    key: key.clone(),
-                    action,
-                },
-            ));
+            return Err(KeybindingFailure::UnguardedBuiltinShadow {
+                key: key.clone(),
+                action,
+            });
         }
         Ok(KeyBinding {
             key: key.clone(),

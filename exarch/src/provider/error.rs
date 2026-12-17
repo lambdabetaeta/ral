@@ -9,10 +9,8 @@ use super::retry::Recovery;
 use crate::clock;
 use crate::failure::{
     CredentialFailure, ProviderCancelSite, ProviderContext, ProviderFailure, ProviderInstant,
-    ProviderLeaf, ProviderLeafApi, ProviderLeafOutputCap, ProviderLeafOverflow,
-    ProviderLeafTransient, ProviderLimit, ProviderRefusal, ProviderRefusalCause,
-    ProviderRefusalCauseHeld, RecordingFailure, RetryableProviderCause,
-    RetryableProviderCauseStreamEndedWithoutEnd, ServiceFailure,
+    ProviderLeaf, ProviderLimit, ProviderRefusal, ProviderRefusalCause, RecordingFailure,
+    RetryableProviderCause, ServiceFailure,
 };
 use jiff::Timestamp;
 pub use projection::{provider_stop, reqwest_failure, service_from_reqwest};
@@ -120,10 +118,10 @@ impl Refusal {
             limit,
             resets_at,
             received,
-            cause: ProviderRefusalCause::Held(ProviderRefusalCauseHeld {
+            cause: ProviderRefusalCause::Held {
                 service: service.to_owned(),
                 model: model.to_owned(),
-            }),
+            },
         }
     }
 
@@ -190,12 +188,10 @@ impl ProviderError {
 
     pub fn stream_ended_without_end(service: &str, model: &str) -> Self {
         Self::Transient {
-            cause: RetryableProviderCause::StreamEndedWithoutEnd(
-                RetryableProviderCauseStreamEndedWithoutEnd {
-                    service: service.to_owned(),
-                    model: model.to_owned(),
-                },
-            ),
+            cause: RetryableProviderCause::StreamEndedWithoutEnd {
+                service: service.to_owned(),
+                model: model.to_owned(),
+            },
             attempts: 1,
         }
     }
@@ -280,9 +276,7 @@ impl ProviderError {
                         continue;
                     }
                     CutShort::OutputCap { stop_reason } => {
-                        ProviderLeaf::OutputCap(ProviderLeafOutputCap {
-                            stop_reason: stop_reason.clone(),
-                        })
+                        ProviderLeaf::OutputCap(stop_reason.clone())
                     }
                 },
                 Self::Unavailable(cause) => ProviderLeaf::Unavailable(cause.clone()),
@@ -291,17 +285,15 @@ impl ProviderError {
                     CancelSite::MidStream => ProviderCancelSite::MidStream,
                     CancelSite::Backoff => ProviderCancelSite::Backoff,
                 }),
-                Self::Transient { cause, attempts } => {
-                    ProviderLeaf::Transient(ProviderLeafTransient {
-                        cause: cause.clone(),
-                        attempts: Count::from_u64(u64::from(*attempts)),
-                    })
-                }
+                Self::Transient { cause, attempts } => ProviderLeaf::Transient {
+                    cause: cause.clone(),
+                    attempts: Count::from_u64(u64::from(*attempts)),
+                },
                 Self::Refused(cause) => ProviderLeaf::Refused(cause.failure()),
-                Self::Api { model, cause } => ProviderLeaf::Api(ProviderLeafApi {
+                Self::Api { model, cause } => ProviderLeaf::Api {
                     model: model.clone(),
                     cause: cause.clone(),
-                }),
+                },
                 Self::Overflow {
                     model,
                     provider,
@@ -309,14 +301,14 @@ impl ProviderError {
                     limit,
                     listed,
                     cause,
-                } => ProviderLeaf::Overflow(ProviderLeafOverflow {
+                } => ProviderLeaf::Overflow {
                     model: model.clone(),
                     provider: provider.clone(),
                     sent: sent.map(Count::from_u64),
                     limit: limit.map(Count::from_u64),
                     listed: listed.map(Count::from_u64),
                     cause: cause.as_ref().clone(),
-                }),
+                },
                 Self::Terminal(cause) => ProviderLeaf::Terminal(cause.clone()),
                 Self::Credential(cause) => ProviderLeaf::Credential(cause.clone()),
             };
@@ -351,9 +343,10 @@ impl ProviderError {
             return None;
         }
         match service.cause.as_ref() {
-            crate::failure::ServiceCause::Genai(crate::failure::GenaiFailure::ChatResponse(
-                response,
-            )) => serde_json::from_str(&response.body)
+            crate::failure::ServiceCause::Genai(crate::failure::GenaiFailure::ChatResponse {
+                body,
+                ..
+            }) => serde_json::from_str(body)
                 .ok()
                 .as_ref()
                 .and_then(json_status_code)

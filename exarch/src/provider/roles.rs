@@ -122,14 +122,11 @@ impl Roles {
     ///
     /// # Errors
     /// If no role is configured, or none is called `name`.
-    pub(crate) fn get(
-        &self,
-        name: &str,
-    ) -> Result<Arc<Provider>, crate::failure::AgentFailureUnknownProviderRole> {
+    pub(crate) fn get(&self, name: &str) -> Result<Arc<Provider>, crate::failure::AgentFailure> {
         self.0
             .get(name)
             .cloned()
-            .ok_or_else(|| crate::failure::AgentFailureUnknownProviderRole {
+            .ok_or_else(|| crate::failure::AgentFailure::UnknownProviderRole {
                 name: name.into(),
                 offered: self.0.keys().cloned().collect(),
             })
@@ -229,7 +226,7 @@ mod tests {
         let err = Roles::default().get("r").err().unwrap();
         assert_eq!(
             err,
-            crate::failure::AgentFailureUnknownProviderRole {
+            crate::failure::AgentFailure::UnknownProviderRole {
                 name: "r".into(),
                 offered: vec![]
             }
@@ -240,7 +237,7 @@ mod tests {
         ]));
         assert_eq!(
             roles.get("r").err().unwrap(),
-            crate::failure::AgentFailureUnknownProviderRole {
+            crate::failure::AgentFailure::UnknownProviderRole {
                 name: "r".into(),
                 offered: vec!["a".into(), "b".into()]
             }

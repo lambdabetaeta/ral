@@ -2,7 +2,7 @@
 //! loader under the flag that named the file, and the cwd-relative path helper
 //! `super::for_invocation` calls around it.
 
-use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure, PolicyFailureEscapedLoad};
+use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::{Fragment, GrantLayer};
 use ral_core::error::Error;
@@ -53,13 +53,13 @@ pub(super) fn load<T>(
 ) -> Result<T, LoadError> {
     read().map_err(|e| match e {
         LoadError::Run(Break::Escape(escape)) => LoadError::from(Error::new(Reason::host(
-            &ExarchFailure::Policy(PolicyFailure::EscapedLoad(PolicyFailureEscapedLoad {
+            &ExarchFailure::Policy(PolicyFailure::EscapedLoad {
                 flag: flag.into(),
                 cause: match escape {
                     Escape::Exit(code) => EscapedLoad::Exit(code),
                     Escape::Stopped(stop) => EscapedLoad::Stopped(stop.cause),
                 },
-            })),
+            }),
         ))),
         other => other.with_context(flag),
     })

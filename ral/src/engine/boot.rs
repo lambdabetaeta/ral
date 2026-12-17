@@ -6,7 +6,7 @@
 use super::rc::source::source_rc_file;
 use crate::protocol::BOOT_HOOK;
 use crate::protocol::boot::{Boot, BootAnswer};
-use crate::protocol::failure::{BootFailure, BootFailureProfileNotAbsolute, RalFailure};
+use crate::protocol::failure::{BootFailure, RalFailure};
 use crate::protocol::rc::RcSettings;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
@@ -81,7 +81,7 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     // one would now read the shell's cwd, which the rc may yet move.
     if let Some(path) = boot.capabilities.iter().find(|p| !is_absolute(p)) {
         return Err(Error::new(Reason::host(&RalFailure::Boot(
-            BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: path.clone() }),
+            BootFailure::ProfileNotAbsolute(path.clone()),
         )))
         .into());
     }
@@ -207,9 +207,7 @@ mod tests {
         assert_eq!(
             refused(&[relative.encode().into()]).reason,
             Reason::host(&RalFailure::Boot(BootFailure::ProfileNotAbsolute(
-                BootFailureProfileNotAbsolute {
-                    path: "relative.ral".into()
-                }
+                "relative.ral".into()
             )))
         );
     }

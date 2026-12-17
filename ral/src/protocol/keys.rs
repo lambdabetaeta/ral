@@ -2,10 +2,7 @@
 //! keys the frontend reserves, and the built-in action each plain key carries.
 
 use super::failure::{
-    BuiltinKeyAction, KeyModifier, KeyNotationFailure, KeyNotationFailureControlCharacter,
-    KeyNotationFailureDuplicateModifier, KeyNotationFailureShiftedCharacter,
-    KeyNotationFailureTerminalAlias, KeyNotationFailureUnknownKey,
-    KeyNotationFailureUppercaseControl, ReservedKeyAction, TerminalKeyAlias,
+    BuiltinKeyAction, KeyModifier, KeyNotationFailure, ReservedKeyAction, TerminalKeyAlias,
 };
 
 /// A frontend-neutral key name: the subset of keys a plugin keybinding may
@@ -91,12 +88,10 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
                 (!tail.is_empty()).then_some((i, tail))
             }) {
                 if std::mem::replace(&mut mods[i], true) {
-                    return Err(KeyNotationFailure::DuplicateModifier(
-                        KeyNotationFailureDuplicateModifier {
-                            chord: chord.into(),
-                            modifier: [KeyModifier::Ctrl, KeyModifier::Alt, KeyModifier::Shift][i],
-                        },
-                    ));
+                    return Err(KeyNotationFailure::DuplicateModifier {
+                        chord: chord.into(),
+                        modifier: [KeyModifier::Ctrl, KeyModifier::Alt, KeyModifier::Shift][i],
+                    });
                 }
                 rest = tail;
             }
@@ -111,45 +106,29 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
                         let n = rest.strip_prefix('f')?.parse().ok()?;
                         (1..=12).contains(&n).then_some(KeyName::F(n))
                     })
-                    .ok_or_else(|| {
-                        KeyNotationFailure::UnknownKey(KeyNotationFailureUnknownKey {
-                            token: rest.into(),
-                        })
-                    })?,
+                    .ok_or_else(|| KeyNotationFailure::UnknownKey(rest.into()))?,
             };
             if let KeyName::Char(c) = name {
                 if c.is_control() {
-                    return Err(KeyNotationFailure::ControlCharacter(
-                        KeyNotationFailureControlCharacter {
-                            character: c.to_string(),
-                        },
-                    ));
+                    return Err(KeyNotationFailure::ControlCharacter(c.to_string()));
                 }
                 if shift {
-                    return Err(KeyNotationFailure::ShiftedCharacter(
-                        KeyNotationFailureShiftedCharacter {
-                            chord: chord.into(),
-                            character: c.to_string(),
-                            control: ctrl,
-                            alt,
-                        },
-                    ));
+                    return Err(KeyNotationFailure::ShiftedCharacter {
+                        chord: chord.into(),
+                        character: c.to_string(),
+                        control: ctrl,
+                        alt,
+                    });
                 }
                 if ctrl && c.is_ascii_uppercase() {
-                    return Err(KeyNotationFailure::UppercaseControl(
-                        KeyNotationFailureUppercaseControl {
-                            chord: chord.into(),
-                        },
-                    ));
+                    return Err(KeyNotationFailure::UppercaseControl(chord.into()));
                 }
                 if ctrl && let Some(&(_, alias)) = ALIASED.iter().find(|&&(a, _)| a == c) {
-                    return Err(KeyNotationFailure::TerminalAlias(
-                        KeyNotationFailureTerminalAlias {
-                            chord: chord.into(),
-                            alt,
-                            alias,
-                        },
-                    ));
+                    return Err(KeyNotationFailure::TerminalAlias {
+                        chord: chord.into(),
+                        alt,
+                        alias,
+                    });
                 }
             }
             Ok(KeyChord {
@@ -311,45 +290,37 @@ mod tests {
         for (key, expected) in [
             ("", KeyNotationFailure::Empty),
             ("   ", KeyNotationFailure::Empty),
-            (
-                "hyper-x",
-                KeyNotationFailure::UnknownKey(KeyNotationFailureUnknownKey {
-                    token: "hyper-x".into(),
-                }),
-            ),
-            (
-                "f13",
-                KeyNotationFailure::UnknownKey(KeyNotationFailureUnknownKey {
-                    token: "f13".into(),
-                }),
-            ),
-            (
-                "ctrl-",
-                KeyNotationFailure::UnknownKey(KeyNotationFailureUnknownKey {
-                    token: "ctrl-".into(),
-                }),
-            ),
+            ("hyper-x", KeyNotationFailure::UnknownKey("hyper-x".into())),
+            ("f13", KeyNotationFailure::UnknownKey("f13".into())),
+            ("ctrl-", KeyNotationFailure::UnknownKey("ctrl-".into())),
             (
                 "ctrl-x alt-ctrl-alt-y",
-                KeyNotationFailure::DuplicateModifier(KeyNotationFailureDuplicateModifier {
+                KeyNotationFailure::DuplicateModifier {
                     chord: "alt-ctrl-alt-y".into(),
                     modifier: KeyModifier::Alt,
-                }),
+                },
             ),
         ] {
             assert_eq!(parse_key_notation(key).unwrap_err(), expected, "{key:?}");
         }
         for key in ["shift-a", "shift-1", "alt-shift-a", "ctrl-shift-a"] {
-            assert!(
-                matches!(parse_key_notation(key), Err(KeyNotationFailure::ShiftedCharacter(fact)) if fact.chord == key && fact.character == key.chars().last().unwrap().to_string() && fact.control == key.starts_with("ctrl-") && fact.alt == key.starts_with("alt-"))
-            );
+            assert!(matches!(
+                parse_key_notation(key),
+                Err(KeyNotationFailure::ShiftedCharacter {
+                    chord,
+                    character,
+                    control,
+                    alt,
+                }) if chord == key
+                    && character == key.chars().last().unwrap().to_string()
+                    && control == key.starts_with("ctrl-")
+                    && alt == key.starts_with("alt-")
+            ));
         }
         for key in ["ctrl-C", "ctrl-alt-C"] {
             assert_eq!(
                 parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::UppercaseControl(KeyNotationFailureUppercaseControl {
-                    chord: key.into()
-                })
+                KeyNotationFailure::UppercaseControl(key.into())
             );
         }
         for (key, alias, alt) in [
@@ -361,19 +332,17 @@ mod tests {
         ] {
             assert_eq!(
                 parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::TerminalAlias(KeyNotationFailureTerminalAlias {
+                KeyNotationFailure::TerminalAlias {
                     chord: key.into(),
                     alias,
-                    alt
-                })
+                    alt,
+                }
             );
         }
         for (key, character) in [("\u{3}", "\u{3}"), ("ctrl-\u{1b}", "\u{1b}")] {
             assert_eq!(
                 parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::ControlCharacter(KeyNotationFailureControlCharacter {
-                    character: character.into()
-                })
+                KeyNotationFailure::ControlCharacter(character.into())
             );
         }
     }

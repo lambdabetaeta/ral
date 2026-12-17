@@ -21,7 +21,7 @@ use super::super::completion::parse_at;
 use super::super::frontend::EditBuffer;
 use super::super::highlight_style::{style_ansi, style_names};
 use crate::protocol::enquiry::{EditorOp, EditorSnapshot};
-use crate::protocol::failure::{EditorFailure, EditorFailureUnknownStyle, RalFailure};
+use crate::protocol::failure::{EditorFailure, RalFailure};
 use crate::protocol::rc::Keymap;
 
 /// Line editor state visible to plugins.  `cursor` is a character offset
@@ -138,10 +138,10 @@ pub(crate) fn split_at_cursor(text: &str, cursor: usize) -> (String, String) {
 
 fn unknown_style(style: std::string::String) -> Error {
     Error::new(Reason::host(&RalFailure::Editor(
-        EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
+        EditorFailure::UnknownStyle {
             style,
             offered: style_names().map(str::to_owned).collect(),
-        }),
+        },
     )))
 }
 
@@ -270,12 +270,10 @@ mod tests {
         let error = pc.apply(highlight("mauve")).expect_err("no such style");
         assert_eq!(
             error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::UnknownStyle(
-                EditorFailureUnknownStyle {
-                    style: "mauve".into(),
-                    offered: style_names().map(str::to_owned).collect(),
-                }
-            )))
+            Reason::host(&RalFailure::Editor(EditorFailure::UnknownStyle {
+                style: "mauve".into(),
+                offered: style_names().map(str::to_owned).collect(),
+            }))
         );
         assert!(
             pc.outputs.highlight_spans.is_empty(),

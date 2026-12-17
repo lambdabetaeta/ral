@@ -1,23 +1,10 @@
 //! Exact foreign boundaries; no general Error/Display-to-fact conversion.
 
 use crate::failure::{
-    ForeignJsonCategory, ForeignJsonFailure, GenaiFailure, GenaiFailureAdapterKindMismatch,
-    GenaiFailureAdapterNotSupported, GenaiFailureCacheBreakpointNoEligibleContent,
-    GenaiFailureChatResponse, GenaiFailureChatResponseGeneration, GenaiFailureClientBuildFail,
-    GenaiFailureHttpError, GenaiFailureInternal, GenaiFailureInvalidJsonResponseElement,
-    GenaiFailureLastChatMessageIsNotUser, GenaiFailureMessageContentTypeNotSupported,
-    GenaiFailureMessageRoleNotSupported, GenaiFailureModelMapperFailed,
-    GenaiFailurePromptCacheRetentionParsing, GenaiFailureReasoningParsing, GenaiFailureResolver,
-    GenaiFailureServiceTierParsing, GenaiFailureStreamParse, GenaiFailureVerbosityParsing,
-    ProviderAdapter, ProviderMessageRole, ProviderModel, ProviderResponseHeader, ProviderStop,
-    ProviderUrlFailure, ProviderUrlFailureUnclassified, ReqwestClass, ReqwestClassUnclassified,
-    ReqwestFailure, ReqwestSource, ReqwestSourceForeign, ReqwestSummary, ResolverFailure,
-    ResolverFailureApiKeyEnvNotFound, ResolverFailureCustom, ServiceCause,
-    ServiceCauseUnknownWebStreamSource, ServiceContext, ServiceContextUnknownWebStreamSource,
-    ServiceFailure, ServiceOperation, StreamTimeoutKind, ValueExtFailure, ValueExtFailureCustom,
-    ValueExtFailurePropertyNotFound, ValueExtFailurePropertyValueNotOfType,
-    ValueExtFailureValueNotOfType, WebcFailure, WebcFailureResponseFailedInvalidJson,
-    WebcFailureResponseFailedNotJson, WebcFailureResponseFailedStatus,
+    ForeignJsonCategory, ForeignJsonFailure, GenaiFailure, ProviderAdapter, ProviderMessageRole,
+    ProviderModel, ProviderResponseHeader, ProviderStop, ProviderUrlFailure, ReqwestClass,
+    ReqwestFailure, ReqwestSource, ReqwestSummary, ResolverFailure, ServiceCause, ServiceContext,
+    ServiceFailure, ServiceOperation, StreamTimeoutKind, ValueExtFailure, WebcFailure,
 };
 use genai::{
     adapter::AdapterKind,
@@ -141,58 +128,40 @@ fn foreign_cause(
                 E::LastChatMessageIsNotUser {
                     model_iden,
                     actual_role,
-                } => GenaiFailure::LastChatMessageIsNotUser(GenaiFailureLastChatMessageIsNotUser {
+                } => GenaiFailure::LastChatMessageIsNotUser {
                     model: model(model_iden),
                     actual_role: message_role(actual_role),
-                }),
+                },
                 E::MessageRoleNotSupported { model_iden, role } => {
-                    GenaiFailure::MessageRoleNotSupported(GenaiFailureMessageRoleNotSupported {
+                    GenaiFailure::MessageRoleNotSupported {
                         model: model(model_iden),
                         role: message_role(role),
-                    })
+                    }
                 }
                 E::MessageContentTypeNotSupported { model_iden, cause } => {
-                    GenaiFailure::MessageContentTypeNotSupported(
-                        GenaiFailureMessageContentTypeNotSupported {
-                            model: model(model_iden),
-                            detail: (*cause).to_owned(),
-                        },
-                    )
+                    GenaiFailure::MessageContentTypeNotSupported {
+                        model: model(model_iden),
+                        detail: (*cause).to_owned(),
+                    }
                 }
                 E::JsonModeWithoutInstruction => GenaiFailure::JsonModeWithoutInstruction,
-                E::VerbosityParsing { actual } => {
-                    GenaiFailure::VerbosityParsing(GenaiFailureVerbosityParsing {
-                        actual: actual.clone(),
-                    })
-                }
+                E::VerbosityParsing { actual } => GenaiFailure::VerbosityParsing(actual.clone()),
                 E::ReasoningParsingError { actual } => {
-                    GenaiFailure::ReasoningParsing(GenaiFailureReasoningParsing {
-                        actual: actual.clone(),
-                    })
+                    GenaiFailure::ReasoningParsing(actual.clone())
                 }
                 E::ServiceTierParsing { actual } => {
-                    GenaiFailure::ServiceTierParsing(GenaiFailureServiceTierParsing {
-                        actual: actual.clone(),
-                    })
+                    GenaiFailure::ServiceTierParsing(actual.clone())
                 }
                 E::PromptCacheRetentionParsing { actual } => {
-                    GenaiFailure::PromptCacheRetentionParsing(
-                        GenaiFailurePromptCacheRetentionParsing {
-                            actual: actual.clone(),
-                        },
-                    )
+                    GenaiFailure::PromptCacheRetentionParsing(actual.clone())
                 }
-                E::InvalidJsonResponseElement { info } => GenaiFailure::InvalidJsonResponseElement(
-                    GenaiFailureInvalidJsonResponseElement {
-                        detail: (*info).to_owned(),
-                    },
-                ),
-                E::ModelMapperFailed { model_iden, cause } => {
-                    GenaiFailure::ModelMapperFailed(GenaiFailureModelMapperFailed {
-                        model: model(model_iden),
-                        cause: resolver(cause),
-                    })
+                E::InvalidJsonResponseElement { info } => {
+                    GenaiFailure::InvalidJsonResponseElement((*info).to_owned())
                 }
+                E::ModelMapperFailed { model_iden, cause } => GenaiFailure::ModelMapperFailed {
+                    model: model(model_iden),
+                    cause: resolver(cause),
+                },
                 E::WebAdapterCall {
                     adapter_kind,
                     webc_error,
@@ -223,74 +192,64 @@ fn foreign_cause(
                     response_body,
                     cause,
                     request_payload: _,
-                } => GenaiFailure::ChatResponseGeneration(GenaiFailureChatResponseGeneration {
+                } => GenaiFailure::ChatResponseGeneration {
                     model: model(model_iden),
                     response_body: response_body.to_string(),
                     detail: cause.clone(),
-                }),
-                E::ChatResponse { model_iden, body } => {
-                    GenaiFailure::ChatResponse(GenaiFailureChatResponse {
-                        model: model(model_iden),
-                        body: body.to_string(),
-                    })
-                }
+                },
+                E::ChatResponse { model_iden, body } => GenaiFailure::ChatResponse {
+                    model: model(model_iden),
+                    body: body.to_string(),
+                },
                 E::StreamParse {
                     model_iden,
                     serde_error,
-                } => GenaiFailure::StreamParse(GenaiFailureStreamParse {
+                } => GenaiFailure::StreamParse {
                     model: model(model_iden),
                     cause: foreign_json(serde_error),
-                }),
+                },
                 E::HttpError {
                     status,
                     canonical_reason,
                     body,
                     headers,
-                } => GenaiFailure::HttpError(GenaiFailureHttpError {
+                } => GenaiFailure::HttpError {
                     status: u32::from(status.as_u16()),
                     canonical_reason: canonical_reason.clone(),
                     body: body.clone(),
                     headers: response_headers(headers),
-                }),
+                },
                 E::Resolver {
                     model_iden,
                     resolver_error,
-                } => GenaiFailure::Resolver(GenaiFailureResolver {
+                } => GenaiFailure::Resolver {
                     model: model(model_iden),
                     cause: resolver(resolver_error),
-                }),
+                },
                 E::AdapterNotSupported {
                     adapter_kind,
                     feature,
-                } => GenaiFailure::AdapterNotSupported(GenaiFailureAdapterNotSupported {
+                } => GenaiFailure::AdapterNotSupported {
                     adapter: adapter(*adapter_kind),
                     feature: feature.clone(),
-                }),
+                },
                 E::CacheBreakpointNoEligibleContent { model_iden, scope } => {
-                    GenaiFailure::CacheBreakpointNoEligibleContent(
-                        GenaiFailureCacheBreakpointNoEligibleContent {
-                            model: model(model_iden),
-                            scope: (*scope).to_owned(),
-                        },
-                    )
+                    GenaiFailure::CacheBreakpointNoEligibleContent {
+                        model: model(model_iden),
+                        scope: (*scope).to_owned(),
+                    }
                 }
                 E::AdapterKindMismatch {
                     bound,
                     requested,
                     model,
-                } => GenaiFailure::AdapterKindMismatch(GenaiFailureAdapterKindMismatch {
+                } => GenaiFailure::AdapterKindMismatch {
                     bound: adapter(*bound),
                     requested: adapter(*requested),
                     model: model.clone(),
-                }),
-                E::Internal(detail) => GenaiFailure::Internal(GenaiFailureInternal {
-                    detail: detail.clone(),
-                }),
-                E::ClientBuildFail { cause } => {
-                    GenaiFailure::ClientBuildFail(GenaiFailureClientBuildFail {
-                        detail: cause.clone(),
-                    })
-                }
+                },
+                E::Internal(detail) => GenaiFailure::Internal(detail.clone()),
+                E::ClientBuildFail { cause } => GenaiFailure::ClientBuildFail(cause.clone()),
                 E::JsonValueExt(cause) => GenaiFailure::JsonValueExt(value_ext(cause)),
                 E::SerdeJson(cause) => GenaiFailure::SerdeJson(foreign_json(cause)),
             };
@@ -314,29 +273,27 @@ fn foreign_cause(
         if let Some(error) = error.downcast_ref::<genai::webc::Error>() {
             use genai::webc::Error as E;
             return match error {
-                E::ResponseFailedNotJson { content_type, body } => ServiceCause::Webc(
-                    WebcFailure::ResponseFailedNotJson(WebcFailureResponseFailedNotJson {
+                E::ResponseFailedNotJson { content_type, body } => {
+                    ServiceCause::Webc(WebcFailure::ResponseFailedNotJson {
                         content_type: content_type.clone(),
                         body: body.clone(),
-                    }),
-                ),
-                E::ResponseFailedInvalidJson { body, cause } => ServiceCause::Webc(
-                    WebcFailure::ResponseFailedInvalidJson(WebcFailureResponseFailedInvalidJson {
+                    })
+                }
+                E::ResponseFailedInvalidJson { body, cause } => {
+                    ServiceCause::Webc(WebcFailure::ResponseFailedInvalidJson {
                         body: body.clone(),
                         detail: cause.clone(),
-                    }),
-                ),
+                    })
+                }
                 E::ResponseFailedStatus {
                     status,
                     body,
                     headers,
-                } => ServiceCause::Webc(WebcFailure::ResponseFailedStatus(
-                    WebcFailureResponseFailedStatus {
-                        status: u32::from(status.as_u16()),
-                        body: body.clone(),
-                        headers: response_headers(headers),
-                    },
-                )),
+                } => ServiceCause::Webc(WebcFailure::ResponseFailedStatus {
+                    status: u32::from(status.as_u16()),
+                    body: body.clone(),
+                    headers: response_headers(headers),
+                }),
                 E::JsonValueExt(cause) => {
                     ServiceCause::Webc(WebcFailure::JsonValueExt(value_ext(cause)))
                 }
@@ -358,15 +315,11 @@ fn foreign_cause(
         let detail = error.to_string();
         match error.source() {
             Some(source) => {
-                context.push(ServiceContext::UnknownWebStreamSource(
-                    ServiceContextUnknownWebStreamSource { detail },
-                ));
+                context.push(ServiceContext::UnknownWebStreamSource(detail));
                 error = source;
             }
             None => {
-                return ServiceCause::UnknownWebStreamSource(ServiceCauseUnknownWebStreamSource {
-                    detail,
-                });
+                return ServiceCause::UnknownWebStreamSource(detail);
             }
         }
     }
@@ -375,41 +328,27 @@ fn foreign_cause(
 fn resolver(error: &genai::resolver::Error) -> ResolverFailure {
     match error {
         genai::resolver::Error::ApiKeyEnvNotFound { env_name } => {
-            ResolverFailure::ApiKeyEnvNotFound(ResolverFailureApiKeyEnvNotFound {
-                env_name: env_name.clone(),
-            })
+            ResolverFailure::ApiKeyEnvNotFound(env_name.clone())
         }
         genai::resolver::Error::ResolverAuthDataNotSingleValue => {
             ResolverFailure::AuthDataNotSingleValue
         }
-        genai::resolver::Error::Custom(detail) => ResolverFailure::Custom(ResolverFailureCustom {
-            detail: detail.clone(),
-        }),
+        genai::resolver::Error::Custom(detail) => ResolverFailure::Custom(detail.clone()),
     }
 }
 
 fn value_ext(error: &value_ext::JsonValueExtError) -> ValueExtFailure {
     use value_ext::JsonValueExtError as E;
     match error {
-        E::Custom(detail) => ValueExtFailure::Custom(ValueExtFailureCustom {
-            detail: detail.clone(),
-        }),
-        E::PropertyNotFound(name) => {
-            ValueExtFailure::PropertyNotFound(ValueExtFailurePropertyNotFound {
-                name: name.clone(),
-            })
-        }
+        E::Custom(detail) => ValueExtFailure::Custom(detail.clone()),
+        E::PropertyNotFound(name) => ValueExtFailure::PropertyNotFound(name.clone()),
         E::PropertyValueNotOfType { name, not_of_type } => {
-            ValueExtFailure::PropertyValueNotOfType(ValueExtFailurePropertyValueNotOfType {
+            ValueExtFailure::PropertyValueNotOfType {
                 name: name.clone(),
                 required_library_type: (*not_of_type).to_owned(),
-            })
+            }
         }
-        E::ValueNotOfType(required) => {
-            ValueExtFailure::ValueNotOfType(ValueExtFailureValueNotOfType {
-                required_library_type: (*required).to_owned(),
-            })
-        }
+        E::ValueNotOfType(required) => ValueExtFailure::ValueNotOfType((*required).to_owned()),
         E::SerdeJson(error) => ValueExtFailure::SerdeJson(foreign_json(error)),
     }
 }
@@ -467,9 +406,7 @@ fn url_failure(error: url::ParseError) -> ProviderUrlFailure {
         }
         url::ParseError::SetHostOnCannotBeABaseUrl => ProviderUrlFailure::SetHostOnCannotBeABaseUrl,
         url::ParseError::Overflow => ProviderUrlFailure::Overflow,
-        error => ProviderUrlFailure::Unclassified(ProviderUrlFailureUnclassified {
-            detail: error.to_string(),
-        }),
+        error => ProviderUrlFailure::Unclassified(error.to_string()),
     }
 }
 
@@ -489,9 +426,7 @@ fn reqwest_summary(error: &reqwest::Error) -> ReqwestSummary {
     } else if error.is_upgrade() {
         ReqwestClass::Upgrade
     } else {
-        ReqwestClass::Unclassified(ReqwestClassUnclassified {
-            detail: error.to_string(),
-        })
+        ReqwestClass::Unclassified(error.to_string())
     };
     ReqwestSummary {
         class,
@@ -535,9 +470,7 @@ fn reqwest_sources(mut source: Option<&(dyn Error + 'static)>) -> Vec<ReqwestSou
         } else if let Some(error) = error.downcast_ref::<FromUtf8Error>() {
             ReqwestSource::Utf8(utf8(error.utf8_error()))
         } else {
-            ReqwestSource::Foreign(ReqwestSourceForeign {
-                detail: error.to_string(),
-            })
+            ReqwestSource::Foreign(error.to_string())
         };
         sources.push(projected);
         source = error.source();

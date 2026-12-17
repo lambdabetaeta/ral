@@ -2,9 +2,7 @@
 
 use crate::bus::Txn;
 use crate::enquiry::Add;
-use crate::failure::{
-    ExarchFailure, ScheduleFailure, ScheduleFailureNoGrant, ScheduleFailureRecording,
-};
+use crate::failure::{ExarchFailure, ScheduleFailure};
 use crate::schedule::{ScheduleInfo, Trigger};
 use jiff::Timestamp;
 use ral_core::data::FOValue;
@@ -22,9 +20,7 @@ impl ExarchDesk {
         if self.call.fleet.launch.allow_schedule {
             return Ok(());
         }
-        Err(failure(ScheduleFailure::NoGrant(ScheduleFailureNoGrant {
-            verb: verb.into(),
-        })))
+        Err(failure(ScheduleFailure::NoGrant(verb.into())))
     }
 
     /// `` `add `` — arm a self-wakeup through
@@ -149,9 +145,9 @@ fn recording(
     trigger: Option<&str>,
     why: &crate::record::Unavailable,
 ) -> Error {
-    failure(ScheduleFailure::Recording(ScheduleFailureRecording {
+    failure(ScheduleFailure::Recording {
         label: label.map(str::to_owned),
         trigger: trigger.map(str::to_owned),
         cause: why.failure(),
-    }))
+    })
 }

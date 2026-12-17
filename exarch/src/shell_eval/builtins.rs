@@ -3,11 +3,7 @@
 //! surface core itself should not own.
 
 use crate::card::{Diff, encode_edit};
-use crate::failure::{
-    EditFailure, EditFailureDuplicateTargetLine, EditFailureHashAbsent, EditFailureHashAmbiguous,
-    EditFailureMultipleLiteralMatches, EditFailureNoLiteralMatch, ExarchFailure, LiteralMiss,
-    SkillFailure, SkillFailureInvalidName, SkillFailureMissing,
-};
+use crate::failure::{EditFailure, ExarchFailure, LiteralMiss, SkillFailure};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
@@ -696,22 +692,20 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
         let idxs: Vec<usize> = (0..n).filter(|&i| hashes[i] == want).collect();
         match idxs.len() {
             0 => {
-                return Err(edit_error(EditFailure::HashAbsent(EditFailureHashAbsent {
+                return Err(edit_error(EditFailure::HashAbsent {
                     path: path.into(),
                     hash: want,
-                }))
+                })
                 .into());
             }
             1 => resolved.push(ResolvedEdit { at: idxs[0], new }),
             _ => {
-                return Err(
-                    edit_error(EditFailure::HashAmbiguous(EditFailureHashAmbiguous {
-                        path: path.into(),
-                        hash: want,
-                        lines: idxs.iter().map(|i| Count::from(i + 1)).collect(),
-                    }))
-                    .into(),
-                );
+                return Err(edit_error(EditFailure::HashAmbiguous {
+                    path: path.into(),
+                    hash: want,
+                    lines: idxs.iter().map(|i| Count::from(i + 1)).collect(),
+                })
+                .into());
             }
         }
     }
@@ -719,12 +713,10 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
     for w in 0..resolved.len() {
         for v in (w + 1)..resolved.len() {
             if resolved[w].at == resolved[v].at {
-                return Err(edit_error(EditFailure::DuplicateTargetLine(
-                    EditFailureDuplicateTargetLine {
-                        path: path.into(),
-                        line: (resolved[w].at + 1).into(),
-                    },
-                ))
+                return Err(edit_error(EditFailure::DuplicateTargetLine {
+                    path: path.into(),
+                    line: (resolved[w].at + 1).into(),
+                })
                 .into());
             }
         }
@@ -866,13 +858,11 @@ fn no_unique_match(body: &str, from: &str, path: &str, starts: &[usize]) -> Erro
             .map(|&at| Count::from(line_of(body, at)))
             .collect();
         lines.dedup();
-        return edit_error(EditFailure::MultipleLiteralMatches(
-            EditFailureMultipleLiteralMatches {
-                path: path.into(),
-                matches: starts.len().into(),
-                lines,
-            },
-        ));
+        return edit_error(EditFailure::MultipleLiteralMatches {
+            path: path.into(),
+            matches: starts.len().into(),
+            lines,
+        });
     }
     let evidence = if has_suspicious_escapes(from) {
         LiteralMiss::Escapes
@@ -881,10 +871,10 @@ fn no_unique_match(body: &str, from: &str, path: &str, starts: &[usize]) -> Erro
     } else {
         LiteralMiss::Absent
     };
-    edit_error(EditFailure::NoLiteralMatch(EditFailureNoLiteralMatch {
+    edit_error(EditFailure::NoLiteralMatch {
         path: path.into(),
         evidence,
-    }))
+    })
 }
 
 /// The 1-based line equal to `from`'s first non-empty line once both are trimmed,
@@ -1061,12 +1051,7 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     let name = args[0].as_str("skill")?;
     // Rejecting it here is what keeps `root.join(&name)` inside the skills root.
     if !skill::valid_skill_name(name) {
-        return Err(
-            skill::refusal(SkillFailure::InvalidName(SkillFailureInvalidName {
-                name: name.into(),
-            }))
-            .into(),
-        );
+        return Err(skill::refusal(SkillFailure::InvalidName(name.into())).into());
     }
     // A root that lacks the skill, or may not be read, is not a miss for the
     // name: walk to the next.
@@ -1081,11 +1066,9 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
             },
         })
     });
-    let found = on_disk.or_else(|| skill::builtin(name)).ok_or_else(|| {
-        skill::refusal(SkillFailure::Missing(SkillFailureMissing {
-            name: name.into(),
-        }))
-    })?;
+    let found = on_disk
+        .or_else(|| skill::builtin(name))
+        .ok_or_else(|| skill::refusal(SkillFailure::Missing(name.into())))?;
     let place = found.place();
     let body = skill::read_skill_body(&found)?;
     // Only once the body is in hand, so the card never claims a load that did

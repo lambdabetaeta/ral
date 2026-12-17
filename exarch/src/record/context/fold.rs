@@ -9,10 +9,7 @@ use super::{
     Context, ContextStepFailure, ForeignRecord, Location, Span, Turn, chat_messages, message_bytes,
     message_label, message_role, not_recorded_refusal_turn, opening_line,
 };
-use crate::failure::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureStraddledEviction,
-    ContextFailureWithdrawn, ContextOperation, WithdrawalEvidence,
-};
+use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
 use crate::record::{Record, Recorded, Role, Transcript, TurnKind};
 
 impl Context {
@@ -28,16 +25,14 @@ impl Context {
                 return Err(not_recorded_refusal_turn(id, self.reach()));
             };
             if turn.is_withdrawn() {
-                return Err(ContextFailure::Withdrawn(ContextFailureWithdrawn {
+                return Err(ContextFailure::Withdrawn {
                     turn: id.into(),
                     evidence: WithdrawalEvidence::Unavailable,
-                }));
+                });
             }
         }
         if let Some(id) = self.unclosed_turn().filter(|&id| span.contains(id)) {
-            return Err(ContextFailure::CurrentlyWritten(
-                ContextFailureCurrentlyWritten { turn: id.into() },
-            ));
+            return Err(ContextFailure::CurrentlyWritten(id.into()));
         }
         // `to` ends an item exactly when `to + 1` starts one.
         if let Some(straddled) = self
@@ -46,12 +41,10 @@ impl Context {
             .or_else(|| self.table.straddling(span.to().saturating_add(1)))
             .map(|eviction| eviction.span)
         {
-            return Err(ContextFailure::StraddledEviction(
-                ContextFailureStraddledEviction {
-                    requested: span.into(),
-                    covering: straddled.into(),
-                },
-            ));
+            return Err(ContextFailure::StraddledEviction {
+                requested: span.into(),
+                covering: straddled.into(),
+            });
         }
         Ok(())
     }
@@ -75,20 +68,18 @@ impl Context {
                 .map_or(WithdrawalEvidence::NothingRetained, |first| {
                     WithdrawalEvidence::EarliestRetained(first.id.into())
                 });
-            return Err(ContextFailure::Withdrawn(ContextFailureWithdrawn {
+            return Err(ContextFailure::Withdrawn {
                 turn: anchor.into(),
                 evidence,
-            }));
+            });
         }
 
         if let Some(eviction) = self.table.straddling(anchor) {
             let span = eviction.span;
-            return Err(ContextFailure::StraddledEviction(
-                ContextFailureStraddledEviction {
-                    requested: Span::single(anchor).into(),
-                    covering: span.into(),
-                },
-            ));
+            return Err(ContextFailure::StraddledEviction {
+                requested: Span::single(anchor).into(),
+                covering: span.into(),
+            });
         }
         if !self.is_ready() {
             return Err(self.mutation_failure(ContextOperation::Rewind));

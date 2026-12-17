@@ -32,9 +32,7 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, RefreshUpdate, Revocation,
     SignIn, json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
 };
-use crate::failure::{
-    RefreshFailure, RefreshFailureExpiryOverflow, RefreshFailureInvalidExpiry, RefreshTokenField,
-};
+use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::error::body_detail;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
@@ -288,16 +286,13 @@ struct IdClaims {
 fn expires_at(expires_in: Option<u64>, now: u64) -> Result<u64, RefreshFailure> {
     let seconds = expires_in.unwrap_or(3600);
     if seconds == 0 {
-        return Err(RefreshFailure::InvalidExpiry(RefreshFailureInvalidExpiry {
-            seconds: seconds.into(),
-        }));
+        return Err(RefreshFailure::InvalidExpiry(seconds.into()));
     }
-    now.checked_add(seconds).ok_or_else(|| {
-        RefreshFailure::ExpiryOverflow(RefreshFailureExpiryOverflow {
+    now.checked_add(seconds)
+        .ok_or_else(|| RefreshFailure::ExpiryOverflow {
             now: now.into(),
             seconds: seconds.into(),
         })
-    })
 }
 
 fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {
@@ -355,13 +350,13 @@ fn renewed(
     previous: &OAuthToken,
     raw: RefreshResponse,
 ) -> Result<RefreshUpdate<()>, RefreshFailure> {
-    nonempty_token(&raw.access_token, RefreshTokenField::AccessToken)?;
+    nonempty_token(&raw.access_token, RefreshTokenField::Access)?;
     let refresh_token = raw
         .refresh_token
         .unwrap_or_else(|| previous.refresh_token.clone());
-    nonempty_token(&refresh_token, RefreshTokenField::RefreshToken)?;
+    nonempty_token(&refresh_token, RefreshTokenField::Refresh)?;
     if let Some(id_token) = &raw.id_token {
-        nonempty_token(id_token, RefreshTokenField::IdToken)?;
+        nonempty_token(id_token, RefreshTokenField::Id)?;
     }
     let email = raw
         .id_token

@@ -59,30 +59,30 @@ fn genai_0_7_3_every_leaf_and_intrinsic_field() {
             model_iden: iden(),
             actual_role: ChatRole::Tool,
         },
-        GenaiFailure::LastChatMessageIsNotUser(GenaiFailureLastChatMessageIsNotUser {
+        GenaiFailure::LastChatMessageIsNotUser {
             model: expected_model(),
             actual_role: ProviderMessageRole::Tool,
-        }),
+        },
     );
     check(
         &genai::Error::MessageRoleNotSupported {
             model_iden: iden(),
             role: ChatRole::Tool,
         },
-        GenaiFailure::MessageRoleNotSupported(GenaiFailureMessageRoleNotSupported {
+        GenaiFailure::MessageRoleNotSupported {
             model: expected_model(),
             role: ProviderMessageRole::Tool,
-        }),
+        },
     );
     check(
         &genai::Error::MessageContentTypeNotSupported {
             model_iden: iden(),
             cause: "intrinsic content",
         },
-        GenaiFailure::MessageContentTypeNotSupported(GenaiFailureMessageContentTypeNotSupported {
+        GenaiFailure::MessageContentTypeNotSupported {
             model: expected_model(),
             detail: "intrinsic content".into(),
-        }),
+        },
     );
     check(
         &genai::Error::JsonModeWithoutInstruction,
@@ -92,51 +92,41 @@ fn genai_0_7_3_every_leaf_and_intrinsic_field() {
         &genai::Error::VerbosityParsing {
             actual: "actual input".into(),
         },
-        GenaiFailure::VerbosityParsing(GenaiFailureVerbosityParsing {
-            actual: "actual input".into(),
-        }),
+        GenaiFailure::VerbosityParsing("actual input".into()),
     );
     check(
         &genai::Error::ReasoningParsingError {
             actual: "actual input".into(),
         },
-        GenaiFailure::ReasoningParsing(GenaiFailureReasoningParsing {
-            actual: "actual input".into(),
-        }),
+        GenaiFailure::ReasoningParsing("actual input".into()),
     );
     check(
         &genai::Error::ServiceTierParsing {
             actual: "actual input".into(),
         },
-        GenaiFailure::ServiceTierParsing(GenaiFailureServiceTierParsing {
-            actual: "actual input".into(),
-        }),
+        GenaiFailure::ServiceTierParsing("actual input".into()),
     );
     check(
         &genai::Error::PromptCacheRetentionParsing {
             actual: "actual input".into(),
         },
-        GenaiFailure::PromptCacheRetentionParsing(GenaiFailurePromptCacheRetentionParsing {
-            actual: "actual input".into(),
-        }),
+        GenaiFailure::PromptCacheRetentionParsing("actual input".into()),
     );
     check(
         &genai::Error::InvalidJsonResponseElement {
             info: "intrinsic info",
         },
-        GenaiFailure::InvalidJsonResponseElement(GenaiFailureInvalidJsonResponseElement {
-            detail: "intrinsic info".into(),
-        }),
+        GenaiFailure::InvalidJsonResponseElement("intrinsic info".into()),
     );
     check(
         &genai::Error::ModelMapperFailed {
             model_iden: iden(),
             cause: genai::resolver::Error::ResolverAuthDataNotSingleValue,
         },
-        GenaiFailure::ModelMapperFailed(GenaiFailureModelMapperFailed {
+        GenaiFailure::ModelMapperFailed {
             model: expected_model(),
             cause: ResolverFailure::AuthDataNotSingleValue,
-        }),
+        },
     );
     let response = json!({"large": u64::MAX, "error": {"message": "reply"}});
     check(
@@ -146,31 +136,31 @@ fn genai_0_7_3_every_leaf_and_intrinsic_field() {
             response_body: Box::new(response.clone()),
             cause: "intrinsic generation".into(),
         },
-        GenaiFailure::ChatResponseGeneration(GenaiFailureChatResponseGeneration {
+        GenaiFailure::ChatResponseGeneration {
             model: expected_model(),
             response_body: response.to_string(),
             detail: "intrinsic generation".into(),
-        }),
+        },
     );
     check(
         &genai::Error::ChatResponse {
             model_iden: iden(),
             body: response.clone(),
         },
-        GenaiFailure::ChatResponse(GenaiFailureChatResponse {
+        GenaiFailure::ChatResponse {
             model: expected_model(),
             body: response.to_string(),
-        }),
+        },
     );
     check(
         &genai::Error::StreamParse {
             model_iden: iden(),
             serde_error: json_error(),
         },
-        GenaiFailure::StreamParse(GenaiFailureStreamParse {
+        GenaiFailure::StreamParse {
             model: expected_model(),
             cause: foreign_json(&json_error()),
-        }),
+        },
     );
     check(
         &genai::Error::HttpError {
@@ -179,46 +169,42 @@ fn genai_0_7_3_every_leaf_and_intrinsic_field() {
             body: "external body".into(),
             headers: Box::new(headers()),
         },
-        GenaiFailure::HttpError(GenaiFailureHttpError {
+        GenaiFailure::HttpError {
             status: 400,
             canonical_reason: "external reason".into(),
             body: "external body".into(),
             headers: expected_headers(),
-        }),
+        },
     );
     check(
         &genai::Error::Resolver {
             model_iden: iden(),
             resolver_error: genai::resolver::Error::Custom("foreign resolver".into()),
         },
-        GenaiFailure::Resolver(GenaiFailureResolver {
+        GenaiFailure::Resolver {
             model: expected_model(),
-            cause: ResolverFailure::Custom(ResolverFailureCustom {
-                detail: "foreign resolver".into(),
-            }),
-        }),
+            cause: ResolverFailure::Custom("foreign resolver".into()),
+        },
     );
     check(
         &genai::Error::AdapterNotSupported {
             adapter_kind: AdapterKind::Custom(37),
             feature: "feature".into(),
         },
-        GenaiFailure::AdapterNotSupported(GenaiFailureAdapterNotSupported {
+        GenaiFailure::AdapterNotSupported {
             adapter: ProviderAdapter::Custom(37),
             feature: "feature".into(),
-        }),
+        },
     );
     check(
         &genai::Error::CacheBreakpointNoEligibleContent {
             model_iden: iden(),
             scope: "scope",
         },
-        GenaiFailure::CacheBreakpointNoEligibleContent(
-            GenaiFailureCacheBreakpointNoEligibleContent {
-                model: expected_model(),
-                scope: "scope".into(),
-            },
-        ),
+        GenaiFailure::CacheBreakpointNoEligibleContent {
+            model: expected_model(),
+            scope: "scope".into(),
+        },
     );
     check(
         &genai::Error::AdapterKindMismatch {
@@ -226,35 +212,27 @@ fn genai_0_7_3_every_leaf_and_intrinsic_field() {
             requested: AdapterKind::Anthropic,
             model: "model".into(),
         },
-        GenaiFailure::AdapterKindMismatch(GenaiFailureAdapterKindMismatch {
+        GenaiFailure::AdapterKindMismatch {
             bound: ProviderAdapter::OpenAi,
             requested: ProviderAdapter::Anthropic,
             model: "model".into(),
-        }),
+        },
     );
     check(
         &genai::Error::Internal("intrinsic https://configured.endpoint/v1?account=selected".into()),
-        GenaiFailure::Internal(GenaiFailureInternal {
-            detail: "intrinsic https://configured.endpoint/v1?account=selected".into(),
-        }),
+        GenaiFailure::Internal("intrinsic https://configured.endpoint/v1?account=selected".into()),
     );
     check(
         &genai::Error::ClientBuildFail {
             cause: "intrinsic client".into(),
         },
-        GenaiFailure::ClientBuildFail(GenaiFailureClientBuildFail {
-            detail: "intrinsic client".into(),
-        }),
+        GenaiFailure::ClientBuildFail("intrinsic client".into()),
     );
     check(
         &genai::Error::JsonValueExt(value_ext::JsonValueExtError::PropertyNotFound(
             "field".into(),
         )),
-        GenaiFailure::JsonValueExt(ValueExtFailure::PropertyNotFound(
-            ValueExtFailurePropertyNotFound {
-                name: "field".into(),
-            },
-        )),
+        GenaiFailure::JsonValueExt(ValueExtFailure::PropertyNotFound("field".into())),
     );
     check(
         &genai::Error::SerdeJson(json_error()),
@@ -332,9 +310,7 @@ fn service_spine_outermost_first_without_derived_wrapper_cause() {
         failure.context,
         vec![
             ServiceContext::GenaiWebStream(expected_model()),
-            ServiceContext::UnknownWebStreamSource(ServiceContextUnknownWebStreamSource {
-                detail: "outer foreign".into()
-            }),
+            ServiceContext::UnknownWebStreamSource("outer foreign".into()),
             ServiceContext::GenaiWebStream(expected_model()),
             ServiceContext::GenaiWebModelCall(ProviderModel {
                 adapter: ProviderAdapter::Anthropic,
@@ -371,9 +347,7 @@ fn boxed_web_stream_all_known_source_types_before_unknown() {
     let cases: Vec<(Box<dyn Error + Send + Sync>, ServiceCause)> = vec![
         (
             Box::new(genai::Error::Internal("intrinsic".into())),
-            ServiceCause::Genai(GenaiFailure::Internal(GenaiFailureInternal {
-                detail: "intrinsic".into(),
-            })),
+            ServiceCause::Genai(GenaiFailure::Internal("intrinsic".into())),
         ),
         (
             Box::new(genai::webc::StreamTimeout::Headers),
@@ -397,12 +371,10 @@ fn boxed_web_stream_all_known_source_types_before_unknown() {
                 content_type: "text/plain".into(),
                 body: "reply".into(),
             }),
-            ServiceCause::Webc(WebcFailure::ResponseFailedNotJson(
-                WebcFailureResponseFailedNotJson {
-                    content_type: "text/plain".into(),
-                    body: "reply".into(),
-                },
-            )),
+            ServiceCause::Webc(WebcFailure::ResponseFailedNotJson {
+                content_type: "text/plain".into(),
+                body: "reply".into(),
+            }),
         ),
         (
             Box::new(io::Error::from(io::ErrorKind::PermissionDenied)),
@@ -416,9 +388,7 @@ fn boxed_web_stream_all_known_source_types_before_unknown() {
         ),
         (
             Box::new(value_ext::JsonValueExtError::Custom("foreign".into())),
-            ServiceCause::ValueExt(ValueExtFailure::Custom(ValueExtFailureCustom {
-                detail: "foreign".into(),
-            })),
+            ServiceCause::ValueExt(ValueExtFailure::Custom("foreign".into())),
         ),
         (
             Box::new(json_error()),
@@ -429,9 +399,7 @@ fn boxed_web_stream_all_known_source_types_before_unknown() {
                 detail: "terminal foreign",
                 source: None,
             }),
-            ServiceCause::UnknownWebStreamSource(ServiceCauseUnknownWebStreamSource {
-                detail: "terminal foreign".into(),
-            }),
+            ServiceCause::UnknownWebStreamSource("terminal foreign".into()),
         ),
     ];
     for (source, expected) in cases {
@@ -455,12 +423,8 @@ fn boxed_web_stream_all_known_source_types_before_unknown() {
     assert_eq!(
         failure.context[1..],
         [
-            ServiceContext::UnknownWebStreamSource(ServiceContextUnknownWebStreamSource {
-                detail: "outer".into()
-            }),
-            ServiceContext::UnknownWebStreamSource(ServiceContextUnknownWebStreamSource {
-                detail: "inner".into()
-            }),
+            ServiceContext::UnknownWebStreamSource("outer".into()),
+            ServiceContext::UnknownWebStreamSource("inner".into()),
         ]
     );
     assert_eq!(
@@ -475,18 +439,8 @@ fn reqwest_sources_known_types_and_immediate_to_deepest_order() {
     let reqwest = reqwest::Client::new().get("http://[").build().unwrap_err();
     let chain = wrapper("outer foreign", wrapper("inner foreign", reqwest));
     let projected = reqwest_sources(Some(&chain));
-    assert_eq!(
-        projected[0],
-        ReqwestSource::Foreign(ReqwestSourceForeign {
-            detail: "outer foreign".into()
-        })
-    );
-    assert_eq!(
-        projected[1],
-        ReqwestSource::Foreign(ReqwestSourceForeign {
-            detail: "inner foreign".into()
-        })
-    );
+    assert_eq!(projected[0], ReqwestSource::Foreign("outer foreign".into()));
+    assert_eq!(projected[1], ReqwestSource::Foreign("inner foreign".into()));
     assert!(matches!(
         &projected[2],
         ReqwestSource::Reqwest(ReqwestSummary {
@@ -646,7 +600,7 @@ async fn reqwest_0_13_5_public_classes_url_and_foreign_source_metadata() {
     assert!(!projected.summary.timeout && !projected.summary.connect && !projected.summary.dns);
     assert_eq!(projected.summary.url.as_deref(), Some(url.as_str()));
     assert!(
-        matches!(&projected.sources[0], ReqwestSource::Foreign(ReqwestSourceForeign { detail }) if detail == "foreign redirect refusal")
+        matches!(&projected.sources[0], ReqwestSource::Foreign(detail) if detail == "foreign redirect refusal")
     );
 
     let (url, thread) = server(

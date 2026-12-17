@@ -37,40 +37,26 @@ impl HostCause for RalFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BootFailure {
-    ProfileNotAbsolute(BootFailureProfileNotAbsolute),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BootFailureProfileNotAbsolute {
-    pub(crate) path: String,
+    ProfileNotAbsolute(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorFailure {
     NoPluginContext,
-    UnknownStyle(EditorFailureUnknownStyle),
+    UnknownStyle {
+        style: String,
+        offered: Vec<String>,
+    },
     Command(EditorCommandFailure),
-    Draft(EditorFailureDraft),
-    Workspace(EditorFailureWorkspace),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EditorFailureUnknownStyle {
-    pub(crate) style: String,
-    pub(crate) offered: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EditorFailureDraft {
-    pub(crate) operation: DraftOperation,
-    pub(crate) cause: DraftFailure,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EditorFailureWorkspace {
-    pub(crate) step: EditorWorkspaceStep,
-    pub(crate) path: Option<String>,
-    pub(crate) cause: EditorWorkspaceFailure,
+    Draft {
+        operation: DraftOperation,
+        cause: DraftFailure,
+    },
+    Workspace {
+        step: EditorWorkspaceStep,
+        path: Option<String>,
+        cause: EditorWorkspaceFailure,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,115 +75,58 @@ pub(crate) enum EditorWorkspaceStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorWorkspaceFailure {
     Io(IoCause),
-    ExpectedRegularFile(EditorWorkspaceFailureExpectedRegularFile),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EditorWorkspaceFailureExpectedRegularFile {
-    pub(crate) found: Option<EntryKind>,
+    ExpectedRegularFile(Option<EntryKind>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginFailure {
-    AlreadyLoaded(PluginFailureAlreadyLoaded),
-    RepeatedHook(PluginFailureRepeatedHook),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginFailureAlreadyLoaded {
-    pub(crate) name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginFailureRepeatedHook {
-    pub(crate) plugin: String,
-    pub(crate) event: String,
+    AlreadyLoaded(String),
+    RepeatedHook { plugin: String, event: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeybindingFailure {
-    Notation(KeybindingFailureNotation),
-    ReservedAction(KeybindingFailureReservedAction),
-    SequencePrefix(KeybindingFailureSequencePrefix),
-    GuardRegex(KeybindingFailureGuardRegex),
-    UnguardedBuiltinShadow(KeybindingFailureUnguardedBuiltinShadow),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeybindingFailureNotation {
-    pub(crate) key: String,
-    pub(crate) cause: KeyNotationFailure,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeybindingFailureReservedAction {
-    pub(crate) key: String,
-    pub(crate) action: ReservedKeyAction,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeybindingFailureSequencePrefix {
-    pub(crate) key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeybindingFailureGuardRegex {
-    pub(crate) key: String,
-    pub(crate) pattern: String,
-    pub(crate) cause: RegexCause,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeybindingFailureUnguardedBuiltinShadow {
-    pub(crate) key: String,
-    pub(crate) action: BuiltinKeyAction,
+    Notation {
+        key: String,
+        cause: KeyNotationFailure,
+    },
+    ReservedAction {
+        key: String,
+        action: ReservedKeyAction,
+    },
+    SequencePrefix(String),
+    GuardRegex {
+        key: String,
+        pattern: String,
+        cause: RegexCause,
+    },
+    UnguardedBuiltinShadow {
+        key: String,
+        action: BuiltinKeyAction,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyNotationFailure {
     Empty,
-    DuplicateModifier(KeyNotationFailureDuplicateModifier),
-    UnknownKey(KeyNotationFailureUnknownKey),
-    ControlCharacter(KeyNotationFailureControlCharacter),
-    ShiftedCharacter(KeyNotationFailureShiftedCharacter),
-    UppercaseControl(KeyNotationFailureUppercaseControl),
-    TerminalAlias(KeyNotationFailureTerminalAlias),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureDuplicateModifier {
-    pub(crate) chord: String,
-    pub(crate) modifier: KeyModifier,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureUnknownKey {
-    pub(crate) token: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureControlCharacter {
-    pub(crate) character: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureShiftedCharacter {
-    pub(crate) chord: String,
-    pub(crate) character: String,
-    pub(crate) control: bool,
-    pub(crate) alt: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureUppercaseControl {
-    pub(crate) chord: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeyNotationFailureTerminalAlias {
-    pub(crate) chord: String,
-    pub(crate) alt: bool,
-    pub(crate) alias: TerminalKeyAlias,
+    DuplicateModifier {
+        chord: String,
+        modifier: KeyModifier,
+    },
+    UnknownKey(String),
+    ControlCharacter(String),
+    ShiftedCharacter {
+        chord: String,
+        character: String,
+        control: bool,
+        alt: bool,
+    },
+    UppercaseControl(String),
+    TerminalAlias {
+        chord: String,
+        alt: bool,
+        alias: TerminalKeyAlias,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,14 +166,10 @@ pub(crate) enum BuiltinKeyAction {
 impl BootFailure {
     fn describe(&self) -> String {
         match self {
-            Self::ProfileNotAbsolute(value) => value.describe(),
+            Self::ProfileNotAbsolute(path) => {
+                format!("the --capabilities profile {path:?} is not absolute")
+            }
         }
-    }
-}
-
-impl BootFailureProfileNotAbsolute {
-    fn describe(&self) -> String {
-        format!("the --capabilities profile {:?} is not absolute", self.path)
     }
 }
 
@@ -252,59 +177,40 @@ impl EditorFailure {
     fn describe(&self) -> String {
         match self {
             Self::NoPluginContext => "no plugin context (not inside a plugin handler)".into(),
-            Self::UnknownStyle(value) => value.describe(),
+            Self::UnknownStyle { style, offered } => format!(
+                "unknown style '{}'; available styles: {}",
+                style.escape_debug(),
+                offered
+                    .iter()
+                    .map(|style| format!("'{}'", style.escape_debug()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Self::Command(value) => value.describe(),
-            Self::Draft(value) => value.describe(),
-            Self::Workspace(value) => value.describe(),
+            Self::Draft { operation, cause } => {
+                let operation = match operation {
+                    DraftOperation::Write => "write",
+                    DraftOperation::Read => "read",
+                };
+                format!("{operation} draft: {}", cause.describe())
+            }
+            Self::Workspace { step, path, cause } => {
+                let path = path
+                    .as_deref()
+                    .map_or_else(String::new, |path| format!(" {path}"));
+                format!("could not {}{path}: {}", step.describe(), cause.describe())
+            }
         }
     }
 
     fn advice(&self) -> Vec<String> {
         let mut advice = match self {
             Self::Command(command) => command.advice(),
-            Self::Draft(_) | Self::Workspace(_) => Vec::new(),
-            Self::NoPluginContext | Self::UnknownStyle(_) => return Vec::new(),
+            Self::Draft { .. } | Self::Workspace { .. } => Vec::new(),
+            Self::NoPluginContext | Self::UnknownStyle { .. } => return Vec::new(),
         };
         advice.push("the input buffer was not changed".into());
         advice
-    }
-}
-
-impl EditorFailureUnknownStyle {
-    fn describe(&self) -> String {
-        format!(
-            "unknown style '{}'; available styles: {}",
-            self.style.escape_debug(),
-            self.offered
-                .iter()
-                .map(|style| format!("'{}'", style.escape_debug()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    }
-}
-
-impl EditorFailureDraft {
-    fn describe(&self) -> String {
-        let operation = match self.operation {
-            DraftOperation::Write => "write",
-            DraftOperation::Read => "read",
-        };
-        format!("{operation} draft: {}", self.cause.describe())
-    }
-}
-
-impl EditorFailureWorkspace {
-    fn describe(&self) -> String {
-        let path = self
-            .path
-            .as_deref()
-            .map_or_else(String::new, |path| format!(" {path}"));
-        format!(
-            "could not {}{path}: {}",
-            self.step.describe(),
-            self.cause.describe()
-        )
     }
 }
 
@@ -328,35 +234,35 @@ impl EditorWorkspaceFailure {
     fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
-            Self::ExpectedRegularFile(value) => value.describe(),
+            Self::ExpectedRegularFile(found) => {
+                let found = match found {
+                    None => return "the draft file is missing".into(),
+                    Some(EntryKind::File) => "a regular file",
+                    Some(EntryKind::Dir) => "a directory",
+                    Some(EntryKind::Symlink) => "a symlink",
+                    Some(EntryKind::Other) => "another kind of non-regular file",
+                };
+                format!("expected a regular draft file, got {found}")
+            }
         }
-    }
-}
-
-impl EditorWorkspaceFailureExpectedRegularFile {
-    fn describe(&self) -> String {
-        let found = match self.found {
-            None => return "the draft file is missing".into(),
-            Some(EntryKind::File) => "a regular file",
-            Some(EntryKind::Dir) => "a directory",
-            Some(EntryKind::Symlink) => "a symlink",
-            Some(EntryKind::Other) => "another kind of non-regular file",
-        };
-        format!("expected a regular draft file, got {found}")
     }
 }
 
 impl PluginFailure {
     fn describe(&self) -> String {
         match self {
-            Self::AlreadyLoaded(value) => value.describe(),
-            Self::RepeatedHook(value) => value.describe(),
+            Self::AlreadyLoaded(name) => {
+                format!("plugin '{}' is already loaded", name.escape_debug())
+            }
+            Self::RepeatedHook { plugin, event } => {
+                format!("plugin '{}' handles `{event}` twice", plugin.escape_debug())
+            }
         }
     }
 
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::RepeatedHook(_) => {
+            Self::RepeatedHook { .. } => {
                 vec!["a manifest lists each event once; one handler can do both jobs".into()]
             }
             Self::AlreadyLoaded(_) => Vec::new(),
@@ -364,94 +270,49 @@ impl PluginFailure {
     }
 }
 
-impl PluginFailureAlreadyLoaded {
-    fn describe(&self) -> String {
-        format!("plugin '{}' is already loaded", self.name.escape_debug())
-    }
-}
-
-impl PluginFailureRepeatedHook {
-    fn describe(&self) -> String {
-        format!(
-            "plugin '{}' handles `{}` twice",
-            self.plugin.escape_debug(),
-            self.event
-        )
-    }
-}
-
 impl KeybindingFailure {
     fn describe(&self) -> String {
         match self {
-            Self::Notation(value) => value.describe(),
-            Self::ReservedAction(value) => value.describe(),
-            Self::SequencePrefix(value) => value.describe(),
-            Self::GuardRegex(value) => value.describe(),
-            Self::UnguardedBuiltinShadow(value) => value.describe(),
+            Self::Notation { key, cause } => {
+                format!("keybinding '{}': {}", key.escape_debug(), cause.describe())
+            }
+            Self::ReservedAction { key, action } => format!(
+                "keybinding '{}' is reserved for {} and cannot be bound by a plugin",
+                key.escape_debug(),
+                action.describe()
+            ),
+            Self::SequencePrefix(key) => format!(
+                "keybinding '{}' does not begin with plain ctrl-x",
+                key.escape_debug()
+            ),
+            Self::GuardRegex {
+                key,
+                pattern,
+                cause,
+            } => format!(
+                "keybinding '{}': invalid guard regex {pattern:?}: {}",
+                key.escape_debug(),
+                cause.describe()
+            ),
+            Self::UnguardedBuiltinShadow { key, action } => format!(
+                "keybinding '{}', guarded `always, would shadow the built-in {} on every press",
+                key.escape_debug(),
+                action.describe()
+            ),
         }
     }
 
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::Notation(value) => value.cause.advice(),
+            Self::Notation { cause, .. } => cause.advice(),
             Self::SequencePrefix(_) => vec![
                 "a key sequence begins with ctrl-x, the prefix the line editor leaves free for sequences".into(),
             ],
-            Self::UnguardedBuiltinShadow(_) => vec![
+            Self::UnguardedBuiltinShadow { .. } => vec![
                 "guard it with `when '<regex>' so presses where the regex does not match fall through".into(),
             ],
-            Self::ReservedAction(_) | Self::GuardRegex(_) => Vec::new(),
+            Self::ReservedAction { .. } | Self::GuardRegex { .. } => Vec::new(),
         }
-    }
-}
-
-impl KeybindingFailureNotation {
-    fn describe(&self) -> String {
-        format!(
-            "keybinding '{}': {}",
-            self.key.escape_debug(),
-            self.cause.describe()
-        )
-    }
-}
-
-impl KeybindingFailureReservedAction {
-    fn describe(&self) -> String {
-        format!(
-            "keybinding '{}' is reserved for {} and cannot be bound by a plugin",
-            self.key.escape_debug(),
-            self.action.describe()
-        )
-    }
-}
-
-impl KeybindingFailureSequencePrefix {
-    fn describe(&self) -> String {
-        format!(
-            "keybinding '{}' does not begin with plain ctrl-x",
-            self.key.escape_debug()
-        )
-    }
-}
-
-impl KeybindingFailureGuardRegex {
-    fn describe(&self) -> String {
-        format!(
-            "keybinding '{}': invalid guard regex {:?}: {}",
-            self.key.escape_debug(),
-            self.pattern,
-            self.cause.describe()
-        )
-    }
-}
-
-impl KeybindingFailureUnguardedBuiltinShadow {
-    fn describe(&self) -> String {
-        format!(
-            "keybinding '{}', guarded `always, would shadow the built-in {} on every press",
-            self.key.escape_debug(),
-            self.action.describe()
-        )
     }
 }
 
@@ -459,34 +320,55 @@ impl KeyNotationFailure {
     fn describe(&self) -> String {
         match self {
             Self::Empty => "the key notation is empty".into(),
-            Self::DuplicateModifier(value) => value.describe(),
-            Self::UnknownKey(value) => value.describe(),
-            Self::ControlCharacter(value) => value.describe(),
-            Self::ShiftedCharacter(value) => value.describe(),
-            Self::UppercaseControl(value) => value.describe(),
-            Self::TerminalAlias(value) => value.describe(),
+            Self::DuplicateModifier { chord, modifier } => format!(
+                "modifier '{}' appears twice in '{}'",
+                modifier.describe(),
+                chord.escape_debug()
+            ),
+            Self::UnknownKey(token) => format!("'{}' is not a key", token.escape_debug()),
+            Self::ControlCharacter(character) => {
+                format!("'{}' is a control character", character.escape_debug())
+            }
+            Self::ShiftedCharacter { chord, .. } => format!(
+                "'{}' shifts a character, and the shifted character is itself the key",
+                chord.escape_debug()
+            ),
+            Self::UppercaseControl(chord) => format!(
+                "'{}' is the same key to a terminal as its lowercase form",
+                chord.escape_debug()
+            ),
+            Self::TerminalAlias { chord, alias, .. } => format!(
+                "'{}' is {} to a terminal",
+                chord.escape_debug(),
+                alias.describe()
+            ),
         }
     }
 
     fn advice(&self) -> Vec<String> {
         match self {
             Self::Empty => vec!["name a key such as 'ctrl-r'".into()],
-            Self::DuplicateModifier(_) => Vec::new(),
+            Self::DuplicateModifier { .. } => Vec::new(),
             Self::UnknownKey(_) => vec![
                 "a key is one character, f1 to f12, or one of tab, enter, escape, up, down, left, right, home, end, delete, backspace".into(),
             ],
             Self::ControlCharacter(_) => {
                 vec!["name the key that sends it, e.g. 'ctrl-c' or 'escape'".into()]
             }
-            Self::ShiftedCharacter(value) => {
-                let mut chars = value.character.chars();
+            Self::ShiftedCharacter {
+                character,
+                control,
+                alt,
+                ..
+            } => {
+                let mut chars = character.chars();
                 let Some(character) = chars.next().filter(|c| c.is_alphabetic()) else {
                     return Vec::new();
                 };
                 if chars.next().is_some() {
                     return Vec::new();
                 }
-                let converted = if value.control {
+                let converted = if *control {
                     character.to_lowercase().collect::<String>()
                 } else {
                     character.to_uppercase().collect()
@@ -494,14 +376,14 @@ impl KeyNotationFailure {
                 let mut chars = converted.chars();
                 match (chars.next(), chars.next()) {
                     (Some(character), None) => {
-                        let key = control_key_suggestion(character, value.control, value.alt);
+                        let key = control_key_suggestion(character, *control, *alt);
                         vec![format!("did you mean '{key}'?")]
                     }
                     _ => Vec::new(),
                 }
             }
-            Self::UppercaseControl(value) => {
-                let mut rest = value.chord.as_str();
+            Self::UppercaseControl(chord) => {
+                let mut rest = chord.as_str();
                 let (mut control, mut alt) = (false, false);
                 while let Some(tail) = rest
                     .strip_prefix("ctrl-")
@@ -521,10 +403,10 @@ impl KeyNotationFailure {
                     _ => Vec::new(),
                 }
             }
-            Self::TerminalAlias(value) => vec![format!(
+            Self::TerminalAlias { alt, alias, .. } => vec![format!(
                 "did you mean '{}{}'?",
-                if value.alt { "alt-" } else { "" },
-                value.alias.describe()
+                if *alt { "alt-" } else { "" },
+                alias.describe()
             )],
         }
     }
@@ -552,56 +434,6 @@ fn control_key_suggestion(character: char, control: bool, alt: bool) -> String {
         if alt { "alt-" } else { "" },
         alias.map_or_else(|| character.to_string(), str::to_owned)
     )
-}
-
-impl KeyNotationFailureDuplicateModifier {
-    fn describe(&self) -> String {
-        format!(
-            "modifier '{}' appears twice in '{}'",
-            self.modifier.describe(),
-            self.chord.escape_debug()
-        )
-    }
-}
-
-impl KeyNotationFailureUnknownKey {
-    fn describe(&self) -> String {
-        format!("'{}' is not a key", self.token.escape_debug())
-    }
-}
-
-impl KeyNotationFailureControlCharacter {
-    fn describe(&self) -> String {
-        format!("'{}' is a control character", self.character.escape_debug())
-    }
-}
-
-impl KeyNotationFailureShiftedCharacter {
-    fn describe(&self) -> String {
-        format!(
-            "'{}' shifts a character, and the shifted character is itself the key",
-            self.chord.escape_debug()
-        )
-    }
-}
-
-impl KeyNotationFailureUppercaseControl {
-    fn describe(&self) -> String {
-        format!(
-            "'{}' is the same key to a terminal as its lowercase form",
-            self.chord.escape_debug()
-        )
-    }
-}
-
-impl KeyNotationFailureTerminalAlias {
-    fn describe(&self) -> String {
-        format!(
-            "'{}' is {} to a terminal",
-            self.chord.escape_debug(),
-            self.alias.describe()
-        )
-    }
 }
 
 impl KeyModifier {

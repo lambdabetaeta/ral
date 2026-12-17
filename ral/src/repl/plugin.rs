@@ -38,7 +38,7 @@ use self::editor::{EditorState, HighlightSpan, PluginContext};
 use super::completion::parse_at;
 use super::frontend::EditBuffer;
 use super::host::{HookResult, Outcome, ReplHost};
-use crate::protocol::failure::{PluginFailure, PluginFailureAlreadyLoaded};
+use crate::protocol::failure::PluginFailure;
 use crate::protocol::manifest::{KeySpec, Manifest, keybinding_refusal, refusal};
 use crate::protocol::rc::Keymap;
 use ral_core::text::{byte_to_char, char_to_byte};
@@ -397,11 +397,7 @@ impl PluginRuntime {
     /// keybindings go into the router, the rest into the plugin list.
     pub(crate) fn admit(&mut self, manifest: Manifest) -> Result<(), Error> {
         if self.plugins.iter().any(|p| p.name == manifest.name) {
-            return Err(refusal(PluginFailure::AlreadyLoaded(
-                PluginFailureAlreadyLoaded {
-                    name: manifest.name,
-                },
-            )));
+            return Err(refusal(PluginFailure::AlreadyLoaded(manifest.name)));
         }
         let Manifest {
             name,

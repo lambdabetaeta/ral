@@ -6,7 +6,7 @@
 //! off.
 
 use super::models::ProviderEndpoint;
-use crate::failure::{ViaFailure, ViaFailureDuplicateTag};
+use crate::failure::ViaFailure;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -46,9 +46,7 @@ impl Via {
         }
         let mut seen = BTreeSet::new();
         match tags.iter().find(|tag| !seen.insert(*tag)) {
-            Some(tag) => Err(ViaFailure::DuplicateTag(ViaFailureDuplicateTag {
-                tag: tag.clone(),
-            })),
+            Some(tag) => Err(ViaFailure::DuplicateTag(tag.clone())),
             None => Ok(()),
         }
     }

@@ -495,7 +495,7 @@ mod tests {
         assert!(matches!(
             transport.prepare(&cancel).await,
             Err(super::super::ProviderError::Credential(ref failure))
-                if matches!(failure.cause, CredentialCause::Store(ref store) if store.operation == CredentialStoreOperation::Read)
+                if matches!(failure.cause, CredentialCause::Store { operation, .. } if operation == CredentialStoreOperation::Read)
         ));
     }
 

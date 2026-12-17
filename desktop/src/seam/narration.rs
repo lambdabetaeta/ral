@@ -529,19 +529,17 @@ mod tests {
     fn a_stall_is_a_warning_beside_graded_provider_errors() {
         use exarch::failure::{
             CredentialCause, CredentialFailure, CredentialService, GenaiFailure,
-            GenaiFailureHttpError, RetryableProviderCause, ServiceCause, StreamTimeoutKind,
+            RetryableProviderCause, ServiceCause, StreamTimeoutKind,
         };
         use exarch::provider::{CancelSite, CutShort};
 
         let response = || {
-            service_failure(ServiceCause::Genai(GenaiFailure::HttpError(
-                GenaiFailureHttpError {
-                    status: 400,
-                    canonical_reason: "Bad Request".into(),
-                    body: "no".into(),
-                    headers: Vec::new(),
-                },
-            )))
+            service_failure(ServiceCause::Genai(GenaiFailure::HttpError {
+                status: 400,
+                canonical_reason: "Bad Request".into(),
+                body: "no".into(),
+                headers: Vec::new(),
+            }))
         };
         let api = || ProviderError::Api {
             model: "m".into(),

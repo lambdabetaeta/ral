@@ -21,9 +21,7 @@ fn every_schedule_tag_is_refused_in_the_models_own_vocabulary() {
             assert_eq!(
                 err.reason,
                 ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Schedule(
-                    crate::failure::ScheduleFailure::NoGrant(
-                        crate::failure::ScheduleFailureNoGrant { verb: verb.into() }
-                    )
+                    crate::failure::ScheduleFailure::NoGrant(verb.into())
                 ))
             );
             assert_eq!(err.hints(), []);
@@ -152,7 +150,7 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
 
 #[test]
 fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
-    use crate::failure::{ExarchFailure, ScheduleFailure, ScheduleFailureDuplicateLiveLabel};
+    use crate::failure::{ExarchFailure, ScheduleFailure};
     use ral_core::fact::Reason;
     with_granted_desk(|desk, _| {
         desk.ask(add_req("1h", "same", "first")).unwrap();
@@ -160,9 +158,7 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
         assert_eq!(
             error.reason,
             Reason::host(&ExarchFailure::Schedule(
-                ScheduleFailure::DuplicateLiveLabel(ScheduleFailureDuplicateLiveLabel {
-                    label: "same".into()
-                })
+                ScheduleFailure::DuplicateLiveLabel("same".into())
             ))
         );
         assert!(desk.ask(remove_req("absent")).is_ok());
@@ -171,7 +167,7 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
 
 #[test]
 fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_cause() {
-    use crate::failure::{ExarchFailure, ScheduleFailure, ScheduleFailureRecording};
+    use crate::failure::{ExarchFailure, ScheduleFailure};
     use ral_core::fact::Reason;
     for poison in [false, true] {
         let actual = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
@@ -205,13 +201,11 @@ fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_c
             let why = recorder.check_available().unwrap_err().failure();
             assert_eq!(
                 error.reason,
-                Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Recording(
-                    ScheduleFailureRecording {
-                        label: Some("never-armed".into()),
-                        trigger: Some("after 1h".into()),
-                        cause: why,
-                    }
-                )))
+                Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Recording {
+                    label: Some("never-armed".into()),
+                    trigger: Some("after 1h".into()),
+                    cause: why,
+                }))
             );
             assert_eq!(error.hints(), []);
         });

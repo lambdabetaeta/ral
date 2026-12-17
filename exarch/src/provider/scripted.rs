@@ -233,11 +233,7 @@ mod tests {
         let refused = script.complete(
             "m",
             &mut |_| panic!("no deltas before certification"),
-            &mut || {
-                Err(RecordingFailure::CellPoisoned(
-                    crate::failure::RecordingFailureCellPoisoned { agent: 1u64.into() },
-                ))
-            },
+            &mut || Err(RecordingFailure::CellPoisoned(1u64.into())),
         );
         assert!(matches!(refused, Err(ProviderError::Unavailable(_))));
         let recorder = crate::record::Emitter::none();

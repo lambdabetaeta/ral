@@ -1,8 +1,5 @@
 use super::*;
-use crate::failure::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureReadBack,
-    ContextFailureTurnNotRecorded, RecordReadFailure, RecordReadFailureLocusSealMismatch,
-};
+use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
 use crate::record::{Spent, TurnKind};
@@ -201,10 +198,7 @@ fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
     let Uncommitted::Refused(cause) = &failure else {
         panic!("context refusal")
     };
-    assert_eq!(
-        cause,
-        &ContextFailure::CurrentlyWritten(ContextFailureCurrentlyWritten { turn: 1u64.into() })
-    );
+    assert_eq!(cause, &ContextFailure::CurrentlyWritten(1u64.into()));
     assert_eq!(failure.to_string(), "turn 1 is being written now");
     assert_eq!(cause.advice(), [] as [String; 0]);
 
@@ -230,7 +224,7 @@ fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
     };
     assert_eq!(
         cause,
-        &ContextFailure::StraddledEviction(crate::failure::ContextFailureStraddledEviction {
+        &ContextFailure::StraddledEviction {
             requested: crate::failure::TurnSpan {
                 from: 1u64.into(),
                 to: 1u64.into()
@@ -239,7 +233,7 @@ fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
                 from: 1u64.into(),
                 to: 2u64.into()
             }
-        })
+        }
     );
     assert_eq!(
         failure.to_string(),
@@ -666,10 +660,10 @@ fn read_transcript_reads_evicted_turns_byte_identically() {
     assert_eq!(after, before);
     assert_eq!(
         s.context().read_transcript(&[9]).unwrap_err(),
-        ContextFailure::TurnNotRecorded(ContextFailureTurnNotRecorded {
+        ContextFailure::TurnNotRecorded {
             turn: 9u64.into(),
             reach: Some(4u64.into())
-        })
+        }
     );
 }
 
@@ -700,8 +694,13 @@ fn a_record_that_does_not_hash_to_its_locus_is_refused_by_name() {
         .read_transcript(&[1, 2])
         .expect_err("a record that no longer hashes to its locus is unreadable");
     assert!(
-        matches!(refusal, ContextFailure::ReadBack(ref failure)
-        if matches!(failure.cause, RecordReadFailure::LocusSealMismatch(_))),
+        matches!(
+            refusal,
+            ContextFailure::ReadBack {
+                cause: RecordReadFailure::LocusSealMismatch(_),
+                ..
+            }
+        ),
         "{refusal:?}"
     );
 }
@@ -770,7 +769,7 @@ fn a_transcript_read_refuses_the_turn_being_written() {
     .unwrap();
     assert_eq!(
         s.context().read_transcript(&[1, 2]).unwrap_err(),
-        ContextFailure::CurrentlyWritten(ContextFailureCurrentlyWritten { turn: 2u64.into() })
+        ContextFailure::CurrentlyWritten(2u64.into())
     );
     assert_eq!(
         s.context()
@@ -824,10 +823,10 @@ fn grep_walks_resident_then_freed() {
         s.context()
             .grep_transcript(&regex("parser"), Some(&[9]))
             .unwrap_err(),
-        ContextFailure::TurnNotRecorded(ContextFailureTurnNotRecorded {
+        ContextFailure::TurnNotRecorded {
             turn: 9u64.into(),
             reach: Some(4u64.into())
-        })
+        }
     );
     assert_eq!(
         s.context()
@@ -2146,9 +2145,16 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
         .read_transcript(&[1, 2])
         .expect_err("a line the read cannot follow stops the lineage");
     assert!(
-        matches!(refusal, ContextFailure::ReadBack(ref failure)
-        if failure.turn == 1u64.into() && failure.record == ral_core::text::quote_native(source.as_os_str())
-            && matches!(failure.cause, RecordReadFailure::LocusSealMismatch(_))),
+        matches!(
+            &refusal,
+            ContextFailure::ReadBack {
+                turn,
+                record,
+                cause: RecordReadFailure::LocusSealMismatch(_),
+                ..
+            } if *turn == 1u64.into()
+                && *record == ral_core::text::quote_native(source.as_os_str())
+        ),
         "{refusal:?}"
     );
 
@@ -2158,9 +2164,16 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
         .read_transcript(&[1, 2])
         .expect_err("a deleted ancestor's log stops the lineage");
     assert!(
-        matches!(refusal, ContextFailure::ReadBack(ref failure)
-        if failure.turn == 1u64.into() && failure.record == ral_core::text::quote_native(source.as_os_str())
-            && matches!(failure.cause, RecordReadFailure::Io(_))),
+        matches!(
+            &refusal,
+            ContextFailure::ReadBack {
+                turn,
+                record,
+                cause: RecordReadFailure::Io(_),
+                ..
+            } if *turn == 1u64.into()
+                && *record == ral_core::text::quote_native(source.as_os_str())
+        ),
         "{refusal:?}"
     );
 }
@@ -2454,9 +2467,16 @@ fn an_unnarrowed_grep_passes_over_an_unreadable_file() {
         .read_transcript(&[1, 2])
         .expect_err("a read that names an unreadable turn is refused");
     assert!(
-        matches!(refusal, ContextFailure::ReadBack(ref failure)
-        if failure.turn == 1u64.into() && failure.record == ral_core::text::quote_native(source.as_os_str())
-            && matches!(failure.cause, RecordReadFailure::Io(_))),
+        matches!(
+            &refusal,
+            ContextFailure::ReadBack {
+                turn,
+                record,
+                cause: RecordReadFailure::Io(_),
+                ..
+            } if *turn == 1u64.into()
+                && *record == ral_core::text::quote_native(source.as_os_str())
+        ),
         "{refusal:?}"
     );
 }
@@ -2647,27 +2667,21 @@ fn an_unreadable_parent_refuses_the_fork_by_file() {
 
 #[test]
 fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
-    use crate::failure::{
-        ContextFailureAssistantRole, ContextFailureDuplicateToolResult, ContextFailureMutation,
-        ContextFailureToolResultCount, ContextFailureUnknownToolResult, ContextOperation,
-        ContextState, ProviderMessageRole,
-    };
+    use crate::failure::{ContextOperation, ContextState, ProviderMessageRole};
     let mut log = fresh_root();
     assert_eq!(
         log.render_messages().unwrap_err(),
-        ContextFailure::Mutation(ContextFailureMutation {
+        ContextFailure::Mutation {
             operation: ContextOperation::RenderRequest,
             state: ContextState::ReadyForUser,
-        })
+        }
     );
     log.append_user("question".into(), None, Voice::Human, None)
         .unwrap();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), Vec::new(), None),
         Err(Uncommitted::Refused(ContextFailure::AssistantRole(
-            ContextFailureAssistantRole {
-                found: ProviderMessageRole::User,
-            }
+            ProviderMessageRole::User
         )))
     ));
     let ids = vec!["a".into(), "b".into()];
@@ -2677,10 +2691,10 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
                 id: "a".into(),
                 content: String::new(),
             }],
-            ContextFailure::ToolResultCount(ContextFailureToolResultCount {
+            ContextFailure::ToolResultCount {
                 expected: 2usize.into(),
                 got: 1usize.into(),
-            }),
+            },
         ),
         (
             vec![
@@ -2693,7 +2707,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
                     content: String::new(),
                 },
             ],
-            ContextFailure::UnknownToolResult(ContextFailureUnknownToolResult { id: "c".into() }),
+            ContextFailure::UnknownToolResult("c".into()),
         ),
         (
             vec![
@@ -2706,9 +2720,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
                     content: String::new(),
                 },
             ],
-            ContextFailure::DuplicateToolResult(ContextFailureDuplicateToolResult {
-                id: "a".into(),
-            }),
+            ContextFailure::DuplicateToolResult("a".into()),
         ),
     ] {
         assert_eq!(validate_result_ids(&ids, &results), Err(expected));
@@ -2740,16 +2752,12 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
     .expect("the ancestor changed under its loci");
     assert_eq!(
         error.reason,
-        Reason::host(&ExarchFailure::Context(ContextFailure::ReadBack(
-            ContextFailureReadBack {
-                turn: 1u64.into(),
-                source: parent.id().get().into(),
-                record: ral_core::text::quote_native(source.as_os_str()),
-                cause: RecordReadFailure::LocusSealMismatch(RecordReadFailureLocusSealMismatch {
-                    commit: commit.into(),
-                }),
-            }
-        )))
+        Reason::host(&ExarchFailure::Context(ContextFailure::ReadBack {
+            turn: 1u64.into(),
+            source: parent.id().get().into(),
+            record: ral_core::text::quote_native(source.as_os_str()),
+            cause: RecordReadFailure::LocusSealMismatch(commit.into()),
+        }))
     );
     let prefix =
         crate::record::read_records(&parent.sessions_root().path().join("5").join(RECORD)).unwrap();
@@ -2773,8 +2781,8 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
         panic!("an append failure ends the recorder, not a refusal")
     };
     assert!(
-        matches!(unavailable.failure(), crate::failure::RecordingFailure::Recording(failure)
-        if failure.stage == crate::failure::RecordingStage::Append)
+        matches!(unavailable.failure(), crate::failure::RecordingFailure::Recording { stage, .. }
+        if stage == crate::failure::RecordingStage::Append)
     );
     assert_eq!(log.context().log_len(), before);
     assert!(log.check_available().is_err());

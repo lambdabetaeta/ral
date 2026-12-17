@@ -366,16 +366,16 @@ fn refresh_success(
 ) -> Result<RefreshUpdate<RefreshedClaims>, RefreshFailure> {
     let access = response
         .access_token
-        .ok_or(RefreshFailure::MissingToken(RefreshTokenField::AccessToken))?;
+        .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?;
     if access.trim().is_empty() {
-        return Err(RefreshFailure::EmptyToken(RefreshTokenField::AccessToken));
+        return Err(RefreshFailure::EmptyToken(RefreshTokenField::Access));
     }
     if response
         .refresh_token
         .as_deref()
         .is_some_and(|token| token.trim().is_empty())
     {
-        return Err(RefreshFailure::EmptyToken(RefreshTokenField::RefreshToken));
+        return Err(RefreshFailure::EmptyToken(RefreshTokenField::Refresh));
     }
     Ok(renewed(
         current,
@@ -592,15 +592,15 @@ mod tests {
         for (json, expected) in [
             (
                 r"{}",
-                RefreshFailure::MissingToken(RefreshTokenField::AccessToken),
+                RefreshFailure::MissingToken(RefreshTokenField::Access),
             ),
             (
                 r#"{"access_token":"  "}"#,
-                RefreshFailure::EmptyToken(RefreshTokenField::AccessToken),
+                RefreshFailure::EmptyToken(RefreshTokenField::Access),
             ),
             (
                 r#"{"access_token":"new","refresh_token":" "}"#,
-                RefreshFailure::EmptyToken(RefreshTokenField::RefreshToken),
+                RefreshFailure::EmptyToken(RefreshTokenField::Refresh),
             ),
         ] {
             let response =

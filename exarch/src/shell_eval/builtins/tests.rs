@@ -322,10 +322,10 @@ fn edit_hash_absence_and_duplicate_targets_refuse_before_writing() {
     ));
     assert_eq!(
         error.reason,
-        edit_reason(EditFailure::HashAbsent(EditFailureHashAbsent {
+        edit_reason(EditFailure::HashAbsent {
             path: path.clone(),
             hash: "stale".into()
-        }))
+        })
     );
     let hash = window_hashes(&rows_of("body"))[0].clone();
     let error = refusal(builtin_edit_hash(
@@ -338,12 +338,10 @@ fn edit_hash_absence_and_duplicate_targets_refuse_before_writing() {
     ));
     assert_eq!(
         error.reason,
-        edit_reason(EditFailure::DuplicateTargetLine(
-            EditFailureDuplicateTargetLine {
-                path,
-                line: 1usize.into()
-            }
-        ))
+        edit_reason(EditFailure::DuplicateTargetLine {
+            path,
+            line: 1usize.into()
+        })
     );
     assert_eq!(std::fs::read_to_string(file).unwrap(), "body");
 }
@@ -364,22 +362,20 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
         assert_ne!(error.reason.advice(), Vec::<String>::new());
         assert_eq!(
             error.reason,
-            edit_reason(EditFailure::NoLiteralMatch(EditFailureNoLiteralMatch {
+            edit_reason(EditFailure::NoLiteralMatch {
                 path: "file".into(),
                 evidence
-            }))
+            })
         );
     }
     let starts = ral_core::shell::builtins::strings::occurrence_starts("x x\nx", "x");
     assert_eq!(
         no_unique_match("x x\nx", "x", "file", &starts).reason,
-        edit_reason(EditFailure::MultipleLiteralMatches(
-            EditFailureMultipleLiteralMatches {
-                path: "file".into(),
-                matches: 3usize.into(),
-                lines: vec![1usize.into(), 2usize.into()],
-            }
-        ))
+        edit_reason(EditFailure::MultipleLiteralMatches {
+            path: "file".into(),
+            matches: 3usize.into(),
+            lines: vec![1usize.into(), 2usize.into()],
+        })
     );
     let mut shell = dressed_shell(&[]);
     assert_eq!(

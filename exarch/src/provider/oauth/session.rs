@@ -6,8 +6,8 @@ mod tests;
 
 use super::{OAuthToken, RefreshError, account_id, read_at, refresh, write_all_at};
 use crate::failure::{
-    CredentialCause, CredentialCauseRefresh, CredentialCauseStore, CredentialFailure,
-    CredentialService, CredentialStoreOperation, RefreshFailure, RefreshOutcome,
+    CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
+    RefreshFailure, RefreshOutcome,
 };
 use crate::provider::identity::AccountId;
 use ral_core::fact::DurationFact;
@@ -303,12 +303,7 @@ impl CredentialHandle {
                 (RefreshOutcome::Rejected, cause)
             }
         };
-        Err(
-            self.failure(CredentialCause::Refresh(CredentialCauseRefresh {
-                outcome,
-                cause,
-            })),
-        )
+        Err(self.failure(CredentialCause::Refresh { outcome, cause }))
     }
 }
 
@@ -490,5 +485,5 @@ fn store_cause(
     operation: CredentialStoreOperation,
     cause: ral_core::fact::IoCause,
 ) -> CredentialCause {
-    CredentialCause::Store(CredentialCauseStore { operation, cause })
+    CredentialCause::Store { operation, cause }
 }

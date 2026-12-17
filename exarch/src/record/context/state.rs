@@ -2,11 +2,7 @@
 //! [`Context::step`](crate::record::Fold::step) runs, and the readings of it the agent asks for.
 
 use super::Context;
-use crate::failure::{
-    ContextFailure, ContextFailureDuplicateToolResult, ContextFailureMutation,
-    ContextFailureToolResultCount, ContextFailureUnknownToolResult, ContextOperation, ContextState,
-    ContextStateAwaitingToolResults,
-};
+use crate::failure::{ContextFailure, ContextOperation, ContextState};
 use crate::record::{QuiesceReason, Recorded, ToolResult, Transcript};
 use genai::chat::{ChatMessage, ChatRole};
 use std::collections::HashSet;
@@ -75,15 +71,13 @@ impl Context {
             State::ReadyForUser => ContextState::ReadyForUser,
             State::AwaitingAssistantAfterUser => ContextState::AwaitingAssistantAfterUser,
             State::AwaitingToolResults { pending_ids } => {
-                ContextState::AwaitingToolResults(ContextStateAwaitingToolResults {
-                    pending: pending_ids.len().into(),
-                })
+                ContextState::AwaitingToolResults(pending_ids.len().into())
             }
             State::AwaitingAssistantAfterToolResults => {
                 ContextState::AwaitingAssistantAfterToolResults
             }
         };
-        ContextFailure::Mutation(ContextFailureMutation { operation, state })
+        ContextFailure::Mutation { operation, state }
     }
 
     /// The records a [`QuiesceReason`] quiesce still owes, for the caller to
@@ -221,25 +215,19 @@ pub(crate) fn validate_result_ids(
     results: &[ToolResult],
 ) -> Result<(), ContextFailure> {
     if pending_ids.len() != results.len() {
-        return Err(ContextFailure::ToolResultCount(
-            ContextFailureToolResultCount {
-                expected: pending_ids.len().into(),
-                got: results.len().into(),
-            },
-        ));
+        return Err(ContextFailure::ToolResultCount {
+            expected: pending_ids.len().into(),
+            got: results.len().into(),
+        });
     }
     let expected: HashSet<&str> = pending_ids.iter().map(String::as_str).collect();
     let mut seen: HashSet<&str> = HashSet::with_capacity(results.len());
     for r in results {
         if !expected.contains(r.id.as_str()) {
-            return Err(ContextFailure::UnknownToolResult(
-                ContextFailureUnknownToolResult { id: r.id.clone() },
-            ));
+            return Err(ContextFailure::UnknownToolResult(r.id.clone()));
         }
         if !seen.insert(r.id.as_str()) {
-            return Err(ContextFailure::DuplicateToolResult(
-                ContextFailureDuplicateToolResult { id: r.id.clone() },
-            ));
+            return Err(ContextFailure::DuplicateToolResult(r.id.clone()));
         }
     }
     Ok(())

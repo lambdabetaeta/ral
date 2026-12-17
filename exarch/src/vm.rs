@@ -7,10 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 
 use crate::app::App;
-use crate::failure::{
-    EngineFactoryFailure, EngineFactoryFailureDialTimedOut, EngineFactoryFailureDialUnanswered,
-    EngineFactoryFailureDialWaitDisconnected, EngineFactoryFailurePlatform, FactoryBackend,
-};
+use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
 use crate::provider::Provider;
 use crate::record::AgentId;
@@ -271,34 +268,26 @@ fn dial_failure(error: DialError) -> EngineFactoryFailure {
         DialError::MissingSocketDevice => EngineFactoryFailure::MissingSocketDevice,
         DialError::NonVirtioSocketDevice => EngineFactoryFailure::NonVirtioSocketDevice,
         DialError::CompletionWithoutResult => EngineFactoryFailure::CompletionWithoutResult,
-        DialError::TimedOut { port, within } => {
-            EngineFactoryFailure::DialTimedOut(EngineFactoryFailureDialTimedOut {
-                port,
-                within: DurationFact {
-                    seconds: within.as_secs().into(),
-                    nanos: within.subsec_nanos(),
-                },
-            })
-        }
-        DialError::WaitDisconnected { port } => {
-            EngineFactoryFailure::DialWaitDisconnected(EngineFactoryFailureDialWaitDisconnected {
-                port,
-            })
-        }
-        DialError::Unanswered { port } => {
-            EngineFactoryFailure::DialUnanswered(EngineFactoryFailureDialUnanswered { port })
-        }
+        DialError::TimedOut { port, within } => EngineFactoryFailure::DialTimedOut {
+            port,
+            within: DurationFact {
+                seconds: within.as_secs().into(),
+                nanos: within.subsec_nanos(),
+            },
+        },
+        DialError::WaitDisconnected { port } => EngineFactoryFailure::DialWaitDisconnected(port),
+        DialError::Unanswered { port } => EngineFactoryFailure::DialUnanswered(port),
         DialError::Platform {
             backend,
             domain,
             code,
             detail,
-        } => EngineFactoryFailure::Platform(EngineFactoryFailurePlatform {
+        } => EngineFactoryFailure::Platform {
             backend: factory_backend(backend),
             domain,
             code,
             detail,
-        }),
+        },
         DialError::Io(error) => EngineFactoryFailure::Io(ral_core::io::failure(&error)),
     }
 }

@@ -10,7 +10,7 @@
 //! policy and exarch never injects it dynamically.  `confined`, `minimal`,
 //! `read-only` and `edit-only` withhold the GPU.
 
-use crate::failure::{ExarchFailure, PolicyFailure, PolicyFailureUnknownBase};
+use crate::failure::{ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::GrantLayer;
 use ral_core::data::FOValue;
@@ -105,10 +105,10 @@ pub(crate) fn spawn_bases() -> impl Iterator<Item = &'static str> + Clone {
 pub fn parse_base(name: &str) -> Result<Base, Error> {
     name.parse().map_err(|_| {
         Error::new(Reason::host(&ExarchFailure::Policy(
-            PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
+            PolicyFailure::UnknownBase {
                 name: name.into(),
                 offered: Base::VARIANTS.iter().map(Base::to_string).collect(),
-            }),
+            },
         )))
     })
 }

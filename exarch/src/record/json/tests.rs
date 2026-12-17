@@ -3,9 +3,8 @@ use super::chat::{RawCustomPart, RawForeignValue, RawToolCall};
 use super::*;
 use crate::card::{Field, FieldVal, Mark, Measure, Readout, Seg};
 use crate::failure::{
-    CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop,
-    RecordingFailureCellPoisoned, ServiceCause, ServiceOperation, StreamTimeoutKind, ViaFailure,
-    ViaFailureDuplicateTag,
+    CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
+    ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
@@ -52,9 +51,7 @@ fn service() -> ServiceFailure {
 }
 
 fn recording() -> RecordingFailure {
-    RecordingFailure::CellPoisoned(RecordingFailureCellPoisoned {
-        agent: u64::MAX.into(),
-    })
+    RecordingFailure::CellPoisoned(u64::MAX.into())
 }
 
 fn selected() -> Selected {
@@ -167,10 +164,7 @@ fn record_json_via_precedence_and_present_value_paths_are_typed() {
     for (tags, expected) in [
         ("[]", ViaFailure::Empty),
         (r#"["a","a",""]"#, ViaFailure::EmptyTag),
-        (
-            r#"["a","b","a"]"#,
-            ViaFailure::DuplicateTag(ViaFailureDuplicateTag { tag: "a".into() }),
-        ),
+        (r#"["a","b","a"]"#, ViaFailure::DuplicateTag("a".into())),
     ] {
         let text = format!(
             r#"{{"model":"m","label":"l","service":"s","account":"a","via":{tags},"tuning":{{}}}}"#
@@ -249,9 +243,7 @@ fn record_json_span_and_nested_locus_seal_keep_domain_operands() {
     );
     assert_eq!(
         *error.cause,
-        DecodeCause::host(&DecodeRefusal::SealSpelling(SealSpellingFailure {
-            text: "ABCDEF0000000000".into(),
-        }))
+        DecodeCause::host(&DecodeRefusal::SealSpelling("ABCDEF0000000000".into()))
     );
 }
 

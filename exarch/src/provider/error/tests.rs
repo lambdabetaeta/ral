@@ -403,10 +403,10 @@ fn refusal_held_is_unsent_and_instants_preserve_signed_subseconds() {
         );
         assert_eq!(
             projected.cause,
-            ProviderRefusalCause::Held(ProviderRefusalCauseHeld {
+            ProviderRefusalCause::Held {
                 service: "service".into(),
-                model: "model".into()
-            })
+                model: "model".into(),
+            }
         );
         assert_eq!(
             ProviderRefusal::decode(&projected.clone().encode()).unwrap(),
@@ -426,7 +426,7 @@ fn provider_truncation_spine_has_no_depth_cap() {
     assert!(error.stall_cause().is_some());
     let projected = error.failure();
     assert_eq!(projected.context, vec![ProviderContext::Truncated; 256]);
-    assert!(matches!(projected.leaf, ProviderLeaf::Transient(_)));
+    assert!(matches!(projected.leaf, ProviderLeaf::Transient { .. }));
     assert_eq!(
         ProviderFailure::decode(&projected.clone().encode()).unwrap(),
         projected

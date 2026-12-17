@@ -6,9 +6,7 @@
 //! ill-shaped request is refused in the same words at either end.
 
 use crate::card::{Card, encode_card, value_to_card};
-use crate::failure::{
-    AgentNameFailure, CardFailure, DecodeRefusal, NoteFailure, NoteFailureTooLong,
-};
+use crate::failure::{CardFailure, DecodeRefusal, NoteFailure};
 use crate::record::context::ContextSurvey;
 use crate::record::{Location, Memory, Span, SpanRow, TranscriptPart};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
@@ -312,7 +310,7 @@ record!(Spec {
 ///
 /// # Errors
 /// The name that violates the tab-bar contract.
-pub fn check_name(name: &str) -> Result<(), AgentNameFailure> {
+pub fn check_name(name: &str) -> Result<(), String> {
     if !name.is_empty()
         && name.len() <= 24
         && name
@@ -321,7 +319,7 @@ pub fn check_name(name: &str) -> Result<(), AgentNameFailure> {
     {
         return Ok(());
     }
-    Err(AgentNameFailure { name: name.into() })
+    Err(name.into())
 }
 
 /// An agent's name, admitted by [`check_name`]; `Fleet::claim`
@@ -852,10 +850,10 @@ impl Datum for Note {
         let cause = if note.is_empty() {
             Some(NoteFailure::Empty)
         } else if note.len() > Self::CAP {
-            Some(NoteFailure::TooLong(NoteFailureTooLong {
+            Some(NoteFailure::TooLong {
                 bytes: note.len().into(),
                 limit: Self::CAP.into(),
-            }))
+            })
         } else if note.contains(['\n', '\r']) {
             Some(NoteFailure::Multiline)
         } else {
@@ -1675,12 +1673,10 @@ mod tests {
         assert_eq!(
             err.reason,
             ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Policy(
-                crate::failure::PolicyFailure::UnknownBase(
-                    crate::failure::PolicyFailureUnknownBase {
-                        name: "bogus".into(),
-                        offered: offered.clone(),
-                    },
-                ),
+                crate::failure::PolicyFailure::UnknownBase {
+                    name: "bogus".into(),
+                    offered: offered.clone(),
+                },
             ))
         );
         assert!(
@@ -1889,9 +1885,7 @@ mod tests {
         assert_eq!(
             error,
             DecodeFailure::new(DecodeCause::host(&DecodeRefusal::AgentName(
-                AgentNameFailure {
-                    name: "bad name".into()
-                }
+                "bad name".into()
             )))
             .field("name")
             .payload("start")

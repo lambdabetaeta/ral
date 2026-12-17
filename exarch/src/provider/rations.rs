@@ -231,9 +231,9 @@ mod tests {
             panic!("an allowance holds every model");
         };
         assert!(matches!(
-            refusal.cause,
-            crate::failure::ProviderRefusalCause::Held(ref held)
-                if held.service == account.service.name.as_str() && held.model == "b"
+            &refusal.cause,
+            crate::failure::ProviderRefusalCause::Held { service, model }
+                if service == account.service.name.as_str() && model == "b"
         ));
         assert!(admit(Limit::Rate, hour, "a").is_err());
         assert!(admit(Limit::Rate, hour, "b").is_ok());

@@ -69,7 +69,7 @@ async fn refresh_non_success_retains_status_based_outcome_even_when_body_read_fa
             panic!("response evidence")
         };
         assert_eq!(response.status, u32::from(status));
-        assert!(matches!(response.body, RefreshResponseBody::Detail(_)));
+        assert!(matches!(response.body, RefreshResponseBody::Detail { .. }));
     }
     for status in [400, 503] {
         let error = reply(status, "incomplete", 20).await.err().unwrap();
@@ -112,22 +112,19 @@ async fn refresh_success_transport_syntax_and_local_shape_failures_remain_ambigu
     ));
     assert!(matches!(
         reply(200, "{", 0).await,
-        Err(RefreshError::Ambiguous(RefreshFailure::Response(
-            RefreshFailureResponse {
-                status: 200,
-                cause: JsonInputFailure::Syntax(_),
-                ..
-            }
-        )))
+        Err(RefreshError::Ambiguous(RefreshFailure::Response {
+            status: 200,
+            cause: JsonInputFailure::Syntax(_),
+        }))
     ));
     let error = reply(200, r#"{"access_token":false}"#, 0)
         .await
         .err()
         .unwrap();
-    let RefreshError::Ambiguous(RefreshFailure::Response(response)) = error else {
+    let RefreshError::Ambiguous(RefreshFailure::Response { cause, .. }) = error else {
         panic!("local decode failure")
     };
-    let JsonInputFailure::Decode(failure) = response.cause else {
+    let JsonInputFailure::Decode(failure) = cause else {
         panic!("shape, not syntax")
     };
     assert_eq!(
@@ -148,24 +145,24 @@ fn refresh_reply_detail_is_sanitized_bounded_and_not_local_prose() {
         "x".repeat(201)
     );
     let response = refresh_failure(reqwest::StatusCode::BAD_REQUEST, &body, &current);
-    let RefreshResponseBody::Detail(detail) = response.body else {
+    let RefreshResponseBody::Detail { code, detail } = response.body else {
         panic!("detail")
     };
-    assert_eq!(detail.code.as_deref(), Some("nested"));
-    let RefreshResponseDetail::Text(text) = detail.detail else {
+    assert_eq!(code.as_deref(), Some("nested"));
+    let RefreshResponseDetail::Text { preview, truncated } = detail else {
         panic!("text")
     };
-    assert_eq!(text.preview.chars().count(), 200);
-    assert!(text.truncated);
+    assert_eq!(preview.chars().count(), 200);
+    assert!(truncated);
     for (body, expected) in [
         (" <html>secret", RefreshResponseDetail::Html),
         ("  ", RefreshResponseDetail::Empty),
     ] {
         let response = refresh_failure(reqwest::StatusCode::BAD_REQUEST, body, &current);
-        let RefreshResponseBody::Detail(detail) = response.body else {
+        let RefreshResponseBody::Detail { detail, .. } = response.body else {
             panic!("detail")
         };
-        assert_eq!(detail.detail, expected);
+        assert_eq!(detail, expected);
     }
 }
 
