@@ -9,12 +9,12 @@ use crate::bus::{
     AgentOutcome, Emitter, Next, RebindOutcome, RebindRequest, Rest, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
+use crate::failure::{HelperFailure, ScheduleFailure, ScheduleFailureRecording};
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
     AgentState, ChildFailure, ChildStatus, Forensic, QuiesceReason, Transient, Unavailable,
 };
 use crate::schedule::Trigger;
-use ral_core::fact::{HelperFailure, ScheduleFailure, ScheduleFailureRecording};
 use ral_core::process::Scope;
 
 const RESUME_LABEL: &str = "provider-reset";

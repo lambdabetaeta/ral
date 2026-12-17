@@ -6,10 +6,10 @@ use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::agent::{Admission, AgentHandle, EngineLost, Factory};
 use crate::bus::Barrier;
 use crate::enquiry::check_name;
+use crate::failure::{AgentFailure, AgentFailureNameTaken, AgentNameFailure};
 use crate::provider::{Bureau, Toolset, roles::Roles};
 use crate::record::AgentId;
 use ral_core::carrier::Severed;
-use ral_core::fact::{AgentFailure, AgentFailureNameTaken, AgentNameFailure};
 use ral_core::own::OwnDir;
 #[cfg(test)]
 use ral_core::own::TestDir;

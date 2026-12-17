@@ -9,6 +9,9 @@ use super::{
     Body, Context, ItemKind, Linked, Location, Pointer, Span, Turn, chat_messages,
     not_recorded_refusal_turn,
 };
+use crate::failure::{
+    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureReadBack, RecordReadFailure,
+};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
 use crate::record::{
@@ -16,9 +19,6 @@ use crate::record::{
     TranscriptMessage, TranscriptPart, TranscriptTurn, TurnKind,
 };
 use genai::chat::{Binary, BinarySource, ChatMessage, ContentPart, CustomPart, ToolCall};
-use ral_core::fact::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureReadBack, RecordReadFailure,
-};
 use ral_core::own::OwnDir;
 use regex::Regex;
 use std::collections::BTreeSet;

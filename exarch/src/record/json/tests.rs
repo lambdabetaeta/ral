@@ -2,12 +2,16 @@
 use super::chat::{RawCustomPart, RawForeignValue, RawToolCall};
 use super::*;
 use crate::card::{Field, FieldVal, Mark, Measure, Readout, Seg};
+use crate::failure::{
+    CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop,
+    RecordingFailureCellPoisoned, ServiceCause, ServiceOperation, StreamTimeoutKind, ViaFailure,
+    ViaFailureDuplicateTag,
+};
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFault, CredentialCause, CredentialService, DataStep, ErrorFact,
-    JsonInputFailure, ProtocolPeer, ProviderStop, RecordingFailureCellPoisoned, ServiceCause,
-    ServiceOperation, StateFailure, StreamTimeoutKind, ViaFailure, ViaFailureDuplicateTag,
+    ConnectionClosed, ConnectionFault, DataStep, ErrorFact, JsonInputFailure, ProtocolPeer,
+    StateFailure,
 };
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
@@ -145,9 +149,17 @@ fn record_json_timestamp_parser_is_the_named_foreign_boundary() {
     );
     let failure = failure::<Refusal>(&text);
     assert_eq!(failure.path, vec![DataStep::Field("resets_at".into())]);
+    let DecodeCause::Host(host) = failure.cause.as_ref() else {
+        panic!("expected host decode cause, got {:?}", failure.cause);
+    };
+    assert_eq!(host.host(), "exarch");
+    let prefix = "invalid timestamp \"bad-reset\": ";
     assert!(
-        matches!(*failure.cause, DecodeCause::Timestamp(c) if c.text == "bad-reset" && !c.detail.is_empty())
+        host.message().starts_with(prefix) && host.message().len() > prefix.len(),
+        "{:?}",
+        host.message()
     );
+    assert_eq!(host.advice(), [] as [String; 0]);
 }
 
 #[test]
@@ -165,7 +177,10 @@ fn record_json_via_precedence_and_present_value_paths_are_typed() {
         );
         let failure = failure::<Selected>(&text);
         assert_eq!(failure.path, vec![DataStep::Field("via".into())]);
-        assert_eq!(*failure.cause, DecodeCause::Via(expected));
+        assert_eq!(
+            *failure.cause,
+            DecodeCause::host(&DecodeRefusal::Via(expected))
+        );
     }
 }
 
@@ -214,8 +229,12 @@ fn record_json_body_is_object_only_strict_and_preserves_original_bytes_at_caller
 #[test]
 fn record_json_span_and_nested_locus_seal_keep_domain_operands() {
     let error = failure::<Span>(r#"{"from":18446744073709551615,"to":1}"#);
-    assert!(
-        matches!(*error.cause, DecodeCause::TurnSpan(c) if c.from == u64::MAX.into() && c.to == 1u64.into())
+    assert_eq!(
+        *error.cause,
+        DecodeCause::host(&DecodeRefusal::TurnSpan(InvertedTurnSpan {
+            from: u64::MAX.into(),
+            to: 1u64.into(),
+        }))
     );
     let error = failure::<Pointer>(
         r#"{"source":1,"loci":[{"seq":{"commit":1,"index":0},"bytes":{"start":0,"end":1},"sum":"ABCDEF0000000000"}]}"#,
@@ -228,7 +247,12 @@ fn record_json_span_and_nested_locus_seal_keep_domain_operands() {
             DataStep::Field("sum".into())
         ]
     );
-    assert!(matches!(*error.cause, DecodeCause::SealSpelling(_)));
+    assert_eq!(
+        *error.cause,
+        DecodeCause::host(&DecodeRefusal::SealSpelling(SealSpellingFailure {
+            text: "ABCDEF0000000000".into(),
+        }))
+    );
 }
 
 #[test]
@@ -451,10 +475,13 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
         );
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw = RawBody::read(doc.root()).unwrap();
-        assert!(matches!(
+        assert_eq!(
             *raw.validate().unwrap_err().cause,
-            DecodeCause::TurnSpan(_)
-        ));
+            DecodeCause::host(&DecodeRefusal::TurnSpan(InvertedTurnSpan {
+                from: 2u64.into(),
+                to: 1u64.into(),
+            }))
+        );
         drop(raw);
         let structural = format!(
             r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#

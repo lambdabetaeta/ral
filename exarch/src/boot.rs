@@ -3,11 +3,13 @@
 //! [`crate::record::AgentLog`].
 
 use crate::app::SCRATCH_VAR;
+use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::shell_eval;
 use crate::shell_eval::builtins;
 use ral_core::data::FOValue;
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
+use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
 use ral_core::protocol::{EngineSpec, Root};
 use ral_core::shell::boot::boot_runtime;
@@ -60,10 +62,13 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 /// Panics if the embedded agent library fails to load.
 pub fn engine_root(root: &Root, shell: &mut Shell) -> Result<(), Error> {
     let Some(scratch) = root.env.get(SCRATCH_VAR) else {
-        return Err(Error::new(ral_core::fact::Reason::Protocol(Box::new(
-            ral_core::fact::ProtocolFailure::RootMissingScratch,
-        )))
-        .with_context("exarch engine"));
+        return Err(
+            Error::new(Reason::host(&ExarchFailure::Engine(EngineFailure {
+                step: EngineStep::Attach,
+                cause: EngineCause::MissingScratch,
+            })))
+            .with_context("exarch engine"),
+        );
     };
     shell.set_scratch(scratch.as_str());
     if !matches!(root.config, FOValue::Unit) {
@@ -424,6 +429,13 @@ mod tests {
         let Err(why) = engine_root(&Root::new(EnginePath::Host(temp)), &mut shell) else {
             panic!("an unnamed scratch must refuse the attach");
         };
+        assert_eq!(
+            why.reason,
+            super::Reason::host(&super::ExarchFailure::Engine(super::EngineFailure {
+                step: super::EngineStep::Attach,
+                cause: super::EngineCause::MissingScratch,
+            }))
+        );
         assert!(why.describe().contains(SCRATCH_VAR), "{why}");
     }
 }

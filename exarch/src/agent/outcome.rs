@@ -3,10 +3,10 @@
 //!
 //! [`Agent::deliberate`]: super::Agent::deliberate
 
+use crate::failure::{ContextFailure, ProviderStop};
 use crate::provider::ProviderError;
 use crate::record::{Unavailable, Uncommitted};
 use ral_core::carrier::Severed;
-use ral_core::fact::{ContextFailure, ProviderStop};
 
 /// [`Self::Empty`] and [`Self::Stopped`] become nudges, [`Self::Cancelled`]
 /// does not.

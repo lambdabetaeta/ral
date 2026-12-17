@@ -300,7 +300,7 @@ mod tests {
                 "{name}: a result only its own call determines, and it is no boundary"
             );
             assert!(
-                casts || !entry.decl.is_boundary() || name == "_ed-state",
+                casts || !entry.decl.is_boundary(),
                 "{name}: its arguments decide its result, so it admits nothing; declare it an ordinary builtin, not a boundary"
             );
         }

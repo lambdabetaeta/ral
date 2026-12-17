@@ -7,15 +7,16 @@ mod tests;
 use super::reset;
 use super::retry::Recovery;
 use crate::clock;
-use jiff::Timestamp;
-pub use projection::{provider_stop, reqwest_failure, service_from_reqwest};
-use ral_core::fact::{
-    Count, CredentialFailure, ProviderCancelSite, ProviderContext, ProviderFailure,
-    ProviderInstant, ProviderLeaf, ProviderLeafApi, ProviderLeafOutputCap, ProviderLeafOverflow,
+use crate::failure::{
+    CredentialFailure, ProviderCancelSite, ProviderContext, ProviderFailure, ProviderInstant,
+    ProviderLeaf, ProviderLeafApi, ProviderLeafOutputCap, ProviderLeafOverflow,
     ProviderLeafTransient, ProviderLimit, ProviderRefusal, ProviderRefusalCause,
     ProviderRefusalCauseHeld, RecordingFailure, RetryableProviderCause,
     RetryableProviderCauseStreamEndedWithoutEnd, ServiceFailure,
 };
+use jiff::Timestamp;
+pub use projection::{provider_stop, reqwest_failure, service_from_reqwest};
+use ral_core::fact::Count;
 use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -345,12 +346,12 @@ impl ProviderError {
         let service = self.service_failure()?;
         if matches!(
             service.cause.as_ref(),
-            ral_core::fact::ServiceCause::Reqwest(_)
+            crate::failure::ServiceCause::Reqwest(_)
         ) {
             return None;
         }
         match service.cause.as_ref() {
-            ral_core::fact::ServiceCause::Genai(ral_core::fact::GenaiFailure::ChatResponse(
+            crate::failure::ServiceCause::Genai(crate::failure::GenaiFailure::ChatResponse(
                 response,
             )) => serde_json::from_str(&response.body)
                 .ok()

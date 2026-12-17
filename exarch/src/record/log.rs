@@ -16,13 +16,13 @@
 
 use super::{Commit, Cursor, Locus, NonEmpty, Publish, RECORD, Record, Recorded, Sum, Transient};
 use crate::app::now_unix_ms;
-use ral_core::data::json::JsonRef;
-use ral_core::fact::{
-    DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure, RecordLineFailure,
-    RecordLineFailureSealMismatch, RecordReadFailure, RecordReadFailureLine,
+use crate::failure::{
+    RecordLineFailure, RecordLineFailureSealMismatch, RecordReadFailure, RecordReadFailureLine,
     RecordReadFailureLocusSealMismatch, RecordReadFailureMissingLocusRecord, RecordingFailure,
     RecordingFailureCellPoisoned, RecordingFailureRecording, RecordingStage,
 };
+use ral_core::data::json::JsonRef;
+use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
 use ral_core::process::{Fatal, ScopeNode};
 use ral_core::sync::{LockExt as _, Torn};

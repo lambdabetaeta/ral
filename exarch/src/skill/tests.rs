@@ -275,12 +275,14 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
     let Reason::Host(host) = error.reason else {
         panic!("host failure")
     };
-    let HostFailure::Exarch(ExarchFailure::Skill(SkillFailure::Yaml(failure))) = *host else {
-        panic!("YAML parser failure")
-    };
-    assert_eq!(failure.name, "broken");
-    assert_eq!(failure.place, SkillPlace::Builtin);
-    assert_ne!(failure.detail, "");
+    assert_eq!(host.host(), "exarch");
+    let prefix = "could not load skill 'broken' from built into exarch: invalid YAML frontmatter: ";
+    let detail = host
+        .message()
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("expected YAML parser failure, got: {}", host.message()));
+    assert_ne!(detail, "");
+    assert!(host.advice().is_empty(), "{:?}", host.advice());
     for body in ["plain body", "---\nanything: 1\n---\nplain body"] {
         let found = Found {
             name: "body-only".into(),

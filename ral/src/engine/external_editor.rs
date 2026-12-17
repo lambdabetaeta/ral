@@ -9,10 +9,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
 use ral_core::external_editor::{EditorCommand, admit_draft, after_cleanup, read_draft};
 use ral_core::fact::{
-    DraftOperation, EditorFailure, EditorFailureDraft, EditorFailureWorkspace,
-    EditorWorkspaceFailure, EditorWorkspaceFailureExpectedRegularFile, EditorWorkspaceStep,
-    HostFailure, InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf,
-    RalFailure, Reason,
+    DraftOperation, InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf, Reason,
 };
 use ral_core::path::{Dir, EntryName, Kind, LeafMode, Reading, ScopedDir, Visibility, Writing};
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
@@ -20,6 +17,10 @@ use ral_core::text::quote_native;
 use ral_core::{RegisterError, Shell, Value};
 
 use crate::protocol::EDITOR_HOOK;
+use crate::protocol::failure::{
+    EditorFailure, EditorFailureDraft, EditorFailureWorkspace, EditorWorkspaceFailure,
+    EditorWorkspaceFailureExpectedRegularFile, EditorWorkspaceStep, RalFailure,
+};
 
 const NAME: &str = "_external-editor";
 
@@ -52,10 +53,7 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
 }
 
 fn failure(cause: EditorFailure) -> Break {
-    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-        RalFailure::Editor(cause),
-    ))))
-    .into()
+    Error::new(Reason::host(&RalFailure::Editor(cause))).into()
 }
 
 fn workspace_io(step: EditorWorkspaceStep, path: Option<String>, source: &io::Error) -> Break {
@@ -96,10 +94,10 @@ struct Workspace {
 
 impl Workspace {
     fn create(shell: &mut Shell, text: &str) -> Settled<Self> {
-        let bytes = admit_draft(text).map_err(|e| {
+        let bytes = admit_draft(text).map_err(|cause| {
             failure(EditorFailure::Draft(EditorFailureDraft {
                 operation: DraftOperation::Write,
-                cause: e.failure(),
+                cause,
             }))
         })?;
         let temp_path = ral_core::host::temp_dir();
@@ -271,10 +269,10 @@ impl Workspace {
                 &e,
             )
         })?;
-        read_draft(file).map_err(|e| {
+        read_draft(file).map_err(|cause| {
             failure(EditorFailure::Draft(EditorFailureDraft {
                 operation: DraftOperation::Read,
-                cause: e.failure(),
+                cause,
             }))
         })
     }
@@ -286,7 +284,7 @@ fn edit(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
         shell.env_var("VISUAL").as_deref(),
         shell.env_var("EDITOR").as_deref(),
     )
-    .map_err(|e| failure(EditorFailure::Command(e.failure())))?;
+    .map_err(|cause| failure(EditorFailure::Command(cause)))?;
     edit_with(text, command.program(), command.args(), mooring, shell)
 }
 
@@ -327,16 +325,14 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-                EditorFailure::Draft(EditorFailureDraft {
+            Reason::host(&RalFailure::Editor(EditorFailure::Draft(
+                EditorFailureDraft {
                     operation: DraftOperation::Write,
-                    cause: ral_core::fact::DraftFailure::TooLarge(
-                        ral_core::fact::DraftFailureTooLarge {
-                            limit: ral_core::external_editor::MAX_DRAFT_BYTES.into()
-                        }
-                    ),
-                })
-            ))))
+                    cause: ral_core::fact::DraftFailure::TooLarge {
+                        limit: ral_core::external_editor::MAX_DRAFT_BYTES.into(),
+                    },
+                }
+            )))
         );
     }
 
@@ -533,15 +529,15 @@ mod tests {
         };
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-                EditorFailure::Draft(EditorFailureDraft {
+            Reason::host(&RalFailure::Editor(EditorFailure::Draft(
+                EditorFailureDraft {
                     operation: DraftOperation::Read,
                     cause: ral_core::fact::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
                         valid_up_to: 0_usize.into(),
-                        error_len: Some(1_usize.into())
+                        error_len: Some(1_usize.into()),
                     }),
-                })
-            ))))
+                }
+            )))
         );
         workspace.finish(&mut shell, Ok(())).unwrap();
     }
@@ -667,8 +663,19 @@ mod tests {
         let Err(Break::Error(error)) = workspace.readback(&mut shell) else {
             panic!("expected non-regular-file refusal")
         };
-        assert!(
-            matches!(&error.reason, Reason::Host(host) if matches!(host.as_ref(), HostFailure::Ral(RalFailure::Editor(EditorFailure::Workspace(EditorFailureWorkspace { step: EditorWorkspaceStep::InspectBuffer, cause: EditorWorkspaceFailure::ExpectedRegularFile(EditorWorkspaceFailureExpectedRegularFile { found: Some(Kind::Symlink) }), .. })))))
+        assert_eq!(
+            error.reason,
+            Reason::host(&RalFailure::Editor(EditorFailure::Workspace(
+                EditorFailureWorkspace {
+                    step: EditorWorkspaceStep::InspectBuffer,
+                    path: Some(quote_native(OsStr::new(&path))),
+                    cause: EditorWorkspaceFailure::ExpectedRegularFile(
+                        EditorWorkspaceFailureExpectedRegularFile {
+                            found: Some(Kind::Symlink),
+                        }
+                    ),
+                }
+            )))
         );
         workspace.finish(&mut shell, Ok(())).unwrap();
         assert_eq!(
@@ -678,7 +685,7 @@ mod tests {
     }
     #[test]
     fn editor_command_refusals_keep_variable_and_cause() {
-        use ral_core::fact::{EditorCommandCause, EditorFailureCommand, EditorVariable};
+        use ral_core::fact::{EditorCommandCause, EditorCommandFailure, EditorVariable};
         for (variable, spec, cause) in [
             (
                 EditorVariable::Visual,
@@ -712,9 +719,9 @@ mod tests {
             };
             assert_eq!(
                 error.reason,
-                Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-                    EditorFailure::Command(EditorFailureCommand { variable, cause })
-                ))))
+                Reason::host(&RalFailure::Editor(EditorFailure::Command(
+                    EditorCommandFailure { variable, cause }
+                )))
             );
             assert_eq!(error.hints(), []);
             assert!(error.context().is_none());

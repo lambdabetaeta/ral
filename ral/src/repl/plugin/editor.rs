@@ -14,13 +14,14 @@
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
-use ral_core::fact::{EditorFailure, EditorFailureUnknownStyle, HostFailure, RalFailure, Reason};
+use ral_core::fact::Reason;
 use std::sync::Arc;
 
 use super::super::completion::parse_at;
 use super::super::frontend::EditBuffer;
 use super::super::highlight_style::{style_ansi, style_names};
 use crate::protocol::enquiry::{EditorOp, EditorSnapshot};
+use crate::protocol::failure::{EditorFailure, EditorFailureUnknownStyle, RalFailure};
 use crate::protocol::rc::Keymap;
 
 /// Line editor state visible to plugins.  `cursor` is a character offset
@@ -136,12 +137,12 @@ pub(crate) fn split_at_cursor(text: &str, cursor: usize) -> (String, String) {
 }
 
 fn unknown_style(style: std::string::String) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-        RalFailure::Editor(EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
+    Error::new(Reason::host(&RalFailure::Editor(
+        EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
             style,
             offered: style_names().map(str::to_owned).collect(),
-        })),
-    ))))
+        }),
+    )))
 }
 
 impl PluginContext {
@@ -269,12 +270,12 @@ mod tests {
         let error = pc.apply(highlight("mauve")).expect_err("no such style");
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-                EditorFailure::UnknownStyle(EditorFailureUnknownStyle {
+            Reason::host(&RalFailure::Editor(EditorFailure::UnknownStyle(
+                EditorFailureUnknownStyle {
                     style: "mauve".into(),
                     offered: style_names().map(str::to_owned).collect(),
-                })
-            ))))
+                }
+            )))
         );
         assert!(
             pc.outputs.highlight_spans.is_empty(),

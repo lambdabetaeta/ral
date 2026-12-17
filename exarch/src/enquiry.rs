@@ -6,6 +6,9 @@
 //! ill-shaped request is refused in the same words at either end.
 
 use crate::card::{Card, encode_card, value_to_card};
+use crate::failure::{
+    AgentNameFailure, CardFailure, DecodeRefusal, NoteFailure, NoteFailureTooLong,
+};
 use crate::record::context::ContextSurvey;
 use crate::record::{Location, Memory, Span, SpanRow, TranscriptPart};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
@@ -13,9 +16,8 @@ use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
 use ral_core::data::datum::{Datum, exact_keys, field, tag, untag};
 use ral_core::fact::{
-    AgentNameFailure, CardFailure, DecodeCause, DecodeFailure, Expected, Found, NoteFailure,
-    NoteFailureTooLong, RegexCause, RegexFailure, ShapeFailure, UnexpectedPayload, UnknownTag,
-    ValueShape,
+    DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ShapeFailure,
+    UnexpectedPayload, UnknownTag, ValueShape,
 };
 use ral_core::marshal::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
@@ -333,7 +335,9 @@ impl Datum for Name {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let name = String::decode(v)?;
-        check_name(&name).map_err(|cause| DecodeFailure::new(DecodeCause::AgentName(cause)))?;
+        check_name(&name).map_err(|cause| {
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::AgentName(cause)))
+        })?;
         Ok(Self(name))
     }
 }
@@ -420,7 +424,10 @@ impl Datum for Selection {
             "role" => {
                 let name: String = datum(label, payload)?;
                 if name.is_empty() {
-                    return Err(DecodeFailure::new(DecodeCause::EmptyProviderRole).payload(label));
+                    return Err(DecodeFailure::new(DecodeCause::host(
+                        &DecodeRefusal::EmptyProviderRole,
+                    ))
+                    .payload(label));
                 }
                 Ok(Self::Role(name))
             }
@@ -658,14 +665,17 @@ impl Datum for Asked {
         match label {
             "cron" => {
                 let expr: String = datum(label, payload)?;
-                let schedule = CronSchedule::parse(&expr)
-                    .map_err(|cause| DecodeFailure::new(DecodeCause::Cron(cause)).payload(label))?;
+                let schedule = CronSchedule::parse(&expr).map_err(|cause| {
+                    DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Cron(cause)))
+                        .payload(label)
+                })?;
                 Ok(Self::Cron { schedule, expr })
             }
             "after" => {
                 let delay: String = datum(label, payload)?;
                 parse_duration(&delay).map(Self::After).map_err(|cause| {
-                    DecodeFailure::new(DecodeCause::Duration(cause)).payload(label)
+                    DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Duration(cause)))
+                        .payload(label)
                 })
             }
             _ => Err(unknown(label, TAGS)),
@@ -734,10 +744,14 @@ impl Datum for Card {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let card = value_to_card(v).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::Card(CardFailure::NotCard(Found::of(v))))
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(
+                CardFailure::NotCard(Found::of(v)),
+            )))
         })?;
         if card.marks().is_empty() {
-            return Err(DecodeFailure::new(DecodeCause::Card(CardFailure::Empty)));
+            return Err(DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(
+                CardFailure::Empty,
+            ))));
         }
         Ok(card)
     }
@@ -806,8 +820,9 @@ impl Datum for Evict {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to", "note"])?;
         Ok(Self {
-            span: Span::new(field(v, "from")?, field(v, "to")?)
-                .map_err(|e| DecodeFailure::new(DecodeCause::TurnSpan(e.into())))?,
+            span: Span::new(field(v, "from")?, field(v, "to")?).map_err(|e| {
+                DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into())))
+            })?,
             note: field(v, "note")?,
         })
     }
@@ -847,7 +862,9 @@ impl Datum for Note {
             None
         };
         if let Some(cause) = cause {
-            return Err(DecodeFailure::new(DecodeCause::Note(cause)));
+            return Err(DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(
+                cause,
+            ))));
         }
         Ok(Self(note))
     }
@@ -1059,7 +1076,7 @@ impl Datum for Span {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to"])?;
         Self::new(field(v, "from")?, field(v, "to")?)
-            .map_err(|e| DecodeFailure::new(DecodeCause::TurnSpan(e.into())))
+            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into()))))
     }
 }
 
@@ -1647,21 +1664,28 @@ mod tests {
             crate::policy::base_layer(label, &ctx)
                 .unwrap_or_else(|e| panic!("grant `{label} must name a bake-in base: {e}"));
         }
+        use strum::VariantArray as _;
+
         let err =
             crate::policy::base_layer("bogus", &ctx).expect_err("an unknown base must be refused");
-        let ral_core::fact::Reason::Host(host) = err.reason else {
-            panic!("host failure")
-        };
-        let ral_core::fact::HostFailure::Exarch(ral_core::fact::ExarchFailure::Policy(
-            ral_core::fact::PolicyFailure::UnknownBase(base),
-        )) = *host
-        else {
-            panic!("unknown policy base")
-        };
-        assert_eq!(base.name, "bogus");
+        let offered: Vec<String> = crate::policy::Base::VARIANTS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            err.reason,
+            ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Policy(
+                crate::failure::PolicyFailure::UnknownBase(
+                    crate::failure::PolicyFailureUnknownBase {
+                        name: "bogus".into(),
+                        offered: offered.clone(),
+                    },
+                ),
+            ))
+        );
         assert!(
             crate::policy::spawn_bases()
-                .all(|label| base.offered.iter().any(|offered| offered == label))
+                .all(|label| offered.iter().any(|offered| offered == label))
         );
     }
 
@@ -1830,12 +1854,14 @@ mod tests {
             (
                 "cron",
                 "* * * *",
-                DecodeCause::Cron(CronSchedule::parse("* * * *").unwrap_err()),
+                DecodeCause::host(&DecodeRefusal::Cron(
+                    CronSchedule::parse("* * * *").unwrap_err(),
+                )),
             ),
             (
                 "after",
                 "0m",
-                DecodeCause::Duration(parse_duration("0m").unwrap_err()),
+                DecodeCause::host(&DecodeRefusal::Duration(parse_duration("0m").unwrap_err())),
             ),
         ] {
             let Err(error) = Request::decode(&request(tag(label, Some(text.to_string().encode()))))
@@ -1862,9 +1888,11 @@ mod tests {
         };
         assert_eq!(
             error,
-            DecodeFailure::new(DecodeCause::AgentName(AgentNameFailure {
-                name: "bad name".into()
-            }))
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::AgentName(
+                AgentNameFailure {
+                    name: "bad name".into()
+                }
+            )))
             .field("name")
             .payload("start")
         );
@@ -1880,7 +1908,8 @@ mod tests {
         };
         assert_eq!(
             error,
-            DecodeFailure::new(DecodeCause::Note(NoteFailure::Empty)).field("note")
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(NoteFailure::Empty)))
+                .field("note")
         );
         let value = FOValue::Map {
             entries: vec![

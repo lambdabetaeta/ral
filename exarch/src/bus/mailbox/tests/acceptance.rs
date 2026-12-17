@@ -355,7 +355,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
             step!(publish(
                 &address,
                 ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                    ral_core::fact::HelperFailure::EndedBeforeReporting
+                    crate::failure::HelperFailure::EndedBeforeReporting
                 ))
             ));
             assert!(turn >= 29 * 6);
@@ -412,8 +412,8 @@ fn a_poisoned_cell_latches_an_actionable_failure_and_refuses_posts() {
     let failure = address.transact(|_| ()).unwrap_err();
     assert_eq!(
         failure.failure(),
-        ral_core::fact::RecordingFailure::CellPoisoned(
-            ral_core::fact::RecordingFailureCellPoisoned {
+        crate::failure::RecordingFailure::CellPoisoned(
+            crate::failure::RecordingFailureCellPoisoned {
                 agent: address.0.id.get().into()
             },
         )

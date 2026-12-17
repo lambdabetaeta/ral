@@ -232,7 +232,7 @@ mod tests {
         };
         assert!(matches!(
             refusal.cause,
-            ral_core::fact::ProviderRefusalCause::Held(ref held)
+            crate::failure::ProviderRefusalCause::Held(ref held)
                 if held.service == account.service.name.as_str() && held.model == "b"
         ));
         assert!(admit(Limit::Rate, hour, "a").is_err());

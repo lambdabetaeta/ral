@@ -426,11 +426,10 @@ impl fmt::Display for RegisterError {
 
 // ── The session's hook table ────────────────────────────────────────────
 
-/// What the booted session owns: its hooks, and the plugin ledger beside them.
+/// What the booted session owns: its hooks.
 #[derive(Debug, Default)]
 pub(crate) struct HookTable {
     hooks: HashMap<HookName, Hook>,
-    plugins: Vec<String>,
 }
 
 impl Shell {
@@ -499,33 +498,6 @@ impl Shell {
         let table = self.session.hooks.as_mut();
         table.is_some_and(|t| t.hooks.remove(name).is_some())
     }
-
-    /// Whether the session has a plugin loaded under `name`.
-    ///
-    /// # Errors
-    /// [`RegisterError::NoSession`] on a child shell.
-    pub fn plugin_loaded(&self, name: &str) -> Result<bool, RegisterError> {
-        let table = self
-            .session
-            .hooks
-            .as_ref()
-            .ok_or(RegisterError::NoSession)?;
-        Ok(table.plugins.iter().any(|p| p == name))
-    }
-
-    /// Record a fully loaded plugin on the ledger.
-    ///
-    /// # Errors
-    /// [`RegisterError::NoSession`] on a child shell.
-    pub fn commit_plugin(&mut self, name: String) -> Result<(), RegisterError> {
-        let table = self
-            .session
-            .hooks
-            .as_mut()
-            .ok_or(RegisterError::NoSession)?;
-        table.plugins.push(name);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -585,7 +557,7 @@ mod tests {
 
     /// An aside shares no session, so none of the session verbs apply.
     #[test]
-    fn a_child_shell_has_no_session_to_keep_hooks_or_plugins() {
+    fn a_child_shell_has_no_session_to_keep_hooks() {
         let parent = crate::test_helper::core_shell();
         let hook = Hook::vet(
             &prompt(),
@@ -601,14 +573,6 @@ mod tests {
         ));
         assert!(matches!(
             aside.set_hooks([(prompt(), hook)]),
-            Err(RegisterError::NoSession)
-        ));
-        assert!(matches!(
-            aside.plugin_loaded("p"),
-            Err(RegisterError::NoSession)
-        ));
-        assert!(matches!(
-            aside.commit_plugin("p".into()),
             Err(RegisterError::NoSession)
         ));
     }

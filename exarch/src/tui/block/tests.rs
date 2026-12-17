@@ -22,7 +22,7 @@ fn notification_text_shares_one_wrap_boundary() {
 fn subagent_failure_wraps_at_each_width_without_losing_its_reason() {
     let detail = "The ChatGPT user has reached their Subscription Sharing usage limit. \
                   Try again after the limit resets or use an API key instead.";
-    let failure = crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Provider(
+    let failure = crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Provider(
         crate::provider::ProviderError::Api {
             model: "test-model".into(),
             cause: crate::agent::testkit::service_response(429, detail),

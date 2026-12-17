@@ -7,17 +7,17 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 
 use crate::app::App;
+use crate::failure::{
+    EngineFactoryFailure, EngineFactoryFailureDialTimedOut, EngineFactoryFailureDialUnanswered,
+    EngineFactoryFailureDialWaitDisconnected, EngineFactoryFailurePlatform, FactoryBackend,
+};
 use crate::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
 use crate::provider::Provider;
 use crate::record::AgentId;
 use crate::site::{Silent, site};
 use ral_core::authority::policy::Ungoverned;
 use ral_core::data::FOValue;
-use ral_core::fact::{
-    DurationFact, EngineFactoryFailure, EngineFactoryFailureDialTimedOut,
-    EngineFactoryFailureDialUnanswered, EngineFactoryFailureDialWaitDisconnected,
-    EngineFactoryFailurePlatform, FactoryBackend,
-};
+use ral_core::fact::DurationFact;
 use ral_core::own::OwnDir;
 use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;

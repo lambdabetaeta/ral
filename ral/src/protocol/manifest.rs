@@ -1,13 +1,14 @@
 //! A plugin's manifest as the engine tells the host, and the keybinding
 //! validation both ends run (SPEC §15.5).
 
+use super::failure::{
+    KeybindingFailure, KeybindingFailureGuardRegex, KeybindingFailureNotation,
+    KeybindingFailureReservedAction, KeybindingFailureSequencePrefix,
+    KeybindingFailureUnguardedBuiltinShadow, PluginFailure, RalFailure,
+};
 use super::keys::{CTRL_X, KeyChord, builtin_action, parse_key_notation, reserved_action};
 use ral_core::error::Error;
-use ral_core::fact::{
-    HostFailure, KeybindingFailure, KeybindingFailureGuardRegex, KeybindingFailureNotation,
-    KeybindingFailureReservedAction, KeybindingFailureSequencePrefix,
-    KeybindingFailureUnguardedBuiltinShadow, PluginFailure, RalFailure, Reason,
-};
+use ral_core::fact::Reason;
 use ral_core::record;
 use ral_core::shell::runtime::{Guard, HookEvent};
 
@@ -105,13 +106,9 @@ impl KeySpec {
 }
 
 pub(crate) fn refusal(cause: PluginFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-        RalFailure::Plugin(cause),
-    ))))
+    Error::new(Reason::host(&RalFailure::Plugin(cause)))
 }
 
 pub(crate) fn keybinding_refusal(cause: KeybindingFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-        RalFailure::Keybinding(cause),
-    ))))
+    Error::new(Reason::host(&RalFailure::Keybinding(cause)))
 }

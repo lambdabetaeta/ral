@@ -930,7 +930,7 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
                     id: worker.id(),
                     name: "worker".into(),
                     status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                        ral_core::fact::HelperFailure::NoReply,
+                        crate::failure::HelperFailure::NoReply,
                     )),
                     elapsed: Duration::ZERO,
                 }
@@ -1117,7 +1117,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                     id,
                     name: "grandchild".into(),
                     status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                        ral_core::fact::HelperFailure::NoReply,
+                        crate::failure::HelperFailure::NoReply,
                     )),
                     elapsed: Duration::ZERO,
                 })

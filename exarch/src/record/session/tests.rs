@@ -1,12 +1,12 @@
 use super::*;
+use crate::failure::{
+    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureReadBack,
+    ContextFailureTurnNotRecorded, RecordReadFailure, RecordReadFailureLocusSealMismatch,
+};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
 use crate::record::{Spent, TurnKind};
 use genai::chat::{ContentPart, ToolCall};
-use ral_core::fact::{
-    ContextFailure, ContextFailureCurrentlyWritten, ContextFailureTurnNotRecorded,
-    RecordReadFailure,
-};
 use ral_core::own::TestDir;
 use regex::Regex;
 use std::fs;
@@ -230,12 +230,12 @@ fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
     };
     assert_eq!(
         cause,
-        &ContextFailure::StraddledEviction(ral_core::fact::ContextFailureStraddledEviction {
-            requested: ral_core::fact::TurnSpan {
+        &ContextFailure::StraddledEviction(crate::failure::ContextFailureStraddledEviction {
+            requested: crate::failure::TurnSpan {
                 from: 1u64.into(),
                 to: 1u64.into()
             },
-            covering: ral_core::fact::TurnSpan {
+            covering: crate::failure::TurnSpan {
                 from: 1u64.into(),
                 to: 2u64.into()
             }
@@ -2611,13 +2611,25 @@ fn an_unreadable_parent_refuses_the_fork_by_file() {
     )
     .err()
     .expect("the parent's file is gone");
+    let Reason::Host(host) = &error.reason else {
+        panic!("expected host error, got {error:?}");
+    };
+    assert_eq!(host.host(), "exarch");
+    let prefix = format!(
+        "context: turn 1 could not be read back from {} (source agent {}): ",
+        ral_core::text::quote_native(source.as_os_str()),
+        parent.id().get(),
+    );
     assert!(
-        matches!(&error.reason, Reason::Host(host)
-        if matches!(&**host, HostFailure::Exarch(ExarchFailure::Context(ContextFailure::ReadBack(failure)))
-            if failure.turn == 1u64.into() && failure.source == parent.id().get().into()
-                && failure.record == ral_core::text::quote_native(source.as_os_str())
-                && matches!(failure.cause, RecordReadFailure::Io(_)))),
-        "{error:?}"
+        host.message().starts_with(&prefix) && host.message().contains("no such file or directory"),
+        "{:?}",
+        host.message()
+    );
+    assert_eq!(
+        host.advice(),
+        [
+            "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?"
+        ]
     );
     let orphan_path = parent.sessions_root().path().join("5").join(RECORD);
     let prefix = crate::record::read_records(&orphan_path).unwrap();
@@ -2635,7 +2647,7 @@ fn an_unreadable_parent_refuses_the_fork_by_file() {
 
 #[test]
 fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
-    use ral_core::fact::{
+    use crate::failure::{
         ContextFailureAssistantRole, ContextFailureDuplicateToolResult, ContextFailureMutation,
         ContextFailureToolResultCount, ContextFailureUnknownToolResult, ContextOperation,
         ContextState, ProviderMessageRole,
@@ -2709,6 +2721,7 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
     complete_round(&mut parent, "alpha", "alpha");
     let source = record_path(&parent);
     let inherited = parent.inherited_context();
+    let commit = inherited.turns[0].at.loci[0].seq().commit();
     let bytes = fs::read_to_string(&source).unwrap();
     fs::write(&source, bytes.replace("alpha", "gamma")).unwrap();
     let error = AgentLog::create(
@@ -2725,13 +2738,18 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
     )
     .err()
     .expect("the ancestor changed under its loci");
-    assert!(
-        matches!(&error.reason, Reason::Host(host)
-        if matches!(&**host, HostFailure::Exarch(ExarchFailure::Context(ContextFailure::ReadBack(failure)))
-            if failure.turn == 1u64.into() && failure.source == parent.id().get().into()
-                && failure.record == ral_core::text::quote_native(source.as_os_str())
-                && matches!(failure.cause, RecordReadFailure::LocusSealMismatch(_)))),
-        "{error:?}"
+    assert_eq!(
+        error.reason,
+        Reason::host(&ExarchFailure::Context(ContextFailure::ReadBack(
+            ContextFailureReadBack {
+                turn: 1u64.into(),
+                source: parent.id().get().into(),
+                record: ral_core::text::quote_native(source.as_os_str()),
+                cause: RecordReadFailure::LocusSealMismatch(RecordReadFailureLocusSealMismatch {
+                    commit: commit.into(),
+                }),
+            }
+        )))
     );
     let prefix =
         crate::record::read_records(&parent.sessions_root().path().join("5").join(RECORD)).unwrap();
@@ -2755,8 +2773,8 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
         panic!("an append failure ends the recorder, not a refusal")
     };
     assert!(
-        matches!(unavailable.failure(), ral_core::fact::RecordingFailure::Recording(failure)
-        if failure.stage == ral_core::fact::RecordingStage::Append)
+        matches!(unavailable.failure(), crate::failure::RecordingFailure::Recording(failure)
+        if failure.stage == crate::failure::RecordingStage::Append)
     );
     assert_eq!(log.context().log_len(), before);
     assert!(log.check_available().is_err());

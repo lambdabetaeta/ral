@@ -1,7 +1,7 @@
 //! Frontend-neutral key notation: the chords a plugin keybinding may bind, the
 //! keys the frontend reserves, and the built-in action each plain key carries.
 
-use ral_core::fact::{
+use super::failure::{
     BuiltinKeyAction, KeyModifier, KeyNotationFailure, KeyNotationFailureControlCharacter,
     KeyNotationFailureDuplicateModifier, KeyNotationFailureShiftedCharacter,
     KeyNotationFailureTerminalAlias, KeyNotationFailureUnknownKey,

@@ -32,33 +32,11 @@ fn advice(reason: &Reason, exit_hints: &ExitHints) -> Vec<String> {
 }
 
 fn context_advice(reason: &Reason, context: Option<&str>) -> Vec<String> {
-    use crate::fact::{
-        ContextFailure, ExarchFailure, HostFailure, IoKind, IoLeaf, IoOperation, IoSubject,
-    };
+    use crate::fact::{IoKind, IoLeaf, IoOperation, IoSubject};
     let Some(context) = context else {
         return Vec::new();
     };
     let advice = match reason {
-        Reason::Host(host) => match (host.as_ref(), context) {
-            (
-                HostFailure::Exarch(ExarchFailure::Context(ContextFailure::EmptySelection)),
-                "exarch-transcript `read",
-            ) => "`!{range a b}` builds a run of ids",
-            (
-                HostFailure::Exarch(ExarchFailure::Context(ContextFailure::EmptySelection)),
-                "exarch-transcript `grep",
-            ) => "omit turns to search the whole transcript",
-            (
-                HostFailure::Exarch(ExarchFailure::Context(ContextFailure::CurrentlyWritten(_))),
-                "exarch-transcript `read" | "exarch-transcript `grep",
-            ) => "it is the one turn the transcript cannot read back yet",
-            (
-                HostFailure::Exarch(ExarchFailure::Context(ContextFailure::CurrentlyWritten(_))),
-                "exarch-context `evict",
-            ) => "an eviction keeps the work in hand",
-            _ => return Vec::new(),
-        }
-        .to_owned(),
         Reason::Io(io) => {
             let IoSubject::Path(path) = &io.subject else {
                 return Vec::new();
@@ -696,14 +674,10 @@ mod report_context_tests {
     use super::*;
     use crate::data::datum::Datum;
     use crate::fact::{
-        AgentFailure, AgentFailureReplyFailed, ContextFailure, ContextFailureCurrentlyWritten,
-        Denial, ExarchFailure, HelperFailure, HostFailure, IoCause, IoContext, IoFailure, IoKind,
-        IoLeaf, IoOperation, IoSubject, OsFailure, PathIoContext, SingleOrNested, Withholding,
+        Denial, IoCause, IoContext, IoFailure, IoKind, IoLeaf, IoOperation, IoSubject, OsFailure,
+        PathIoContext, SingleOrNested, Withholding,
     };
 
-    fn context_reason(cause: ContextFailure) -> Reason {
-        Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Context(cause))))
-    }
     fn check(reason: &Reason, context: Option<&str>, expected: &[&str]) {
         let decoded = Reason::decode(&reason.clone().encode()).unwrap();
         assert_eq!(&decoded, reason);
@@ -737,69 +711,6 @@ mod report_context_tests {
             );
             let _ = error.render(&SourceDb::default(), None, &ExitHints::default());
         }
-    }
-
-    #[test]
-    fn direct_context_guidance_requires_exact_operation_and_cause() {
-        let current = ContextFailure::CurrentlyWritten(ContextFailureCurrentlyWritten {
-            turn: u64::MAX.into(),
-        });
-        for (cause, operation, hint) in [
-            (
-                ContextFailure::EmptySelection,
-                "exarch-transcript `read",
-                "`!{range a b}` builds a run of ids",
-            ),
-            (
-                ContextFailure::EmptySelection,
-                "exarch-transcript `grep",
-                "omit turns to search the whole transcript",
-            ),
-            (
-                current.clone(),
-                "exarch-transcript `read",
-                "it is the one turn the transcript cannot read back yet",
-            ),
-            (
-                current.clone(),
-                "exarch-transcript `grep",
-                "it is the one turn the transcript cannot read back yet",
-            ),
-            (
-                current,
-                "exarch-context `evict",
-                "an eviction keeps the work in hand",
-            ),
-        ] {
-            let reason = context_reason(cause.clone());
-            check(&reason, Some(operation), &[hint]);
-            for context in [
-                None,
-                Some("unrelated"),
-                Some(&format!("{operation}: extra")),
-                Some(&format!("{operation}`")),
-                Some(&format!("prefix: {operation}")),
-            ] {
-                check(&reason, context, &[]);
-            }
-            let nested = Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                AgentFailure::ReplyFailed(AgentFailureReplyFailed {
-                    name: "a".into(),
-                    cause: HelperFailure::Context(cause),
-                }),
-            ))));
-            check(&nested, Some(operation), &[]);
-            check(
-                &context_reason(ContextFailure::SteeringWithoutTurn),
-                Some(operation),
-                &[],
-            );
-        }
-        check(
-            &context_reason(ContextFailure::EmptySelection),
-            Some("exarch-context `evict"),
-            &[],
-        );
     }
 
     #[test]

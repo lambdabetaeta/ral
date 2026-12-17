@@ -205,7 +205,7 @@ fn ordinary_log_refusal_repairs_and_remains_usable() {
     let (emit, _rx) = emitter(&session);
     let outcome = human_exchange(&mut session, "refused while results owed", &emit);
     assert!(
-        matches!(&outcome, AgentOutcome::Failed(reason) if matches!(reason, crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Context(_))))
+        matches!(&outcome, AgentOutcome::Failed(reason) if matches!(reason, crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Context(_))))
     );
     assert!(session.is_ready());
     assert!(session.handle().is_live());
@@ -303,11 +303,11 @@ fn a_child_without_reply_is_renudged_then_publishes_failure_at_rest() {
     let (emit, rx) = emitter(&child);
     let outcome = task_exchange(&mut child, "do the thing", &emit);
     assert!(
-        matches!(&outcome, AgentOutcome::Failed(reason) if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::NoReply))
+        matches!(&outcome, AgentOutcome::Failed(reason) if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply))
     );
     settle(&mut child, outcome);
     assert!(
-        matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(reason)) if reason == crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::NoReply))
+        matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(reason)) if reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply))
     );
     assert!(child.is_ready());
     assert_eq!(
@@ -748,7 +748,7 @@ fn a_failed_status_append_delivers_one_terminal_failure_only_when_owed() {
             assert!(
                 matches!(&notices[..], [crate::bus::Drained::Input(Input::Child {
                 id, status: ChildStatus::Failed(reason), ..
-            })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(failure.failure())))
+            })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure())))
             );
         }
         assert!(parent.handle().is_live());
@@ -786,7 +786,7 @@ fn a_poison_report_then_owner_teardown_delivers_only_one_failure() {
     assert!(
         matches!(&notices[..], [crate::bus::Drained::Input(Input::Child {
         id, status: ChildStatus::Failed(reason), ..
-    })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(failure.failure())))
+    })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure())))
     );
     assert!(matches!(
         parent.mailbox.next(parent.rest()),
@@ -828,7 +828,7 @@ fn cell_poison_does_not_replace_an_earlier_recording_failure() {
     assert!(
         matches!(&parent.mailbox.drain()[..], [crate::bus::Drained::Input(Input::Child {
         status: ChildStatus::Failed(reason), ..
-    })] if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(first_failure.failure())))
+    })] if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(first_failure.failure())))
     );
     assert_eq!(recorder.check_available().unwrap_err().to_string(), first);
 }

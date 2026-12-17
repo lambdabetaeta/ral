@@ -29,7 +29,7 @@ pub struct InvertedSpan {
     to: u64,
 }
 
-impl From<InvertedSpan> for ral_core::fact::InvertedTurnSpan {
+impl From<InvertedSpan> for crate::failure::InvertedTurnSpan {
     fn from(InvertedSpan { from, to }: InvertedSpan) -> Self {
         Self {
             from: from.into(),
@@ -38,7 +38,7 @@ impl From<InvertedSpan> for ral_core::fact::InvertedTurnSpan {
     }
 }
 
-impl From<Span> for ral_core::fact::TurnSpan {
+impl From<Span> for crate::failure::TurnSpan {
     fn from(span: Span) -> Self {
         Self {
             from: span.from.into(),

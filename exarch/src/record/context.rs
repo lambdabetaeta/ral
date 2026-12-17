@@ -37,8 +37,8 @@ use super::replay::ForeignRecord;
 use super::{
     AgentId, EditAuthority, Fold, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind,
 };
+use crate::failure::ContextFailure;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, ToolResponse};
-use ral_core::fact::ContextFailure;
 use ral_core::own::OwnDir;
 use render::eviction_label;
 use serde::{Deserialize, Serialize};
@@ -522,8 +522,8 @@ fn message_role(message: &ChatMessage) -> Role {
     }
 }
 
-fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ral_core::fact::ContextFailure {
-    ral_core::fact::ContextFailure::TurnNotRecorded(ral_core::fact::ContextFailureTurnNotRecorded {
+fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ContextFailure {
+    ContextFailure::TurnNotRecorded(crate::failure::ContextFailureTurnNotRecorded {
         turn: turn.into(),
         reach: reach.map(Into::into),
     })

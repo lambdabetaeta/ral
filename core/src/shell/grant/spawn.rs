@@ -128,9 +128,7 @@ mod tests {
     use super::*;
     use crate::authority::policy::FsOp;
     use crate::environ::EnvVars;
-    use crate::fact::{
-        ExarchFailure, HostFailure, PolicyFailure, PolicyFailureUnknownBase, Reason,
-    };
+    use crate::fact::{Reason, TestCause};
     use crate::shell::runtime::Value;
 
     /// A narrower no test here may reach: only [`SpawnGrant::Base`] consults
@@ -186,11 +184,8 @@ mod tests {
         if base == "tight" {
             Ok(offline())
         } else {
-            Err(Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-                ExarchFailure::Policy(PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
-                    name: base.into(),
-                    offered: vec!["tight".into()],
-                })),
+            Err(Error::new(Reason::host(&TestCause::Plain(format!(
+                "unknown policy base '{base}'; expected 'tight'"
             ))))
             .with_context("policy base")
             .with_hint("check the selected project policy"))

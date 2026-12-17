@@ -448,7 +448,7 @@ fn a_poisoned_helper_owner_tears_down_delivers_one_failure_and_lets_the_parent_s
         "the actual owner's teardown ended its engine"
     );
     assert!(
-        matches!(next_input(&parent), Input::Child { id, status: ChildStatus::Failed(reason), .. } if id == helper.id() && reason == crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(handle.status().err().expect("poisoned status").failure())))
+        matches!(next_input(&parent), Input::Child { id, status: ChildStatus::Failed(reason), .. } if id == helper.id() && reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(handle.status().err().expect("poisoned status").failure())))
     );
     // Gone may trail the notice; block for it, don't settle.
     assert!(

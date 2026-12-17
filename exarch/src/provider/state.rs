@@ -6,6 +6,7 @@
 //! cwd, so the sandboxed agent has no path to it and needs no deny-list
 //! entry.
 
+use crate::failure::DecodeRefusal;
 use crate::provider::identity::{self, Account};
 use crate::provider::models::{
     ListFailure, Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
@@ -54,8 +55,9 @@ struct RawState {
 impl JsonDecode for State {
     fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let raw: RawState = decode_structural(value)?;
-        let via = (raw.via.map(Via::new).transpose())
-            .map_err(|cause| DecodeFailure::new(DecodeCause::Via(cause)).field("via"))?;
+        let via = (raw.via.map(Via::new).transpose()).map_err(|cause| {
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Via(cause))).field("via")
+        })?;
         Ok(Self {
             provider: raw.provider,
             provider_name: raw.provider_name,
@@ -270,7 +272,8 @@ mod tests {
     /// A via the flag would refuse is refused in the file too, at its field.
     #[test]
     fn a_saved_via_is_checked_as_the_flag_is() {
-        use ral_core::fact::{DataStep, OwnJsonCause, ViaFailure, ViaFailureDuplicateTag};
+        use crate::failure::{ViaFailure, ViaFailureDuplicateTag};
+        use ral_core::fact::{DataStep, OwnJsonCause};
         use ral_core::own::OwnError;
         let dir = tmp_dir();
         std::fs::write(
@@ -287,7 +290,10 @@ mod tests {
         };
         let repeated = ViaFailure::DuplicateTag(ViaFailureDuplicateTag { tag: "a".into() });
         assert_eq!(Via::parse("a,a"), Err(repeated.describe()));
-        assert_eq!(*failure.cause, DecodeCause::Via(repeated));
+        assert_eq!(
+            *failure.cause,
+            DecodeCause::host(&DecodeRefusal::Via(repeated))
+        );
         assert_eq!(failure.path, [DataStep::Field("via".into())]);
         assert!(load(&dir).is_none());
     }

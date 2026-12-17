@@ -476,7 +476,7 @@ mod tests {
 
     #[tokio::test]
     async fn preparation_failure_keeps_the_credential_cause() {
-        use ral_core::fact::{CredentialCause, CredentialStoreOperation};
+        use crate::failure::{CredentialCause, CredentialStoreOperation};
         let state = ral_core::own::OwnDir::for_test("credential-prepare").unwrap();
         let store = (*state).clone();
         let handle = tokio::task::spawn_blocking(move || {

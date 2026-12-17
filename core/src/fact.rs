@@ -11,6 +11,8 @@ mod fs;
 mod observation;
 
 pub use ending::{Done, Ending, ExitCase, ExitCode, FailureCode, PANIC_CODE, tag};
+#[cfg(test)]
+pub(crate) use error::TestCause;
 pub use error::*;
 pub(crate) use fs::{DirEntry, FileInfo};
 pub use observation::{

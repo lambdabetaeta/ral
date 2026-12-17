@@ -75,7 +75,6 @@ label!(ProtocolWork);
 pub enum ProtocolFailure {
     VersionMismatch(ProtocolFailureVersionMismatch),
     UnknownInstaller(String),
-    RootMissingScratch,
     Decode(ProtocolFailureDecode),
     Unencodable(ProtocolFailureUnencodable),
     /// A shell's image cannot be written as the document its child reads.
@@ -83,7 +82,7 @@ pub enum ProtocolFailure {
     ConnectionLostDuringEnquiry,
     Busy(ProtocolWork),
 }
-variant!(ProtocolFailure { VersionMismatch(ProtocolFailureVersionMismatch): "version-mismatch", UnknownInstaller(String): "unknown-installer", RootMissingScratch: "root-missing-scratch", Decode(ProtocolFailureDecode): "decode", Unencodable(ProtocolFailureUnencodable): "unencodable", Marshal(JsonEncodeFailure): "marshal", ConnectionLostDuringEnquiry: "connection-lost-during-enquiry", Busy(ProtocolWork): "busy" });
+variant!(ProtocolFailure { VersionMismatch(ProtocolFailureVersionMismatch): "version-mismatch", UnknownInstaller(String): "unknown-installer", Decode(ProtocolFailureDecode): "decode", Unencodable(ProtocolFailureUnencodable): "unencodable", Marshal(JsonEncodeFailure): "marshal", ConnectionLostDuringEnquiry: "connection-lost-during-enquiry", Busy(ProtocolWork): "busy" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -367,7 +366,6 @@ impl ProtocolFailure {
         match self {
             Self::VersionMismatch(value) => value.describe(),
             Self::UnknownInstaller(value) => format!("unknown installer {value:?}"),
-            Self::RootMissingScratch => "the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach".into(),
             Self::Decode(value) => value.describe(),
             Self::Unencodable(value) => value.describe(),
             Self::Marshal(value) => match &value.cause {

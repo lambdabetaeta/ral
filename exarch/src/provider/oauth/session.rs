@@ -5,11 +5,12 @@
 mod tests;
 
 use super::{OAuthToken, RefreshError, account_id, read_at, refresh, write_all_at};
-use crate::provider::identity::AccountId;
-use ral_core::fact::{
+use crate::failure::{
     CredentialCause, CredentialCauseRefresh, CredentialCauseStore, CredentialFailure,
-    CredentialService, CredentialStoreOperation, DurationFact, RefreshFailure, RefreshOutcome,
+    CredentialService, CredentialStoreOperation, RefreshFailure, RefreshOutcome,
 };
+use crate::provider::identity::AccountId;
+use ral_core::fact::DurationFact;
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;

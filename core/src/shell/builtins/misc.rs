@@ -312,8 +312,7 @@ mod tests {
     #[test]
     fn raise_of_any_failure_record_keeps_its_frame_message_status_and_site() {
         use crate::fact::{
-            BootFailure, BootFailureProfileNotAbsolute, Denial, HostFailure, LaunchFailure,
-            ProtocolFailure, RalFailure, SingleOrNested, Withholding,
+            Denial, LaunchFailure, ProtocolFailure, SingleOrNested, TestCause, Withholding,
         };
         let shell = crate::test_helper::core_shell();
         for reason in [
@@ -348,10 +347,8 @@ mod tests {
             )
             .reason,
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-            Reason::Protocol(Box::new(ProtocolFailure::RootMissingScratch)),
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-                BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: "p".into() }),
-            )))),
+            Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
+            Reason::host(&TestCause::Plain("host failure".into())),
             Reason::Invariant(Box::new(
                 crate::fact::InvariantFailure::AppliedUnforcedValue(ValueShape::Int),
             )),

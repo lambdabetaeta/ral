@@ -125,11 +125,11 @@ impl Roles {
     pub(crate) fn get(
         &self,
         name: &str,
-    ) -> Result<Arc<Provider>, ral_core::fact::AgentFailureUnknownProviderRole> {
+    ) -> Result<Arc<Provider>, crate::failure::AgentFailureUnknownProviderRole> {
         self.0
             .get(name)
             .cloned()
-            .ok_or_else(|| ral_core::fact::AgentFailureUnknownProviderRole {
+            .ok_or_else(|| crate::failure::AgentFailureUnknownProviderRole {
                 name: name.into(),
                 offered: self.0.keys().cloned().collect(),
             })
@@ -229,7 +229,7 @@ mod tests {
         let err = Roles::default().get("r").err().unwrap();
         assert_eq!(
             err,
-            ral_core::fact::AgentFailureUnknownProviderRole {
+            crate::failure::AgentFailureUnknownProviderRole {
                 name: "r".into(),
                 offered: vec![]
             }
@@ -240,7 +240,7 @@ mod tests {
         ]));
         assert_eq!(
             roles.get("r").err().unwrap(),
-            ral_core::fact::AgentFailureUnknownProviderRole {
+            crate::failure::AgentFailureUnknownProviderRole {
                 name: "r".into(),
                 offered: vec!["a".into(), "b".into()]
             }

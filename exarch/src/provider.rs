@@ -224,7 +224,7 @@ impl Provider {
         &self,
         request: Request<'_>,
         on_delta: &mut F,
-        before_attempt: &mut dyn FnMut() -> Result<(), ral_core::fact::RecordingFailure>,
+        before_attempt: &mut dyn FnMut() -> Result<(), crate::failure::RecordingFailure>,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
         match &self.backend {

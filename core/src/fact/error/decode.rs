@@ -1,9 +1,9 @@
 //! Structured decoding and JSON encoding failures; no I/O or enclosing reasons.
 
+use super::host::{HostCause, HostFailure};
 use super::shared::{
-    AgentNameFailure, Count, CountRule, CronFailure, DataStep, DurationFailure, EntryNameFailure,
-    Found, InvertedTurnSpan, JsonSyntaxFailure, RegexFailure, ReservedVar, ShapeFailure,
-    UnexpectedPayload, UnknownField, UnknownTag,
+    Count, CountRule, DataStep, EntryNameFailure, JsonSyntaxFailure, RegexFailure, ReservedVar,
+    ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag,
 };
 use crate::fact::{Decision, Resource};
 use crate::path::PathRules;
@@ -132,31 +132,6 @@ record!(CheckDecisionFailure {
     resource: "resource",
     decision: "decision"
 });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CardFailure {
-    NotCard(Found),
-    Empty,
-}
-variant!(CardFailure { NotCard(Found): "not-card", Empty: "empty" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteFailureTooLong {
-    pub bytes: Count,
-    pub limit: Count,
-}
-record!(NoteFailureTooLong {
-    bytes: "bytes",
-    limit: "limit"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NoteFailure {
-    Empty,
-    TooLong(NoteFailureTooLong),
-    Multiline,
-}
-variant!(NoteFailure { Empty: "empty", TooLong(NoteFailureTooLong): "too-long", Multiline: "multiline" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -362,12 +337,6 @@ variant!(TraceDecodeFailure {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SealSpellingFailure {
-    pub text: String,
-}
-record!(SealSpellingFailure { text: "text" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReservedEnvironmentFailure {
     pub name: String,
     pub reserved: ReservedVar,
@@ -376,20 +345,6 @@ record!(ReservedEnvironmentFailure {
     name: "name",
     reserved: "reserved"
 });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViaFailureDuplicateTag {
-    pub tag: String,
-}
-record!(ViaFailureDuplicateTag { tag: "tag" });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ViaFailure {
-    Empty,
-    EmptyTag,
-    DuplicateTag(ViaFailureDuplicateTag),
-}
-variant!(ViaFailure { Empty: "empty", EmptyTag: "empty-tag", DuplicateTag(ViaFailureDuplicateTag): "duplicate-tag" });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurationOverflow {
@@ -560,16 +515,6 @@ record!(SchemeNames {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimestampParseFailure {
-    pub text: String,
-    pub detail: String,
-}
-record!(TimestampParseFailure {
-    text: "text",
-    detail: "detail"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeCause {
     Shape(ShapeFailure),
     MissingField(String),
@@ -581,14 +526,7 @@ pub enum DecodeCause {
     IntegerRange(DecodeIntegerRange),
     Length(DecodeLength),
     CheckDecision(CheckDecisionFailure),
-    AgentName(AgentNameFailure),
-    Cron(CronFailure),
-    Duration(DurationFailure),
-    TurnSpan(InvertedTurnSpan),
     Regex(RegexFailure),
-    EmptyProviderRole,
-    Card(CardFailure),
-    Note(NoteFailure),
     JsonShape(JsonShapeFailure),
     JsonNumber(JsonNumberFailure),
     JsonMapKey(JsonMapKeyFailure),
@@ -599,12 +537,9 @@ pub enum DecodeCause {
     OsStringPlatform(OsStringPlatformFailure),
     Path(PathDecodeFailure),
     Trace(TraceDecodeFailure),
-    SealSpelling(SealSpellingFailure),
     ReservedEnvironment(ReservedEnvironmentFailure),
-    Via(ViaFailure),
     DurationOverflow(DurationOverflow),
     CaptureOverrun(CaptureOverrun),
-    Timestamp(TimestampParseFailure),
     UnresolvedRow(UnresolvedRow),
     UnknownBuiltin(String),
     SaturatedBuiltin(SaturatedBuiltin),
@@ -617,32 +552,34 @@ pub enum DecodeCause {
     UnguardedCycle(UnguardedCycle),
     VariableConflict(VariableConflict),
     SchemeNames(SchemeNames),
+    Host(Box<HostFailure>),
 }
 variant!(DecodeCause {
     Shape(ShapeFailure): "shape", MissingField(String): "missing-field", UnknownField(UnknownField): "unknown-field",
     DuplicateField(String): "duplicate-field", UnknownTag(UnknownTag): "unknown-tag", MissingPayload(String): "missing-payload",
     UnexpectedPayload(UnexpectedPayload): "unexpected-payload", IntegerRange(DecodeIntegerRange): "integer-range",
     Length(DecodeLength): "length", CheckDecision(CheckDecisionFailure): "check-decision",
-    AgentName(AgentNameFailure): "agent-name", Cron(CronFailure): "cron", Duration(DurationFailure): "duration",
-    TurnSpan(InvertedTurnSpan): "turn-span", Regex(RegexFailure): "regex", EmptyProviderRole: "empty-provider-role",
-    Card(CardFailure): "card", Note(NoteFailure): "note", JsonShape(JsonShapeFailure): "json-shape",
+    Regex(RegexFailure): "regex", JsonShape(JsonShapeFailure): "json-shape",
     JsonNumber(JsonNumberFailure): "json-number", JsonMapKey(JsonMapKeyFailure): "json-map-key",
     JsonString(JsonStringFailure): "json-string", JsonSyntax(JsonSyntaxFailure): "json-syntax",
     Base64(Base64Failure): "base64", FiniteBits(FiniteBitsFailure): "finite-bits",
     OsStringPlatform(OsStringPlatformFailure): "os-string-platform", Path(PathDecodeFailure): "path",
-    Trace(TraceDecodeFailure): "trace", SealSpelling(SealSpellingFailure): "seal-spelling",
-    ReservedEnvironment(ReservedEnvironmentFailure): "reserved-environment", Via(ViaFailure): "via",
+    Trace(TraceDecodeFailure): "trace", ReservedEnvironment(ReservedEnvironmentFailure): "reserved-environment",
     DurationOverflow(DurationOverflow): "duration-overflow", CaptureOverrun(CaptureOverrun): "capture-overrun",
-    Timestamp(TimestampParseFailure): "timestamp",
     UnresolvedRow(UnresolvedRow): "unresolved-row", UnknownBuiltin(String): "unknown-builtin",
     SaturatedBuiltin(SaturatedBuiltin): "saturated-builtin",
     TooDeep(Count): "too-deep", UnorderedField(String): "unordered-field", RecIndex(RecIndex): "rec-index",
     DanglingNode(DanglingNode): "dangling-node", UnguardedCycle(UnguardedCycle): "unguarded-cycle",
     VariableConflict(VariableConflict): "variable-conflict",
     SchemeNames(SchemeNames): "scheme-names",
+    Host(Box<HostFailure>): "host",
 });
 
 impl DecodeCause {
+    pub fn host<C: HostCause + ?Sized>(cause: &C) -> Self {
+        Self::Host(Box::new(HostFailure::of(cause)))
+    }
+
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
@@ -685,14 +622,7 @@ impl DecodeCause {
                 <&str>::from(c.resource),
                 <&str>::from(c.decision)
             ),
-            Self::AgentName(c) => c.describe(),
-            Self::Cron(c) => c.describe(),
-            Self::Duration(c) => c.describe(),
-            Self::TurnSpan(c) => c.describe(),
             Self::Regex(c) => c.describe(),
-            Self::EmptyProviderRole => "provider role cannot be empty".into(),
-            Self::Card(c) => c.describe(),
-            Self::Note(c) => c.describe(),
             Self::JsonShape(c) => format!(
                 "expected JSON {}, got {}",
                 c.expected
@@ -732,16 +662,11 @@ impl DecodeCause {
             ),
             Self::Path(c) => c.describe(),
             Self::Trace(c) => c.describe(),
-            Self::SealSpelling(c) => format!(
-                "invalid seal {:?}: expected exactly 16 lowercase hexadecimal digits",
-                c.text
-            ),
             Self::ReservedEnvironment(c) => format!(
                 "environment variable {:?} is reserved ({})",
                 c.name,
                 <&str>::from(c.reserved)
             ),
-            Self::Via(c) => c.describe(),
             Self::DurationOverflow(c) => format!(
                 "duration overflows: {} seconds and {} nanoseconds",
                 c.seconds, c.nanos
@@ -751,7 +676,6 @@ impl DecodeCause {
                 crate::text::plural(c.kept.to_u64(), "byte"),
                 c.total
             ),
-            Self::Timestamp(c) => format!("invalid timestamp {:?}: {}", c.text, c.detail),
             Self::UnresolvedRow(c) => c.describe(),
             Self::UnknownBuiltin(name) => {
                 format!("the receiving runtime has no builtin `{name}`; a builtin crosses by name")
@@ -769,6 +693,7 @@ impl DecodeCause {
             Self::UnguardedCycle(c) => c.describe(),
             Self::VariableConflict(c) => c.describe(),
             Self::SchemeNames(c) => c.describe(),
+            Self::Host(host) => host.message().to_owned(),
         }
     }
 }
@@ -898,27 +823,6 @@ impl SchemeNames {
     }
 }
 
-impl CardFailure {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::NotCard(found) => format!("expected a card, got {}", found.describe()),
-            Self::Empty => "card cannot be empty".into(),
-        }
-    }
-}
-
-impl NoteFailure {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Empty => "note cannot be empty".into(),
-            Self::TooLong(n) => format!("note has {} bytes; limit is {}", n.bytes, n.limit),
-            Self::Multiline => "note must be a single line".into(),
-        }
-    }
-}
-
 impl Base64Failure {
     #[must_use]
     pub fn describe(&self) -> String {
@@ -968,17 +872,6 @@ impl TraceDecodeFailure {
                 "path trace assembles {:?}, but claims {:?}",
                 c.assembled, c.claimed
             ),
-        }
-    }
-}
-
-impl ViaFailure {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Empty => "a via names at least one upstream".into(),
-            Self::EmptyTag => "an upstream tag is empty".into(),
-            Self::DuplicateTag(c) => format!("upstream {:?} is given twice", c.tag),
         }
     }
 }
@@ -1295,10 +1188,12 @@ mod tests {
             DataStep::Index(Count::from_u64(3)),
             DataStep::Payload("inner".into()),
         ];
-        let decode = DecodeFailure::new(DecodeCause::EmptyProviderRole)
-            .payload("inner")
-            .index(Count::from_u64(3))
-            .field("outer");
+        let decode = DecodeFailure::new(DecodeCause::host(&crate::fact::TestCause::Plain(
+            "bad".into(),
+        )))
+        .payload("inner")
+        .index(Count::from_u64(3))
+        .field("outer");
         let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
             JsonEncodeCauseNonUnicodePath {
                 shown: "\"path\"".into(),

@@ -32,10 +32,10 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, RefreshUpdate, Revocation,
     SignIn, json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
 };
-use crate::provider::error::body_detail;
-use ral_core::fact::{
+use crate::failure::{
     RefreshFailure, RefreshFailureExpiryOverflow, RefreshFailureInvalidExpiry, RefreshTokenField,
 };
+use crate::provider::error::body_detail;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -792,7 +792,7 @@ mod tests {
         assert!(matches!(
             refresh_at(&client, &url, &previous).await,
             Err(RefreshError::Rejected(RefreshFailure::Service(service)))
-                if matches!(service.cause.as_ref(), ral_core::fact::ServiceCause::RefreshResponse(response) if response.expired_or_revoked())
+                if matches!(service.cause.as_ref(), crate::failure::ServiceCause::RefreshResponse(response) if response.expired_or_revoked())
         ));
         // A success we cannot use may still have rotated the token.
         for _ in 0..2 {

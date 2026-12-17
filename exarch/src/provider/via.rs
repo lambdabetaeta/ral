@@ -6,7 +6,7 @@
 //! off.
 
 use super::models::ProviderEndpoint;
-use ral_core::fact::{ViaFailure, ViaFailureDuplicateTag};
+use crate::failure::{ViaFailure, ViaFailureDuplicateTag};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

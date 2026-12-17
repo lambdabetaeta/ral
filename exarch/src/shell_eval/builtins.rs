@@ -3,6 +3,11 @@
 //! surface core itself should not own.
 
 use crate::card::{Diff, encode_edit};
+use crate::failure::{
+    EditFailure, EditFailureDuplicateTargetLine, EditFailureHashAbsent, EditFailureHashAmbiguous,
+    EditFailureMultipleLiteralMatches, EditFailureNoLiteralMatch, ExarchFailure, LiteralMiss,
+    SkillFailure, SkillFailureInvalidName, SkillFailureMissing,
+};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
@@ -10,12 +15,9 @@ use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, CodecFailureUtf8, Count, EditFailure, EditFailureDuplicateTargetLine,
-    EditFailureHashAbsent, EditFailureHashAmbiguous, EditFailureMultipleLiteralMatches,
-    EditFailureNoLiteralMatch, ExarchFailure, Expected, Grep, HalfOpenRange, HostFailure,
-    InvalidCause, InvalidFailure, IoOperation, IoSubject, LiteralMiss, Number, NumberRange, Read,
-    Reason, RegexCause, RegexFailure, SkillFailure, SkillFailureInvalidName, SkillFailureMissing,
-    Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, CodecFailureUtf8, Count, Expected, Grep, HalfOpenRange, InvalidCause,
+    InvalidFailure, IoOperation, IoSubject, Number, NumberRange, Read, Reason, RegexCause,
+    RegexFailure, Utf8Failure, Utf8Subject, ValueShape,
 };
 use ral_core::path::Reading;
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
@@ -36,9 +38,7 @@ fn invalid(failure: InvalidFailure) -> Error {
 }
 
 fn edit_error(cause: EditFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-        ExarchFailure::Edit(cause),
-    ))))
+    Error::new(Reason::host(&ExarchFailure::Edit(cause)))
 }
 
 /// The boot-recipe tag a `Frame::Attach` names to select [`host_surface`] as the

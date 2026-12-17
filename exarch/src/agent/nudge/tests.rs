@@ -25,12 +25,12 @@ fn transient_surfaces_without_nudge() {
     let mut nudges = Nudges::new(true);
     let log = fresh_log();
     let error = ProviderError::Transient {
-        cause: ral_core::fact::RetryableProviderCause::Service(ral_core::fact::ServiceFailure {
+        cause: crate::failure::RetryableProviderCause::Service(crate::failure::ServiceFailure {
             service: "test-service".into(),
-            operation: ral_core::fact::ServiceOperation::Chat,
+            operation: crate::failure::ServiceOperation::Chat,
             context: vec![],
-            cause: Box::new(ral_core::fact::ServiceCause::StreamTimeout(
-                ral_core::fact::StreamTimeoutKind::Headers,
+            cause: Box::new(crate::failure::ServiceCause::StreamTimeout(
+                crate::failure::StreamTimeoutKind::Headers,
             )),
         }),
         attempts: 3,
@@ -49,13 +49,13 @@ fn a_stalled_truncation_gets_its_own_message_and_cause() {
     let log = fresh_log();
     let error = ProviderError::Truncated {
         cause: Box::new(CutShort::Stalled(ProviderError::Transient {
-            cause: ral_core::fact::RetryableProviderCause::Service(
-                ral_core::fact::ServiceFailure {
+            cause: crate::failure::RetryableProviderCause::Service(
+                crate::failure::ServiceFailure {
                     service: "test-service".into(),
-                    operation: ral_core::fact::ServiceOperation::Chat,
+                    operation: crate::failure::ServiceOperation::Chat,
                     context: vec![],
-                    cause: Box::new(ral_core::fact::ServiceCause::StreamTimeout(
-                        ral_core::fact::StreamTimeoutKind::Read,
+                    cause: Box::new(crate::failure::ServiceCause::StreamTimeout(
+                        crate::failure::StreamTimeoutKind::Read,
                     )),
                 },
             ),
@@ -331,7 +331,7 @@ fn pending_helpers_suppress_repairs_without_spending_or_consuming_pin_edges() {
     for outcome in [
         Outcome::Empty,
         Outcome::Stopped {
-            reason: ral_core::fact::ProviderStop::Unclassified("early".into()),
+            reason: crate::failure::ProviderStop::Unclassified("early".into()),
         },
         Outcome::Complete,
     ] {

@@ -510,28 +510,28 @@ mod tests {
         }
     }
 
-    fn service_failure(cause: ral_core::fact::ServiceCause) -> ral_core::fact::ServiceFailure {
-        ral_core::fact::ServiceFailure {
+    fn service_failure(cause: exarch::failure::ServiceCause) -> exarch::failure::ServiceFailure {
+        exarch::failure::ServiceFailure {
             service: "fixture-service".into(),
-            operation: ral_core::fact::ServiceOperation::Chat,
+            operation: exarch::failure::ServiceOperation::Chat,
             context: Vec::new(),
             cause: Box::new(cause),
         }
     }
 
     fn terminal_provider_error() -> ProviderError {
-        ProviderError::Terminal(service_failure(ral_core::fact::ServiceCause::Url(
-            ral_core::fact::ProviderUrlFailure::InvalidPort,
+        ProviderError::Terminal(service_failure(exarch::failure::ServiceCause::Url(
+            exarch::failure::ProviderUrlFailure::InvalidPort,
         )))
     }
 
     #[test]
     fn a_stall_is_a_warning_beside_graded_provider_errors() {
-        use exarch::provider::{CancelSite, CutShort};
-        use ral_core::fact::{
+        use exarch::failure::{
             CredentialCause, CredentialFailure, CredentialService, GenaiFailure,
             GenaiFailureHttpError, RetryableProviderCause, ServiceCause, StreamTimeoutKind,
         };
+        use exarch::provider::{CancelSite, CutShort};
 
         let response = || {
             service_failure(ServiceCause::Genai(GenaiFailure::HttpError(

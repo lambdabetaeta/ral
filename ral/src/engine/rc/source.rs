@@ -118,7 +118,7 @@ fn rc_config(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::fact::{PluginFailure, PluginFailureRepeatedHook};
+    use crate::protocol::failure::{PluginFailure, PluginFailureRepeatedHook};
     use ral_core::test_helper::rc_source;
 
     /// Write `src` as a startup file, returning the tempdir (keeping the
@@ -235,7 +235,7 @@ mod tests {
         );
         assert!(shell.scope_lookup("rc-began").is_none());
         assert!(!shell.has_hook(&startup()));
-        assert!(!shell.plugin_loaded("p").unwrap());
+        assert!(!shell.has_hook(&ral_core::shell::runtime::HookName::plugin("p", "chpwd")));
     }
 
     /// An applied rc publishes its `let`s with its settings.

@@ -63,11 +63,11 @@ pub use view::{Verdict, context_rows_card};
 pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
+use crate::failure::HelperFailure;
 use crate::provider::{ProviderError, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
 use ral_core::carrier::Severed;
 use ral_core::data::FOValue;
-use ral_core::fact::HelperFailure;
 use ral_core::own::OwnDir;
 use ral_core::protocol::WireError;
 use serde::{Deserialize, Serialize};

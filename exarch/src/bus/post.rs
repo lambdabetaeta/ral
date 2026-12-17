@@ -1,9 +1,9 @@
 //! Message payloads, commands and model notices.
 
 use crate::card::elapsed_phrase;
+use crate::failure::{HelperFailure, ProviderStop};
 use crate::record::{AgentId, ChildFailure, Memory, Settlement};
 use ral_core::data::FOValue;
-use ral_core::fact::{HelperFailure, ProviderStop};
 use std::{fmt, time::Duration};
 
 /// Monotonic and never reused, including across `/clear`.

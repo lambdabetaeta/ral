@@ -14,17 +14,17 @@ mod refresh_tests;
 mod session;
 pub use session::CredentialHandle;
 
+use crate::failure::{
+    RefreshFailure, RefreshFailureResponse, RefreshResponseBody, RefreshResponseBodyDetail,
+    RefreshResponseDetail, RefreshResponseDetailText, RefreshServiceResponse, ServiceCause,
+    ServiceFailure, ServiceOperation,
+};
 use crate::provider::error::{body_detail, error_object, reqwest_failure, service_from_reqwest};
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::site::{Silent, site};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ral_core::data::json::{self as typed_json, JsonDecode};
-use ral_core::fact::{
-    RefreshFailure, RefreshFailureResponse, RefreshResponseBody, RefreshResponseBodyDetail,
-    RefreshResponseDetail, RefreshResponseDetailText, RefreshServiceResponse, ServiceCause,
-    ServiceFailure, ServiceOperation,
-};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use serde::de::DeserializeOwned;

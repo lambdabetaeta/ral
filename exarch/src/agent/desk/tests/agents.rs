@@ -154,13 +154,18 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
                 .contains("still working")
         );
         let error = desk.agent_read("grandchild".into()).unwrap_err();
-        assert!(
-            matches!(&error.reason, Reason::Host(host) if matches!(host.as_ref(), HostFailure::Exarch(ExarchFailure::Agent(ral_core::fact::AgentFailure::NotOwned(value))) if value.name == "grandchild"))
+        assert_eq!(
+            error.reason,
+            Reason::host(&ExarchFailure::Agent(
+                crate::failure::AgentFailure::NotOwned(crate::failure::AgentFailureNotOwned {
+                    name: "grandchild".into(),
+                })
+            ))
         );
         assert!(error.plain().contains("reads only your own helpers"));
         child
             .report(ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                ral_core::fact::HelperFailure::Connection(
+                crate::failure::HelperFailure::Connection(
                     ral_core::fact::ConnectionFailure::Closed(
                         ral_core::fact::ConnectionClosed::TransportDropped,
                     ),
@@ -169,18 +174,18 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             .unwrap();
         assert_eq!(
             desk.agent_read("helper".into()).unwrap_err().reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                ral_core::fact::AgentFailure::ReplyFailed(
-                    ral_core::fact::AgentFailureReplyFailed {
+            Reason::host(&ExarchFailure::Agent(
+                crate::failure::AgentFailure::ReplyFailed(
+                    crate::failure::AgentFailureReplyFailed {
                         name: "helper".into(),
-                        cause: ral_core::fact::HelperFailure::Connection(
+                        cause: crate::failure::HelperFailure::Connection(
                             ral_core::fact::ConnectionFailure::Closed(
                                 ral_core::fact::ConnectionClosed::TransportDropped
                             )
                         ),
                     }
                 )
-            ))))
+            ))
         );
         let silent = test_agent(
             &fleet,
@@ -336,14 +341,14 @@ fn a_refused_role_never_registers_a_child() {
                 .expect_err("an unbound role must be refused");
             assert_eq!(
                 err.reason,
-                Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                    ral_core::fact::AgentFailure::UnknownProviderRole(
-                        ral_core::fact::AgentFailureUnknownProviderRole {
+                Reason::host(&ExarchFailure::Agent(
+                    crate::failure::AgentFailure::UnknownProviderRole(
+                        crate::failure::AgentFailureUnknownProviderRole {
                             name: "other".into(),
                             offered
                         }
                     )
-                ))))
+                ))
             );
             assert_eq!(err.context(), Some("exarch-agents `start"));
             assert_eq!(err.hints(), []);
@@ -788,8 +793,13 @@ fn dismiss_refuses_a_grandchild_and_leaves_both_lives_untouched() {
         let error = desk
             .ask(Request::Agents(Agents::Dismiss("grandchild".into())))
             .unwrap_err();
-        assert!(
-            matches!(&error.reason, Reason::Host(host) if matches!(host.as_ref(), HostFailure::Exarch(ExarchFailure::Agent(ral_core::fact::AgentFailure::NotOwned(value))) if value.name == "grandchild"))
+        assert_eq!(
+            error.reason,
+            Reason::host(&ExarchFailure::Agent(
+                crate::failure::AgentFailure::NotOwned(crate::failure::AgentFailureNotOwned {
+                    name: "grandchild".into(),
+                })
+            ))
         );
         assert!(
             error
@@ -908,14 +918,18 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
             .is_err()
         );
         let error = desk.agent_reply(text("not staged")).unwrap_err();
+        let failure = agent.status().err().unwrap().failure();
+        assert_eq!(
+            failure,
+            crate::failure::RecordingFailure::CellPoisoned(
+                crate::failure::RecordingFailureCellPoisoned {
+                    agent: agent.id().get().into(),
+                }
+            )
+        );
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Recording(
-                agent.status().err().unwrap().failure()
-            ))))
-        );
-        assert!(
-            matches!(&error.reason, Reason::Host(host) if matches!(host.as_ref(), HostFailure::Exarch(ExarchFailure::Recording(ral_core::fact::RecordingFailure::CellPoisoned(value))) if value.agent == agent.id().get().into()))
+            Reason::host(&ExarchFailure::Recording(failure))
         );
         assert!(
             error
@@ -1006,11 +1020,9 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
 
 #[test]
 fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
+    use crate::failure::{AgentFailure, AgentFailureReplyFailed, ExarchFailure, HelperFailure};
     use crate::record::ChildFailure;
-    use ral_core::fact::{
-        AgentFailure, AgentFailureReplyFailed, ExarchFailure, HelperFailure, HostFailure,
-        ProtocolFailure, ProtocolFailureVersionMismatch, Reason,
-    };
+    use ral_core::fact::{ProtocolFailure, ProtocolFailureVersionMismatch, Reason};
     use ral_core::protocol::WireError;
 
     let original = Error::new(Reason::Protocol(Box::new(
@@ -1049,24 +1061,24 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
                 ChildFailure::Cause(cause) => {
                     assert_eq!(
                         error.reason,
-                        Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                            AgentFailure::ReplyFailed(AgentFailureReplyFailed {
+                        Reason::host(&ExarchFailure::Agent(AgentFailure::ReplyFailed(
+                            AgentFailureReplyFailed {
                                 name: "helper".into(),
                                 cause
-                            })
-                        ))))
+                            }
+                        )))
                     );
                     assert_eq!(error.hints(), []);
                 }
                 ChildFailure::Panicked(_) => {
                     assert_eq!(
                         error.reason,
-                        Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                            AgentFailure::ReplyFailed(AgentFailureReplyFailed {
+                        Reason::host(&ExarchFailure::Agent(AgentFailure::ReplyFailed(
+                            AgentFailureReplyFailed {
                                 name: "helper".into(),
                                 cause: HelperFailure::Panicked
-                            })
-                        ))))
+                            }
+                        )))
                     );
                     assert_eq!(error.hints(), []);
                 }
@@ -1077,9 +1089,8 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
 
 #[test]
 fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() {
-    use ral_core::fact::{
-        AgentFailure, AgentFailureQueuedUnsynced, ExarchFailure, HostFailure, Reason,
-    };
+    use crate::failure::{AgentFailure, AgentFailureQueuedUnsynced, ExarchFailure};
+    use ral_core::fact::Reason;
     with_spawnable_desk(3, |desk, fleet, agent| {
         let child = crate::agent::Agent::born(
             &fleet,
@@ -1102,12 +1113,12 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         let cause = recorder.check_available().unwrap_err().failure();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Agent(
-                AgentFailure::QueuedUnsynced(AgentFailureQueuedUnsynced {
+            Reason::host(&ExarchFailure::Agent(AgentFailure::QueuedUnsynced(
+                AgentFailureQueuedUnsynced {
                     name: "helper".into(),
                     cause
-                })
-            ))))
+                }
+            )))
         );
         assert!(
             error.hints().is_empty(),

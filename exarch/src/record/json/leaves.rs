@@ -1,6 +1,6 @@
 //! Pure domain leaves beneath the record mirrors.
 use super::{
-    Count, CountRule, DecodeCause, DecodeFailure, Fields, JsonEncodeCause,
+    Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeCause,
     JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf,
     SealSpellingFailure, Serialize, Span, Sum, TimestampParseFailure, UnknownField, Via, duplicate,
     length, missing,
@@ -47,7 +47,7 @@ impl Mirror for RawSpan {
     fn check(&self) -> Result<(), DecodeFailure> {
         Span::new(self.from, self.to)
             .map(drop)
-            .map_err(|e| DecodeFailure::new(DecodeCause::TurnSpan(e.into())))
+            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e.into()))))
     }
     fn hydrate(&self) -> Span {
         Span::new(self.from, self.to).expect("span checked before hydration")
@@ -77,10 +77,10 @@ impl Mirror for RawSum {
         {
             Ok(())
         } else {
-            Err(DecodeFailure::new(DecodeCause::SealSpelling(
-                SealSpellingFailure {
+            Err(DecodeFailure::new(DecodeCause::host(
+                &DecodeRefusal::SealSpelling(SealSpellingFailure {
                     text: self.0.clone(),
-                },
+                }),
             )))
         }
     }
@@ -133,7 +133,8 @@ impl Mirror for RawVia {
         Vec::read(v).map(Self)
     }
     fn check(&self) -> Result<(), DecodeFailure> {
-        Via::check(&self.0).map_err(|cause| DecodeFailure::new(DecodeCause::Via(cause)))
+        Via::check(&self.0)
+            .map_err(|cause| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Via(cause))))
     }
     fn hydrate(&self) -> Via {
         Via::new(self.0.clone()).expect("via checked before hydration")
@@ -149,10 +150,12 @@ pub(crate) struct RawTimestamp(String);
 impl RawTimestamp {
     fn parse(&self) -> Result<jiff::Timestamp, DecodeFailure> {
         self.0.parse::<jiff::Timestamp>().map_err(|error| {
-            DecodeFailure::new(DecodeCause::Timestamp(TimestampParseFailure {
-                text: self.0.clone(),
-                detail: error.to_string(),
-            }))
+            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Timestamp(
+                TimestampParseFailure {
+                    text: self.0.clone(),
+                    detail: error.to_string(),
+                },
+            )))
         })
     }
 }

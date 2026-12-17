@@ -1,8 +1,8 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
 use super::{Grant, LoginPhase, OAuthToken, RefreshError, RefreshUpdate, SignIn, submit_refresh};
+use crate::failure::{RefreshFailure, RefreshTokenField};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ral_core::fact::{RefreshFailure, RefreshTokenField};
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

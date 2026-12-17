@@ -7,6 +7,7 @@
 
 pub(crate) mod boot;
 pub(crate) mod enquiry;
+pub(crate) mod failure;
 pub(crate) mod keys;
 pub(crate) mod manifest;
 pub(crate) mod rc;

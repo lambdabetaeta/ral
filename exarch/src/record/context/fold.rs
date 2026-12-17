@@ -9,11 +9,11 @@ use super::{
     Context, ContextStepFailure, ForeignRecord, Location, Span, Turn, chat_messages, message_bytes,
     message_label, message_role, not_recorded_refusal_turn, opening_line,
 };
-use crate::record::{Record, Recorded, Role, Transcript, TurnKind};
-use ral_core::fact::{
+use crate::failure::{
     ContextFailure, ContextFailureCurrentlyWritten, ContextFailureStraddledEviction,
     ContextFailureWithdrawn, ContextOperation, WithdrawalEvidence,
 };
+use crate::record::{Record, Recorded, Role, Transcript, TurnKind};
 
 impl Context {
     /// Whether an eviction may take the run `span`: the one place its rules

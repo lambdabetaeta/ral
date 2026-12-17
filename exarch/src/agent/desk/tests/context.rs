@@ -185,6 +185,7 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
             error.describe(),
             "exarch: context: turn 9 is not recorded: the latest is 4"
         );
+        assert_eq!(error.hints(), []);
 
         desk.loan
             .get()
@@ -200,7 +201,12 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
             "exarch: context: turn 5 is being written now"
         );
         assert_eq!(error.context(), Some("exarch-transcript `read"));
-        assert_eq!(error.hints(), []);
+        assert_eq!(
+            error.hints(),
+            [Box::<str>::from(
+                "it is the one turn the transcript cannot read back yet"
+            )]
+        );
         assert_eq!(
             error
                 .plain()
@@ -349,7 +355,7 @@ fn context_evict_refuses_a_note_that_is_not_one_short_line() {
             append_prompt_and_answer(log, "one", "answer");
             append_prompt_and_answer(log, "two", "answer");
         }
-        use ral_core::fact::{NoteFailure, NoteFailureTooLong};
+        use crate::failure::{DecodeRefusal, NoteFailure, NoteFailureTooLong};
         let long = "x".repeat(241);
         let cases = [
             ("", NoteFailure::Empty),
@@ -370,7 +376,7 @@ fn context_evict_refuses_a_note_that_is_not_one_short_line() {
             assert_eq!(
                 err.reason,
                 request_failure(
-                    DecodeFailure::new(DecodeCause::Note(refusal))
+                    DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(refusal)))
                         .field("note")
                         .payload("evict")
                         .payload("context")
@@ -494,9 +500,8 @@ fn the_index_and_grep_name_items_by_span() {
 
 #[test]
 fn context_requests_keep_refusal_separate_from_recording_unavailability() {
-    use ral_core::fact::{
-        ContextFailure, ContextFailureCurrentlyWritten, ExarchFailure, HostFailure, Reason,
-    };
+    use crate::failure::{ContextFailure, ContextFailureCurrentlyWritten, ExarchFailure};
+    use ral_core::fact::Reason;
     with_desk(|desk, _| {
         let error = desk
             .locate_then_read(
@@ -507,9 +512,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             .unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Context(
-                ContextFailure::EmptySelection
-            ))))
+            Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
         );
         assert_eq!(error.context(), None);
         assert_eq!(error.hints(), []);
@@ -530,12 +533,10 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             let error = desk.ask(request).unwrap_err();
             assert_eq!(
                 error.reason,
-                Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Context(
-                    ContextFailure::EmptySelection
-                ))))
+                Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
             );
             assert_eq!(error.context(), Some(context));
-            assert_eq!(error.hints(), []);
+            assert_eq!(error.hints(), [Box::<str>::from(advice)]);
             assert_eq!(error.plain().matches(advice).count(), 1);
             assert!(!error.plain().contains(other_advice));
         }
@@ -545,6 +546,21 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             .append_user("currently written".into(), None, Voice::Human, None)
             .unwrap();
         drop(body);
+        let uncontextualized = desk
+            .locate_then_read(
+                None,
+                |log| log.context().locate_read(&[3]),
+                |read| read.turns().map(|_| FOValue::Unit),
+            )
+            .unwrap_err();
+        assert_eq!(
+            uncontextualized.reason,
+            Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
+                ContextFailureCurrentlyWritten { turn: 3u64.into() }
+            )))
+        );
+        assert_eq!(uncontextualized.context(), None);
+        assert_eq!(uncontextualized.hints(), []);
         for (request, context, advice, other_advice) in [
             (
                 transcript_read_request(&[3]),
@@ -568,16 +584,28 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             let error = desk.ask(request).unwrap_err();
             assert_eq!(
                 error.reason,
-                Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Context(
-                    ContextFailure::CurrentlyWritten(ContextFailureCurrentlyWritten {
-                        turn: 3u64.into(),
-                    })
-                ))))
+                Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
+                    ContextFailureCurrentlyWritten { turn: 3u64.into() }
+                )))
             );
             assert_eq!(error.context(), Some(context));
-            assert_eq!(error.hints(), []);
+            assert_eq!(error.hints(), [Box::<str>::from(advice)]);
             assert_eq!(error.plain().matches(advice).count(), 1);
             assert!(!error.plain().contains(other_advice));
+        }
+        for (request, context) in [
+            (
+                transcript_grep_request("answer", Some(&[9])),
+                "exarch-transcript `grep",
+            ),
+            (
+                context_evict_request(9, 9, "not recorded"),
+                "exarch-context `evict",
+            ),
+        ] {
+            let error = desk.ask(request).unwrap_err();
+            assert_eq!(error.context(), Some(context));
+            assert_eq!(error.hints(), []);
         }
         let recorder = desk.loan.get().unwrap().log.record_emitter();
         recorder.fail_after(0);
@@ -588,9 +616,9 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
         let error = desk.context_evict(evict).unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Recording(
+            Reason::host(&ExarchFailure::Recording(
                 recorder.check_available().unwrap_err().failure()
-            ))))
+            ))
         );
         assert_eq!(error.context(), None);
         assert_eq!(error.hints(), []);

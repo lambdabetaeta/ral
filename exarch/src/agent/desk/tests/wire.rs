@@ -16,7 +16,7 @@ enum Guest {
     /// A guest whose engine died at birth: a connection, and nobody on it.
     Closes,
     /// No engine could be made.
-    Refuses(ral_core::fact::EngineFactoryFailure),
+    Refuses(crate::failure::EngineFactoryFailure),
 }
 
 /// A fake [`crate::agent::Factory`] that plays the guest daemon, so the desk
@@ -52,13 +52,13 @@ impl FakeFactory {
 impl crate::agent::Factory for FakeFactory {
     fn engine(
         &self,
-    ) -> Result<ral_core::protocol::channel::WireStream, ral_core::fact::EngineFactoryFailure> {
+    ) -> Result<ral_core::protocol::channel::WireStream, crate::failure::EngineFactoryFailure> {
         *self.calls.lock().unwrap() += 1;
         if let Guest::Refuses(reason) = &self.guest {
             return Err(reason.clone());
         }
         let (host, guest) = UnixStream::pair()
-            .map_err(|e| ral_core::fact::EngineFactoryFailure::Io(ral_core::io::failure(&e)))?;
+            .map_err(|e| crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(&e)))?;
         if matches!(self.guest, Guest::Spawns) {
             self.children.lock().unwrap().push(spawn_engine_on(&guest));
         }
@@ -103,10 +103,17 @@ fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
         let err = desk
             .ask(start_req(parent_bytes(), "go", "unattached"))
             .expect_err("an engine that never attached must be refused");
+        let Reason::Host(host) = &err.reason else {
+            panic!("expected host refusal, got {:?}", err.reason);
+        };
+        assert_eq!(host.host(), "exarch");
         assert!(
-            matches!(&err.reason, Reason::Host(host) if matches!(&**host,
-            HostFailure::Exarch(ExarchFailure::Engine(ral_core::fact::EngineFailure { step: ral_core::fact::EngineStep::Attach, cause: ral_core::fact::EngineCause::Connection(_) }))))
+            host.message()
+                .starts_with("engine: could not attach the helper engine: "),
+            "got: {}",
+            host.message()
         );
+        assert!(host.advice().is_empty(), "got: {:?}", host.advice());
         assert_eq!(
             summary(&desk.call.handle, &desk.call.fleet).live,
             0,
@@ -119,7 +126,7 @@ fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
 /// the factory's reason.
 #[test]
 fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
-    let factory = FakeFactory::new(Guest::Refuses(ral_core::fact::EngineFactoryFailure::Io(
+    let factory = FakeFactory::new(Guest::Refuses(crate::failure::EngineFactoryFailure::Io(
         ral_core::io::failure(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
     )));
     with_wire_desk(factory, |desk, _fleet, _agent| {
@@ -128,16 +135,14 @@ fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
             .expect_err("a refused factory must be refused");
         assert_eq!(
             err.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Engine(
-                ral_core::fact::EngineFailure {
-                    step: ral_core::fact::EngineStep::Factory,
-                    cause: ral_core::fact::EngineCause::Factory(
-                        ral_core::fact::EngineFactoryFailure::Io(ral_core::io::failure(
-                            &std::io::Error::from(std::io::ErrorKind::ConnectionReset)
-                        ))
-                    ),
-                }
-            ))))
+            Reason::host(&ExarchFailure::Engine(crate::failure::EngineFailure {
+                step: crate::failure::EngineStep::Factory,
+                cause: crate::failure::EngineCause::Factory(
+                    crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(
+                        &std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+                    ))
+                ),
+            }))
         );
     });
 }

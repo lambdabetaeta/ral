@@ -1,5 +1,6 @@
 use super::*;
-use ral_core::fact::{JsonInputFailure, RefreshOutcome};
+use crate::failure::RefreshOutcome;
+use ral_core::fact::JsonInputFailure;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -181,6 +182,6 @@ async fn refresh_builder_failure_is_not_submitted_and_preserves_the_request_oper
     };
     assert!(matches!(
         cause.summary.class,
-        ral_core::fact::ReqwestClass::Builder
+        crate::failure::ReqwestClass::Builder
     ));
 }

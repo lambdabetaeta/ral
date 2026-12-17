@@ -1,28 +1,29 @@
 //! Exact foreign boundaries; no general Error/Display-to-fact conversion.
 
-use genai::{
-    adapter::AdapterKind,
-    chat::{ChatRole, StopReason},
-};
-use ral_core::fact::{
-    Count, ForeignJsonCategory, ForeignJsonFailure, GenaiFailure, GenaiFailureAdapterKindMismatch,
+use crate::failure::{
+    ForeignJsonCategory, ForeignJsonFailure, GenaiFailure, GenaiFailureAdapterKindMismatch,
     GenaiFailureAdapterNotSupported, GenaiFailureCacheBreakpointNoEligibleContent,
     GenaiFailureChatResponse, GenaiFailureChatResponseGeneration, GenaiFailureClientBuildFail,
     GenaiFailureHttpError, GenaiFailureInternal, GenaiFailureInvalidJsonResponseElement,
     GenaiFailureLastChatMessageIsNotUser, GenaiFailureMessageContentTypeNotSupported,
     GenaiFailureMessageRoleNotSupported, GenaiFailureModelMapperFailed,
     GenaiFailurePromptCacheRetentionParsing, GenaiFailureReasoningParsing, GenaiFailureResolver,
-    GenaiFailureServiceTierParsing, GenaiFailureStreamParse, GenaiFailureVerbosityParsing, IoLeaf,
+    GenaiFailureServiceTierParsing, GenaiFailureStreamParse, GenaiFailureVerbosityParsing,
     ProviderAdapter, ProviderMessageRole, ProviderModel, ProviderResponseHeader, ProviderStop,
     ProviderUrlFailure, ProviderUrlFailureUnclassified, ReqwestClass, ReqwestClassUnclassified,
     ReqwestFailure, ReqwestSource, ReqwestSourceForeign, ReqwestSummary, ResolverFailure,
     ResolverFailureApiKeyEnvNotFound, ResolverFailureCustom, ServiceCause,
     ServiceCauseUnknownWebStreamSource, ServiceContext, ServiceContextUnknownWebStreamSource,
-    ServiceFailure, ServiceOperation, StreamTimeoutKind, Utf8Failure, ValueExtFailure,
-    ValueExtFailureCustom, ValueExtFailurePropertyNotFound, ValueExtFailurePropertyValueNotOfType,
+    ServiceFailure, ServiceOperation, StreamTimeoutKind, ValueExtFailure, ValueExtFailureCustom,
+    ValueExtFailurePropertyNotFound, ValueExtFailurePropertyValueNotOfType,
     ValueExtFailureValueNotOfType, WebcFailure, WebcFailureResponseFailedInvalidJson,
     WebcFailureResponseFailedNotJson, WebcFailureResponseFailedStatus,
 };
+use genai::{
+    adapter::AdapterKind,
+    chat::{ChatRole, StopReason},
+};
+use ral_core::fact::{Count, IoLeaf, Utf8Failure};
 use std::{error::Error, str::Utf8Error, string::FromUtf8Error};
 
 pub(super) fn genai_failure(error: &genai::Error, service: &str) -> ServiceFailure {

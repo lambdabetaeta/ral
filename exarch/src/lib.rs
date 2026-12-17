@@ -21,6 +21,7 @@ pub(crate) mod cli;
 pub mod clock;
 pub mod config;
 pub(crate) mod enquiry;
+pub mod failure;
 pub(crate) mod headless;
 pub mod host;
 pub(crate) mod latch;

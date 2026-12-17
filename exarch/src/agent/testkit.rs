@@ -612,8 +612,8 @@ impl Drop for ReleaseOnDrop {
 }
 
 /// An actual service response, independent of local lifecycle failures.
-pub(crate) fn service_response(status: u16, body: &str) -> ral_core::fact::ServiceFailure {
-    use ral_core::fact::{
+pub(crate) fn service_response(status: u16, body: &str) -> crate::failure::ServiceFailure {
+    use crate::failure::{
         GenaiFailure, GenaiFailureHttpError, ServiceCause, ServiceFailure, ServiceOperation,
     };
     ServiceFailure {

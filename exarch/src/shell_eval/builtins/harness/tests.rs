@@ -685,7 +685,10 @@ mod typed_boundaries {
                 ),
                 (
                     tag("role", Some(String::new().encode())),
-                    DecodeFailure::new(DecodeCause::EmptyProviderRole).payload("role"),
+                    DecodeFailure::new(DecodeCause::host(
+                        &crate::failure::DecodeRefusal::EmptyProviderRole,
+                    ))
+                    .payload("role"),
                 ),
             ] {
                 let word = Value::from(tag(

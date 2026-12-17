@@ -6,7 +6,7 @@
 
 use super::log::Log;
 use super::{Fold, Record};
-use ral_core::fact::ContextFailure;
+use crate::failure::ContextFailure;
 use std::fmt;
 use std::fs::File;
 use std::io;

@@ -7,13 +7,13 @@ use super::transport::{Pool, Transport};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
 use super::{ProviderError, Selected};
+use crate::failure::RecordingFailure;
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason, StreamEnd,
     ToolCall,
 };
-use ral_core::fact::RecordingFailure;
 use ral_core::process::Scope;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
@@ -314,7 +314,7 @@ mod tests {
         recorder.assert_synced_through(through.get());
         let failure = before_request(None, None, &mut delta, &mut || {
             Err(RecordingFailure::CellPoisoned(
-                ral_core::fact::RecordingFailureCellPoisoned { agent: 1u64.into() },
+                crate::failure::RecordingFailureCellPoisoned { agent: 1u64.into() },
             ))
         })
         .unwrap_err();

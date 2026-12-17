@@ -1,7 +1,8 @@
 use super::*;
+use crate::failure::{ServiceCause, StreamTimeoutKind};
 use crate::provider::retry::Wait;
 use genai::{ModelIden, adapter::AdapterKind};
-use ral_core::{data::datum::Datum, fact::*};
+use ral_core::data::datum::Datum;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
 use std::time::Duration;

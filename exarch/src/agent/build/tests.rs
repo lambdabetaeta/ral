@@ -426,7 +426,7 @@ fn unwind_ends_non_owing_agents_with_schedules() {
 fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     use crate::record::Record;
     use ral_core::carrier::Transport as _;
-    use ral_core::fact::{ContextFailure, ExarchFailure, HostFailure, Reason, RecordReadFailure};
+    use ral_core::fact::Reason;
 
     let mut parent = trunk(false);
     parent
@@ -464,11 +464,27 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     .expect("the inherited ancestor cannot be opened");
     fs::rename(&moved, &source).unwrap();
 
-    assert!(matches!(&error.reason, Reason::Host(host)
-        if matches!(&**host, HostFailure::Exarch(ExarchFailure::Context(ContextFailure::ReadBack(failure)))
-            if failure.turn == 1u64.into() && failure.source == parent.id().get().into()
-                && failure.record == ral_core::text::quote_native(source.as_os_str())
-                && matches!(failure.cause, RecordReadFailure::Io(_)))));
+    let Reason::Host(host) = &error.reason else {
+        panic!("expected host refusal, got {:?}", error.reason);
+    };
+    assert_eq!(host.host(), "exarch");
+    let expected_prefix = format!(
+        "context: turn 1 could not be read back from {} (source agent {}): ",
+        ral_core::text::quote_native(source.as_os_str()),
+        parent.id().get(),
+    );
+    assert!(
+        host.message().starts_with(&expected_prefix)
+            && host.message().ends_with("no such file or directory"),
+        "got: {}",
+        host.message(),
+    );
+    assert_eq!(
+        host.advice(),
+        [
+            "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?"
+        ]
+    );
     assert!(error.context().unwrap().contains("unopened"));
     assert_eq!(error.hints(), []);
     assert!(

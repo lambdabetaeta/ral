@@ -15,17 +15,18 @@
 use crate::bus::AgentAddress;
 use crate::bus::{ScheduleId, Txn, WeakAgentAddress};
 use crate::clock;
+use crate::failure::{
+    CronCause, CronCauseField, CronCauseFieldCount, CronFailure, CronField, CronFieldCause,
+    CronFieldCauseDescendingRange, CronFieldCauseInvalidStep, CronFieldCauseOutOfRange,
+    CronFieldCauseUnknownValue, DurationCause, DurationCauseInvalidCount, DurationCauseUnknownUnit,
+    DurationFailure, ScheduleFailure, ScheduleFailureDuplicateLiveLabel,
+    ScheduleFailureNoFutureOccurrence, ScheduleFailureRecording,
+};
 use crate::record::{Schedule, Unavailable};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
-use ral_core::fact::{
-    CronCause, CronCauseField, CronCauseFieldCount, CronFailure, CronField, CronFieldCause,
-    CronFieldCauseDescendingRange, CronFieldCauseInvalidStep, CronFieldCauseOutOfRange,
-    CronFieldCauseUnknownValue, DurationCause, DurationCauseInvalidCount, DurationCauseUnknownUnit,
-    DurationFailure, NumberFault, ScheduleFailure, ScheduleFailureDuplicateLiveLabel,
-    ScheduleFailureNoFutureOccurrence, ScheduleFailureRecording,
-};
+use ral_core::fact::NumberFault;
 use ral_core::process::{Deadline, arm_callback};
 use std::collections::HashMap;
 use std::time::Duration;

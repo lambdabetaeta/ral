@@ -62,12 +62,12 @@ fn a_retry_seals_the_failed_attempts_lanes() {
     let (_dir, emit, rx) = emitter();
     let mut stream = Stream::default();
     let cause = ProviderError::Transient {
-        cause: ral_core::fact::RetryableProviderCause::Service(ral_core::fact::ServiceFailure {
+        cause: crate::failure::RetryableProviderCause::Service(crate::failure::ServiceFailure {
             service: "fixture".into(),
-            operation: ral_core::fact::ServiceOperation::Chat,
+            operation: crate::failure::ServiceOperation::Chat,
             context: Vec::new(),
-            cause: Box::new(ral_core::fact::ServiceCause::StreamTimeout(
-                ral_core::fact::StreamTimeoutKind::Read,
+            cause: Box::new(crate::failure::ServiceCause::StreamTimeout(
+                crate::failure::StreamTimeoutKind::Read,
             )),
         }),
         attempts: 1,

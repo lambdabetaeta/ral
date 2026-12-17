@@ -9,15 +9,14 @@ use crate::bus::Emitter;
 use crate::enquiry::{
     Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Survey, Transcript,
 };
+use crate::failure::ExarchFailure;
 use crate::shell_eval::surface::SurfaceApplier;
 use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{
-    ExarchFailure, HostFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason,
-};
+use ral_core::fact::{ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason};
 use ral_core::process::Scope;
 use ral_core::shell::runtime::no_desk;
 use std::sync::Arc;
@@ -142,7 +141,7 @@ impl ExarchDesk {
         let answer = self.dispatch(req);
         recorder
             .sync()
-            .map_err(|failure| self::failure(ExarchFailure::Recording(failure.failure())))?;
+            .map_err(|failure| self::failure(&ExarchFailure::Recording(failure.failure())))?;
         answer
     }
 
@@ -234,8 +233,8 @@ mod context;
 mod pins;
 mod schedules;
 
-fn failure(cause: ExarchFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Exarch(cause))))
+fn failure(cause: &ExarchFailure) -> Error {
+    Error::new(Reason::host(cause))
 }
 
 #[cfg(test)]

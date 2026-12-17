@@ -106,21 +106,12 @@ fn reasons() -> Vec<Reason> {
         }))),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
-        Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-            BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: "p".into() }),
-        )))),
+        Reason::host(&TestCause::Plain("plain host failure".into())),
         Reason::Invariant(Box::new(InvariantFailure::MissingEngineFactory)),
-        Reason::Host(Box::new(HostFailure::Ral(RalFailure::Keybinding(
-            KeybindingFailure::Notation(KeybindingFailureNotation {
-                key: "shift-alt-ß".into(),
-                cause: KeyNotationFailure::ShiftedCharacter(KeyNotationFailureShiftedCharacter {
-                    chord: "shift-alt-ß".into(),
-                    character: "ß".into(),
-                    control: false,
-                    alt: true,
-                }),
-            }),
-        )))),
+        Reason::host(&TestCause::Advised {
+            message: "host failure with unicode ß".into(),
+            advice: vec!["first host advice".into(), "second host advice".into()],
+        }),
         Reason::Invalid(Box::new(InvalidFailure {
             operation: "load-plugin".into(),
             path: vec![DataStep::Field("zoxide".into())],
@@ -129,12 +120,6 @@ fn reasons() -> Vec<Reason> {
                 found: Found::Int(7),
             }),
         })),
-        Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-            EditorFailure::Command(EditorFailureCommand {
-                variable: EditorVariable::Visual,
-                cause: EditorCommandCause::Unbalanced,
-            }),
-        )))),
     ]
 }
 

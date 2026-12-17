@@ -8,6 +8,10 @@ use super::{
     Tuning, TurnKind, TurnRow, Verdict, Via, Voice, WireError,
 };
 use crate::card::{Diff, Hunk, Row};
+use crate::failure::{
+    CredentialFailure, DecodeRefusal, ProviderRefusalCause, RecordingFailure,
+    RetryableProviderCause, SealSpellingFailure, ServiceFailure, TimestampParseFailure,
+};
 use crate::provider::{CancelSite, CutShort, Limit, Refusal, Usage};
 use genai::chat::{
     Binary, ChatRole, ContentPart, CustomPart, MessageOptions, ToolCall, ToolResponse,
@@ -18,10 +22,9 @@ use ral_core::data::json::{
     on_json_stack, serialize_structural,
 };
 use ral_core::fact::{
-    Count, CountRule, CredentialFailure, DecodeCause, DecodeFailure, DecodeLength, Done,
-    JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonShape, JsonShapeFailure,
-    ProviderRefusalCause, Reason, RecordingFailure, RetryableProviderCause, SealSpellingFailure,
-    ServiceFailure, TimestampParseFailure, UnknownField, UnknownTag, WriteOutcome,
+    Count, CountRule, DecodeCause, DecodeFailure, DecodeLength, Done, JsonEncodeCause,
+    JsonEncodeCauseNonUnicodePath, JsonEncodeFailure, JsonShape, JsonShapeFailure, Reason,
+    UnknownField, UnknownTag, WriteOutcome,
 };
 use serde::Serialize;
 

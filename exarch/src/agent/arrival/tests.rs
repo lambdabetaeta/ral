@@ -53,7 +53,7 @@ fn arrival_records_display_facts() {
                 id: helper.id(),
                 name: "helper".into(),
                 status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                    ral_core::fact::HelperFailure::NoReply
+                    crate::failure::HelperFailure::NoReply
                 )),
                 elapsed: Duration::from_millis(1500),
             })
@@ -81,7 +81,7 @@ fn arrival_records_display_facts() {
                 id: helper.id(),
                 name: "helper".into(),
                 status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                    ral_core::fact::HelperFailure::NoReply
+                    crate::failure::HelperFailure::NoReply
                 )),
                 elapsed: Duration::from_millis(1500),
             })
@@ -101,7 +101,7 @@ fn arrival_records_display_facts() {
     assert_eq!(
         outcome,
         crate::record::Settlement::Failed {
-            reason: crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::NoReply)
+            reason: crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply)
         }
     );
     assert_eq!(elapsed_ms, 1500);

@@ -256,7 +256,7 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     impl crate::agent::Factory for UnusedFactory {
         fn engine(
             &self,
-        ) -> Result<ral_core::protocol::channel::WireStream, ral_core::fact::EngineFactoryFailure>
+        ) -> Result<ral_core::protocol::channel::WireStream, crate::failure::EngineFactoryFailure>
         {
             panic!("a parked identity root needs no helper engine")
         }

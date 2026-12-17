@@ -6,20 +6,20 @@ use crate::agent::roster::summary;
 use crate::agent::{Agent, Body};
 use crate::bus::{AgentMessage, Input, Refused};
 use crate::enquiry::{Deposit, Message, Name, Selection, Start};
+use crate::failure::{
+    AgentFailure, AgentFailureEnded, AgentFailureNoLiveAgent, AgentFailureNotDescendant,
+    AgentFailureNotOwned, AgentFailureQueuedUnsynced, AgentFailureReplyAbsent,
+    AgentFailureReplyFailed, AgentFailureReplyPending, AgentFailureReplyStopped,
+    AgentFailureReplyUnavailable, AgentFailureResting, AgentFailureSelfMessage, EngineCause,
+    EngineFailure, EngineStep, ExarchFailure, HelperFailure,
+};
 use crate::provider::Provider;
 use crate::record::{Born, ChildFailure, ChildStatus, Memory};
 use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{
-    AgentFailure, AgentFailureEnded, AgentFailureNoLiveAgent, AgentFailureNotDescendant,
-    AgentFailureNotOwned, AgentFailureQueuedUnsynced, AgentFailureReplyAbsent,
-    AgentFailureReplyFailed, AgentFailureReplyPending, AgentFailureReplyStopped,
-    AgentFailureReplyUnavailable, AgentFailureResting, AgentFailureSelfMessage, EngineCause,
-    EngineFailure, EngineStep, ExarchFailure, HelperFailure, InvariantFailure, IoOperation,
-    IoSubject, Reason,
-};
+use ral_core::fact::{InvariantFailure, IoOperation, IoSubject, Reason};
 use ral_core::marshal::Marshalled;
 use ral_core::shell::runtime::no_desk;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ impl ExarchDesk {
         let call = &self.call;
         body.log
             .check_available()
-            .map_err(|why| super::failure(ExarchFailure::Recording(why.failure())))?;
+            .map_err(|why| super::failure(&ExarchFailure::Recording(why.failure())))?;
         let Name(name) = spec.name;
         if call.handle.0.fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
@@ -98,7 +98,7 @@ impl ExarchDesk {
             )))
         })?;
         let stream = factory.engine().map_err(|cause| {
-            super::failure(ExarchFailure::Engine(EngineFailure {
+            super::failure(&ExarchFailure::Engine(EngineFailure {
                 step: EngineStep::Factory,
                 cause: EngineCause::Factory(cause),
             }))
@@ -108,7 +108,7 @@ impl ExarchDesk {
             ral_core::protocol::channel::Liveness::default(),
         )
         .map_err(|e| {
-            super::failure(ExarchFailure::Engine(EngineFailure {
+            super::failure(&ExarchFailure::Engine(EngineFailure {
                 step: EngineStep::Adopt,
                 cause: EngineCause::Io(ral_core::io::failure(&e)),
             }))
@@ -296,7 +296,7 @@ impl ExarchDesk {
             .0
             .address
             .transact(|txn| txn.mail().returns())
-            .map_err(|why| super::failure(ExarchFailure::Recording(why.failure())))?;
+            .map_err(|why| super::failure(&ExarchFailure::Recording(why.failure())))?;
         if !returns {
             return Err(agent_failure(AgentFailure::NoReturnRecipient));
         }
@@ -373,7 +373,7 @@ impl Said {
 }
 
 fn agent_failure(cause: AgentFailure) -> Error {
-    super::failure(ExarchFailure::Agent(cause))
+    super::failure(&ExarchFailure::Agent(cause))
 }
 
 fn reply_failure(name: &str, failure: ChildFailure) -> Error {

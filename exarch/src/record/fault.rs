@@ -133,7 +133,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                     "message",
                     cause.body().map_or_else(
                         || cause.describe(),
-                        ral_core::fact::ServiceFailure::response_detail,
+                        crate::failure::ServiceFailure::response_detail,
                     ),
                 )),
             }
@@ -271,7 +271,7 @@ fn prettify_embedded_json(s: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ral_core::fact::{
+    use crate::failure::{
         GenaiFailure, GenaiFailureHttpError, ServiceCause, ServiceFailure, ServiceOperation,
     };
 

@@ -38,7 +38,7 @@ fn a_helpers_task_report_is_published_and_taken_up_in_the_parents_job() {
     for status in [
         ChildStatus::Replied(FOValue::Unit),
         ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            ral_core::fact::HelperFailure::NoReply,
+            crate::failure::HelperFailure::NoReply,
         )),
         ChildStatus::Stopped,
     ] {
@@ -172,7 +172,7 @@ fn queued_parent_messages_keep_owing_through_multiple_reports() {
     publish(
         &address,
         ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            ral_core::fact::HelperFailure::NoReply,
+            crate::failure::HelperFailure::NoReply,
         )),
     );
     assert!(!address.status().unwrap().owes);
@@ -233,16 +233,16 @@ fn an_ended_helper_can_still_publish_the_failure_it_owes() {
     publish(
         &address,
         ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            ral_core::fact::HelperFailure::EndedBeforeReporting,
+            crate::failure::HelperFailure::EndedBeforeReporting,
         )),
     );
     assert!(
-        matches!(take(&parent).0, Input::Child { status: ChildStatus::Failed(reason), .. } if reason == crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))
+        matches!(take(&parent).0, Input::Child { status: ChildStatus::Failed(reason), .. } if reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     assert_eq!(
         address.status().unwrap().report,
         Some(ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            ral_core::fact::HelperFailure::EndedBeforeReporting
+            crate::failure::HelperFailure::EndedBeforeReporting
         )))
     );
 }

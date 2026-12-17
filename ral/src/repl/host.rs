@@ -8,10 +8,7 @@ use ral_core::carrier::{Host, Severed, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{
-    EditorFailure, HostFailure, ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure,
-    Reason,
-};
+use ral_core::fact::{ProtocolData, ProtocolFailure, ProtocolFailureDecode, Reason};
 use ral_core::io::ansi::{DIM, RESET};
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
@@ -27,6 +24,7 @@ use std::time::Duration;
 use super::plugin::PluginRuntime;
 use super::plugin::editor::PluginContext;
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
+use crate::protocol::failure::{EditorFailure, RalFailure};
 
 /// rustyline's printer: a line lands above the prompt, not over it.
 pub(super) type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
@@ -237,9 +235,9 @@ impl Host for ReplHost {
                 .lock_ignore_poison()
                 .as_mut()
                 .ok_or_else(|| {
-                    Error::new(Reason::Host(Box::new(HostFailure::Ral(
-                        RalFailure::Editor(EditorFailure::NoPluginContext),
-                    ))))
+                    Error::new(Reason::host(&RalFailure::Editor(
+                        EditorFailure::NoPluginContext,
+                    )))
                 })?
                 .apply(op),
             Enquiry::Plugin(manifest) => super::plugin::lock(&self.runtime)
@@ -370,18 +368,16 @@ mod tests {
         let err = host.enquire(req).expect_err("no context installed");
         assert_eq!(
             err.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Editor(
-                EditorFailure::NoPluginContext
-            ))))
+            Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext))
         );
     }
     #[test]
     fn plugin_notifications_keep_lifecycle_and_keybinding_facts() {
-        use crate::protocol::manifest::{KeySpec, Manifest};
-        use ral_core::fact::{
+        use crate::protocol::failure::{
             KeyNotationFailure, KeybindingFailure, KeybindingFailureNotation, PluginFailure,
             PluginFailureAlreadyLoaded,
         };
+        use crate::protocol::manifest::{KeySpec, Manifest};
         use ral_core::shell::runtime::Guard;
         let host = ReplHost::new(Arc::default());
         let manifest = Manifest {
@@ -399,9 +395,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Plugin(
-                PluginFailure::AlreadyLoaded(PluginFailureAlreadyLoaded { name: "p".into() })
-            ))))
+            Reason::host(&RalFailure::Plugin(PluginFailure::AlreadyLoaded(
+                PluginFailureAlreadyLoaded { name: "p".into() }
+            )))
         );
         let error = host
             .enquire(
@@ -418,12 +414,12 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Keybinding(
-                KeybindingFailure::Notation(KeybindingFailureNotation {
+            Reason::host(&RalFailure::Keybinding(KeybindingFailure::Notation(
+                KeybindingFailureNotation {
                     key: String::new(),
-                    cause: KeyNotationFailure::Empty
-                })
-            ))))
+                    cause: KeyNotationFailure::Empty,
+                }
+            )))
         );
         assert_eq!(
             super::super::plugin::lock(&host.runtime)

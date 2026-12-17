@@ -8,6 +8,12 @@
 //! asked for.  Both scan [`roots`] from the engine's own cwd, so the
 //! section lists nothing the builtins cannot load.
 
+use crate::failure::{
+    ExarchFailure, FrontmatterFailure, FrontmatterFailureDirectoryNameMismatch,
+    FrontmatterFailureFieldShape, FrontmatterFailureInvalidName, FrontmatterFailureNotMapping,
+    PodKind, SkillFailure, SkillFailureFrontmatter, SkillFailureRead, SkillFailureYaml, SkillField,
+    SkillPlace,
+};
 use gray_matter::Matter;
 use gray_matter::engine::YAML;
 use ral_core::Shell;
@@ -16,11 +22,8 @@ use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, CodecFailureUtf8, Count, ExarchFailure, FrontmatterFailure,
-    FrontmatterFailureDirectoryNameMismatch, FrontmatterFailureFieldShape,
-    FrontmatterFailureInvalidName, FrontmatterFailureNotMapping, HostFailure, InvalidCause,
-    InvalidFailure, PodKind, Reason, SkillFailure, SkillFailureFrontmatter, SkillFailureRead,
-    SkillFailureYaml, SkillField, SkillPlace, Utf8Failure, Utf8Subject,
+    CodecFailure, CodecFailureUtf8, Count, InvalidCause, InvalidFailure, Reason, Utf8Failure,
+    Utf8Subject,
 };
 use ral_core::path::{CwdPath, Dir, Kind, LeafMode, LexicalPath, Located, Reading, Resolver};
 use std::collections::HashSet;
@@ -352,9 +355,7 @@ fn read_skill_file(found: &Found) -> Result<String, Error> {
 }
 
 pub(crate) fn refusal(cause: SkillFailure) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-        ExarchFailure::Skill(cause),
-    ))))
+    Error::new(Reason::host(&ExarchFailure::Skill(cause)))
 }
 
 /// A skill's frontmatter, for the `skill-list` builtin and the boot.

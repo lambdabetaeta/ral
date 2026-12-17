@@ -2,14 +2,14 @@
 
 use crate::bus::Txn;
 use crate::enquiry::Add;
+use crate::failure::{
+    ExarchFailure, ScheduleFailure, ScheduleFailureNoGrant, ScheduleFailureRecording,
+};
 use crate::schedule::{ScheduleInfo, Trigger};
 use jiff::Timestamp;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{
-    ExarchFailure, ScheduleFailure, ScheduleFailureNoGrant, ScheduleFailureRecording,
-};
 use ral_core::shell::runtime::no_desk;
 
 use super::{DeskAct, ExarchDesk};
@@ -141,7 +141,7 @@ fn live_table(txn: &mut Txn<'_>) -> FOValue {
 }
 
 fn failure(cause: ScheduleFailure) -> Error {
-    super::failure(ExarchFailure::Schedule(cause))
+    super::failure(&ExarchFailure::Schedule(cause))
 }
 
 fn recording(

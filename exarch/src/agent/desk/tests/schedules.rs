@@ -20,13 +20,11 @@ fn every_schedule_tag_is_refused_in_the_models_own_vocabulary() {
                 .expect_err("every schedule tag is refused without the grant");
             assert_eq!(
                 err.reason,
-                ral_core::fact::Reason::Host(Box::new(ral_core::fact::HostFailure::Exarch(
-                    ral_core::fact::ExarchFailure::Schedule(
-                        ral_core::fact::ScheduleFailure::NoGrant(
-                            ral_core::fact::ScheduleFailureNoGrant { verb: verb.into() }
-                        )
+                ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Schedule(
+                    crate::failure::ScheduleFailure::NoGrant(
+                        crate::failure::ScheduleFailureNoGrant { verb: verb.into() }
                     )
-                )))
+                ))
             );
             assert_eq!(err.hints(), []);
             assert!(
@@ -154,19 +152,18 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
 
 #[test]
 fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
-    use ral_core::fact::{
-        ExarchFailure, HostFailure, Reason, ScheduleFailure, ScheduleFailureDuplicateLiveLabel,
-    };
+    use crate::failure::{ExarchFailure, ScheduleFailure, ScheduleFailureDuplicateLiveLabel};
+    use ral_core::fact::Reason;
     with_granted_desk(|desk, _| {
         desk.ask(add_req("1h", "same", "first")).unwrap();
         let error = desk.ask(add_req("1h", "same", "second")).unwrap_err();
         assert_eq!(
             error.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Schedule(
+            Reason::host(&ExarchFailure::Schedule(
                 ScheduleFailure::DuplicateLiveLabel(ScheduleFailureDuplicateLiveLabel {
                     label: "same".into()
                 })
-            ))))
+            ))
         );
         assert!(desk.ask(remove_req("absent")).is_ok());
     });
@@ -174,7 +171,8 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
 
 #[test]
 fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_cause() {
-    use ral_core::fact::{ExarchFailure, HostFailure, Reason, ScheduleFailure};
+    use crate::failure::{ExarchFailure, ScheduleFailure, ScheduleFailureRecording};
+    use ral_core::fact::Reason;
     for poison in [false, true] {
         let actual = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
             allow_schedule: true,
@@ -205,9 +203,16 @@ fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_c
             };
             let error = desk.schedule(add).unwrap_err();
             let why = recorder.check_available().unwrap_err().failure();
-            assert!(matches!(&error.reason, Reason::Host(host)
-                if matches!(&**host, HostFailure::Exarch(ExarchFailure::Schedule(ScheduleFailure::Recording(failure)))
-                    if failure.label.as_deref() == Some("never-armed") && failure.trigger.as_deref() == Some("after 1h") && failure.cause == why)));
+            assert_eq!(
+                error.reason,
+                Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Recording(
+                    ScheduleFailureRecording {
+                        label: Some("never-armed".into()),
+                        trigger: Some("after 1h".into()),
+                        cause: why,
+                    }
+                )))
+            );
             assert_eq!(error.hints(), []);
         });
     }

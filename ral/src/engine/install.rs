@@ -6,15 +6,13 @@
 //!
 //! [`vet`] makes every fallible judgement of every manifest, reading the
 //! shell only, before the rc commits anything.  [`commit`] then tells the
-//! host of each plugin and commits its hooks, handlers and ledger entry, none
-//! of which can fail on the session.  Committed plugins live for the session.
+//! host of each plugin and commits its hooks and handlers, none of which can
+//! fail on the session.  Committed plugins live for the session.
 
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
-use ral_core::fact::{
-    PluginFailure, PluginFailureAlreadyLoaded, PluginFailureRepeatedHook, Reason, StateFailure,
-};
+use ral_core::fact::{Reason, StateFailure};
 use ral_core::shell::runtime::{
     Break, DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSig, Mooring, Settled,
 };
@@ -22,6 +20,9 @@ use ral_core::{ListRef, RegisterError, Shell, Value, View};
 
 use super::report_failed_load;
 use crate::protocol::enquiry::Enquiry;
+use crate::protocol::failure::{
+    PluginFailure, PluginFailureAlreadyLoaded, PluginFailureRepeatedHook,
+};
 use crate::protocol::manifest::{KeySpec, Manifest, keybinding_refusal, refusal};
 
 /// Why a manifest's shape needs no check here.
@@ -141,11 +142,7 @@ pub(crate) fn vet(
         .try_fold(Vec::new(), |mut plugins: Vec<Plugin>, value| {
             let (manifest, (hook_closures, keybinding_closures, handlers)) = parse(value)?;
             let name = &manifest.name;
-            if shell
-                .plugin_loaded(name)
-                .map_err(RegisterError::into_error)?
-                || plugins.iter().any(|p| p.manifest.name == *name)
-            {
+            if plugins.iter().any(|p| p.manifest.name == *name) {
                 return Err(refusal(PluginFailure::AlreadyLoaded(
                     PluginFailureAlreadyLoaded { name: name.clone() },
                 )));
@@ -255,7 +252,7 @@ pub(crate) fn commit(plugins: Vec<Plugin>, mooring: &Mooring, shell: &mut Shell)
 /// The committing half: fails only on a shell that is not the session.
 fn settle(
     Plugin {
-        manifest,
+        manifest: _,
         hooks,
         handlers,
     }: Plugin,
@@ -265,20 +262,21 @@ fn settle(
     for entry in handlers {
         shell.commit_handler(entry);
     }
-    shell.commit_plugin(manifest.name)
+    Ok(())
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::protocol::failure::{
+        BuiltinKeyAction, KeyNotationFailure, KeyNotationFailureShiftedCharacter,
+        KeybindingFailure, KeybindingFailureNotation, KeybindingFailureSequencePrefix,
+        KeybindingFailureUnguardedBuiltinShadow, RalFailure,
+    };
     use crate::repl::{PluginRuntime, ReplHost, line_run, lock};
     use crate::testkit::{booted, eval, in_temp, listing, prelude_runtime, unit_thunk};
     use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-    use ral_core::fact::{
-        HostFailure, KeybindingFailure, KeybindingFailureNotation, KeybindingFailureSequencePrefix,
-        KeybindingFailureUnguardedBuiltinShadow, RalFailure,
-    };
     use ral_core::shell::runtime::Env;
     use std::borrow::Cow;
     use std::sync::{Arc, Mutex};
@@ -359,18 +357,24 @@ mod tests {
         let Err(error) = vetted(&format!("[{}]", manifest("p", "[:]", "[]", binding))) else {
             panic!("bad key notation is refused")
         };
-        assert!(
-            matches!(&error.reason, Reason::Host(host)
-            if matches!(host.as_ref(), HostFailure::Ral(RalFailure::Keybinding(
-                KeybindingFailure::Notation(_)
-            )))),
-            "{error:?}"
+        assert_eq!(
+            error.reason,
+            keybinding_refusal(KeybindingFailure::Notation(KeybindingFailureNotation {
+                key: "shift-a".into(),
+                cause: KeyNotationFailure::ShiftedCharacter(KeyNotationFailureShiftedCharacter {
+                    chord: "shift-a".into(),
+                    character: "a".into(),
+                    control: false,
+                    alt: false,
+                }),
+            }))
+            .reason
         );
         assert_eq!(error.context(), Some("plugin 'p'"));
     }
 
-    /// A hook the engine already holds, not by any plugin's ledger entry,
-    /// is not replaced: an event's and a keybinding's alike.
+    /// A hook the engine already holds is not replaced: an event's and a
+    /// keybinding's alike.
     #[test]
     fn vet_refuses_a_hook_name_the_engine_holds() {
         let binding = "[[key: alt-q, guard: `always, handler: { |_e| return () }]]";
@@ -435,9 +439,8 @@ mod tests {
         assert_eq!(installed, names);
     }
 
-    /// What of a plugin the engine holds: its ledger entry, its `chpwd`
-    /// hook, its handler `<name>-h`.
-    type Held = (bool, bool, bool);
+    /// What of a plugin the engine holds: its `chpwd` hook, its handler `<name>-h`.
+    type Held = (bool, bool);
 
     /// Vet and commit plugins `names`, each with a `chpwd` hook and a
     /// handler, inside a dispatch to a REPL host already holding a plugin
@@ -471,7 +474,6 @@ mod tests {
                         .iter()
                         .map(|name| {
                             (
-                                shell.plugin_loaded(name).unwrap(),
                                 shell.has_hook(&HookName::plugin(*name, "chpwd")),
                                 shell.has_handler(&format!("{name}-h")),
                             )
@@ -509,7 +511,7 @@ mod tests {
             committed(&["p", "q"], "x"),
             (
                 vec!["x".into(), "p".into(), "q".into()],
-                vec![(true, true, true); 2]
+                vec![(true, true); 2]
             )
         );
     }
@@ -520,25 +522,18 @@ mod tests {
             committed(&["p", "q", "r"], "q"),
             (
                 vec!["q".into(), "p".into()],
-                vec![
-                    (true, true, true),
-                    (false, false, false),
-                    (false, false, false)
-                ]
+                vec![(true, true), (false, false), (false, false)]
             )
         );
     }
 
-    fn keybinding_reason(error: &Error) -> &KeybindingFailure {
-        let Reason::Host(host) = &error.reason else {
-            panic!("expected host refusal")
-        };
-        let HostFailure::Ral(RalFailure::Keybinding(cause)) = host.as_ref() else {
-            panic!("expected keybinding refusal")
-        };
+    fn assert_keybinding_refusal(error: &Error, expected: KeybindingFailure) {
         assert_eq!(error.hints(), []);
         assert!(error.context().is_none());
-        cause
+        assert_eq!(
+            error.reason,
+            Reason::host(&RalFailure::Keybinding(expected))
+        );
     }
 
     #[test]
@@ -611,7 +606,6 @@ mod tests {
     /// rejected — tab/completion is one instance of the general rule.
     #[test]
     fn unguarded_builtin_chord_is_load_error() {
-        use ral_core::fact::BuiltinKeyAction;
         for (key, action) in [
             ("tab", BuiltinKeyAction::Completion),
             ("enter", BuiltinKeyAction::AcceptLine),
@@ -619,14 +613,14 @@ mod tests {
             ("t", BuiltinKeyAction::TextInsertion),
         ] {
             let err = parse_entry(&keybinding_entry(key, Guard::Always)).unwrap_err();
-            assert_eq!(
-                keybinding_reason(&err),
-                &KeybindingFailure::UnguardedBuiltinShadow(
+            assert_keybinding_refusal(
+                &err,
+                KeybindingFailure::UnguardedBuiltinShadow(
                     KeybindingFailureUnguardedBuiltinShadow {
                         key: key.into(),
-                        action
-                    }
-                )
+                        action,
+                    },
+                ),
             );
             assert!(
                 err.reason
@@ -679,11 +673,11 @@ mod tests {
         assert_eq!(out.len(), 1);
         for key in ["escape escape", "ctrl-alt-x y"] {
             let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();
-            assert_eq!(
-                keybinding_reason(&err),
-                &KeybindingFailure::SequencePrefix(KeybindingFailureSequencePrefix {
-                    key: key.into()
-                })
+            assert_keybinding_refusal(
+                &err,
+                KeybindingFailure::SequencePrefix(KeybindingFailureSequencePrefix {
+                    key: key.into(),
+                }),
             );
             assert!(
                 err.reason
@@ -699,8 +693,17 @@ mod tests {
     #[test]
     fn shift_with_a_character_is_load_error() {
         let err = parse_entry(&keybinding_entry("shift-a", when("x"))).unwrap_err();
-        assert!(
-            matches!(keybinding_reason(&err), KeybindingFailure::Notation(KeybindingFailureNotation { cause: ral_core::fact::KeyNotationFailure::ShiftedCharacter(fact), .. }) if fact.character == "a" && !fact.control && !fact.alt)
+        assert_keybinding_refusal(
+            &err,
+            KeybindingFailure::Notation(KeybindingFailureNotation {
+                key: "shift-a".into(),
+                cause: KeyNotationFailure::ShiftedCharacter(KeyNotationFailureShiftedCharacter {
+                    chord: "shift-a".into(),
+                    character: "a".into(),
+                    control: false,
+                    alt: false,
+                }),
+            }),
         );
         assert!(err.reason.advice().iter().any(|hint| hint.contains("'A'")));
         parse_entry(&keybinding_entry("shift-f5", Guard::Always)).unwrap();

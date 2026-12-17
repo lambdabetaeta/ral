@@ -2,12 +2,11 @@
 //! loader under the flag that named the file, and the cwd-relative path helper
 //! `super::for_invocation` calls around it.
 
+use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure, PolicyFailureEscapedLoad};
 use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::{Fragment, GrantLayer};
 use ral_core::error::Error;
-use ral_core::fact::{
-    EscapedLoad, ExarchFailure, HostFailure, PolicyFailure, PolicyFailureEscapedLoad, Reason,
-};
+use ral_core::fact::Reason;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring, Shell};
 use std::path::{Path, PathBuf};
@@ -53,17 +52,15 @@ pub(super) fn load<T>(
     read: impl FnOnce() -> Result<T, LoadError>,
 ) -> Result<T, LoadError> {
     read().map_err(|e| match e {
-        LoadError::Run(Break::Escape(escape)) => {
-            LoadError::from(Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-                ExarchFailure::Policy(PolicyFailure::EscapedLoad(PolicyFailureEscapedLoad {
-                    flag: flag.into(),
-                    cause: match escape {
-                        Escape::Exit(code) => EscapedLoad::Exit(code),
-                        Escape::Stopped(stop) => EscapedLoad::Stopped(stop.cause),
-                    },
-                })),
-            )))))
-        }
+        LoadError::Run(Break::Escape(escape)) => LoadError::from(Error::new(Reason::host(
+            &ExarchFailure::Policy(PolicyFailure::EscapedLoad(PolicyFailureEscapedLoad {
+                flag: flag.into(),
+                cause: match escape {
+                    Escape::Exit(code) => EscapedLoad::Exit(code),
+                    Escape::Stopped(stop) => EscapedLoad::Stopped(stop.cause),
+                },
+            })),
+        ))),
         other => other.with_context(flag),
     })
 }

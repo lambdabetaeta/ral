@@ -9,7 +9,7 @@ pub trait Factory: Send + Sync {
     /// Returns the original typed factory cause when no engine could be made.
     fn engine(
         &self,
-    ) -> Result<ral_core::protocol::channel::WireStream, ral_core::fact::EngineFactoryFailure>;
+    ) -> Result<ral_core::protocol::channel::WireStream, crate::failure::EngineFactoryFailure>;
 
     /// Hears, at an agent's teardown, that its engine severed.
     fn lost(&self, _lost: &crate::agent::EngineLost) {}

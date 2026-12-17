@@ -577,7 +577,7 @@ impl Txn<'_> {
         {
             if owed {
                 self.shared.report_failure(notice(ChildStatus::Failed(
-                    crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(
+                    crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(
                         failure.failure(),
                     )),
                 )));
@@ -1104,7 +1104,7 @@ impl AgentAddress {
         self.transact(|txn| txn.report(status, &notice))
             .inspect_err(|poisoned| {
                 self.0.report_failure(notice(ChildStatus::Failed(
-                    crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::Recording(
+                    crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(
                         poisoned.failure(),
                     )),
                 )));

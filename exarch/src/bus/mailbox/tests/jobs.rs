@@ -264,7 +264,7 @@ fn helper_and_parent_traffic_in_both_directions_never_deadlocks() {
                     publish(
                         &down,
                         ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                            ral_core::fact::HelperFailure::EndedBeforeReporting,
+                            crate::failure::HelperFailure::EndedBeforeReporting,
                         )),
                     );
                 });

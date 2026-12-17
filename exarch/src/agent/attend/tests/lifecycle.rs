@@ -233,10 +233,10 @@ fn status_records_publish_reports_without_a_working_compatibility_record() {
     let _teardown = child.teardown();
     let (_, status) = next_child(&parent);
     assert!(
-        matches!(status, ChildStatus::Failed(ref why) if why == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))
+        matches!(status, ChildStatus::Failed(ref why) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     assert!(
-        matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(ref why)) if why == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))
+        matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(ref why)) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     drop(child);
     let records = read_records(&log).unwrap();
@@ -249,7 +249,7 @@ fn status_records_publish_reports_without_a_working_compatibility_record() {
         .collect();
     assert_eq!(reports.len(), 2);
     assert!(
-        matches!(reports[1], ChildStatus::Failed(why) if why == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))
+        matches!(reports[1], ChildStatus::Failed(why) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     let last_report = records
         .iter()
@@ -1034,7 +1034,7 @@ fn an_unread_human_post_makes_a_returning_roots_teardown_report_failed_once() {
     assert_eq!(
         handle.status().unwrap().report,
         Some(ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            ral_core::fact::HelperFailure::EndedBeforeReporting
+            crate::failure::HelperFailure::EndedBeforeReporting
         )))
     );
     assert!(!handle.status().unwrap().owes);
@@ -1166,15 +1166,15 @@ fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_w
     assert!(!parent.rest().pending);
     let records = read_records(&helper.log_dir().path().join(RECORD)).unwrap();
     let commits: Vec<_> = journal.since(None).unwrap().2.map(Result::unwrap).collect();
-    let failure_commit = commits.iter().find(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting)))).unwrap();
+    let failure_commit = commits.iter().find(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting)))).unwrap();
     assert!(failure_commit.records().iter().any(|record| matches!(record.value(), Record::Control(crate::record::Control::Withdrawn { posts }) if posts.iter().copied().collect::<Vec<_>>() == pending)));
-    assert_eq!(records.iter().filter(|record| matches!(record, Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))).count(), 1);
+    assert_eq!(records.iter().filter(|record| matches!(record, Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))).count(), 1);
     assert!(records.iter().any(|record| matches!(record, Record::Control(crate::record::Control::Withdrawn { posts }) if posts.iter().copied().collect::<Vec<_>>() == pending)));
     let Next::Take { input, exchange } = parent.mailbox.next(parent.rest()) else {
         panic!("failure before Gone")
     };
     assert!(
-        matches!(&input, Input::Child { status: ChildStatus::Failed(reason), .. } if reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::EndedBeforeReporting))
+        matches!(&input, Input::Child { status: ChildStatus::Failed(reason), .. } if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     let prompt = parent.admit(input).unwrap();
     set_provider(

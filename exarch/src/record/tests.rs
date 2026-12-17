@@ -1,8 +1,7 @@
 use super::*;
+use crate::failure::HelperFailure;
 use ral_core::data::datum::Datum;
-use ral_core::fact::{
-    ConnectionClosed, HelperFailure, ProtocolFailure, ProtocolFailureVersionMismatch, Reason,
-};
+use ral_core::fact::{ConnectionClosed, ProtocolFailure, ProtocolFailureVersionMismatch, Reason};
 use serde_json::json;
 
 #[test]

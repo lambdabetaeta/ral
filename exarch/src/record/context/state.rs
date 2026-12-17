@@ -2,13 +2,13 @@
 //! [`Context::step`](crate::record::Fold::step) runs, and the readings of it the agent asks for.
 
 use super::Context;
-use crate::record::{QuiesceReason, Recorded, ToolResult, Transcript};
-use genai::chat::{ChatMessage, ChatRole};
-use ral_core::fact::{
+use crate::failure::{
     ContextFailure, ContextFailureDuplicateToolResult, ContextFailureMutation,
     ContextFailureToolResultCount, ContextFailureUnknownToolResult, ContextOperation, ContextState,
     ContextStateAwaitingToolResults,
 };
+use crate::record::{QuiesceReason, Recorded, ToolResult, Transcript};
+use genai::chat::{ChatMessage, ChatRole};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

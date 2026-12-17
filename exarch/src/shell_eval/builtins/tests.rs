@@ -295,14 +295,8 @@ fn refusal<T>(result: Settled<T>) -> Error {
     }
 }
 
-fn edit_cause(error: Error) -> EditFailure {
-    let Reason::Host(host) = error.reason else {
-        panic!("host refusal")
-    };
-    let HostFailure::Exarch(ExarchFailure::Edit(cause)) = *host else {
-        panic!("edit refusal")
-    };
-    cause
+fn edit_reason(cause: EditFailure) -> Reason {
+    Reason::host(&ExarchFailure::Edit(cause))
 }
 
 #[test]
@@ -327,11 +321,11 @@ fn edit_hash_absence_and_duplicate_targets_refuse_before_writing() {
         &mut shell,
     ));
     assert_eq!(
-        edit_cause(error),
-        EditFailure::HashAbsent(EditFailureHashAbsent {
+        error.reason,
+        edit_reason(EditFailure::HashAbsent(EditFailureHashAbsent {
             path: path.clone(),
             hash: "stale".into()
-        })
+        }))
     );
     let hash = window_hashes(&rows_of("body"))[0].clone();
     let error = refusal(builtin_edit_hash(
@@ -343,11 +337,13 @@ fn edit_hash_absence_and_duplicate_targets_refuse_before_writing() {
         &mut shell,
     ));
     assert_eq!(
-        edit_cause(error),
-        EditFailure::DuplicateTargetLine(EditFailureDuplicateTargetLine {
-            path,
-            line: 1usize.into()
-        })
+        error.reason,
+        edit_reason(EditFailure::DuplicateTargetLine(
+            EditFailureDuplicateTargetLine {
+                path,
+                line: 1usize.into()
+            }
+        ))
     );
     assert_eq!(std::fs::read_to_string(file).unwrap(), "body");
 }
@@ -367,25 +363,27 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
         assert_eq!(error.hints(), []);
         assert_ne!(error.reason.advice(), Vec::<String>::new());
         assert_eq!(
-            edit_cause(error),
-            EditFailure::NoLiteralMatch(EditFailureNoLiteralMatch {
+            error.reason,
+            edit_reason(EditFailure::NoLiteralMatch(EditFailureNoLiteralMatch {
                 path: "file".into(),
                 evidence
-            })
+            }))
         );
     }
     let starts = ral_core::shell::builtins::strings::occurrence_starts("x x\nx", "x");
     assert_eq!(
-        edit_cause(no_unique_match("x x\nx", "x", "file", &starts)),
-        EditFailure::MultipleLiteralMatches(EditFailureMultipleLiteralMatches {
-            path: "file".into(),
-            matches: 3usize.into(),
-            lines: vec![1usize.into(), 2usize.into()],
-        })
+        no_unique_match("x x\nx", "x", "file", &starts).reason,
+        edit_reason(EditFailure::MultipleLiteralMatches(
+            EditFailureMultipleLiteralMatches {
+                path: "file".into(),
+                matches: 3usize.into(),
+                lines: vec![1usize.into(), 2usize.into()],
+            }
+        ))
     );
     let mut shell = dressed_shell(&[]);
     assert_eq!(
-        edit_cause(refusal(builtin_edit_replace(
+        refusal(builtin_edit_replace(
             &[
                 Value::string("unread"),
                 Value::string(""),
@@ -393,7 +391,8 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
             ],
             &Mooring::adrift(),
             &mut shell
-        ))),
-        EditFailure::EmptyFrom
+        ))
+        .reason,
+        edit_reason(EditFailure::EmptyFrom)
     );
 }

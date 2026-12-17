@@ -3,6 +3,7 @@
 use crate::agent::Body;
 use crate::app::Scratch;
 use crate::bus::AgentAddress;
+use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::record::Forensic;
 use crate::shell_eval::{builtins, deferred_sink};
 use crate::site::{Silent, site};
@@ -10,9 +11,7 @@ use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport};
 use ral_core::engine::EngineInstaller;
 use ral_core::error::Error;
-use ral_core::fact::{
-    ConnectionFault, EngineCause, EngineFailure, EngineStep, ExarchFailure, HostFailure, Reason,
-};
+use ral_core::fact::{ConnectionFault, Reason};
 use ral_core::path::{CwdPath, EnginePath};
 use ral_core::protocol::{Attach, EngineSpec, Root};
 use std::sync::Arc;
@@ -176,15 +175,13 @@ impl Body {
 pub(crate) fn failure(step: EngineStep, lost: &Severed) -> Error {
     match lost {
         Severed::Refused(wire) => wire.to_error(),
-        lost => Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-            ExarchFailure::Engine(EngineFailure {
-                step,
-                cause: EngineCause::Connection(
-                    lost.connection_failure()
-                        .expect("only Refused has no connection failure"),
-                ),
-            }),
-        )))),
+        lost => Error::new(Reason::host(&ExarchFailure::Engine(EngineFailure {
+            step,
+            cause: EngineCause::Connection(
+                lost.connection_failure()
+                    .expect("only Refused has no connection failure"),
+            ),
+        }))),
     }
 }
 

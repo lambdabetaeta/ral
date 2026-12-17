@@ -6,6 +6,7 @@
 use super::rc::source::source_rc_file;
 use crate::protocol::BOOT_HOOK;
 use crate::protocol::boot::{Boot, BootAnswer};
+use crate::protocol::failure::{BootFailure, BootFailureProfileNotAbsolute, RalFailure};
 use crate::protocol::rc::RcSettings;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
@@ -13,8 +14,8 @@ use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::InvalidFailure;
 use ral_core::fact::{
-    ArityFailure, BootFailure, BootFailureProfileNotAbsolute, CountRule, HostFailure, InvalidCause,
-    ProtocolData, ProtocolFailure, ProtocolFailureDecode, RalFailure, Reason,
+    ArityFailure, CountRule, InvalidCause, ProtocolData, ProtocolFailure, ProtocolFailureDecode,
+    Reason,
 };
 use ral_core::path::is_absolute;
 use ral_core::shell::load::LoadError;
@@ -85,14 +86,10 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     // The front-end anchored every profile (`Boot::profiles`); a relative
     // one would now read the shell's cwd, which the rc may yet move.
     if let Some(path) = boot.capabilities.iter().find(|p| !is_absolute(p)) {
-        return Err(
-            Error::new(Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-                BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute {
-                    path: path.clone(),
-                }),
-            )))))
-            .into(),
-        );
+        return Err(Error::new(Reason::host(&RalFailure::Boot(
+            BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: path.clone() }),
+        )))
+        .into());
     }
     let settings = if boot.no_rc {
         RcSettings::default()
@@ -215,11 +212,11 @@ mod tests {
         };
         assert_eq!(
             refused(&[relative.encode().into()]).reason,
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-                BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute {
+            Reason::host(&RalFailure::Boot(BootFailure::ProfileNotAbsolute(
+                BootFailureProfileNotAbsolute {
                     path: "relative.ral".into()
-                })
-            ))))
+                }
+            )))
         );
     }
 }

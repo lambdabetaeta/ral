@@ -1,12 +1,12 @@
 use super::render::render_eviction;
 use super::table::holder;
 use super::*;
-use crate::record::{
-    AgentId, AgentLog, GrepHit, Inherited, RECORD, Seq, ToolResult, Voice, fixture_dir,
-};
-use ral_core::fact::{
+use crate::failure::{
     ContextFailure, ContextFailureCurrentlyWritten, ContextFailureStraddledEviction,
     ContextFailureWithdrawn, WithdrawalEvidence,
+};
+use crate::record::{
+    AgentId, AgentLog, GrepHit, Inherited, RECORD, Seq, ToolResult, Voice, fixture_dir,
 };
 use regex::Regex;
 
@@ -987,7 +987,7 @@ fn an_unreadable_parent_refuses_the_link_and_changes_nothing() {
         matches!(error, ContextFailure::ReadBack(ref failure)
         if failure.turn == 1u64.into() && failure.source == source.get().into()
             && failure.record == ral_core::text::quote_native(named.as_os_str())
-            && matches!(failure.cause, ral_core::fact::RecordReadFailure::Io(_))),
+            && matches!(failure.cause, crate::failure::RecordReadFailure::Io(_))),
         "{error:?}"
     );
     assert_eq!(context.log_len(), 0);

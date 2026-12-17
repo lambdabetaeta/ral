@@ -339,7 +339,7 @@ async fn a_refresh_that_was_never_submitted_leaves_the_account_usable() {
     let cause = crate::provider::service_from_reqwest(
         &request_error,
         "xai-grok",
-        ral_core::fact::ServiceOperation::RefreshRequest,
+        crate::failure::ServiceOperation::RefreshRequest,
     );
     let error = retry_after(RefreshError::NotSubmitted(RefreshFailure::Service(cause))).await;
     assert!(
@@ -354,11 +354,11 @@ async fn a_refresh_the_issuer_rejected_leaves_the_account_usable() {
         r#"{"error":"invalid_grant"}"#,
         &token(),
     );
-    let cause = ral_core::fact::ServiceFailure {
+    let cause = crate::failure::ServiceFailure {
         service: "xai-grok".into(),
-        operation: ral_core::fact::ServiceOperation::RefreshResponse,
+        operation: crate::failure::ServiceOperation::RefreshResponse,
         context: Vec::new(),
-        cause: Box::new(ral_core::fact::ServiceCause::RefreshResponse(response)),
+        cause: Box::new(crate::failure::ServiceCause::RefreshResponse(response)),
     };
     let error = retry_after(RefreshError::Rejected(RefreshFailure::Service(cause))).await;
     assert!(

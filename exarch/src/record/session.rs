@@ -16,13 +16,14 @@ use super::{
     Record, Recorded, Role, Schedules, Selected, Started, ToolResult, Transcript, Unavailable,
     Voice,
 };
+use crate::failure::{
+    ContextFailure, ContextFailureAssistantRole, ContextOperation, ExarchFailure,
+    ProviderMessageRole,
+};
 use crate::record::AgentId;
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::error::Error;
-use ral_core::fact::{
-    ContextFailure, ContextFailureAssistantRole, ContextOperation, ExarchFailure, HostFailure,
-    IoOperation, IoSubject, ProviderMessageRole, Reason,
-};
+use ral_core::fact::{IoOperation, IoSubject, Reason};
 #[cfg(test)]
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
@@ -732,9 +733,9 @@ impl AgentLog {
             self.context
                 .step_transcript(link)
                 .map_err(|failure| match failure {
-                    ContextStepFailure::ReadBack(cause) => Error::new(Reason::Host(Box::new(
-                        HostFailure::Exarch(ExarchFailure::Context(cause)),
-                    ))),
+                    ContextStepFailure::ReadBack(cause) => {
+                        Error::new(Reason::host(&ExarchFailure::Context(cause)))
+                    }
                     ContextStepFailure::Foreign(foreign) => {
                         unreachable!("model fold refused a live opening: {}", foreign.reason)
                     }
@@ -769,9 +770,7 @@ impl AgentLog {
 }
 
 fn recording_error(failure: &Unavailable) -> Error {
-    Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-        ExarchFailure::Recording(failure.failure()),
-    ))))
+    Error::new(Reason::host(&ExarchFailure::Recording(failure.failure())))
 }
 
 /// What a restart tells the log about the inputs it withdrew unread.

@@ -278,7 +278,7 @@ fn stalled_stream_commits_partial_and_truncates() {
         matches!(
             error.stall_cause(),
             Some(ProviderError::Transient { cause, .. })
-                if matches!(cause, ral_core::fact::RetryableProviderCause::Service(failure) if failure.cause.as_ref() == &ral_core::fact::ServiceCause::StreamTimeout(ral_core::fact::StreamTimeoutKind::Read))
+                if matches!(cause, crate::failure::RetryableProviderCause::Service(failure) if failure.cause.as_ref() == &crate::failure::ServiceCause::StreamTimeout(crate::failure::StreamTimeoutKind::Read))
         ),
         "the stall cause must reach the renderers through stall_cause, \
          got {error:?}",

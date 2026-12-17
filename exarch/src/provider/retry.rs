@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn header_timeout() -> ProviderError {
-        use ral_core::fact::{
+        use crate::failure::{
             RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation,
             StreamTimeoutKind,
         };

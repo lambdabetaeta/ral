@@ -130,7 +130,8 @@ struct DraftFile {
 impl DraftFile {
     /// Written whole, or removed again before the error returns.
     fn create(dir: OwnDir, text: &str) -> Result<Self, String> {
-        let bytes = admit_draft(text).map_err(|e| format!("could not write editor draft: {e}"))?;
+        let bytes = admit_draft(text)
+            .map_err(|e| format!("could not write editor draft: {}", e.describe()))?;
         let (name, mut file) = dir
             .create_fresh("prompt-", ".md", Visibility::Secret)
             .map_err(|e| format!("could not create secret editor draft: {e}"))?;
@@ -154,7 +155,7 @@ impl DraftFile {
             .dir
             .open(&self.name)
             .map_err(|e| format!("could not read editor draft: {e}"))?;
-        read_draft(file).map_err(|e| format!("could not read editor draft: {e}"))
+        read_draft(file).map_err(|e| format!("could not read editor draft: {}", e.describe()))
     }
 
     fn remove(self) -> Result<(), String> {

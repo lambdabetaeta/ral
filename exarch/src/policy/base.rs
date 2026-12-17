@@ -10,14 +10,12 @@
 //! policy and exarch never injects it dynamically.  `confined`, `minimal`,
 //! `read-only` and `edit-only` withhold the GPU.
 
+use crate::failure::{ExarchFailure, PolicyFailure, PolicyFailureUnknownBase};
 use ral_core::authority::grant::freeze::FreezeCtx;
 use ral_core::authority::policy::GrantLayer;
 use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{
-    ExarchFailure, HostFailure, InvalidCause, InvalidFailure, PolicyFailure,
-    PolicyFailureUnknownBase, Reason,
-};
+use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
@@ -106,12 +104,12 @@ pub(crate) fn spawn_bases() -> impl Iterator<Item = &'static str> + Clone {
 /// [`PolicyFailure::UnknownBase`], offering every base.
 pub fn parse_base(name: &str) -> Result<Base, Error> {
     name.parse().map_err(|_| {
-        Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-            ExarchFailure::Policy(PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
+        Error::new(Reason::host(&ExarchFailure::Policy(
+            PolicyFailure::UnknownBase(PolicyFailureUnknownBase {
                 name: name.into(),
                 offered: Base::VARIANTS.iter().map(Base::to_string).collect(),
-            })),
-        ))))
+            }),
+        )))
     })
 }
 

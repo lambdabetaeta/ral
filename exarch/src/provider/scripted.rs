@@ -1,8 +1,8 @@
 //! Canned replies for the `Backend::Scripted` arm, so tests never dial out.
 
 use super::{CutShort, Delta, ProviderError, Served, StepOut, Usage};
+use crate::failure::RecordingFailure;
 use genai::chat::{ChatMessage, StopReason, ToolCall};
-use ral_core::fact::RecordingFailure;
 use ral_core::sync::LockExt;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -61,13 +61,13 @@ impl Reply {
                 usage: Usage::unreported(true),
                 stop_reason: None,
                 cut_short: Some(CutShort::Stalled(ProviderError::Transient {
-                    cause: ral_core::fact::RetryableProviderCause::Service(
-                        ral_core::fact::ServiceFailure {
+                    cause: crate::failure::RetryableProviderCause::Service(
+                        crate::failure::ServiceFailure {
                             service: "scripted".into(),
-                            operation: ral_core::fact::ServiceOperation::Chat,
+                            operation: crate::failure::ServiceOperation::Chat,
                             context: vec![],
-                            cause: Box::new(ral_core::fact::ServiceCause::StreamTimeout(
-                                ral_core::fact::StreamTimeoutKind::Read,
+                            cause: Box::new(crate::failure::ServiceCause::StreamTimeout(
+                                crate::failure::StreamTimeoutKind::Read,
                             )),
                         },
                     ),
@@ -235,7 +235,7 @@ mod tests {
             &mut |_| panic!("no deltas before certification"),
             &mut || {
                 Err(RecordingFailure::CellPoisoned(
-                    ral_core::fact::RecordingFailureCellPoisoned { agent: 1u64.into() },
+                    crate::failure::RecordingFailureCellPoisoned { agent: 1u64.into() },
                 ))
             },
         );

@@ -14,6 +14,7 @@
 mod base;
 mod load;
 
+use crate::failure::{ExarchFailure, PolicyFailure};
 use base::resolve_base;
 pub(crate) use base::spawn_bases;
 pub use base::{Base, base_value, parse_base};
@@ -23,9 +24,7 @@ use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, Target};
 use ral_core::authority::policy::{GrantLayer, GrantStack, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
-use ral_core::fact::{
-    ExarchFailure, HostFailure, InvalidCause, InvalidFailure, PolicyFailure, Reason,
-};
+use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::shell::load::LoadError;
@@ -304,9 +303,9 @@ fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
 /// bundled tool.
 fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
     let exe = own.ok_or_else(|| {
-        Error::new(Reason::Host(Box::new(HostFailure::Exarch(
-            ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned),
-        ))))
+        Error::new(Reason::host(&ExarchFailure::Policy(
+            PolicyFailure::OwnBinaryUnpinned,
+        )))
     })?;
     let exec = ExecTable {
         deny: vec![Target::File(Place::from(&host_absolute(exe)?))],
@@ -435,9 +434,7 @@ mod tests {
         };
         assert_eq!(
             err.reason,
-            Reason::Host(Box::new(HostFailure::Exarch(ExarchFailure::Policy(
-                PolicyFailure::OwnBinaryUnpinned
-            ))))
+            Reason::host(&ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned))
         );
     }
 

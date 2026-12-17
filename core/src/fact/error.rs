@@ -5,6 +5,7 @@
 
 mod decode;
 mod denial;
+mod editor;
 mod evaluation;
 mod host;
 mod invalid;
@@ -17,22 +18,23 @@ mod state;
 
 pub use decode::{
     Base64Failure, Base64FailureInvalidByte, Base64FailureInvalidLastSymbol,
-    Base64FailureInvalidLength, CaptureOverrun, CardFailure, CheckDecisionFailure, DanglingNode,
-    DecodeCause, DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength,
-    DurationOverflow, FiniteBitsFailure, JsonEncodeCause, JsonEncodeCauseNonUnicodePath,
-    JsonEncodeFailure, JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault,
-    JsonNumberTarget, JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
-    LexicalPathFailureNotWorkingDirectory, NodeSort, NoteFailure, NoteFailureTooLong,
-    OsStringPlatform, OsStringPlatformFailure, PathDecodeFailure, RecIndex,
-    ReservedEnvironmentFailure, RowDefect, RowDefectKind, RowKind, SaturatedBuiltin, SchemeNames,
-    SealSpellingFailure, TimestampParseFailure, TraceDecodeFailure,
-    TraceDecodeFailurePositionMismatch, UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
-    ViaFailure, ViaFailureDuplicateTag,
+    Base64FailureInvalidLength, CaptureOverrun, CheckDecisionFailure, DanglingNode, DecodeCause,
+    DecodeFailure, DecodeIntegerRange, DecodeIntegerTarget, DecodeLength, DurationOverflow,
+    FiniteBitsFailure, JsonEncodeCause, JsonEncodeCauseNonUnicodePath, JsonEncodeFailure,
+    JsonInputFailure, JsonMapKeyFailure, JsonNumberFailure, JsonNumberFault, JsonNumberTarget,
+    JsonShape, JsonShapeFailure, JsonStringFailure, LexicalPathFailure,
+    LexicalPathFailureNotWorkingDirectory, NodeSort, OsStringPlatform, OsStringPlatformFailure,
+    PathDecodeFailure, RecIndex, ReservedEnvironmentFailure, RowDefect, RowDefectKind, RowKind,
+    SaturatedBuiltin, SchemeNames, TraceDecodeFailure, TraceDecodeFailurePositionMismatch,
+    UnguardedCycle, UnresolvedRow, VarSort, VariableConflict,
 };
 pub use denial::{
     Denial, DenialDevice, DenialExecRead, DenialExecRun, DenialFlag, DenialFs, EditorFlag,
     ExclusionMatch, ExecExclusion, ExecReadSubject, ExecReadSubjectBundled, FlagId, FsRefusal,
     PinnedBinary, ReadOrWrite, ShellFlag, SingleOrNested, Withholding, WithholdingExcluded,
+};
+pub use editor::{
+    DraftFailure, DraftOperation, EditorCommandCause, EditorCommandFailure, EditorVariable,
 };
 pub use evaluation::{
     Access, ApplyFailure, ArithmeticFailure, BinaryArithmeticOp, CallOrForce, CaseArmFailure,
@@ -40,69 +42,9 @@ pub use evaluation::{
     IndexBounds, IntegerBinaryOverflow, IntegerOverflow, KeyOrField, MissingEntry, PatternLength,
     RoundUnrepresentable, Unreadable,
 };
-pub use host::{
-    AgentFailure, AgentFailureEnded, AgentFailureNameTaken, AgentFailureNoLiveAgent,
-    AgentFailureNotDescendant, AgentFailureNotOwned, AgentFailureQueuedUnsynced,
-    AgentFailureReplyAbsent, AgentFailureReplyFailed, AgentFailureReplyPending,
-    AgentFailureReplyStopped, AgentFailureReplyUnavailable, AgentFailureResting,
-    AgentFailureSelfMessage, AgentFailureUnknownProviderRole, BootFailure,
-    BootFailureProfileNotAbsolute, BuiltinKeyAction, ContextFailure, ContextFailureAssistantRole,
-    ContextFailureCurrentlyWritten, ContextFailureDuplicateToolResult, ContextFailureMutation,
-    ContextFailureReadBack, ContextFailureStraddledEviction, ContextFailureToolResultCount,
-    ContextFailureTurnNotRecorded, ContextFailureUnknownToolResult, ContextFailureWithdrawn,
-    ContextOperation, ContextState, ContextStateAwaitingToolResults, CredentialCause,
-    CredentialCauseRefresh, CredentialCauseStore, CredentialFailure, CredentialService,
-    CredentialStoreOperation, DraftFailure, DraftFailureTooLarge, DraftOperation, EditFailure,
-    EditFailureDuplicateTargetLine, EditFailureHashAbsent, EditFailureHashAmbiguous,
-    EditFailureMultipleLiteralMatches, EditFailureNoLiteralMatch, EditorCommandCause,
-    EditorFailure, EditorFailureCommand, EditorFailureDraft, EditorFailureUnknownStyle,
-    EditorFailureWorkspace, EditorVariable, EditorWorkspaceFailure,
-    EditorWorkspaceFailureExpectedRegularFile, EditorWorkspaceStep, EngineCause,
-    EngineFactoryFailure, EngineFactoryFailureDialTimedOut, EngineFactoryFailureDialUnanswered,
-    EngineFactoryFailureDialWaitDisconnected, EngineFactoryFailurePlatform, EngineFailure,
-    EngineStep, EntryKind, EscapedLoad, ExarchFailure, FactoryBackend, ForeignJsonCategory,
-    ForeignJsonFailure, FrontmatterFailure, FrontmatterFailureDirectoryNameMismatch,
-    FrontmatterFailureFieldShape, FrontmatterFailureInvalidName, FrontmatterFailureNotMapping,
-    GenaiFailure, GenaiFailureAdapterKindMismatch, GenaiFailureAdapterNotSupported,
-    GenaiFailureCacheBreakpointNoEligibleContent, GenaiFailureChatResponse,
-    GenaiFailureChatResponseGeneration, GenaiFailureClientBuildFail, GenaiFailureHttpError,
-    GenaiFailureInternal, GenaiFailureInvalidJsonResponseElement,
-    GenaiFailureLastChatMessageIsNotUser, GenaiFailureMessageContentTypeNotSupported,
-    GenaiFailureMessageRoleNotSupported, GenaiFailureModelMapperFailed,
-    GenaiFailurePromptCacheRetentionParsing, GenaiFailureReasoningParsing, GenaiFailureResolver,
-    GenaiFailureServiceTierParsing, GenaiFailureStreamParse, GenaiFailureVerbosityParsing,
-    HelperFailure, HostFailure, KeyModifier, KeyNotationFailure,
-    KeyNotationFailureControlCharacter, KeyNotationFailureDuplicateModifier,
-    KeyNotationFailureShiftedCharacter, KeyNotationFailureTerminalAlias,
-    KeyNotationFailureUnknownKey, KeyNotationFailureUppercaseControl, KeybindingFailure,
-    KeybindingFailureGuardRegex, KeybindingFailureNotation, KeybindingFailureReservedAction,
-    KeybindingFailureSequencePrefix, KeybindingFailureUnguardedBuiltinShadow, LiteralMiss,
-    PluginFailure, PluginFailureAlreadyLoaded, PluginFailureRepeatedHook, PodKind, PolicyFailure,
-    PolicyFailureEscapedLoad, PolicyFailureUnknownBase, ProviderAdapter, ProviderCancelSite,
-    ProviderContext, ProviderFailure, ProviderInstant, ProviderLeaf, ProviderLeafApi,
-    ProviderLeafOutputCap, ProviderLeafOverflow, ProviderLeafTransient, ProviderLimit,
-    ProviderMessageRole, ProviderModel, ProviderRefusal, ProviderRefusalCause,
-    ProviderRefusalCauseHeld, ProviderResponseHeader, ProviderStop, ProviderUrlFailure,
-    ProviderUrlFailureUnclassified, RalFailure, RecordLineFailure, RecordLineFailureSealMismatch,
-    RecordReadFailure, RecordReadFailureLine, RecordReadFailureLocusSealMismatch,
-    RecordReadFailureMissingLocusRecord, RecordingFailure, RecordingFailureCellPoisoned,
-    RecordingFailureRecording, RecordingStage, RefreshFailure, RefreshFailureExpiryOverflow,
-    RefreshFailureInvalidExpiry, RefreshFailureResponse, RefreshOutcome, RefreshPayloadFailure,
-    RefreshResponseBody, RefreshResponseBodyDetail, RefreshResponseDetail,
-    RefreshResponseDetailText, RefreshServiceResponse, RefreshTokenField, ReqwestClass,
-    ReqwestClassUnclassified, ReqwestFailure, ReqwestSource, ReqwestSourceForeign, ReqwestSummary,
-    ReservedKeyAction, ResolverFailure, ResolverFailureApiKeyEnvNotFound, ResolverFailureCustom,
-    RetryableProviderCause, RetryableProviderCauseStreamEndedWithoutEnd, ScheduleFailure,
-    ScheduleFailureDuplicateLiveLabel, ScheduleFailureNoFutureOccurrence, ScheduleFailureNoGrant,
-    ScheduleFailureRecording, ServiceCause, ServiceCauseUnknownWebStreamSource, ServiceContext,
-    ServiceContextUnknownWebStreamSource, ServiceFailure, ServiceOperation, SkillFailure,
-    SkillFailureFrontmatter, SkillFailureInvalidName, SkillFailureMissing, SkillFailureRead,
-    SkillFailureYaml, SkillField, SkillPlace, StreamTimeoutKind, TerminalKeyAlias, TurnSpan,
-    ValueExtFailure, ValueExtFailureCustom, ValueExtFailurePropertyNotFound,
-    ValueExtFailurePropertyValueNotOfType, ValueExtFailureValueNotOfType, WebcFailure,
-    WebcFailureResponseFailedInvalidJson, WebcFailureResponseFailedNotJson,
-    WebcFailureResponseFailedStatus, WithdrawalEvidence,
-};
+#[cfg(test)]
+pub(crate) use host::TestCause;
+pub use host::{HostCause, HostFailure};
 pub use invalid::{
     AbsolutePathRefusal, AddressableRange, AdmissionAdvice, AdmissionCause, AdmissionExtraField,
     AdmissionFailure, AdmissionShares, AdmissionUses, ArityFailure, CodecFailure,
@@ -172,14 +114,10 @@ pub use protocol::{
     ProtocolPhase, ProtocolWork,
 };
 pub use shared::{
-    AgentNameFailure, Count, CountRule, CronCause, CronCauseField, CronCauseFieldCount,
-    CronFailure, CronField, CronFieldCause, CronFieldCauseDescendingRange,
-    CronFieldCauseInvalidStep, CronFieldCauseOutOfRange, CronFieldCauseUnknownValue, DataHead,
-    DataKind, DataStep, DurationCause, DurationCauseInvalidCount, DurationCauseUnknownUnit,
-    DurationFact, DurationFailure, EntryNameFailure, Expected, Found, IntOrFloat, InvertedTurnSpan,
-    JsonCategory, JsonSyntaxFailure, Number, NumberFault, NumberOrText, OpaqueKind, RegexCause,
-    RegexFailure, ReservedVar, ShapeFailure, TextPreview, UnexpectedPayload, UnknownField,
-    UnknownTag, Utf8Failure, ValueShape,
+    Count, CountRule, DataHead, DataKind, DataStep, DurationFact, EntryNameFailure, Expected,
+    Found, IntOrFloat, JsonCategory, JsonSyntaxFailure, Number, NumberFault, NumberOrText,
+    OpaqueKind, RegexCause, RegexFailure, ReservedVar, ShapeFailure, TextPreview,
+    UnexpectedPayload, UnknownField, UnknownTag, Utf8Failure, ValueShape,
 };
 pub use state::{
     AmbientSetting, CaptureLimit, DepthFailure, DepthKind, HookArity, HookNotFunction, HookRef,
@@ -395,6 +333,10 @@ impl Reason {
         }))
     }
 
+    pub fn host<C: HostCause + ?Sized>(cause: &C) -> Self {
+        Self::Host(Box::new(HostFailure::of(cause)))
+    }
+
     pub fn failure(&self) -> Option<&Failure> {
         match self {
             Self::Process(process) => Some(&process.failure),
@@ -429,7 +371,7 @@ impl Reason {
             Self::Evaluation(cause) => cause.advice(),
             Self::State(cause) => cause.advice(),
             Self::Launch(cause) => cause.advice(),
-            Self::Host(cause) => cause.advice(),
+            Self::Host(cause) => cause.advice().to_vec(),
             Self::Protocol(cause) => cause.advice(),
             Self::Invariant(cause) => cause.advice(),
             Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Io(_) => Vec::new(),
@@ -607,9 +549,11 @@ mod tests {
                     engine: 2,
                 },
             ))),
-            Reason::Host(Box::new(HostFailure::Ral(RalFailure::Boot(
-                BootFailure::ProfileNotAbsolute(BootFailureProfileNotAbsolute { path: "p".into() }),
-            )))),
+            Reason::host(&TestCause::Plain("plain host failure".into())),
+            Reason::host(&TestCause::Advised {
+                message: "advised host failure".into(),
+                advice: vec!["do better".into()],
+            }),
             Reason::Invariant(Box::new(InvariantFailure::AppliedUnforcedValue(
                 ValueShape::Int,
             ))),

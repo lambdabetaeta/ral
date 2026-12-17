@@ -93,7 +93,7 @@ fn headless_no_reply_runs_through_the_host_feed_in_both_formats() {
         assert_eq!(
             root_handle.status().expect("the cell is available").report,
             Some(ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                ral_core::fact::HelperFailure::NoReply
+                crate::failure::HelperFailure::NoReply
             )))
         );
         assert_eq!(host.end(), [] as [String; 0]);
@@ -188,7 +188,7 @@ fn a_report_takes_precedence_over_a_fault_and_a_fault_over_the_missing_reply() {
     );
     assert_eq!(
         verdict_after_fault(frontend_root(refused, true), fault, |_| {}),
-        Err(ral_core::fact::HelperFailure::Provider(
+        Err(crate::failure::HelperFailure::Provider(
             crate::provider::ProviderError::Api {
                 model: "test-model".into(),
                 cause: crate::agent::testkit::service_response(400, "request refused")
@@ -376,7 +376,7 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
         has_fact(signal, root_id, |record| {
             matches!(record, Record::Display(Display::SubagentDone {
                 name, outcome: Settlement::Failed { reason }, ..
-            }) if name == "flaky" && reason == &crate::record::ChildFailure::Cause(ral_core::fact::HelperFailure::NoReply))
+            }) if name == "flaky" && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply))
         })
     }));
     assert!(
