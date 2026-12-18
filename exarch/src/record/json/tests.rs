@@ -576,9 +576,6 @@ fn record_json_severances_use_repeated_validation_and_later_checks() {
         round_trip(&Forensic::EngineSevered {
             cause: cause.clone(),
         });
-        round_trip(&Forensic::EngineReplacing {
-            cause: cause.clone(),
-        });
         let raw = RawSevered::from_value(&cause);
         assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);

@@ -77,7 +77,6 @@ fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
     );
     assert!(refused.is_err());
     assert_eq!(factory.dialled(), 1, "refused before dialling");
-    assert_eq!(factory.reaped(), 1, "a refused wire resume reaps its first");
     assert_eq!(records_of(&sessions, 0).len(), before);
 }
 

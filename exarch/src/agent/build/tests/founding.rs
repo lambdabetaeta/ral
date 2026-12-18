@@ -122,3 +122,22 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     assert!(recipe.grants.is_empty(), "{:?}", recipe.grants);
     assert_eq!(recipe.config, ral_core::data::FOValue::from(ceiling));
 }
+
+/// Founding keeps its real severance: an EOF before attach is `Closed`, an
+/// unknown installer `Refused`.
+#[cfg(unix)]
+#[test]
+fn founding_keeps_its_real_severance() {
+    let (spec, recipe) = crate::boot::test_attach();
+    let lost = |spec, guest| match location::attach(
+        FakeFactory::new(guest).engine().unwrap(),
+        Attach::recipe(spec, recipe.clone()),
+    ) {
+        Err(Unbooted::Severed { lost, .. }) => lost,
+        Err(unmade) => panic!("not a severance: {unmade:?}"),
+        Ok(_) => panic!("an engine that never attached"),
+    };
+    assert!(matches!(lost(spec, Guest::Closes), Severed::Closed(_)));
+    let unknown = EngineSpec::new("unknown-installer-tag", recipe.cwd.clone());
+    assert!(matches!(lost(unknown, Guest::Spawns), Severed::Refused(_)));
+}

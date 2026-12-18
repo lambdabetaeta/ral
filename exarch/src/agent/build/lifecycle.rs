@@ -1,8 +1,8 @@
 //! In-place engine replacement, grant rebind, `/clear`, and terminal loss.
 
-use crate::agent::engine::{Engine, UninstalledEngine};
+use crate::agent::engine::Engine;
 use crate::agent::fleet::Recipe;
-use crate::agent::location::{BootFailure, Location};
+use crate::agent::location::Location;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
     RebindOutcome,
@@ -10,7 +10,7 @@ use crate::agent::{
 use crate::bus::Emitter;
 use crate::record::Forensic;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::{IdentityTransport, Severed};
+use ral_core::carrier::Severed;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
 use ral_core::protocol::Origin;
@@ -53,14 +53,34 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.handle.0.name
         );
-        self.body.record_teardown_failure(failure.clone());
+        self.recorder().emit_or_end(Forensic::TeardownFailed {
+            failure: failure.clone(),
+        });
+        self.body.failures.push(failure.clone());
         Some(failure)
     }
 
-    fn install(&mut self, engine: Engine, generation: u64) {
-        engine.install(&self.mailbox.address(), generation);
+    /// Install `fresh` at the next generation once the live engine's end is
+    /// certified; else end the agent with `loss`, `fresh` dropped unused.
+    ///
+    /// # Errors
+    /// Why there was no live engine, or why its end could not be certified.
+    fn swap_engine(&mut self, fresh: Engine, loss: Loss) -> Result<(), String> {
+        let EngineState::Live { generation, .. } = self.state else {
+            return Err(ENGINE_ENDED.into());
+        };
+        let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
+        if let Some(failure) = self.retire(outgoing) {
+            self.lose(loss);
+            return Err(failure);
+        }
+        fresh.install(&self.mailbox.address(), generation + 1);
         self.body.readings.gauges.reset_engine_local();
-        self.state = EngineState::Live { engine, generation };
+        self.state = EngineState::Live {
+            engine: fresh,
+            generation: generation + 1,
+        };
+        Ok(())
     }
 
     /// End and join every helper, keeping each uncertified teardown.
@@ -70,34 +90,32 @@ impl Agent {
         self.mailbox.clear_gone();
     }
 
-    /// Retire `fresh` unused: its end's line, recorded, if that could not be
-    /// certified.
-    fn abandon(&mut self, fresh: UninstalledEngine) -> Option<String> {
-        let why = fresh.retire().err()?;
-        Some(self.body.record_unused(&why))
-    }
-
     /// Replace a severed engine in place; transcript, helpers, pins and
     /// schedules stand.
     ///
     /// # Errors
     /// The severance, where the agent has ended instead.
     pub(crate) fn replace_engine(&mut self, cause: Severed) -> Result<(), Severed> {
-        let EngineState::Live { generation, .. } = self.state else {
+        let EngineState::Live { .. } = self.state else {
             return Err(cause);
         };
         let Some(fresh) = self.successor(&cause) else {
             self.lose(Loss::Severed(cause.clone()));
             return Err(cause);
         };
-        self.install(fresh, generation + 1);
+        if self
+            .swap_engine(fresh, Loss::Severed(cause.clone()))
+            .is_err()
+        {
+            return Err(cause);
+        }
         self.losses += 1;
         Ok(())
     }
 
-    /// The successor to an engine severed by `cause`, booted only over a
-    /// certified end; `None` where the agent must end instead.
-    fn successor(&mut self, cause: &Severed) -> Option<Engine> {
+    /// A booted successor to an engine severed by `cause`, its replacement
+    /// recorded first; `None` where the agent must end instead.
+    fn successor(&self, cause: &Severed) -> Option<Engine> {
         if self.losses >= MAX_CONSECUTIVE_LOSSES {
             return None;
         }
@@ -112,19 +130,12 @@ impl Agent {
             })
             .and_then(|_| recorder.sync())
             .ok()?;
-        let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
-        if self.retire(outgoing).is_some() {
-            return None;
-        }
         match self.fleet.launch.location.make(self.replacement()) {
-            Ok(fresh) => Some(fresh.into_installed()),
-            Err(BootFailure { cause, uncertified }) => {
-                if let Some(why) = uncertified {
-                    self.body.record_unused(&why);
-                }
+            Ok(fresh) => Some(fresh),
+            Err(unbooted) => {
                 self.note_error(&format!(
                     "could not replace the lost ral engine: {}",
-                    Error::from(cause).plain()
+                    Error::from(unbooted).plain()
                 ));
                 None
             }
@@ -160,10 +171,9 @@ impl Agent {
         template: Option<String>,
         mode: RebindMode,
     ) -> RebindOutcome {
-        let EngineState::Live { engine, generation } = &self.state else {
+        let EngineState::Live { engine, .. } = &self.state else {
             return self.ended();
         };
-        let generation = *generation;
         if mode == RebindMode::SpareBusy {
             let workers = match engine.read(|t| t.workers()) {
                 Ok(workers) => workers,
@@ -183,10 +193,8 @@ impl Agent {
             }
         }
         let fleet = Arc::clone(&self.fleet);
-        let Location::Identity {
-            runtime, installer, ..
-        } = &fleet.launch.location
-        else {
+        let launch = &fleet.launch;
+        let Location::Identity { .. } = launch.location else {
             return RebindOutcome::Failed(
                 "this root's engine runs over a wire, not in this process, so it cannot be rebooted under new grants: Host-mode rebind needs an in-process engine"
                     .into(),
@@ -200,24 +208,24 @@ impl Agent {
         let Recipe {
             template: launched,
             engine: mut recipe,
-        } = fleet.launch.recipe();
+        } = launch.recipe();
         recipe.grants = grants;
         if let Some(cwd) = cwd {
             recipe.cwd = EnginePath::Host(cwd.into_inner());
         }
         let template = template.map_or(launched, Arc::from);
-        let booted = Origin::Recipe(recipe.clone().with_console(self.owns_console()));
-        let fresh = match IdentityTransport::make(Arc::clone(runtime), installer, &booted) {
-            Ok(transport) => UninstalledEngine::from(transport),
-            Err(cause) => {
+        let fresh = match launch.location.make(Origin::Recipe(
+            recipe.clone().with_console(self.owns_console()),
+        )) {
+            Ok(fresh) => fresh,
+            Err(unbooted) => {
                 return RebindOutcome::Failed(format!(
                     "could not start the shell under its new grants: {}",
-                    cause.plain()
+                    Error::from(unbooted).plain()
                 ));
             }
         };
         // Only a root is rebound (`Host::rebind_engine`), and a root returns as its launch says.
-        let launch = &fleet.launch;
         let system = match launch.prompt_for(
             &template,
             &fresh,
@@ -228,32 +236,23 @@ impl Agent {
         ) {
             Ok(system) => system,
             Err(lost) => {
-                if self.abandon(fresh).is_some() {
-                    self.lose(Loss::Uncertified);
-                    return self.ended();
-                }
                 return RebindOutcome::Failed(format!(
                     "the restarted shell could not report its grants: {lost}"
                 ));
             }
         };
         if let Err(why) = self.body.log.set_system(system) {
-            let why = why.to_string();
-            return RebindOutcome::LogRefused(match self.abandon(fresh) {
-                Some(failure) => format!("{why}; {failure}"),
-                None => why,
-            });
+            return RebindOutcome::LogRefused(why.to_string());
         }
         self.dismiss_helpers();
-        let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
-        self.retire(outgoing);
         if !self.body.failures.is_empty() {
-            self.abandon(fresh);
             self.lose(Loss::Uncertified);
             return self.ended();
         }
-        self.install(fresh.into_installed(), generation + 1);
-        *fleet.launch.recipe.lock_ignore_poison() = Recipe {
+        if self.swap_engine(fresh, Loss::Uncertified).is_err() {
+            return self.ended();
+        }
+        *launch.recipe.lock_ignore_poison() = Recipe {
             template,
             engine: recipe,
         };
@@ -261,46 +260,22 @@ impl Agent {
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), String> {
-        let EngineState::Live { generation, .. } = self.state else {
+        let EngineState::Live { .. } = self.state else {
             return Err(ENGINE_ENDED.into());
         };
         self.body
             .log
             .prepare_clear()
             .map_err(|why| why.to_string())?;
-        let fresh = match self.fleet.launch.location.make(self.replacement()) {
-            Ok(fresh) => fresh,
-            Err(BootFailure {
-                cause,
-                uncertified: None,
-            }) => return Err(Error::from(cause).plain()),
-            Err(BootFailure {
-                cause,
-                uncertified: Some(why),
-            }) => {
-                let failure = self.body.record_unused(&why);
-                self.lose(Loss::Uncertified);
-                return Err(format!("{}\n{failure}", Error::from(cause).plain()));
-            }
-        };
+        let fresh = self
+            .fleet
+            .launch
+            .location
+            .make(self.replacement())
+            .map_err(|unbooted| Error::from(unbooted).plain())?;
         self.dismiss_helpers();
-        if let Err(why) = self.body.log.clear() {
-            let why = why.to_string();
-            return Err(match self.abandon(fresh) {
-                Some(failure) => {
-                    self.lose(Loss::Uncertified);
-                    format!("{why}; {failure}")
-                }
-                None => why,
-            });
-        }
-        let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
-        if let Some(failure) = self.retire(outgoing) {
-            self.abandon(fresh);
-            self.lose(Loss::Uncertified);
-            return Err(failure);
-        }
-        self.install(fresh.into_installed(), generation + 1);
+        self.body.log.clear().map_err(|why| why.to_string())?;
+        self.swap_engine(fresh, Loss::Uncertified)?;
         self.body.pins.clear();
         #[allow(
             clippy::redundant_closure_for_method_calls,

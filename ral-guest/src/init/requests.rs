@@ -87,8 +87,8 @@ fn converse(mut wire: File, engines: &Engines, halt: impl FnOnce()) {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
 
     use guest_abi::init::{Answer, NotReaped, Serial, read_answer, write_request};
 
@@ -98,23 +98,18 @@ mod tests {
     #[test]
     fn converse_answers_reap_and_honours_one_way_halt() {
         let (mut host, guest) = UnixStream::pair().unwrap();
-        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut halted = false;
-            converse(File::from(OwnedFd::from(guest)), &new_engines(), || {
-                halted = true;
-            });
-            halted
-        });
-
         write_request(&mut host, &Request::Reap(Serial(0))).unwrap();
+        write_request(&mut host, &Request::Halt).unwrap();
+        host.shutdown(Shutdown::Write).unwrap();
+        let mut halted = false;
+        converse(File::from(OwnedFd::from(guest)), &new_engines(), || {
+            halted = true;
+        });
+        assert!(halted);
         assert_eq!(
             read_answer(&mut host).unwrap(),
             Answer::NotReaped(NotReaped::Unknown(Serial(0)))
         );
-        write_request(&mut host, &Request::Halt).unwrap();
-        assert!(server.join().unwrap());
-
         let mut trailing = Vec::new();
         host.read_to_end(&mut trailing).unwrap();
         assert!(trailing.is_empty(), "Request::Halt sends no answer frame");

@@ -104,50 +104,6 @@ fn an_ended_life_takes_nothing_and_announces_no_idle_state() {
 }
 
 #[test]
-fn a_severed_engine_at_rest_stays_live_and_is_replaced_on_the_next_turn() {
-    let mut session = Agent::for_test("system").unwrap();
-    set_provider(
-        &mut session,
-        scripted("test-model", Script::new().then(Reply::text("recovered"))),
-    );
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    session.engine().transport().sever(cause.clone());
-    assert!(
-        session.handle().is_live(),
-        "severance is unbound from the agent's life"
-    );
-    let (emit, rx) = emitter(&session);
-    session.handle().steer("go".into(), None).unwrap();
-    let _ = session
-        .handle()
-        .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close));
-    let _teardown = session.run(&emit);
-    let records = crate::bus::drain_records(&rx);
-    assert_eq!(
-        records
-            .iter()
-            .filter(|record| matches!(record,
-                Record::Forensic(Forensic::EngineReplacing { cause: recorded }) if recorded == &cause
-            ))
-            .count(),
-        1
-    );
-    assert!(
-        !records
-            .iter()
-            .any(|record| matches!(record, Record::Forensic(Forensic::EngineSevered { .. })))
-    );
-    assert!(records.iter().any(|record| matches!(
-        record,
-        Record::Transcript(crate::record::Transcript::Steering {
-            voice: crate::record::Voice::Harness,
-            text,
-            ..
-        }) if text.contains("lost between commands")
-    )));
-}
-
-#[test]
 fn failed_mandatory_repair_ends_the_child_not_its_parent() {
     let parent = Agent::for_test("system").unwrap();
     let mut child = parent.fresh_child().unwrap();

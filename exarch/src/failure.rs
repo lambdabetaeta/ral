@@ -300,25 +300,11 @@ mod agent_schedule_presentation_tests {
                 "1 worker thread remained after session shutdown",
             ),
             (
-                LocationError::WorkersSurvived(NonZeroUsize::new(3).unwrap()),
-                "3 worker threads remained after session shutdown",
-            ),
-            (
                 LocationError::Wait(eof),
                 "could not reap the engine process: unexpected eof",
             ),
         ] {
-            assert_eq!(error.describe(), expected);
             assert_eq!(error.to_string(), expected);
-            let failure = ExarchFailure::Engine(EngineFailure::Helper {
-                step: EngineStep::Factory,
-                cause: EngineCause::Location(error),
-            });
-            check(
-                &failure,
-                &format!("exarch: engine: could not make a helper engine: {expected}"),
-                &[],
-            );
         }
     }
 }

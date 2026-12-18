@@ -336,7 +336,6 @@ mod tests {
 
     #[test]
     fn a_grant_stack_round_trips() {
-        use super::super::lattice::Meet as _;
         let nowhere = crate::test_helper::Tree::nowhere();
         let secret = FrozenPath::from_surface(&nowhere.at("/both/secret"));
         let populated = GrantStack::of_chain(vec![GrantLayer {
@@ -347,18 +346,12 @@ mod tests {
             )),
             ..GrantLayer::root()
         }]);
-        let multi_chain = populated
-            .clone()
-            .meet(GrantStack::of_chain(vec![GrantLayer {
-                net: Some(Net::Offline),
-                ..GrantLayer::root()
-            }]));
-        for stack in [
-            GrantStack::default(),
-            GrantStack::root(),
-            populated,
-            multi_chain,
-        ] {
+        let offline = GrantLayer {
+            net: Some(Net::Offline),
+            ..GrantLayer::root()
+        };
+        let chains = populated.clone().meet(GrantStack::of_chain(vec![offline]));
+        for stack in [GrantStack::root(), populated, chains] {
             assert_eq!(
                 json::from_slice::<GrantStack>(&json::to_vec(&stack).unwrap()).unwrap(),
                 stack

@@ -167,7 +167,7 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
 
 #[test]
 fn resume_reapplies_recorded_sealed_grants_on_every_reopened_root() {
-    let (_tmp, files, ceiling) = two_dirs();
+    let (_tmp, files) = two_dirs();
     let parent = Agent::for_test("system").unwrap();
     let sealed = |name: &str, file: &std::path::PathBuf| {
         let grant = format!(
@@ -180,7 +180,7 @@ fn resume_reapplies_recorded_sealed_grants_on_every_reopened_root() {
     let dir = tmp("resume-sealed-grants");
     let sessions = dir.make_dir("sessions").unwrap();
     for (id, name, file) in [(0, "main", &files[0]), (1, "second", &files[1])] {
-        let (log, _, _, _) = AgentLog::create(
+        AgentLog::create(
             &sessions,
             AgentId::new(id),
             crate::record::Opening {
@@ -194,19 +194,11 @@ fn resume_reapplies_recorded_sealed_grants_on_every_reopened_root() {
             },
         )
         .unwrap();
-        drop(log);
     }
 
     let mut reopened = Agent::resume(
         launch_config(&dir, 0),
-        LaunchEngine::Identity {
-            scratch: Arc::new(
-                Scratch::for_test(crate::app::EXARCH, "resume-sealed-grants").unwrap(),
-            ),
-            cwd: ral_core::host::cwd().unwrap(),
-            grants: ceiling,
-            terminal: ral_core::io::terminal::TerminalState::default(),
-        },
+        identity_engine("resume-sealed-grants"),
         &scripted("new-model", Script::new()),
     )
     .unwrap();

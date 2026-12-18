@@ -38,7 +38,7 @@ The graph is a DAG ([[invariants/exarch-is-a-dag|exarch-is-a-dag]]). `failure` i
 - `signals.rs`: the cancel chain over ral's handlers ([[internals/signals-and-gestures|signals-and-gestures]]).
 - `config.rs`: `config.ral` loading, evaluated under a deny-all grant via `evaluate_closed` (preserving full `LoadError::plain()` compiler diagnostics on failure; [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]); `disk_warn_bytes`.
 - `net_policy.rs` and `net_policy/default-policy.ral`: the guest's destination allowlist ([[design/egress|egress]]); `for_base` is offline under `confined`.
-- `site.rs`: the crate's `Silent` typed-site enum ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]). `latch.rs`: `Latch`, a once-per-excursion rung counter. `clock.rs`: time as exarch words it. `test_helper.rs` (tests and `test-util`): `FakeFactory`, a wire location whose `Guest` spawns a real engine on a local socket, closes, or refuses, counting dials and reaps.
+- `site.rs`: the crate's `Silent` typed-site enum ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]). `latch.rs`: `Latch`, a once-per-excursion rung counter. `clock.rs`: time as exarch words it. `test_helper.rs` (tests and `test-util`): `FakeFactory`, a wire location whose `Guest` spawns a real engine on a local socket, spawns one no reap certifies (`Lingers`), closes, or refuses, counting dials and reaps.
 
 ## Prompt
 

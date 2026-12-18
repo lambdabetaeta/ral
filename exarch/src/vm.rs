@@ -428,7 +428,7 @@ impl Guest {
             Ok(host) => host,
             Err(why) => {
                 let why = start_failed(&factory, &why);
-                // `Host::found` already reaped and dropped `first` before returning `Err`.
+                // `Host::found` dropped `first`; guest PID 1 buries it at its wire's EOF.
                 let unrecovered = recover(factory).and_then(|machine| halt(machine).err());
                 return Err(amid(why, unrecovered));
             }
@@ -577,7 +577,6 @@ mod tests {
     use crate::port::Ended;
     use crate::provider::scripted::{Reply, Script};
     use guest_abi::init::{read_request, write_answer};
-    use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -601,13 +600,12 @@ mod tests {
         Ok((guest, std::os::windows::io::OwnedSocket::from(host)))
     }
 
-    /// Its `n`th engine dial announces `Serial(n)`; guest init answers a reap from
-    /// `init_answers`, else `Reaped`. Clones share what they observe.
+    /// Its `n`th engine dial announces `Serial(n)`; guest init answers every
+    /// reap `Reaped`. Clones share what they observe.
     #[derive(Clone, Default)]
     struct FakeMachine {
         dials: Arc<AtomicU64>,
         guest_ends: Arc<Mutex<Vec<GuestEnd>>>,
-        init_answers: Arc<Mutex<BTreeMap<Serial, Answer>>>,
         reap_requests: Arc<Mutex<Vec<Serial>>>,
         shutdown: Arc<AtomicBool>,
     }
@@ -625,17 +623,11 @@ mod tests {
                 return Err(DialError::Unanswered { port });
             }
             let (mut guest, host) = local_pair().map_err(DialError::Io)?;
-            let answers = Arc::clone(&self.init_answers);
             let requests = Arc::clone(&self.reap_requests);
             std::thread::spawn(move || {
                 if let Ok(Request::Reap(serial)) = read_request(&mut guest) {
                     requests.lock_ignore_poison().push(serial);
-                    let answer = answers
-                        .lock_ignore_poison()
-                        .get(&serial)
-                        .cloned()
-                        .unwrap_or(Answer::Reaped);
-                    let _ = write_answer(&mut guest, &answer);
+                    let _ = write_answer(&mut guest, &Answer::Reaped);
                 }
             });
             Ok(host)
@@ -756,48 +748,38 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// A start whose control wire closes, before or after its prologue, ends the machine,
-    /// reaping the root only if it was announced.
+    /// A start whose control wire closes after its prologue releases the factory
+    /// and ends the machine.
     #[test]
-    fn start_failure_reaps_an_announced_root_and_shuts_down_the_machine() {
-        for prologue in [None, Some(Serial(0))] {
-            let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
-            let machine = FakeMachine::default();
-            let (mut control_peer, control) = local_pair().expect("control wire");
-            if let Some(serial) = prologue {
-                serial
-                    .write_prologue(&mut control_peer)
-                    .expect("control prologue");
-            }
-            drop(control_peer);
-            let (_net_peer, net) = local_pair().expect("network wire");
-            let booted = Booted {
-                machine: Box::new(machine.clone()),
-                wires: vm_manager::Wires { control, net },
-            };
-            let provider = Arc::new(Provider::scripted(
-                "test-model",
-                Script::new().then(Reply::text("done")),
-            ));
-            let net = netgate::Config {
-                policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
-                audit: netgate::AuditLog::open(
-                    run_dir.make_dir("network").expect("audit directory"),
-                )
+    fn start_failure_shuts_down_the_booted_machine() {
+        let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
+        let machine = FakeMachine::default();
+        let (mut control_peer, control) = local_pair().expect("control wire");
+        Serial(0)
+            .write_prologue(&mut control_peer)
+            .expect("control prologue");
+        drop(control_peer);
+        let (_net_peer, net) = local_pair().expect("network wire");
+        let booted = Booted {
+            machine: Box::new(machine.clone()),
+            wires: vm_manager::Wires { control, net },
+        };
+        let provider = Arc::new(Provider::scripted(
+            "test-model",
+            Script::new().then(Reply::text("done")),
+        ));
+        let net = netgate::Config {
+            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
+            audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
                 .expect("audit ledger"),
-                dialer: Arc::new(netgate::System),
-            };
-            let unused = FOValue::String {
-                value: "unused".into(),
-            };
-            let config = LaunchConfig::for_test(&run_dir);
-            assert!(Guest::start(booted, config, unused, provider, net, []).is_err());
-            assert_eq!(
-                *machine.reap_requests.lock_ignore_poison(),
-                prologue.as_slice()
-            );
-            assert!(machine.shutdown.load(Ordering::SeqCst));
-        }
+            dialer: Arc::new(netgate::System),
+        };
+        let unused = FOValue::String {
+            value: "unused".into(),
+        };
+        let config = LaunchConfig::for_test(&run_dir);
+        assert!(Guest::start(booted, config, unused, provider, net, []).is_err());
+        assert!(machine.shutdown.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -840,34 +822,6 @@ mod tests {
         let mut buf = [0u8; 3];
         host.read_exact(&mut buf).expect("the host reads it");
         assert_eq!(&buf, b"ack");
-    }
-
-    #[test]
-    fn guest_reaper_surfaces_every_not_reaped_refusal() {
-        let machine = FakeMachine::default();
-        machine.init_answers.lock_ignore_poison().extend([
-            (Serial(1), Answer::NotReaped(NotReaped::Unknown(Serial(1)))),
-            (Serial(2), Answer::NotReaped(NotReaped::TimedOut)),
-            (
-                Serial(3),
-                Answer::NotReaped(NotReaped::Remnants("pid 42".into())),
-            ),
-        ]);
-        let factory = MachineFactory::new(Box::new(machine));
-
-        for expected in [
-            LocationError::NotReaped(ReapRefusal::Unknown(1)),
-            LocationError::NotReaped(ReapRefusal::TimedOut),
-            LocationError::NotReaped(ReapRefusal::Remnants("pid 42".into())),
-        ] {
-            let Dialled { reaper, .. } = factory.engine().expect("the fake machine dials");
-            assert_eq!(reaper.reap(), Err(expected));
-        }
-
-        assert!(
-            recover(factory).is_some(),
-            "dropped reapers leave the machine unique"
-        );
     }
 
     fn folder(at: &Path) -> Folder {

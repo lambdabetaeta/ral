@@ -37,7 +37,7 @@ fn parent_bytes() -> Marshalled {
 #[test]
 fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
     let factory = FakeFactory::new(Guest::Closes);
-    with_wire_desk(factory.clone(), |desk, _fleet, _agent| {
+    with_wire_desk(factory, |desk, _fleet, _agent| {
         let err = desk
             .ask(start_req(parent_bytes(), "go", "unattached"))
             .expect_err("an engine that never attached must be refused");
@@ -52,11 +52,6 @@ fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
             host.message()
         );
         assert!(host.advice().is_empty(), "got: {:?}", host.advice());
-        assert_eq!(
-            factory.reaped(),
-            1,
-            "an engine that closed before attaching is reaped immediately"
-        );
         assert_eq!(
             summary(&desk.call.handle, &desk.call.fleet).live,
             0,
@@ -108,8 +103,7 @@ fn a_marshalled_parent_reaches_the_child_engine() {
             .launch
             .location
             .make(ral_core::protocol::Origin::Child(parent.clone()))
-            .expect("a marshalled parent makes a child engine")
-            .into_installed();
+            .expect("a marshalled parent makes a child engine");
         assert_eq!(
             child
                 .read(|t| t.env_var("PARENT_MARK"))

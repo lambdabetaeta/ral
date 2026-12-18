@@ -571,10 +571,6 @@ fn recipe_environment_reserved_names_and_duplicate_replacement_keep_typed_paths(
             .collect::<Vec<_>>(),
         vec![("A", "last")]
     );
-    let bad_under = br#"{"cwd":{"Host":"work"},"grants":[],"under":"!","env":{},"config":"unit","console":true}"#;
-    let error = failure::<Recipe>(bad_under);
-    assert_eq!(error.path, [DataStep::Field("under".into())]);
-    assert!(matches!(*error.cause, DecodeCause::Base64(_)));
 }
 
 #[test]

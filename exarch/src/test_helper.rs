@@ -17,6 +17,8 @@ type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 pub enum Guest {
     /// A re-exec'd `--engine` child, as the guest daemon spawns one.
     Spawns,
+    /// As `Spawns`, but no reap of it certifies.
+    Lingers,
     /// Nobody: an engine that died at birth.
     Closes,
     /// No engine could be made.
@@ -24,11 +26,9 @@ pub enum Guest {
 }
 
 /// A [`Factory`] standing in for the guest daemon. It counts dials and
-/// reaps; its reaps kill the child and certify, unless it is
-/// [`FakeFactory::uncertified`].
+/// reaps; its reaps kill the child and certify, unless it [`Guest::Lingers`].
 pub struct FakeFactory {
     guest: Guest,
-    certifies: bool,
     dials: AtomicUsize,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -37,19 +37,8 @@ pub struct FakeFactory {
 impl FakeFactory {
     #[must_use]
     pub fn new(guest: Guest) -> Arc<Self> {
-        Self::with(guest, true)
-    }
-
-    /// A factory whose reaps never certify.
-    #[must_use]
-    pub fn uncertified(guest: Guest) -> Arc<Self> {
-        Self::with(guest, false)
-    }
-
-    fn with(guest: Guest, certifies: bool) -> Arc<Self> {
         Arc::new(Self {
             guest,
-            certifies,
             dials: AtomicUsize::new(0),
             reaps: Arc::default(),
             before_reap: Arc::default(),
@@ -79,12 +68,13 @@ impl Factory for FakeFactory {
         let (stream, guest) = UnixStream::pair().map_err(|e| {
             LocationError::Dial(EngineFactoryFailure::Io(ral_core::io::failure(&e)))
         })?;
-        let child = matches!(self.guest, Guest::Spawns).then(|| spawn_engine_on(&guest));
+        let child =
+            matches!(self.guest, Guest::Spawns | Guest::Lingers).then(|| spawn_engine_on(&guest));
         Ok(Dialled {
             stream,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
-                certifies: self.certifies,
+                certifies: !matches!(self.guest, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
             }),

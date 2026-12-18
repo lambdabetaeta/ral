@@ -148,14 +148,11 @@ mod tests {
     #[test]
     fn every_boundary_in_repl_and_batch_returns_data() {
         let dir = tempfile::tempdir().unwrap();
+        let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
         for installer in &INSTALLERS {
             let spec = EngineSpec::new(installer.tag, EnginePath::Host(dir.path().to_owned()));
             let runtime = (installer.runtime)(&spec).unwrap();
-            let shell = ral_core::Shell::fresh(
-                runtime.into(),
-                CwdPath::new(dir.path().to_owned()).unwrap(),
-                true,
-            );
+            let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in shell.builtin_names() {
                 let entry = shell
                     .lookup_builtin(name)
@@ -177,14 +174,11 @@ mod tests {
     fn hook_natives_are_no_names() {
         let dir = tempfile::tempdir().unwrap();
         let recipe = Recipe::new(EnginePath::Host(dir.path().to_owned()));
+        let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
         for installer in &INSTALLERS {
             let spec = EngineSpec::new(installer.tag, recipe.cwd.clone());
             let runtime = (installer.runtime)(&spec).unwrap();
-            let shell = ral_core::Shell::fresh(
-                runtime.into(),
-                CwdPath::new(dir.path().to_owned()).unwrap(),
-                true,
-            );
+            let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in ["_ral-boot", "_external-editor"] {
                 assert!(
                     shell.lookup_builtin(name).is_none(),

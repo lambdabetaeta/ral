@@ -1,7 +1,6 @@
 //! Every agent attends on its own, joined thread.
 
 use crate::agent::build::Parent;
-use crate::agent::location::BootFailure;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::{Agent, AgentHandle};
 use crate::bus::{Emitter, Input, WORKER_PANIC_PREFIX, panic_msg};
@@ -146,28 +145,12 @@ pub(crate) fn human_child(
         .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
         .map_err(|error| error.to_string())?;
     let recipe = session.fleet.launch.recipe();
-    let engine = match session
+    let engine = session
         .fleet
         .launch
         .location
         .make(Origin::Recipe(recipe.engine.with_console(true)))
-    {
-        Ok(engine) => engine,
-        Err(BootFailure {
-            cause,
-            uncertified: None,
-        }) => return Err(Error::from(cause).to_string()),
-        Err(BootFailure {
-            cause,
-            uncertified: Some(why),
-        }) => {
-            return Err(format!(
-                "{}\n{}",
-                Error::from(cause),
-                session.body.record_unused(&why)
-            ));
-        }
-    };
+        .map_err(|unbooted| Error::from(unbooted).to_string())?;
     let inherited = (memory == Memory::Mnemon).then(|| session.body.log.inherited_context());
     let root = Agent::born(
         &session.fleet,

@@ -321,10 +321,6 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     assert_eq!(BOOTS.get(), boots + 1, "a prepared engine was booted");
     BOOT_ROOTS.with_borrow(|roots| {
         assert!(
-            roots.last().unwrap().is_cancelled(),
-            "the discarded prepared engine was ended"
-        );
-        assert!(
             !roots[roots.len() - 2].is_cancelled(),
             "the outgoing engine is still owned"
         );
@@ -336,22 +332,6 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     assert_eq!(agent.teardown().failures, [] as [String; 0]);
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
     assert_eq!(agent.teardown().failures, [] as [String; 0]);
-}
-
-#[test]
-fn clear_reboots_a_marshalled_child_engine_under_its_recorded_narrowings() {
-    let (_tmp, files, _) = two_dirs();
-    let parent = Agent::for_test("system").unwrap();
-    let grant = format!(
-        "`restrict [fs: [read: [`absolute '{}']]]",
-        ral_core::path::shown(&files[0])
-    );
-    let mut child = marshalled_child(&parent, "marshalled", &grant);
-    child.clear().unwrap();
-    assert_eq!(child.generation(), 1);
-    assert!(view_text(&mut child, &files[0]).unwrap().contains("alpha"));
-    let denied = view_text(&mut child, &files[1]).unwrap_err();
-    assert!(denied.contains("does not allow read access"), "{denied}");
 }
 
 #[test]
@@ -714,23 +694,18 @@ fn clear_in_one_root_leaves_another_roots_queued_report_alone() {
 }
 
 #[cfg(unix)]
-fn wire_trunk(first: Dialled, factory: Arc<FakeFactory>) -> (Agent, Arc<Scratch>) {
-    Agent::wire_for_test(
+#[test]
+fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
+    let factory = FakeFactory::new(Guest::Spawns);
+    let (mut agent, _scratch) = Agent::wire_for_test(
         TestLaunch {
             returns: false,
             fuel: 0,
             ..TestLaunch::new("system")
         },
-        first,
-        factory,
-    )
-}
-
-#[cfg(unix)]
-#[test]
-fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
-    let factory = FakeFactory::new(Guest::Spawns);
-    let (mut agent, _scratch) = wire_trunk(factory.engine().unwrap(), factory.clone());
+        factory.engine().unwrap(),
+        factory.clone(),
+    );
     close_exchange(&mut agent, "old", "reply");
 
     agent.clear().unwrap();
@@ -745,58 +720,5 @@ fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
         !check.failed && check.text.contains("VALUE:\n2"),
         "{}",
         check.text
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn clear_records_both_teardown_failures_and_breaks_command_loop_when_both_outgoing_and_fresh_fail()
-{
-    let outgoing = FakeFactory::uncertified(Guest::Spawns);
-    let fresh = FakeFactory::uncertified(Guest::Spawns);
-    let (mut agent, _scratch) = wire_trunk(outgoing.engine().unwrap(), fresh.clone());
-    let record = agent.log_dir().path().join(RECORD);
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    agent.couple(&emit);
-
-    assert!(agent.rewrite(&crate::bus::Rewrite::Clear, &emit).is_break());
-    assert!(!agent.handle().is_live());
-    assert_eq!(outgoing.reaped(), 1);
-    assert_eq!(fresh.reaped(), 1, "the fresh engine is retired");
-
-    let teardown = agent.teardown();
-    assert_eq!(teardown.failures.len(), 2, "{:?}", teardown.failures);
-    assert!(teardown.failures[0].contains("ended without certified engine teardown"));
-    assert!(teardown.failures[1].contains("an unused engine could not be certified stopped"));
-    assert_eq!(outgoing.reaped(), 1, "a lost engine is not reaped twice");
-    drop(agent);
-    assert_eq!(
-        forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. })),
-        2
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn clear_with_uncertified_candidate_reap_on_boot_failure_records_failure_and_breaks() {
-    let candidates = FakeFactory::uncertified(Guest::Closes);
-    let (mut agent, _scratch) = wire_trunk(
-        FakeFactory::new(Guest::Spawns).engine().unwrap(),
-        candidates.clone(),
-    );
-    let record = agent.log_dir().path().join(RECORD);
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    agent.couple(&emit);
-
-    assert!(agent.rewrite(&crate::bus::Rewrite::Clear, &emit).is_break());
-    assert!(!agent.handle().is_live());
-    assert_eq!(candidates.reaped(), 1);
-    let teardown = agent.teardown();
-    assert_eq!(teardown.failures.len(), 1);
-    assert!(teardown.failures[0].contains("could not be certified"));
-    drop(agent);
-    assert_eq!(
-        forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. })),
-        1
     );
 }

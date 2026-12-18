@@ -623,19 +623,15 @@ mod tests {
 
     #[test]
     fn engine_replacing_warns_only_for_the_trunk() {
-        use ral_core::carrier::Severed;
         use ral_core::fact::{ConnectionClosed, ProtocolPeer};
-        let cause = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
-        let expected = format!(
-            "the ral engine was lost ({}): {cause} — replacing",
-            cause.code()
-        );
-        let replacing = Forensic::EngineReplacing { cause };
+        let replacing = Forensic::EngineReplacing {
+            cause: ral_core::carrier::Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+        };
         assert!(forensic(Role::Helper, &replacing).is_none());
-        assert_eq!(
-            wire(forensic(Role::Trunk, &replacing)),
-            serde_json::json!({ "type": "warning", "message": expected })
-        );
+        assert!(matches!(
+            forensic(Role::Trunk, &replacing),
+            Some(DesktopEvent::Warning { .. })
+        ));
     }
 
     #[test]

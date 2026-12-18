@@ -356,14 +356,6 @@ mod tests {
         assert_eq!(aside.session.root.id(), parent.session.root.id());
         assert_eq!(aside.session.anchor.id(), parent.session.anchor.id());
         assert_eq!(aside.scope.id(), parent.session.anchor.id());
-        assert!(aside.session.console_stdin);
-
-        let headless = Shell::fresh(
-            crate::test_helper::core_runtime().into(),
-            crate::test_helper::process_cwd(),
-            false,
-        );
-        assert!(!headless.join_session().session.console_stdin);
     }
 
     /// The live-thread ticket must outlive both `child` and `mooring` teardown

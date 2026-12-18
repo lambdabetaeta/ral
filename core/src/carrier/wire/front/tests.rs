@@ -608,46 +608,32 @@ fn transport_drop_latches_typed_drop_even_before_the_late_reader_exits() {
 }
 
 #[test]
-fn dispatch_to_report_classifies_pre_existing_severance_as_not_sent_and_mid_run_eof_as_in_flight() {
-    use crate::carrier::dispatch_to_report;
-
-    // 1. Pre-existing severance: `NotSent`, and nothing is written onto the wire.
+fn dispatch_to_report_tells_not_sent_from_in_flight() {
+    let dispatch = |transport: &WireTransport| {
+        crate::carrier::dispatch_to_report(
+            transport,
+            Run::captured("1", SourceOrigin::named("<test>")),
+            Arc::new(()),
+            None,
+        )
+    };
+    // A standing severance: nothing is written onto the wire.
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     let pre = Severed::Closed(ConnectionClosed::TransportDropped);
     transport.sever(pre.clone());
-    assert_eq!(
-        dispatch_to_report(
-            &transport,
-            Run::captured("1", SourceOrigin::named("<test>")),
-            Arc::new(()),
-            None,
-        ),
-        Err(DispatchLoss::NotSent(pre))
-    );
+    assert_eq!(dispatch(&transport), Err(DispatchLoss::NotSent(pre)));
     let mut peer = WireChannel::from_stream(back);
     assert!(peer.read_frame().unwrap().is_none());
 
-    // 2. Peer closes after receiving `Frame::Dispatch`: `InFlight`.
-    let (front2, back2) = UnixStream::pair().unwrap();
-    let transport2 = WireTransport::adopt(front2, Liveness::default()).unwrap();
-    let peer_thread = std::thread::spawn(move || {
-        let mut ch = WireChannel::from_stream(back2);
-        assert!(matches!(
-            ch.read_frame().unwrap(),
-            Some(Frame::Dispatch(_, _))
-        ));
+    // The peer hangs up once the dispatch has crossed.
+    let (front, back) = UnixStream::pair().unwrap();
+    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    let peer = std::thread::spawn(move || {
+        let frame = WireChannel::from_stream(back).read_frame().unwrap();
+        assert!(matches!(frame, Some(Frame::Dispatch(_, _))));
     });
-    assert_eq!(
-        dispatch_to_report(
-            &transport2,
-            Run::captured("1", SourceOrigin::named("<test>")),
-            Arc::new(()),
-            None,
-        ),
-        Err(DispatchLoss::InFlight(Severed::Closed(
-            ConnectionClosed::Eof(ProtocolPeer::Engine)
-        )))
-    );
-    peer_thread.join().unwrap();
+    let eof = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));
+    peer.join().unwrap();
 }

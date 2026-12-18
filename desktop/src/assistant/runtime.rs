@@ -270,13 +270,9 @@ mod tests {
     #[test]
     fn ended_rebind_outcome_maps_to_unmade_ended_without_marking_shell_restarted() {
         let mut restarted = false;
-        let ended = apply_rebind_outcome(
-            Ok(RebindOutcome::Ended {
-                teardown_failures: vec!["worker survived".into()],
-            }),
-            GrantStack::default(),
-            &mut restarted,
-        );
+        let teardown_failures = vec!["worker survived".into()];
+        let outcome = Ok(RebindOutcome::Ended { teardown_failures });
+        let ended = apply_rebind_outcome(outcome, GrantStack::default(), &mut restarted);
         assert!(
             !restarted,
             "an uncertified retirement installs no restarted shell"
@@ -288,11 +284,5 @@ mod tests {
                 ..
             }) if why == "worker survived"
         ));
-        let rebound = apply_rebind_outcome(
-            Ok(RebindOutcome::Rebound),
-            GrantStack::default(),
-            &mut restarted,
-        );
-        assert!(rebound.is_ok() && restarted);
     }
 }

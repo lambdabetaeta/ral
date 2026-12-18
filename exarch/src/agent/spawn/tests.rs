@@ -49,15 +49,15 @@ fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
         ),
     );
     let engine = Arc::clone(child.engine().identity());
-    let log = child.log_dir().path().join(RECORD);
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, parent.id());
     let helper = launch_child(&mut parent, child, Some("work".into()), &emit);
     wait_until("helper did not start work", || {
         helper.status().unwrap().job.is_some()
     });
-    ral_core::carrier::Transport::sever(&*engine, cause.clone());
+    engine.sever(Severed::Closed(
+        ral_core::fact::ConnectionClosed::TransportDropped,
+    ));
     let _ = engine.end();
     assert!(matches!(
         next_input(&parent),
@@ -70,19 +70,6 @@ fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
     helper.end();
     assert!(matches!(parent.mailbox.next(parent.rest()), Next::Gone(id) if id == helper.id()));
     assert_eq!(parent.body.nursery.join(helper.id()), Vec::<String>::new());
-    let records = read_records(&log).unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|record| matches!(record, Record::Forensic(Forensic::EngineReplacing { cause: recorded }) if recorded == &cause))
-            .count(),
-        1
-    );
-    assert!(
-        !records
-            .iter()
-            .any(|record| matches!(record, Record::Forensic(Forensic::EngineSevered { .. })))
-    );
 }
 
 #[test]

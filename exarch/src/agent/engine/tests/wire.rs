@@ -1,7 +1,6 @@
 use super::super::*;
-use crate::agent::Agent;
 use crate::agent::desk::{Call, ExarchDesk, RunHost};
-use crate::agent::{Dialled, Factory as _};
+use crate::agent::{Agent, Factory as _};
 use crate::bus::{Admission, AgentMailbox, Drained, Emitter, Input};
 use crate::shell_eval::surface::SurfaceApplier;
 use crate::test_helper::{FakeFactory, Guest};
@@ -9,21 +8,17 @@ use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, DurableRoot};
-use ral_core::protocol::channel::Liveness;
 use ral_core::protocol::{Ran, Report};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn wire_engine(liveness: Liveness) -> Engine {
-    let Dialled { stream, reaper } = FakeFactory::new(Guest::Spawns).engine().unwrap();
+fn wire_engine() -> Engine {
     let (spec, recipe) = crate::boot::test_attach();
-    UninstalledEngine::wire(
-        ral_core::carrier::WireTransport::adopt(stream, liveness).unwrap(),
-        reaper,
+    crate::agent::location::attach(
+        FakeFactory::new(Guest::Spawns).engine().unwrap(),
         ral_core::protocol::Attach::recipe(spec, recipe),
     )
-    .unwrap_or_else(|(lost, _)| panic!("a freshly spawned engine attaches: {lost}"))
-    .into_installed()
+    .unwrap_or_else(|unbooted| panic!("a freshly spawned engine attaches: {unbooted:?}"))
 }
 
 fn with_wire_host<R>(
@@ -65,7 +60,7 @@ impl Host for SurfaceCollector {
 
 #[test]
 fn wire_engine_run_round_trips_and_surfaces_a_value() {
-    let engine = wire_engine(Liveness::default());
+    let engine = wire_engine();
 
     let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
     let report = ral_core::carrier::dispatch_to_report(
@@ -105,7 +100,7 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
 /// desk straight to `shell_eval::run_shell`'s closure, not to the engine.
 #[test]
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
-    let engine = wire_engine(Liveness::default());
+    let engine = wire_engine();
     let (emit, _rx) = crate::bus::dummy_emitter();
     let mut parent = Agent::for_test("system").unwrap();
     let report = with_wire_host(&mut parent, &emit, |host| {
@@ -137,7 +132,7 @@ fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
 /// A deferred worker batch crosses the wire with no dispatch in flight.
 #[test]
 fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
-    let engine = wire_engine(Liveness::default());
+    let engine = wire_engine();
     let id = crate::record::AgentId::new(0);
     let (log, mail, schedules, model) =
         crate::record::AgentLog::for_test(id, "test-model").unwrap();
@@ -200,7 +195,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
 #[test]
 fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
     const WAIT: Duration = Duration::from_secs(20);
-    let engine = wire_engine(Liveness::default());
+    let engine = wire_engine();
     let within = DurableRoot::default().child();
     let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
 

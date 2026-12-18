@@ -380,7 +380,7 @@ pub(crate) fn chat_trunk() -> Agent {
 
 /// An unlaunched child built from its parent's marshalled shell and narrowed grant.
 pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent {
-    use crate::agent::engine::UninstalledEngine;
+    use crate::agent::engine::Engine;
     use crate::enquiry::{Agents, Request, Start};
     use crate::record::Memory;
     use ral_core::data::FOValue;
@@ -391,7 +391,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
 
     struct Capture {
         fleet: Arc<Fleet>,
-        child: std::sync::Mutex<Option<(UninstalledEngine, Memory)>>,
+        child: std::sync::Mutex<Option<(Engine, Memory)>>,
     }
 
     impl ral_core::carrier::Host for Capture {
@@ -465,7 +465,7 @@ pub(crate) fn human_child(
         .make(ral_core::protocol::Origin::Recipe(
             recipe.engine.with_console(true),
         ))
-        .map_err(|failure| ral_core::error::Error::from(failure.cause).to_string())?;
+        .map_err(|unbooted| ral_core::error::Error::from(unbooted).to_string())?;
     Agent::born(
         &session.fleet,
         Parent::Human,

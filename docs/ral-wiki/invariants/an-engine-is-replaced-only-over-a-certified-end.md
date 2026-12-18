@@ -1,6 +1,6 @@
 # An engine is replaced only over a certified end
 
-**No engine of an agent boots after a loss, or is installed by `/clear` or a rebind, until the outgoing engine's location certifies that it and every process of its session have stopped; an end that cannot be certified ends the agent instead.**
+**No engine is installed in an agent, after a loss, by `/clear` or by a rebind, until the outgoing engine's location certifies that it and every process of its session have stopped; an end that cannot be certified ends the agent instead.**
 
 ## Why
 
@@ -8,9 +8,9 @@ Two engines of one agent would run its commands at once: the old engine's worker
 
 ## Where
 
-- `Agent::replace_engine` (through `successor`), `Agent::clear` and `Agent::rebind` end the outgoing engine before installing the next, and `Agent::lose` ends the agent when that end is uncertified (`exarch/src/agent/build/lifecycle.rs`).
-- `Engine::end` certifies through `IdentityTransport::end` (no worker survives the grace) or the location's `Reaper`; `UninstalledEngine` reaps an engine acquired and never installed (`exarch/src/agent/engine.rs`). `GuestReaper` asks guest PID 1 over `ports::INIT` (`exarch/src/vm.rs`), which answers `Reaped` only once the engine and its session are buried (`reap_serial`, `ral-guest/src/init/fleet.rs`).
-- Pinned by `uncertified_wire_reap_refuses_replacement_without_dialling_and_ends_cleanly` and `post_dial_birth_failures_discharge_uninstalled_engine_reaper` (`exarch/src/agent/build/tests.rs`), `clear_records_both_teardown_failures_and_breaks_command_loop_when_both_outgoing_and_fresh_fail` (`exarch/src/agent/build/tests/clear.rs`) and `reap_reports_remnants_and_timeouts` (`ral-guest/src/init/fleet.rs`).
+- `Agent::replace_engine`, `Agent::clear` and `Agent::rebind` install only through `Agent::swap_engine`, which retires the outgoing engine first and calls `Agent::lose` when that end is uncertified (`exarch/src/agent/build/lifecycle.rs`).
+- `Engine::end` certifies through `IdentityTransport::end` (no worker survives the grace) or the location's `Reaper` (`exarch/src/agent/engine.rs`). `GuestReaper` asks guest PID 1 over `ports::INIT` (`exarch/src/vm.rs`), which answers `Reaped` only once the engine and its session are buried (`reap_serial`, `ral-guest/src/init/fleet.rs`).
+- Pinned by `uncertified_wire_reap_refuses_replacement_and_ends_cleanly` (`exarch/src/agent/build/tests.rs`), `clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertified` (`exarch/src/agent/build/tests/clear.rs`) and `reap_reports_remnants_and_timeouts` (`ral-guest/src/init/fleet.rs`).
 
 ## See also
 

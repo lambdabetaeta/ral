@@ -1,15 +1,12 @@
 //! An agent's ral engine, in-process or over a wire.
 
-use crate::agent::{Body, Reaper};
+use crate::agent::Reaper;
 use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::Forensic;
 use crate::shell_eval::deferred_sink;
 use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport, WireTransport};
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFault, Reason};
-use ral_core::protocol::Attach;
-use std::ops::Deref;
 use std::sync::Arc;
 
 pub(crate) enum Engine {
@@ -71,100 +68,6 @@ impl Engine {
                 reaper.reap()
             }
         }
-    }
-}
-
-/// An engine made but not yet installed in an agent, ended if dropped.
-#[must_use = "an acquired engine must be installed into an agent or explicitly retired"]
-pub(crate) struct UninstalledEngine(Option<Engine>);
-
-impl UninstalledEngine {
-    pub(crate) fn new(engine: Engine) -> Self {
-        Self(Some(engine))
-    }
-
-    /// Attach `transport` under `attach`; a refused or lost attach hands the
-    /// engine back for retirement.
-    pub(crate) fn wire(
-        transport: WireTransport,
-        reaper: Box<dyn Reaper>,
-        attach: Attach,
-    ) -> Result<Self, (Severed, Self)> {
-        transport.attach(attach);
-        let attached = transport.await_attached();
-        let engine = Self::new(Engine::Wire {
-            transport: Box::new(transport),
-            reaper,
-        });
-        match attached {
-            Ok(()) => Ok(engine),
-            Err(lost) => Err((lost, engine)),
-        }
-    }
-
-    pub(crate) fn into_installed(mut self) -> Engine {
-        self.0
-            .take()
-            .expect("UninstalledEngine must be consumed once")
-    }
-
-    pub(crate) fn retire(mut self) -> Result<(), LocationError> {
-        self.0
-            .take()
-            .expect("UninstalledEngine must be consumed once")
-            .end()
-    }
-
-    /// Retire this engine unused: the line for an end that could not be certified.
-    pub(crate) fn discard(self) -> Option<String> {
-        self.retire().err().map(|why| uncertified_unused(&why))
-    }
-}
-
-impl From<IdentityTransport> for UninstalledEngine {
-    fn from(transport: IdentityTransport) -> Self {
-        Self::new(Engine::Identity(Arc::new(transport)))
-    }
-}
-
-impl Deref for UninstalledEngine {
-    type Target = Engine;
-
-    fn deref(&self) -> &Self::Target {
-        self.0
-            .as_ref()
-            .expect("UninstalledEngine holds an engine until consumed")
-    }
-}
-
-impl Drop for UninstalledEngine {
-    fn drop(&mut self) {
-        if let Some(engine) = self.0.take() {
-            let _ = engine.end();
-        }
-    }
-}
-
-/// The line for an engine never installed whose end could not be certified.
-pub(crate) fn uncertified_unused(cause: &LocationError) -> String {
-    format!("an unused engine could not be certified stopped: {cause}")
-}
-
-impl Body {
-    pub(crate) fn record_teardown_failure(&mut self, failure: String) {
-        self.log
-            .record_emitter()
-            .emit_or_end(Forensic::TeardownFailed {
-                failure: failure.clone(),
-            });
-        self.failures.push(failure);
-    }
-
-    /// Record the uncertified end of an engine never installed: its line.
-    pub(crate) fn record_unused(&mut self, cause: &LocationError) -> String {
-        let failure = uncertified_unused(cause);
-        self.record_teardown_failure(failure.clone());
-        failure
     }
 }
 

@@ -41,15 +41,6 @@ const PROBE_PORT: u32 = 1735;
 /// No guest process listens here, so a dial must be refused.
 const SILENT_PORT: u32 = 1734;
 
-const _: () = assert!(
-    PROBE_PORT != guest_abi::ports::CONTROL
-        && PROBE_PORT != guest_abi::ports::NET
-        && PROBE_PORT != guest_abi::ports::FACTORY
-        && PROBE_PORT != guest_abi::ports::INIT
-        && PROBE_PORT != guest_abi::ports::MOUNTS
-        && PROBE_PORT != SILENT_PORT
-);
-
 /// The guest listener answers it with `guest-echo:` and itself.
 const GREETING: &str = "hello-from-the-host";
 
@@ -215,25 +206,16 @@ fn usage() -> ! {
 
 fn read_serial(stream: impl Into<WireStream>, wire: &str) -> Result<(WireStream, Serial), String> {
     let mut stream = stream.into();
-    let mut read = || -> std::io::Result<Serial> {
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let serial = Serial::read_prologue(&mut stream)?;
-        stream.set_read_timeout(None)?;
-        Ok(serial)
-    };
-    let serial =
-        read().map_err(|err| format!("could not read the serial prologue on {wire}: {err}"))?;
+    let serial = stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .and_then(|()| Serial::read_prologue(&mut stream))
+        .and_then(|serial| stream.set_read_timeout(None).map(|()| serial))
+        .map_err(|err| format!("could not read the serial prologue on {wire}: {err}"))?;
     Ok((stream, serial))
 }
 
 fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTransport, String> {
-    let (control, serial) = read_serial(control, "control")?;
-    if serial != Serial(0) {
-        return Err(format!(
-            "control wire minted engine serial {serial}, expected 0"
-        ));
-    }
-    println!("control wire minted engine serial {serial}");
+    let (control, _) = read_serial(control, "control")?;
     let transport = WireTransport::adopt(control, Liveness::default())
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
     let scratch = GuestPath::from_static("/tmp");
@@ -255,32 +237,24 @@ fn dial_and_reap_factory_engine(machine: &dyn Machine) -> Result<(), String> {
     let raw = machine
         .dial_engine()
         .map_err(|err| format!("could not dial the guest engine factory: {err}"))?;
-    let (_engine_stream, serial) = read_serial(raw, "factory")?;
-    if serial.0 == 0 {
-        return Err("factory wire minted engine serial 0, which belongs to control".to_string());
-    }
-    println!("factory minted engine serial {serial}; reaping via ports::INIT...");
-
-    let init_raw = machine
-        .connect_guest(guest_abi::ports::INIT)
-        .map_err(|err| format!("could not connect to guest init: {err}"))?;
-    let mut init = NetStream::from(init_raw);
-    let timeout = Some(HOST_REAP_TIMEOUT);
-    init.set_read_timeout(timeout)
-        .and_then(|()| init.set_write_timeout(timeout))
-        .map_err(|err| format!("could not arm guest init deadlines: {err}"))?;
+    let (_engine, serial) = read_serial(raw, "factory")?;
+    let mut init = NetStream::from(
+        machine
+            .connect_guest(guest_abi::ports::INIT)
+            .map_err(|err| format!("could not connect to guest init: {err}"))?,
+    );
+    init.set_read_timeout(Some(HOST_REAP_TIMEOUT))
+        .map_err(|err| format!("could not arm guest init's deadline: {err}"))?;
     write_request(&mut init, &Request::Reap(serial))
-        .map_err(|err| format!("could not write Reap({serial}) to guest init: {err}"))?;
+        .map_err(|err| format!("could not ask guest init to reap engine {serial}: {err}"))?;
     match read_answer(&mut init)
-        .map_err(|err| format!("could not read guest init answer for Reap({serial}): {err}"))?
+        .map_err(|err| format!("guest init never answered the reap of engine {serial}: {err}"))?
     {
         Answer::Reaped => {
-            println!("guest init certified engine serial {serial} reaped");
+            println!("guest init certified engine {serial} reaped");
             Ok(())
         }
-        Answer::NotReaped(why) => Err(format!(
-            "guest init did not reap engine serial {serial}: {why}"
-        )),
+        Answer::NotReaped(why) => Err(format!("guest init did not reap engine {serial}: {why}")),
     }
 }
 

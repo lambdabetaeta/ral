@@ -1,7 +1,6 @@
 //! The agents family of the desk.
 
 use crate::agent::build::Parent;
-use crate::agent::location::BootFailure;
 use crate::agent::roster::summary;
 use crate::agent::{Agent, Body};
 use crate::bus::{AgentMessage, Input, Refused};
@@ -39,14 +38,14 @@ impl ExarchDesk {
             .map_err(|why| agent_failure(why.failure()).with_context("exarch-agents `start"))?;
         let provider = self.child_provider(&body, &spec.model)?;
         let inherited = (spec.memory == Memory::Mnemon).then(|| body.log.inherited_context());
-        let child_engine = match call.fleet.launch.location.make(Origin::Child(parent)) {
-            Ok(engine) => engine,
-            Err(BootFailure { cause, uncertified }) => {
-                return Err(Error::from(cause)
-                    .with_context("`` exarch-agents `start `` refused")
-                    .with_hints(uncertified.map(|why| body.record_unused(&why))));
-            }
-        };
+        let child_engine = call
+            .fleet
+            .launch
+            .location
+            .make(Origin::Child(parent))
+            .map_err(|unbooted| {
+                Error::from(unbooted).with_context("`` exarch-agents `start `` refused")
+            })?;
         let child = Agent::born(
             &call.fleet,
             Parent::Agent(&call.handle, call.home.child()),

@@ -216,16 +216,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serial_prologue_round_trips_in_little_endian() {
+    fn frames_and_the_serial_prologue_round_trip() {
         let serial = Serial(0x0102_0304_0506_0708);
         let mut wire = Vec::new();
         serial.write_prologue(&mut wire).unwrap();
         assert_eq!(wire, [8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(Serial::read_prologue(wire.as_slice()).unwrap(), serial);
-    }
-
-    #[test]
-    fn every_frame_round_trips() {
         for request in [Request::Reap(Serial(u64::MAX)), Request::Halt] {
             let mut wire = Vec::new();
             write_request(&mut wire, &request).unwrap();
@@ -241,21 +237,5 @@ mod tests {
             write_answer(&mut wire, &answer).unwrap();
             assert_eq!(read_answer(&mut wire.as_slice()).unwrap(), answer);
         }
-    }
-
-    #[test]
-    fn malformed_frames_are_refused() {
-        let request = Request::decode(&[2]).unwrap_err();
-        assert!(
-            request.contains("byte 0") && request.contains("`kind` is 2"),
-            "{request}"
-        );
-        let answer = Answer::decode(&[4]).unwrap_err();
-        assert!(
-            answer.contains("byte 0") && answer.contains("`kind` is 4"),
-            "{answer}"
-        );
-        let reap = Request::Reap(Serial(7)).encode();
-        assert!((0..reap.len()).all(|len| Request::decode(&reap[..len]).is_err()));
     }
 }

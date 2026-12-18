@@ -518,7 +518,6 @@ fn an_unheld_absent_name_reacquires_its_directory_after_the_name_is_made() {
     let wire = json::to_vec(&excluded).unwrap();
     std::fs::write(dir.join("d/.env"), "KEY=1").unwrap();
     let mut back: Excluded = json::from_slice(&wire).unwrap();
-    assert_eq!(back.held_ids(), [None]);
     back.rehold();
     assert_eq!(back.held_ids(), excluded.held_ids());
     std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();

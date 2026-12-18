@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a31af0f9
+generated_at_commit: ed20ef09
 generated_at_date: 2026-12-18
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/handle.rs, exarch/src/agent/handle/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/loan.rs, exarch/src/agent/loan/, exarch/src/agent/location.rs, exarch/src/agent/location/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/transaction.rs, exarch/src/bus/barrier.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -44,8 +44,8 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agen
 
 ## Engines, fleet, host
 
-- `agent/location.rs`: `Location` (`Identity`, `Wire`), where engines are made (`make`, from an `Origin`; `attach`, for a dialled wire engine, the guest's first included); `BootFailure`, why none came up and any uncertified reap of a half-made one.
-- `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::end`; `UninstalledEngine`, an engine not yet installed, reaped if dropped. `agent/engine_lost.rs`: `EngineLost`, the words for a severed engine, and the model's replacement notices.
+- `agent/location.rs`: `Location` (`Identity`, `Wire`), where engines are made (`make`, from an `Origin`; `attach`, for a dialled wire engine, the guest's first included); `Unbooted`, why none came up: a refusal, or a wire lost before attach.
+- `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::end`. `agent/engine_lost.rs`: `EngineLost`, the words for a severed engine, and the model's replacement notices.
 - `agent/factory.rs`: `Factory`, `Dialled`, `Reaper`, the wire location seam; `exarch/src/vm.rs` implements it for a guest ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `Fleet` (launch policy, registry, the human's nursery, the barrier), `Launch`, `Recipe`, `Registry`, `Name`, `Unborn`, `HELPER_IDLE` (five hours).
 - `host.rs`: `Host::{found, resume, adopt}`; `children`, `feed`, `port`, `release`, `revoke`, `try_hold`, `rebind_engine`, `end`.

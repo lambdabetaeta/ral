@@ -319,24 +319,20 @@ fn boot_names_survive_past_the_idle_bound() {
 
 #[test]
 fn pre_dispatch_severance_answers_replaced_before_run_without_partial_effects() {
-    use ral_core::carrier::Severed;
-
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    session.engine().transport().sever(cause);
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    session
+        .engine()
+        .transport()
+        .sever(ral_core::carrier::Severed::Closed(
+            ral_core::fact::ConnectionClosed::TransportDropped,
+        ));
 
     let evaluated = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
-    assert!(evaluated.failed);
-    assert!(evaluated.text.contains("did not run"), "{}", evaluated.text);
-    assert!(
-        !evaluated.text.contains("Partial effects"),
-        "{}",
-        evaluated.text
-    );
-    assert_eq!(session.generation(), 1);
-    assert_eq!(session.losses, 1);
+    let text = &evaluated.text;
+    assert!(evaluated.failed && text.contains("did not run"), "{text}");
+    assert!(!text.contains("Partial effects"), "{text}");
+    assert_eq!((session.generation(), session.losses), (1, 1));
 }
 
 #[test]
@@ -362,8 +358,7 @@ fn post_ran_worker_probe_severance_preserves_output_and_appends_replacement_noti
     )]);
     let mut session = dressed_trunk(move |runtime| runtime.install_captured_builtins(&builtins));
     *engine.lock().unwrap() = Some(Arc::clone(session.engine().identity()));
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
+    let (emit, _rx) = crate::bus::dummy_emitter();
 
     let evaluated = session.ral(
         &DurableRoot::default().child(),
@@ -371,17 +366,9 @@ fn post_ran_worker_probe_severance_preserves_output_and_appends_replacement_noti
         5,
         &emit,
     );
-    assert!(!evaluated.failed, "{}", evaluated.text);
-    assert!(
-        evaluated.text.contains("VALUE:\npreserved-ran-value"),
-        "{}",
-        evaluated.text
-    );
-    assert!(
-        evaluated.text.contains("lost between commands"),
-        "{}",
-        evaluated.text
-    );
-    assert_eq!(session.generation(), 1);
-    assert_eq!(session.losses, 1);
+    let text = &evaluated.text;
+    assert!(!evaluated.failed, "{text}");
+    assert!(text.contains("VALUE:\npreserved-ran-value"), "{text}");
+    assert!(text.contains("lost between commands"), "{text}");
+    assert_eq!((session.generation(), session.losses), (1, 1));
 }

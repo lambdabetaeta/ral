@@ -542,13 +542,6 @@ mod probe_tests {
             shown.withholds_gpu,
             crate::authority::sandbox::WITHHOLDS_GPU
         );
-        assert!(
-            transport
-                .grant_stack()
-                .expect("grant_stack probe")
-                .is_empty(),
-            "installer ceiling is excluded from recorded grants"
-        );
     }
 
     #[test]

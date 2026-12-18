@@ -1,9 +1,9 @@
 //! Where an agent's ral engines are made and reaped.
 
-use crate::agent::engine::{UninstalledEngine, failure};
+use crate::agent::engine::{Engine, failure};
 use crate::agent::{Dialled, EngineLost, Factory};
 use crate::app::Scratch;
-use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
+use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::shell_eval::builtins;
 use crate::site::{Silent, site};
 use ral_core::carrier::{IdentityTransport, Severed, WireTransport};
@@ -25,14 +25,6 @@ pub(crate) enum Location {
         spec: EngineSpec,
         factory: Arc<dyn Factory>,
     },
-}
-
-/// Why no engine came up, and the end of a half-made one where it could not
-/// be certified.
-#[derive(Debug)]
-pub(crate) struct BootFailure {
-    pub(crate) cause: Unbooted,
-    pub(crate) uncertified: Option<Box<LocationError>>,
 }
 
 /// Why no engine came up.
@@ -63,40 +55,27 @@ impl From<Unbooted> for Error {
     }
 }
 
-impl From<Error> for BootFailure {
-    fn from(cause: Error) -> Self {
-        Self {
-            cause: Unbooted::Unmade(cause),
-            uncertified: None,
-        }
-    }
-}
-
-/// Adopt and attach a dialled engine, reaping it if either fails.
+/// Adopt and attach a dialled engine.
 pub(crate) fn attach(
     Dialled { stream, reaper }: Dialled,
     request: Attach,
-) -> Result<UninstalledEngine, BootFailure> {
+) -> Result<Engine, Unbooted> {
     let step = match request.origin {
         Origin::Recipe(_) => EngineStep::Starting,
         Origin::Child(_) => EngineStep::Attach,
     };
-    let transport = match WireTransport::adopt(stream, Liveness::default()) {
-        Ok(transport) => transport,
-        Err(e) => {
-            let lost = Severed::Closed(ConnectionClosed::Io {
-                operation: ConnectionOperation::Adopt,
-                cause: ral_core::io::failure(&e),
-            });
-            return Err(BootFailure {
-                cause: Unbooted::Severed { step, lost },
-                uncertified: reaper.reap().err().map(Box::new),
-            });
-        }
-    };
-    UninstalledEngine::wire(transport, reaper, request).map_err(|(lost, engine)| BootFailure {
-        cause: Unbooted::Severed { step, lost },
-        uncertified: engine.retire().err().map(Box::new),
+    let severed = |lost| Unbooted::Severed { step, lost };
+    let transport = WireTransport::adopt(stream, Liveness::default()).map_err(|e| {
+        severed(Severed::Closed(ConnectionClosed::Io {
+            operation: ConnectionOperation::Adopt,
+            cause: ral_core::io::failure(&e),
+        }))
+    })?;
+    transport.attach(request);
+    transport.await_attached().map_err(severed)?;
+    Ok(Engine::Wire {
+        transport: Box::new(transport),
+        reaper,
     })
 }
 
@@ -128,23 +107,25 @@ impl Location {
     }
 
     /// Make `origin`'s engine here.
-    pub(crate) fn make(&self, origin: Origin) -> Result<UninstalledEngine, BootFailure> {
+    pub(crate) fn make(&self, origin: Origin) -> Result<Engine, Unbooted> {
         match self {
             Self::Identity {
                 runtime, installer, ..
-            } => Ok(IdentityTransport::make(Arc::clone(runtime), installer, &origin)?.into()),
+            } => IdentityTransport::make(Arc::clone(runtime), installer, &origin)
+                .map(|transport| Engine::Identity(Arc::new(transport)))
+                .map_err(Unbooted::Unmade),
             Self::Wire { spec, factory } => {
                 let step = match origin {
                     Origin::Recipe(_) => EngineStep::Starting,
                     Origin::Child(_) => EngineStep::Factory,
                 };
                 let dialled = factory.engine().map_err(|cause| {
-                    Error::new(Reason::host(&ExarchFailure::Engine(
+                    Unbooted::Unmade(Error::new(Reason::host(&ExarchFailure::Engine(
                         EngineFailure::Helper {
                             step,
                             cause: EngineCause::Location(cause),
                         },
-                    )))
+                    ))))
                 })?;
                 attach(
                     dialled,

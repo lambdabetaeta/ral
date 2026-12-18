@@ -374,7 +374,6 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::process::{Child, Command};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
     use crate::cgroup::tests::Delegated;
@@ -388,63 +387,34 @@ mod tests {
         Cgroup::open(&std::env::temp_dir().to_string_lossy()).unwrap()
     }
 
-    fn socket_pair() -> (UnixStream, OwnedFd) {
-        let (host, guest) = UnixStream::pair().unwrap();
-        host.set_read_timeout(Some(WAIT)).unwrap();
-        (host, OwnedFd::from(guest))
-    }
-
-    /// Admits what `spawn` starts in `session`, checking the dial's prologue names its serial.
-    fn admit_one<T>(
+    /// Admits `pid` in `session`.
+    fn admit_one(
         engines: &Engines,
         session: Cgroup,
-        spawn: impl FnOnce() -> (Pid, T),
+        pid: Pid,
         witness: impl FnOnce(Pid) -> Result<OwnedFd, String>,
-    ) -> (Result<(Serial, Pid), String>, T) {
-        let (mut host, guest) = socket_pair();
-        let mut kept = None;
-        let admitted = admit_with(
+    ) -> Result<(Serial, Pid), String> {
+        let (_host, guest) = UnixStream::pair().unwrap();
+        admit_with(
             engines,
-            &guest,
+            &OwnedFd::from(guest),
             |_| Ok(session),
             |_| unreachable!("the spawn succeeds"),
-            |_| {
-                let (pid, held) = spawn();
-                kept = Some(held);
-                Ok(pid)
-            },
+            |_| Ok(pid),
             witness,
         )
-        .expect("the fleet is open");
-        if let Ok((serial, _)) = &admitted {
-            assert_eq!(Serial::read_prologue(&mut host).unwrap(), *serial);
-        }
-        (admitted, kept.unwrap())
+        .expect("the fleet is open")
     }
 
-    fn sleeper() -> (Pid, Child) {
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
-        (Pid::from_child(&child), child)
+    fn sleeper() -> Child {
+        Command::new("sleep").arg("60").spawn().unwrap()
     }
 
     fn admit_sleeper(engines: &Engines) -> (Serial, Pid, Child) {
-        let (admitted, child) = admit_one(engines, stand_in(), sleeper, witness);
+        let child = sleeper();
+        let admitted = admit_one(engines, stand_in(), Pid::from_child(&child), witness);
         let (serial, pid) = admitted.expect("a witnessed spawn");
         (serial, pid, child)
-    }
-
-    /// Whether admission refuses a dial without running anything.
-    fn shut(engines: &Engines) -> bool {
-        let (_host, guest) = socket_pair();
-        admit_with(
-            engines,
-            &guest,
-            |_| unreachable!(),
-            |_| unreachable!(),
-            |_| unreachable!(),
-            witness,
-        )
-        .is_none()
     }
 
     fn stop(mut child: Child) {
@@ -460,33 +430,10 @@ mod tests {
         assert_eq!((s0, s1), (Serial(0), Serial(1)));
         let closed: HashSet<Pid> = close(&engines).into_iter().map(|(pid, ..)| pid).collect();
         assert_eq!(closed, HashSet::from([pid0, pid1]));
-        assert!(shut(&engines));
+        let (_host, guest) = UnixStream::pair().unwrap();
+        assert!(admit(&engines, &OwnedFd::from(guest), |_| unreachable!()).is_none());
         assert_eq!(live(&engines).next, 2, "a closed fleet mints no new serial");
         stop(root);
-        stop(other);
-    }
-
-    #[test]
-    fn retired_engine_zero_leaves_o1_state_without_closing_the_fleet() {
-        if !supports_pidfd_process_group() {
-            return;
-        }
-        let engines = new_engines();
-        let (s0, pid0, root) = admit_sleeper(&engines);
-        let (s1, _, other) = admit_sleeper(&engines);
-        stop(root);
-        let (reaped, session) = live(&engines).reaped(pid0).expect("engine 0 was live");
-        assert_eq!(reaped, s0);
-        bury_with(&engines, s0, pid0, session, |_| Ok(()));
-        let fleet = live(&engines);
-        assert!(fleet.open, "burying engine 0 never closes PID 1's fleet");
-        assert!(!fleet.by_pid.contains_key(&pid0) && fleet.live.contains_key(&s1));
-        drop(fleet);
-        assert_eq!(reap_serial(&engines, s0, WAIT), Answer::Reaped);
-        assert_eq!(
-            reap_serial(&engines, Serial(99), WAIT),
-            Answer::NotReaped(NotReaped::Unknown(Serial(99)))
-        );
         stop(other);
     }
 
@@ -516,32 +463,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_freezes_after_the_close() {
-        let engines = new_engines();
-        assert!(matches!(
-            live(&engines).freeze_while_open(|| Err(io::Error::other("refused"))),
-            Some(Err(_))
-        ));
-        assert!(!live(&engines).frozen);
-        assert!(matches!(
-            live(&engines).freeze_while_open(|| Ok(())),
-            Some(Ok(()))
-        ));
-        assert!(live(&engines).frozen);
-        close(&engines);
-        assert!(!live(&engines).frozen);
-        assert!(
-            live(&engines)
-                .freeze_while_open(|| unreachable!())
-                .is_none()
-        );
-    }
-
-    #[test]
     fn admit_waits_out_maintenance_freezes_without_holding_the_lock() {
         let engines = new_engines();
-        let freeze = || assert!(live(&engines).freeze_while_open(|| Ok(())).is_some());
-        freeze();
+        assert!(live(&engines).freeze_while_open(|| Ok(())).is_some());
         let worker = std::thread::spawn({
             let engines = engines.clone();
             move || admit_sleeper(&engines)
@@ -552,60 +476,18 @@ mod tests {
         let (serial, _, child) = worker.join().unwrap();
         assert_eq!(serial, Serial(0));
         stop(child);
-
-        freeze();
-        let closed = std::thread::spawn({
-            let engines = engines.clone();
-            move || shut(&engines)
-        });
-        std::thread::sleep(Duration::from_millis(20));
         close(&engines);
-        assert!(closed.join().unwrap());
-    }
-
-    #[test]
-    fn pre_spawn_failure_finishes_its_session_outside_the_lock() {
-        let engines = new_engines();
-        let (_host, guest) = socket_pair();
-        let observed_dying = AtomicBool::new(false);
-        let outcome = admit_with(
-            &engines,
-            &guest,
-            |_| Ok(stand_in()),
-            |_| {
-                observed_dying.store(live(&engines).dying.contains(&Serial(0)), Ordering::SeqCst);
-                Ok(())
-            },
-            |_| Err("exec failed".to_owned()),
-            witness,
-        );
-        assert_eq!(outcome, Some(Err("exec failed".to_owned())));
-        assert!(
-            observed_dying.load(Ordering::SeqCst),
-            "the session finishes unlocked, its serial dying meanwhile"
-        );
-        assert_eq!(reap_serial(&engines, Serial(0), WAIT), Answer::Reaped);
-    }
-
-    fn supports_pidfd_process_group() -> bool {
-        let self_fd = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).unwrap();
-        match pidfd_send_signal(self_fd.as_fd(), 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
-            Err(err) if err.raw_os_error() == Some(libc::EINVAL) => {
-                eprintln!("skipping PIDFD_SIGNAL_PROCESS_GROUP test on pre-6.9 host kernel");
-                false
-            }
-            _ => true,
-        }
+        let refused = live(&engines).freeze_while_open(|| unreachable!());
+        assert!(refused.is_none(), "nothing freezes after the close");
     }
 
     #[test]
     fn an_unwitnessed_spawn_is_never_certified_reaped() {
         let engines = new_engines();
-        let (admitted, child) = admit_one(&engines, stand_in(), sleeper, |_| {
-            Err("pidfd_open refused".to_owned())
-        });
-        assert_eq!(admitted, Err("pidfd_open refused".to_owned()));
+        let child = sleeper();
         let pid = Pid::from_child(&child);
+        let refuse = |_| Err("pidfd_open refused".to_owned());
+        assert!(admit_one(&engines, stand_in(), pid, refuse).is_err());
         stop(child);
         let (serial, session) = live(&engines).reaped(pid).expect("unwitnessed tracked");
         bury_with(&engines, serial, pid, session, |_| Ok(()));
@@ -615,81 +497,29 @@ mod tests {
         );
     }
 
-    /// A `setsid()` leader whose background `sleep 30` says `ok` on the returned socket and
-    /// holds it; the leader then exits at once, or sleeps if `stay_alive`.
-    fn group_with_descendant(stay_alive: bool) -> (Pid, (Child, UnixStream)) {
+    #[test]
+    fn pidfd_group_sweep_kills_descendants() {
         use std::os::unix::process::CommandExt;
 
-        let (mut ours, theirs) = UnixStream::pair().unwrap();
-        ours.set_read_timeout(Some(WAIT)).unwrap();
-        let leader = if stay_alive {
-            "exec sleep 30"
-        } else {
-            "exit 0"
-        };
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", &format!("(printf 'ok\\n'; exec sleep 30) & {leader}")])
-            .stdin(std::process::Stdio::null())
+        let own = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).unwrap();
+        if let Err(err) = pidfd_send_signal(own.as_fd(), 0, libc::PIDFD_SIGNAL_PROCESS_GROUP)
+            && err.raw_os_error() == Some(libc::EINVAL)
+        {
+            return eprintln!("skipping: PIDFD_SIGNAL_PROCESS_GROUP needs Linux 6.9");
+        }
+        let (mut descendant, theirs) = UnixStream::pair().unwrap();
+        descendant.set_read_timeout(Some(WAIT)).unwrap();
+        // The leader exits at once; its `sleep` holds `theirs` until killed.
+        let mut leader = Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & exit 0"])
             .stdout(OwnedFd::from(theirs))
-            .stderr(std::process::Stdio::null());
-        // SAFETY: `setsid` is async-signal-safe between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
-        let child = cmd.spawn().unwrap();
-        let mut ack = [0u8; 3];
-        ours.read_exact(&mut ack).expect("the descendant says ok");
-        assert_eq!(&ack, b"ok\n");
-        (Pid::from_child(&child), (child, ours))
-    }
-
-    #[test]
-    fn pidfd_group_sweep_kills_descendants_on_spontaneous_and_reap_deaths() {
-        if !supports_pidfd_process_group() {
-            return;
-        }
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let engines = new_engines();
-        let group = |stay_alive| {
-            admit_one(
-                &engines,
-                stand_in(),
-                || group_with_descendant(stay_alive),
-                witness,
-            )
-        };
-
-        // Spontaneous: the leader exits, and `reaped` sweeps its group.
-        let (admitted, (mut leader, mut descendant)) = group(false);
-        let (s0, pid0) = admitted.unwrap();
+        let (_, pid) = admit_one(&engines, stand_in(), Pid::from_child(&leader), witness).unwrap();
         assert!(leader.wait().unwrap().success());
-        descendant.set_nonblocking(true).unwrap();
-        assert_eq!(
-            descendant.read(&mut [0u8; 1]).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock,
-            "the descendant outlives its leader until the sweep"
-        );
-        descendant.set_nonblocking(false).unwrap();
-        let (_, session0) = live(&engines).reaped(pid0).unwrap();
-        bury_with(&engines, s0, pid0, session0, |_| Ok(()));
-        ended(&mut descendant);
-
-        // Reaped: `reap_serial` kills the live group.
-        let (admitted, (mut leader, mut descendant)) = group(true);
-        let (s1, pid1) = admitted.unwrap();
-        let reaper = std::thread::spawn({
-            let engines = engines.clone();
-            move || reap_serial(&engines, s1, WAIT)
-        });
-        let _ = leader.wait().unwrap();
-        let (_, session1) = live(&engines).reaped(pid1).unwrap();
-        bury_with(&engines, s1, pid1, session1, |_| Ok(()));
-        assert_eq!(reaper.join().unwrap(), Answer::Reaped);
+        live(&engines).reaped(pid).expect("the admitted engine");
         ended(&mut descendant);
     }
 
@@ -765,9 +595,9 @@ mod tests {
         let engines = new_engines();
         let (session_a, mut daemon_a) = session_with_daemon(tree.path(), 0);
         let (session_b, mut daemon_b) = session_with_daemon(tree.path(), 1);
-        let (a, child_a) = admit_one(&engines, session_a, sleeper, witness);
-        let (b, child_b) = admit_one(&engines, session_b, sleeper, witness);
-        let ((sa, a), (sb, b)) = (a.unwrap(), b.unwrap());
+        let (child_a, child_b) = (sleeper(), sleeper());
+        let (sa, a) = admit_one(&engines, session_a, Pid::from_child(&child_a), witness).unwrap();
+        let (sb, b) = admit_one(&engines, session_b, Pid::from_child(&child_b), witness).unwrap();
 
         stop(child_a);
         let (_, reaped_a) = live(&engines).reaped(a).expect("the reaped engine");

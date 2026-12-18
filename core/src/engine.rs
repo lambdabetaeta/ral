@@ -343,171 +343,99 @@ mod tests {
         use crate::io::{Source, SourceReader, terminal::TerminalState};
         use crate::path::EnginePath;
         use crate::shell::boot::HostSurface;
-        use crate::source::SourceOrigin;
-        use std::io::{Seek, Write};
 
-        let make_runtime = || {
-            let mut file = tempfile::tempfile().unwrap();
-            file.write_all(b"hello\n").unwrap();
-            file.rewind().unwrap();
+        let make = |console: bool| {
             let terminal = TerminalState {
                 startup_foreground: true,
                 ..TerminalState::default()
             };
-            Arc::new(HostSurface::default().install(Runtime::bare_on(
+            let stdin = SourceReader::from_bytes(b"hello\n".to_vec()).unwrap();
+            let runtime = HostSurface::default().install(Runtime::bare_on(
                 Baseline::of_host().unwrap(),
                 terminal,
-                Source::Reader(SourceReader::file(file)),
-            )))
+                Source::Reader(stdin),
+            ));
+            let recipe = Recipe::new(EnginePath::Host(std::env::temp_dir())).with_console(console);
+            Engine::make(Arc::new(runtime), &BARE[0], &Origin::Recipe(recipe))
+                .unwrap()
+                .shell
         };
-        let recipe = Recipe::new(EnginePath::Host(std::env::temp_dir()));
-        let headless = Engine::make(
-            make_runtime(),
-            &BARE[0],
-            &Origin::Recipe(recipe.clone().with_console(false)),
-        )
-        .expect("headless recipe boots");
-        assert!(headless.shell.session.hooks.is_none());
-        assert!(headless.shell.session.terminal_lease.is_none());
-        assert!(!headless.shell.session.console_stdin);
-        let mut headless_shell = headless.shell;
-        let report = headless_shell.run(Run {
-            io: crate::io::RunIo::Capture,
-            terminal: crate::process::RequestedTerminalAccess::Denied,
+        let gates = |shell: &Shell| {
+            let session = &shell.session;
+            let joined = shell.join_session().session.console_stdin;
+            (session.hooks.is_some(), session.console_stdin, joined)
+        };
+        let mut headless = make(false);
+        assert_eq!(gates(&headless), (false, false, false));
+        assert!(headless.session.terminal_lease.is_none());
+        let report = headless.run(Run {
             stdin: crate::io::RunStdin::Inherit,
-            ..Run::foreground("from-bytes", SourceOrigin::named("<headless>"))
+            ..Run::captured("from-bytes", crate::source::SourceOrigin::named("<test>"))
         });
         assert_eq!(
             report.expect_ran().into_settled().unwrap(),
             crate::shell::runtime::Value::bytes(Vec::new()),
         );
-
-        let console = Engine::make(make_runtime(), &BARE[0], &Origin::Recipe(recipe))
-            .expect("console recipe boots");
-        assert!(console.shell.session.hooks.is_some());
-        assert!(console.shell.session.console_stdin);
+        let console = make(true);
+        assert_eq!(gates(&console), (true, true, true));
         #[cfg(unix)]
-        assert!(console.shell.session.terminal_lease.is_some());
+        assert!(console.session.terminal_lease.is_some());
     }
 
     #[test]
-    fn recorded_grants_exclude_launch_ceiling_and_meet_independently_on_replacement() {
-        use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsOp, FsPolicy};
-        use crate::data::Bytes;
-        use crate::data::token::Assemble as _;
-        use crate::fact::ProtocolData;
-        use crate::path::{EnginePath, FrozenPath};
-        use crate::protocol::SealedGrants;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let root_dir = crate::test_helper::real(tmp.path()).as_path().to_path_buf();
-        let a = root_dir.join("a");
-        let b = root_dir.join("b");
-        let secret = root_dir.join("secret");
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(&secret, "s").unwrap();
-
-        let frozen = |p: &std::path::Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
-        let ceiling = crate::test_helper::stack([crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&a), frozen(&b)],
-                ..FsPolicy::default()
-            }),
-            ..Capabilities::default()
-        })]);
-        let at = EnginePath::Host(root_dir);
-        let root_engine = Engine::boot(
-            &BARE,
-            &Attach::recipe(
-                EngineSpec::new("bare", at.clone()),
-                Recipe::new(at.clone()).with_grants(ceiling),
-            ),
-        )
-        .unwrap();
-        assert!(root_engine.shell.recorded_grants().is_empty());
-
-        // Narrow inside the parent via `with_layer` and marshal a child with a `Restrict` grant.
-        let mut parent_shell = root_engine.shell;
-        let block_layer = crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&a)],
-                ..FsPolicy::default()
-            }),
+    fn only_narrowings_above_the_launch_ceiling_are_recorded() {
+        use crate::authority::policy::{Capabilities, Gpu, Net};
+        use crate::test_helper::layer;
+        let ceiling = layer(Capabilities {
+            net: Some(Net::Offline),
             ..Capabilities::default()
         });
-        let no_reads = FOValue::map(vec![(
-            "fs".into(),
-            FOValue::map(vec![("read".into(), FOValue::list(Vec::new()))]),
-        )]);
-        let marshalled = parent_shell.with_layer(block_layer.clone(), |sh| {
-            sh.marshal(&crate::SpawnGrant::Restrict(no_reads)).unwrap()
+        let narrowing = layer(Capabilities {
+            gpu: Some(Gpu::Withheld),
+            ..Capabilities::default()
         });
-        let child_engine = Engine::boot(
-            &BARE,
-            &Attach {
-                engine: EngineSpec::new("bare", at.clone()),
-                origin: Origin::Child(marshalled),
-            },
-        )
-        .unwrap();
-        let sealed = SealedGrants::seal(&child_engine.shell.recorded_grants());
-        assert_eq!(
-            sealed.open().unwrap().layers().next(),
-            Some(&block_layer),
-            "only narrowings above the launch ceiling are recorded"
-        );
+        let mut request = crate::carrier::testkit::attach(&BARE);
+        let Origin::Recipe(recipe) = &mut request.origin else {
+            unreachable!()
+        };
+        recipe.grants = crate::test_helper::stack([ceiling]);
+        let mut parent = Engine::boot(&BARE, &request).unwrap().shell;
+        assert!(parent.recorded_grants().is_empty());
+        let marshalled = parent.with_layer(narrowing.clone(), |sh| {
+            sh.marshal(&crate::SpawnGrant::Inherit).unwrap()
+        });
+        request.origin = Origin::Child(marshalled);
+        let child = Engine::boot(&BARE, &request).unwrap().shell;
+        assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
+    }
 
-        // Replace under a ceiling with `exec: allow /secret, fs: None`: independent meet denies `/secret`.
-        let exec_only_ceiling =
-            crate::test_helper::stack([crate::test_helper::layer(Capabilities {
-                exec: Some(ExecGrant::of([ExecKey::Path(frozen(&secret))], [])),
-                fs: None,
-                ..Capabilities::default()
-            })]);
-        let replacement = Engine::boot(
-            &BARE,
-            &Attach::recipe(
-                EngineSpec::new("bare", at.clone()),
-                Recipe::new(at.clone())
-                    .with_grants(exec_only_ceiling)
-                    .with_under(sealed),
-            ),
-        )
-        .unwrap();
-        assert!(
-            !replacement
-                .shell
-                .admits_fs(FsOp::Read, &crate::test_helper::trace(&secret)),
-            "replacement under exec-only ceiling met with empty-fs recorded grants must deny /secret"
-        );
-
-        // Foreign-OS or malformed SealedGrants refuse Attach with ProtocolFailure::Decode.
+    #[test]
+    fn foreign_sealed_grants_refuse_the_attach() {
+        use crate::fact::ProtocolData::RecordedGrants;
         let foreign: &[u8] = if cfg!(windows) {
             br#"[[{"exec":{"allows":[{"File":{"written":"/bin/sh","real":{"Unix":[47,98,105,110,47,115,104]},"found_as":null}}],"denies":[]}}]]"#
         } else {
             br#"[[{"exec":{"allows":[{"File":{"written":"C:/sh.exe","real":{"Windows":[67,58,92,115,104,46,101,120,101]},"found_as":null}}],"denies":[]}}]]"#
         };
-        let Err(err) = Engine::boot(
-            &BARE,
-            &Attach::recipe(
-                EngineSpec::new("bare", at.clone()),
-                Recipe::new(at).with_under(SealedGrants(Bytes::from(foreign))),
-            ),
-        ) else {
-            panic!("foreign-host SealedGrants must refuse Attach");
+        let mut request = crate::carrier::testkit::attach(&BARE);
+        let Origin::Recipe(recipe) = &mut request.origin else {
+            unreachable!()
         };
-        assert!(matches!(
-            &err.reason,
-            Reason::Protocol(failure)
-                if matches!(
-                    failure.as_ref(),
-                    ProtocolFailure::Decode {
-                        kind: ProtocolData::RecordedGrants,
-                        ..
-                    }
-                )
-        ));
+        recipe.under = crate::protocol::SealedGrants(crate::data::Bytes::from(foreign));
+        let Err(err) = Engine::boot(&BARE, &request) else {
+            panic!("foreign-host SealedGrants must refuse the attach");
+        };
+        let Reason::Protocol(failure) = &err.reason else {
+            panic!("a protocol refusal: {err}");
+        };
+        let recorded = matches!(
+            **failure,
+            ProtocolFailure::Decode {
+                kind: RecordedGrants,
+                ..
+            }
+        );
+        assert!(recorded, "{err}");
     }
 
     #[test]

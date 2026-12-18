@@ -2826,12 +2826,10 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
 
 #[test]
 fn recorded_grants_persist_across_create_and_reopen() {
-    use ral_core::authority::policy::GrantStack;
     let sessions = sessions_root("grants-persist");
-    let grants = SealedGrants::seal(&GrantStack::root());
-    assert!(!grants.is_empty());
+    let grants = SealedGrants::seal(&ral_core::authority::policy::GrantStack::root());
     let selected = Selected::for_test("model");
-    let (log, _, _, _) = AgentLog::create(
+    AgentLog::create(
         &sessions,
         AgentId::new(0),
         Opening {
@@ -2845,10 +2843,7 @@ fn recorded_grants_persist_across_create_and_reopen() {
         },
     )
     .unwrap();
-    assert_eq!(log.grants(), &grants);
-    drop(log);
     let (resumed, _, _, _) =
         AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
     assert_eq!(resumed.grants(), &grants);
-    assert_eq!(resumed.grants().open().unwrap(), GrantStack::root());
 }
