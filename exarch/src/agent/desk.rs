@@ -1,6 +1,5 @@
 //! One shell call's enquiry desk, borrowing the owner's body through a loan.
 
-use crate::agent::engine::EngineKind;
 use crate::agent::fleet::Fleet;
 use crate::agent::loan::Loan;
 use crate::agent::roster::listing;
@@ -77,7 +76,6 @@ pub(crate) struct Call {
     pub(crate) handle: AgentHandle,
     pub(crate) home: Scope,
     pub(crate) fleet: Arc<Fleet>,
-    pub(crate) kind: EngineKind,
     pub(crate) emit: Emitter,
     pub(crate) acts: AtomicRefCell<Vec<(DeskAct, Option<String>)>>,
 }

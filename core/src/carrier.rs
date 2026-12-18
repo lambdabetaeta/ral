@@ -22,12 +22,12 @@ use crate::fact::{
     ProbeFailure, WorkerRow,
 };
 use crate::process::domain::RemnantRow;
-use crate::process::{
-    Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, ScopeNode, interrupt_epoch,
-};
+use crate::process::{Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, interrupt_epoch};
 use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
 use crate::protocol::probe::{BindingRow, CompletionNames, Grants, PathEntry};
-use crate::protocol::{Control, DispatchId, EnquiryId, Event, Frame, Report, Run, WireError};
+use crate::protocol::{
+    Control, DispatchId, EnquiryId, Event, Frame, Report, Run, SealedGrants, WireError,
+};
 use crate::shell::runtime::{DeferredSink, no_desk};
 use crate::sync::LockExt as _;
 
@@ -49,8 +49,7 @@ pub use wire::run_engine;
 // ── Severance ──────────────────────────────────────────────────────────
 
 /// Why no further frame will cross the protocol. Terminal: a severed transport
-/// never recovers, so a front-end that sees one ends its session.
-/// A front-end binds the life it ends with [`Transport::bind`].
+/// never recovers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Severed {
     /// The engine refused `Attach`, in its own words: a protocol version
@@ -67,18 +66,19 @@ pub enum Severed {
 }
 
 impl Severed {
-    /// Portable non-refusal evidence. An attach refusal keeps its original
-    /// reason through `WireError::to_error`, outside the connection facts.
-    #[must_use]
-    pub fn connection_failure(&self) -> Option<ConnectionFailure> {
+    /// The connection's portable evidence.
+    ///
+    /// # Errors
+    /// An attach refusal's own words, which no connection fact carries.
+    pub fn connection_failure(&self) -> Result<ConnectionFailure, &WireError> {
         match self {
-            Self::Refused(_) => None,
-            Self::Closed(cause) => Some(ConnectionFailure::Closed(cause.clone())),
-            Self::Silent(duration) => Some(ConnectionFailure::Silent(DurationFact {
+            Self::Refused(why) => Err(why),
+            Self::Closed(cause) => Ok(ConnectionFailure::Closed(cause.clone())),
+            Self::Silent(duration) => Ok(ConnectionFailure::Silent(DurationFact {
                 seconds: duration.as_secs().into(),
                 nanos: duration.subsec_nanos(),
             })),
-            Self::Faulted(cause) => Some(ConnectionFailure::Faulted(cause.clone())),
+            Self::Faulted(cause) => Ok(ConnectionFailure::Faulted(cause.clone())),
         }
     }
 
@@ -137,6 +137,22 @@ pub enum ProbeError {
     Rejected { probe: Probe, cause: ProbeFailure },
     /// No answer will ever come.
     Severed(Severed),
+}
+
+/// How a dispatch failed to reach a [`Report`]: refused before any frame left,
+/// or lost after crossing began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DispatchLoss {
+    NotSent(Severed),
+    InFlight(Severed),
+}
+
+impl DispatchLoss {
+    pub fn into_severed(self) -> Severed {
+        match self {
+            Self::NotSent(s) | Self::InFlight(s) => s,
+        }
+    }
 }
 
 // ── The host ───────────────────────────────────────────────────────────
@@ -216,8 +232,9 @@ pub trait Transport: Send + Sync {
     /// dispatch loop carries its cancellation as controls.
     ///
     /// # Errors
-    /// The severance already standing, which refuses the run: nothing for `id`
-    /// follows. `Ok` promises the event stream `id`'s `Report`, or its
+    /// [`DispatchLoss::NotSent`] when a standing severance refused the run
+    /// before any frame left; [`DispatchLoss::InFlight`] when writing severed
+    /// mid-dispatch. `Ok` promises the event stream `id`'s `Report`, or its
     /// disconnect if the transport severs first.
     fn dispatch(
         &self,
@@ -225,7 +242,7 @@ pub trait Transport: Send + Sync {
         run: Run,
         host: &Arc<dyn Host>,
         within: Option<&Scope>,
-    ) -> Result<(), Severed>;
+    ) -> Result<(), DispatchLoss>;
 
     /// Read session state at a run boundary, synchronously. The typed methods
     /// below are the way to ask.
@@ -268,18 +285,6 @@ pub trait Transport: Send + Sync {
         self.ends().sever(cause)
     }
 
-    /// End `life` when this transport severs, at once if it has: whichever
-    /// thread severs it cancels the life. One life at a time.
-    fn bind(&self, life: ScopeNode) {
-        self.ends().severance.bind(life);
-    }
-
-    /// Release the bound life unended, before a teardown that severs; `None`
-    /// once severed, which ended it.
-    fn unbind(&self) -> Option<ScopeNode> {
-        self.ends().severance.unbind()
-    }
-
     /// Install the session sink a `Frame::Session` batch is delivered to.
     fn set_deferred_sink(&self, sink: Arc<dyn DeferredSink>) {
         *self.ends().deferred_sink.lock_ignore_poison() = Some(sink);
@@ -319,6 +324,15 @@ pub trait Transport: Send + Sync {
     /// As [`Self::cwd`].
     fn grants(&self) -> Result<Grants, ProbeError> {
         read(self, &Probe::Grants)
+    }
+
+    /// The narrowings pushed above this session's launch ceiling, sealed as
+    /// location-native bytes; empty when none were pushed.
+    ///
+    /// # Errors
+    /// As [`Self::cwd`].
+    fn grant_stack(&self) -> Result<SealedGrants, ProbeError> {
+        read(self, &Probe::GrantStack)
     }
 
     /// Every builtin the engine's shell resolves, internals included.
@@ -488,7 +502,9 @@ impl Drop for Dispatching {
 /// `Transport::set_deferred_sink` installed.
 ///
 /// # Errors
-/// The transport's severance: recorded already, or met while draining.
+/// [`DispatchLoss::NotSent`] if `transport` was already severed before the
+/// `Dispatch` frame was written; [`DispatchLoss::InFlight`] if writing or
+/// draining severed afterwards.
 ///
 /// # Panics
 /// If a `Host` handler reaches back into `transport` from inside this
@@ -503,8 +519,11 @@ pub fn dispatch_to_report(
     run: Run,
     host: Arc<dyn Host>,
     within: Option<&Scope>,
-) -> Result<Report, Severed> {
+) -> Result<Report, DispatchLoss> {
     let _dispatching = Dispatching::enter(transport);
+    if let Some(cause) = transport.severed() {
+        return Err(DispatchLoss::NotSent(cause));
+    }
     let id = mint_dispatch_id();
     let _aimed = transport.control().aim(id);
 
@@ -540,14 +559,14 @@ pub fn dispatch_to_report(
                 transport.answer(eid, answer);
                 None
             }
-            Ok((_, Event::Reading(_))) => Some(Err(
-                transport.sever(Severed::Faulted(ConnectionFault::ReadingForDispatch))
-            )),
+            Ok((_, Event::Reading(_))) => Some(Err(DispatchLoss::InFlight(
+                transport.sever(Severed::Faulted(ConnectionFault::ReadingForDispatch)),
+            ))),
             Ok((_, Event::Report(report))) => Some(Ok(report)),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Some(Err(transport.severed().expect(READER_SEVERS_FIRST)))
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(DispatchLoss::InFlight(
+                transport.severed().expect(READER_SEVERS_FIRST),
+            ))),
         };
         if let Some(outcome) = outcome {
             return outcome;

@@ -1,9 +1,9 @@
 ---
 status: active
-amended_by: [decisions/261029_a-frontend-holds-a-port]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Agent, AgentMailbox, AgentAddress, AgentHandle, Nursery, Joined, Loanable, Barrier, Txn, Mail, Parent::terms, Agent::teardown, Body::retire_engine, Host, forward_ambient]
+amended_by: [decisions/261029_a-frontend-holds-a-port, decisions/261218_a-location-makes-and-reaps]
+verified_at_commit: a31af0f9
+verified_at_date: 2026-12-18
+anchors: [Agent, AgentMailbox, AgentAddress, AgentHandle, Nursery, Joined, Loanable, Barrier, Txn, Mail, Parent::terms, Agent::teardown, Host, forward_ambient]
 ---
 
 # An agent is a thread
@@ -28,7 +28,7 @@ The mechanism of each law is in [[internals/agent-lifecycle|agent-lifecycle]].
 - **Teardown.** Ending a life reports `Failed` if a report is owed, joins helpers, retires the engine and returns the failures to the joiner. The name is removed before `Died`, and `Gone` follows it. A frontend's completion is observed, not polled ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]).
 - **A helper's rest is bounded.** Under the mailbox lock, `next` ends a `Parent`-admitted life with `TimedOut` after its idle interval with no admissible input; a racing post either wins or is refused. The default is `HELPER_IDLE`, five hours, and `--helper-idle` overrides it.
 - **Rest owes nothing.** An unjoined helper counts as pending exactly while its mail owes. Reporting holds its cell across the status commit and the parent post, so observing paid debt means the notice was delivered. A report after life ends withdraws every pending post: an ended, reported helper owes nothing, and `Gone` joins it in or out of a job.
-- **Engines end once.** An agent holds `Option<Engine>`; final teardown takes it before retirement, so repeated teardown cannot retire it twice. `Body::retire_engine` records an uncertified end once as `TeardownFailed` and keeps it in the failures returned to `Host::end`. An unwind drops an unended engine and the panic is the failure; a thread that fails to start tears the agent down on the caller.
+- **Engines retire once.** An agent tracks its engine as an `EngineState`, so repeated teardown never retires one twice. A lost engine is replaced in place, and `/clear` and a rebind swap engines, each only over the outgoing engine's certified end ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]); an end that cannot be certified records `TeardownFailed` once, keeps it in the failures returned to `Host::end`, and ends the agent. An unwind drops an unended engine and the panic is the failure; a thread that fails to start tears the agent down on the caller.
 - **Reminders.** At the end of an exchange an owing agent is reminded to reply only when it is quiet: no worker runs, no helper owes, no schedule is armed and no input is queued. The debt is read before the queue.
 
 **Lock order:** descendant cell, ancestor cell, journal, bus channel. Names and the schedule registry's deadline heap are leaves. At most one mailbox is held, except a report from descendant to ancestor.
@@ -48,7 +48,7 @@ The mechanism of each law is in [[internals/agent-lifecycle|agent-lifecycle]].
 
 ## Where
 
-- `exarch/src/agent.rs`, `agent/{attend,build,spawn,engine,loan,nursery}.rs`: ownership, the attend loop, retirement, launch and loans.
+- `exarch/src/agent.rs`, `agent/{attend,build,spawn,engine,location,loan,nursery}.rs`: ownership, the attend loop, engine state and retirement, launch and loans.
 - `exarch/src/bus/{mailbox,barrier}.rs`, `exarch/src/schedule.rs`: admission, jobs, Stop, reports and scheduled firing.
 - `exarch/src/{host,port,signals}.rs`, `agent/fleet.rs`: the human's nursery, ports, forwarded signals and joins.
 - `exarch/src/vm.rs` (`Guest::end`), `desktop/src/assistant/{gate,conversation}.rs`: gated jobs and machine recovery after joins.

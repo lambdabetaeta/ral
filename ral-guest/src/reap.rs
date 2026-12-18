@@ -111,7 +111,7 @@ pub(crate) enum Waking {
         death: Death,
     },
     Idle,
-    /// No children means the entire guest userland is gone.
+    /// PID 1 currently has no child processes.
     Childless,
 }
 

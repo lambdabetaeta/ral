@@ -372,3 +372,23 @@ fn an_effect_after_a_bare_call_stands_alone() {
         Vec::<&str>::new()
     );
 }
+
+#[test]
+fn engine_replacing_opens_a_system_note() {
+    use ral_core::carrier::Severed;
+    use ral_core::fact::{ConnectionClosed, ProtocolPeer};
+    let cause = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    let expected = format!(
+        "the ral engine was lost ({}): {cause} — replacing",
+        cause.code()
+    );
+    let mut memo = Blocks::default();
+    assert_eq!(
+        delta(&mut memo, 1, Forensic::EngineReplacing { cause }),
+        Delta::Opened
+    );
+    assert!(matches!(
+        memo.blocks()[0].kind(),
+        BlockKind::SystemNote { text } if text == &expected
+    ));
+}

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
-use crate::carrier::{ControlRoute, ControlSender, EventReceiver, forbid_reentry};
+use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, EventReceiver, forbid_reentry};
 use crate::carrier::{
     Ends, Host, Line, ProbeError, READER_SEVERS_FIRST, Severed, Transport, mint_dispatch_id,
 };
@@ -408,33 +408,43 @@ impl Transport for WireTransport {
         run: Run,
         _host: &Arc<dyn Host>,
         _within: Option<&Scope>,
-    ) -> Result<(), Severed> {
+    ) -> Result<(), DispatchLoss> {
         // A severance the reader latched leaves the socket open: a frame
         // written now could still run, unreported, on a live engine.
         if let Some(cause) = self.severed() {
-            return Err(cause);
+            return Err(DispatchLoss::NotSent(cause));
         }
         // The host is consulted by the drain loop, not here: an enquiry
         // crossing a wire is a frame on `events()`, answered by whoever drains
         // it — `dispatch_to_report`. A failed write severs and closes the
         // event stream.
-        if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Dispatch(id, Box::new(run))) {
-            let report =
-                Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
-                    operation: ProtocolOperation::Dispatch,
-                    cause: e,
-                })));
-            self.ends
-                .events
-                .stash
-                .lock_ignore_poison()
-                .push_back((id, Event::Report(report)));
+        match self.write(&Frame::Dispatch(id, Box::new(run))) {
+            Ok(()) => Ok(()),
+            Err(WriteError::Unencodable(e)) => {
+                let report =
+                    Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
+                        operation: ProtocolOperation::Dispatch,
+                        cause: e,
+                    })));
+                self.ends
+                    .events
+                    .stash
+                    .lock_ignore_poison()
+                    .push_back((id, Event::Report(report)));
+                Ok(())
+            }
+            Err(WriteError::Severed) => Err(DispatchLoss::InFlight(
+                self.severed()
+                    .expect("a severed write latches its cause before returning"),
+            )),
         }
-        Ok(())
     }
 
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
+        if let Some(cause) = self.severed() {
+            return Err(ProbeError::Severed(cause));
+        }
         let id = mint_dispatch_id();
         let rejected = |cause| ProbeError::Rejected {
             probe: probe.clone(),

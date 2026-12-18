@@ -172,9 +172,10 @@ mod tests {
             std::fs::write(root.join("file"), "").unwrap();
         }
         for cwd in [child.clone(), std::fs::canonicalize(&child).unwrap()] {
-            let mut shell = Shell::root(
+            let mut shell = Shell::fresh(
                 crate::test_helper::core_runtime().into(),
                 CwdPath::new(cwd).unwrap(),
+                true,
             );
             let absolute = shown(shell.resolve("file").as_path());
             for (named, expected) in [

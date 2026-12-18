@@ -65,7 +65,7 @@ fn a_last_run_drops_its_loose_workers_endings() {
     install_halting_act(&mut runtime, "foreign-stop", |_| {
         Break::stopped(CancelCause::Cancelled, None)
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     for body in ["fail 'boom'", "core-panic-now", "exit 7", "foreign-stop"] {
         let report = shell.run(Run {
             last: true,
@@ -168,7 +168,7 @@ fn a_check_registers_once_without_evaluating_or_binding() {
     install_act(&mut runtime, "mark-evaluated", move |_, _| {
         observed.store(true, Ordering::Relaxed);
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let before = shell.sources().next_id().0;
     let site = shell.local.audit.call_site().clone();
     let report = shell.run(Run::captured(
@@ -570,7 +570,7 @@ fn an_interrupt_mid_run_unwinds_the_eval() {
         "interrupt",
         strike(crate::process::CancelCause::Interrupted),
     );
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let ending = shell
         .run(Run::captured(
             "interrupt\nlet rpv = 42\nreturn $rpv",
@@ -618,7 +618,7 @@ fn an_aside_cannot_absorb_its_callers_interrupt() {
         let ending = report.expect_ran();
         *status.lock().unwrap() = Some(ending.code());
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     *aside.lock().unwrap() = Some(shell.join_session());
     let ending = shell
         .run(Run::captured(
@@ -648,7 +648,7 @@ fn an_aside_unwinds_on_an_interrupt_raised_while_it_runs() {
         "interrupt",
         strike(crate::process::CancelCause::Interrupted),
     );
-    let shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let mut aside = shell.join_session();
     let ending = aside
         .run(Run::captured(
@@ -706,7 +706,7 @@ fn a_session_is_deaf_to_the_ambient_causes() {
         crate::process::request_interrupt();
         crate::process::request_root_cancel(crate::process::RootCause::Aborted);
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let report = shell.run(Run::captured(
         "raise-ambient-causes\nlet rpv = 42\nreturn $rpv",
         test_origin(),
@@ -940,7 +940,7 @@ fn desk_handler_panic_is_caught_by_the_run() {
     install_act(&mut runtime, "enquire", |mooring, shell| {
         let _ = shell.enquire(mooring, crate::data::FOValue::Unit);
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
 
     match shell.run(RunRequest {
         desk: Some(Arc::new(PanickingDesk)),
@@ -1266,7 +1266,7 @@ fn an_unclaimed_hook_failure_uses_its_origin_base() {
     install_body(&mut runtime, "hook-refusal", |_, _| {
         Err(Error::new(crate::fact::Reason::raised("hook refused")).into())
     });
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let name = HookName::session("origin-probe");
     let value = shell
         .scope_lookup("hook-refusal")
@@ -1464,7 +1464,7 @@ fn a_panicked_dispatch_reports_panic_and_leaves_the_next_trail_empty() {
 
 /// A run's report over a runtime, its ending and captured stdout.
 fn ran(runtime: crate::Runtime, run: Run) -> (End, String) {
-    match Shell::root(runtime.into(), crate::test_helper::process_cwd()).run(run) {
+    match Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true).run(run) {
         RunReport::Ran {
             ending, captured, ..
         } => {
@@ -1693,7 +1693,7 @@ fn a_release_raising_the_body_record_raises_it_as_its_claim() {
     ));
     let expected = error.clone();
     install_halting_act(&mut runtime, "body-fails", move |_| error.clone().into());
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let ending = shell
         .run(Run::captured(
             "guard { () } { |_| body-fails } { |_ end| case $end [\n\
@@ -2237,10 +2237,11 @@ fn a_stage_panic_stops_its_siblings_and_is_reraised() {
     crate::shell::boot::BakedPrelude::runtime().seat(&mut runtime);
     install_act(&mut runtime, "boom", |_, _| panic!("stage panic"));
     let started = std::time::Instant::now();
-    let report = Shell::root(runtime.into(), crate::test_helper::process_cwd()).run(Run::captured(
-        "!{ each { |i| echo $i } !{range 1 1000000} } | !{ boom }",
-        test_origin(),
-    ));
+    let report =
+        Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true).run(Run::captured(
+            "!{ each { |i| echo $i } !{range 1 1000000} } | !{ boom }",
+            test_origin(),
+        ));
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
     match report {
         RunReport::Ran {
@@ -2308,7 +2309,7 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
         install_act(&mut runtime, "tick", move |_, _| {
             observed.fetch_add(1, Ordering::Relaxed);
         });
-        let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+        let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
         let file = shell.sources().next_id();
         let src = format!("retry {attempts_allowed} {{\n    tick\n    return $[1 / 0]\n}}");
         let ending = shell.run(Run::captured(src, test_origin())).expect_ran();

@@ -58,6 +58,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
             .encode(),
         Probe::WorkerCount => shell.worker_count().encode(),
         Probe::GrantDepth => (shell.context.grants.len() as u64).encode(),
+        Probe::GrantStack => crate::protocol::SealedGrants::seal(&shell.recorded_grants()).encode(),
     }
 }
 

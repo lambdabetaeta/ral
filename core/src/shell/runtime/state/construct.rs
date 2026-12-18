@@ -204,12 +204,13 @@ pub(crate) struct Terms {
     pub(crate) scratch: Option<String>,
     pub(crate) lease: Option<BindingLease>,
     pub(crate) retention: Option<u64>,
+    pub(crate) ceiling_len: usize,
 }
 
 impl Terms {
-    /// A root's: the compile-time stack cap and nothing armed; the root
-    /// recipe arms what it wants.
-    fn root() -> Self {
+    /// A fresh session's: the compile-time stack cap, the ambient root as its
+    /// ceiling, and nothing armed; the recipe arms what it wants.
+    fn fresh() -> Self {
         Self {
             stack_limit: DEFAULT_STACK_LIMIT,
             child_limits: crate::process::ChildLimits::default(),
@@ -217,6 +218,7 @@ impl Terms {
             scratch: None,
             lease: None,
             retention: None,
+            ceiling_len: 1,
         }
     }
 
@@ -229,17 +231,18 @@ impl Terms {
             scratch: shell.session.scratch.clone(),
             lease: shell.session.bindings.lease(),
             retention: shell.session.workers.retention(),
+            ceiling_len: shell.session.ceiling_len,
         }
     }
 }
 
-/// What only a root session owns, beside its image.
-pub(crate) struct RootOnly {
+/// What only a console-owning session holds, beside its image.
+pub(crate) struct Console {
     hooks: HookTable,
     terminal_lease: Option<TerminalLease>,
 }
 
-impl RootOnly {
+impl Console {
     /// An empty hook table, and the lease the terminal's startup foreground
     /// mints.
     fn minted(terminal: TerminalState) -> Self {
@@ -250,8 +253,8 @@ impl RootOnly {
     }
 }
 
-/// A session's own state: exactly what a child can inherit, and what a root
-/// starts from empty.
+/// A session's own state: exactly what a child can inherit, and what a fresh
+/// session starts from empty.
 pub(crate) struct Image {
     pub(crate) env: Env,
     /// Handler frames only; the base layer is the runtime's.
@@ -262,7 +265,7 @@ pub(crate) struct Image {
 }
 
 impl Image {
-    /// Empty scope at `cwd`, root grants, no sources, `Terms::root()`, no
+    /// Empty scope at `cwd`, root grants, no sources, `Terms::fresh()`, no
     /// fixings.
     fn empty(cwd: CwdPath) -> Self {
         Self {
@@ -275,16 +278,16 @@ impl Image {
                 args: Vec::new(),
             },
             sources: SourceDb::default(),
-            terms: Terms::root(),
+            terms: Terms::fresh(),
             fixings: Fixings::default(),
         }
     }
 }
 
 impl Shell {
-    /// The one session literal, written without `..`.  `root` is `Some` for a
-    /// parentless session and `None` for a child.
-    fn construct(runtime: Arc<Runtime>, image: Image, root: Option<RootOnly>) -> Self {
+    /// The one session literal, written without `..`.  `console` is `Some` for
+    /// a console-owning session and `None` otherwise.
+    fn construct(runtime: Arc<Runtime>, image: Image, console: Option<Console>) -> Self {
         let Image {
             env,
             context,
@@ -299,13 +302,14 @@ impl Shell {
             scratch,
             lease,
             retention,
+            ceiling_len,
         } = terms;
-        let (hooks, terminal_lease) = match root {
-            Some(RootOnly {
+        let (hooks, terminal_lease, console_stdin) = match console {
+            Some(Console {
                 hooks,
                 terminal_lease,
-            }) => (Some(hooks), terminal_lease),
-            None => (None, None),
+            }) => (Some(hooks), terminal_lease, true),
+            None => (None, None, false),
         };
         let durable = DurableRoot::new();
         let workers = Roster::default();
@@ -337,6 +341,8 @@ impl Shell {
                 fixings: Arc::new(fixings),
                 runtime,
                 terminal_lease,
+                console_stdin,
+                ceiling_len,
                 stack_limit,
                 child_limits,
                 hooks,
@@ -388,14 +394,13 @@ impl Shell {
 
     /// A parentless session over `runtime` at `cwd`: no env, no recipe.
     ///
-    /// The cwd is the one thing a root cannot start without: every relative
-    /// path it reads is read against it, so a front end that has none to give
-    /// fails to boot rather than lend one.
+    /// `console` lends inherited stdin, the hook table, and any startup
+    /// foreground terminal lease; `false` withholds all three.
     ///
     /// The session faces no signals: its host forwards them as `Control`.
-    pub fn root(runtime: Arc<Runtime>, cwd: CwdPath) -> Self {
-        let root = RootOnly::minted(runtime.terminal);
-        Self::construct(runtime, Image::empty(cwd), Some(root))
+    pub fn fresh(runtime: Arc<Runtime>, cwd: CwdPath, console: bool) -> Self {
+        let console = console.then(|| Console::minted(runtime.terminal));
+        Self::construct(runtime, Image::empty(cwd), console)
     }
 }
 

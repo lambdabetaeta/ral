@@ -4,7 +4,7 @@
 
 use clipboard::{Clipboard, Copied};
 use ral_core::RequestedTerminalAccess;
-use ral_core::carrier::{Host, Severed, Transport, dispatch_to_report};
+use ral_core::carrier::{DispatchLoss, Host, Severed, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -121,7 +121,8 @@ impl ReplHost {
         ctx: Option<PluginContext>,
     ) -> (Result<Report, Severed>, Option<PluginContext>) {
         *self.editor.lock_ignore_poison() = ctx;
-        let report = dispatch_to_report(t, run, self.clone(), None);
+        let report =
+            dispatch_to_report(t, run, self.clone(), None).map_err(DispatchLoss::into_severed);
         (report, self.editor.lock_ignore_poison().take())
     }
 

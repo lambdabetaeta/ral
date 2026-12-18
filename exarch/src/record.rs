@@ -48,10 +48,10 @@ pub use replay::{Refusal, replay};
 pub use schedules::Schedules;
 pub(crate) use seam::Emitter;
 pub use seam::Reader;
-pub(crate) use session::{AgentLog, role_label};
+pub(crate) use session::role_label;
 pub use session::{
-    GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart, TranscriptTurn,
-    Uncommitted,
+    AgentLog, GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart,
+    TranscriptTurn, Uncommitted,
 };
 #[cfg(test)]
 pub(crate) use view::View;
@@ -296,6 +296,8 @@ pub struct Started {
     pub selected: Selected,
     pub log_dir: PathBuf,
     pub at_unix_ms: u64,
+    #[serde(with = "ral_core::data::datum::as_datum")]
+    pub grants: ral_core::protocol::SealedGrants,
 }
 
 /// The commit that posted an item.
@@ -434,11 +436,9 @@ pub enum ChildFailure {
 
 impl ChildFailure {
     pub(crate) fn severed(cause: &Severed) -> Self {
-        match cause {
-            Severed::Refused(wire) => Self::Refused(wire.clone()),
-            Severed::Closed(_) | Severed::Silent(_) | Severed::Faulted(_) => Self::Cause(
-                HelperFailure::Connection(cause.connection_failure().expect("non-refusal")),
-            ),
+        match cause.connection_failure() {
+            Ok(failure) => Self::Cause(HelperFailure::Connection(failure)),
+            Err(refused) => Self::Refused(refused.clone()),
         }
     }
 }
@@ -577,6 +577,9 @@ pub enum Forensic {
     /// [`Self::SessionEnded`] is written on every drop and says no such thing.
     SessionClosed,
     EngineSevered {
+        cause: ral_core::carrier::Severed,
+    },
+    EngineReplacing {
         cause: ral_core::carrier::Severed,
     },
     /// An engine this agent stopped using ended without certified teardown.

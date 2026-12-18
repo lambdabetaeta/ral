@@ -597,7 +597,7 @@ mod typed_boundaries {
         for set in crate::shell_eval::builtins::host_surface().statics {
             runtime.install_builtins(set);
         }
-        Shell::root(runtime.into(), ral_core::test_helper::process_cwd())
+        Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true)
     }
 
     fn error<T>(result: Settled<T>) -> Error {
@@ -906,7 +906,7 @@ mod typed_boundaries {
 
         for (op, kind, cause) in [
             (AGENTS, ProtocolData::Answer, dangerous.clone()),
-            (AGENTS, ProtocolData::RootConfig, dangerous.clone()),
+            (AGENTS, ProtocolData::RecipeConfig, dangerous.clone()),
             ("exarch-schedules", ProtocolData::Request, dangerous),
             (
                 AGENTS,

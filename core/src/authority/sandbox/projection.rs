@@ -271,7 +271,7 @@ impl SandboxProjection {
         // state and `authority::sandbox::EXEC_ENFORCED`'s to answer.  The in-process guard
         // runs on every platform regardless; the kernel layer is what sees the
         // re-execs it cannot (`sh -c`).
-        let kernel = rules(grants)
+        let kernel = rules(grants.layers())
             .filter(|_| !grants.exec_is_top() && crate::authority::sandbox::EXEC_ENFORCED)
             .as_ref()
             .map(ExecRules::for_kernel);
@@ -651,7 +651,7 @@ mod tests {
                 }
             };
             let grants = stack([layer(caps)]);
-            let kernel = super::rules(&grants).map(|exec| exec.for_kernel());
+            let kernel = super::rules(grants.layers()).map(|exec| exec.for_kernel());
             let read = super::region(&grants, super::FsOp::Read, &baseline);
             let support = super::live_support(kernel.as_ref(), read.as_ref(), Some(&admitted));
             assert!(

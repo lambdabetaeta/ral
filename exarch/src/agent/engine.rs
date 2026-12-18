@@ -1,128 +1,50 @@
 //! An agent's ral engine, in-process or over a wire.
 
-use crate::agent::Body;
-use crate::app::Scratch;
+use crate::agent::{Body, Reaper};
 use crate::bus::AgentAddress;
-use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
+use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::record::Forensic;
-use crate::shell_eval::{builtins, deferred_sink};
-use crate::site::{Silent, site};
-use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport};
-use ral_core::engine::EngineInstaller;
+use crate::shell_eval::deferred_sink;
+use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport, WireTransport};
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFault, Reason};
-use ral_core::path::{CwdPath, EnginePath};
-use ral_core::protocol::{Attach, EngineSpec, Root};
+use ral_core::protocol::Attach;
+use std::ops::Deref;
 use std::sync::Arc;
 
-pub(crate) enum EngineKind {
-    Identity(Arc<IdentityTransport>),
-    Wire { engine: EngineSpec },
-}
 pub(crate) enum Engine {
-    Identity {
-        transport: Arc<IdentityTransport>,
-        rebirth: Option<Rebirth>,
-    },
+    Identity(Arc<IdentityTransport>),
     Wire {
-        transport: Box<ral_core::carrier::WireTransport>,
-        engine: EngineSpec,
+        transport: Box<WireTransport>,
+        reaper: Box<dyn Reaper>,
     },
 }
-/// A root engine's recipe; it holds a [`Root`], so no child is ever reborn.
-#[derive(Clone)]
-pub(crate) struct Rebirth {
-    installers: &'static [EngineInstaller],
-    engine: EngineSpec,
-    root: Root,
-    _scratch: Arc<Scratch>,
-}
-impl Rebirth {
-    pub(crate) fn boot(&self) -> Result<Engine, Severed> {
-        let attach = Attach::root(self.engine.clone(), self.root.clone());
-        Ok(Engine::Identity {
-            transport: Arc::new(IdentityTransport::boot(self.installers, &attach)?),
-            rebirth: Some(self.clone()),
-        })
+
+impl Engine {
+    #[cfg(test)]
+    pub(crate) fn identity(&self) -> &Arc<IdentityTransport> {
+        match self {
+            Self::Identity(transport) => transport,
+            Self::Wire { .. } => panic!("expected an identity engine"),
+        }
     }
 
-    /// This recipe under `grants`, moved to `cwd` if one is given.
-    pub(crate) fn with_grants_and_cwd(mut self, grants: GrantStack, cwd: Option<CwdPath>) -> Self {
-        self.root.grants = grants;
-        if let Some(cwd) = cwd {
-            self.root.cwd = EnginePath::Host(cwd.into_inner());
-        }
-        self
-    }
-}
-impl Engine {
-    pub(crate) fn root(
-        installers: &'static [EngineInstaller],
-        cwd: CwdPath,
-        grants: GrantStack,
-        terminal: ral_core::io::terminal::TerminalState,
-        scratch: Arc<Scratch>,
-    ) -> Result<Self, Severed> {
-        let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
-        Rebirth {
-            installers,
-            engine: EngineSpec {
-                terminal,
-                ..EngineSpec::new(builtins::INSTALLER_TAG, EnginePath::Host(home.into()))
-            },
-            root: Root::new(EnginePath::Host(cwd.into_inner()))
-                .with_env(scratch.env().clone())
-                .with_grants(grants),
-            _scratch: scratch,
-        }
-        .boot()
-    }
-    /// An engine over a child transport; it cannot be reborn.
-    pub(crate) fn child(transport: IdentityTransport) -> Self {
-        Self::Identity {
-            transport: Arc::new(transport),
-            rebirth: None,
-        }
-    }
-    pub(crate) fn wire(
-        transport: ral_core::carrier::WireTransport,
-        attach: Attach,
-    ) -> Result<Self, Severed> {
-        let engine = attach.engine.clone();
-        transport.attach(attach);
-        transport.await_attached()?;
-        Ok(Self::Wire {
-            transport: Box::new(transport),
-            engine,
-        })
-    }
     pub(crate) fn transport(&self) -> &dyn Transport {
         match self {
-            Self::Identity { transport, .. } => &**transport,
+            Self::Identity(transport) => &**transport,
             Self::Wire { transport, .. } => &**transport,
         }
     }
-    pub(crate) fn kind(&self) -> EngineKind {
-        match self {
-            Self::Identity { transport, .. } => EngineKind::Identity(transport.clone()),
-            Self::Wire { engine, .. } => EngineKind::Wire {
-                engine: engine.clone(),
-            },
-        }
-    }
+
     pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
         self.transport()
             .set_deferred_sink(deferred_sink(address, generation));
     }
-    pub(crate) fn inherit(&self, outgoing: &Self) {
-        if let Some(home) = outgoing.transport().unbind() {
-            self.transport().bind(home);
-        }
-    }
+
     pub(crate) fn severed(&self) -> Option<Severed> {
         self.transport().severed()
     }
+
     pub(crate) fn read<T>(
         &self,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
@@ -138,55 +60,123 @@ impl Engine {
             }
         })
     }
-    /// End this engine; `Err` if its teardown is uncertified.
-    pub(crate) fn end(&self) -> Result<(), Severed> {
+
+    /// End this engine and certify that its supervised work has stopped.
+    pub(crate) fn end(&self) -> Result<(), LocationError> {
         match self {
-            Self::Identity { transport, .. } => transport.end(),
-            Self::Wire { transport, .. } => transport.end(),
+            Self::Identity(transport) => transport.end().map_err(LocationError::WorkersSurvived),
+            // The reaper, not the session's goodbye, certifies the end.
+            Self::Wire { transport, reaper } => {
+                let _ = transport.end();
+                reaper.reap()
+            }
         }
     }
-    pub(crate) fn rebirth(&self) -> Option<Rebirth> {
-        match self {
-            Self::Identity { rebirth, .. } => rebirth.clone(),
-            Self::Wire { .. } => None,
-        }
-    }
-    /// Boot without touching the live transport, recipe, or cancellation scope.
-    pub(crate) fn prepare_rebirth(&self) -> Result<Self, String> {
-        self.rebirth()
-            .ok_or_else(|| Self::CANNOT_REBOOT.to_string())?
-            .boot()
-            .map_err(|cause| cause.to_string())
-    }
-    pub(crate) const CANNOT_REBOOT: &str = "/clear cannot start this conversation over: its engine was not booted here; start a new conversation instead";
 }
+
+/// An engine made but not yet installed in an agent, ended if dropped.
+#[must_use = "an acquired engine must be installed into an agent or explicitly retired"]
+pub(crate) struct UninstalledEngine(Option<Engine>);
+
+impl UninstalledEngine {
+    pub(crate) fn new(engine: Engine) -> Self {
+        Self(Some(engine))
+    }
+
+    /// Attach `transport` under `attach`; a refused or lost attach hands the
+    /// engine back for retirement.
+    pub(crate) fn wire(
+        transport: WireTransport,
+        reaper: Box<dyn Reaper>,
+        attach: Attach,
+    ) -> Result<Self, (Severed, Self)> {
+        transport.attach(attach);
+        let attached = transport.await_attached();
+        let engine = Self::new(Engine::Wire {
+            transport: Box::new(transport),
+            reaper,
+        });
+        match attached {
+            Ok(()) => Ok(engine),
+            Err(lost) => Err((lost, engine)),
+        }
+    }
+
+    pub(crate) fn into_installed(mut self) -> Engine {
+        self.0
+            .take()
+            .expect("UninstalledEngine must be consumed once")
+    }
+
+    pub(crate) fn retire(mut self) -> Result<(), LocationError> {
+        self.0
+            .take()
+            .expect("UninstalledEngine must be consumed once")
+            .end()
+    }
+
+    /// Retire this engine unused: the line for an end that could not be certified.
+    pub(crate) fn discard(self) -> Option<String> {
+        self.retire().err().map(|why| uncertified_unused(&why))
+    }
+}
+
+impl From<IdentityTransport> for UninstalledEngine {
+    fn from(transport: IdentityTransport) -> Self {
+        Self::new(Engine::Identity(Arc::new(transport)))
+    }
+}
+
+impl Deref for UninstalledEngine {
+    type Target = Engine;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("UninstalledEngine holds an engine until consumed")
+    }
+}
+
+impl Drop for UninstalledEngine {
+    fn drop(&mut self) {
+        if let Some(engine) = self.0.take() {
+            let _ = engine.end();
+        }
+    }
+}
+
+/// The line for an engine never installed whose end could not be certified.
+pub(crate) fn uncertified_unused(cause: &LocationError) -> String {
+    format!("an unused engine could not be certified stopped: {cause}")
+}
+
 impl Body {
-    /// Retire each outgoing engine once, retaining uncertified teardown.
-    pub(crate) fn retire_engine(&mut self, name: &str, engine: &Engine) {
-        if let Err(cause) = engine.end() {
-            let failure =
-                format!("agent '{name}' ended without certified engine teardown: {cause}");
-            self.log
-                .record_emitter()
-                .emit_or_end(Forensic::TeardownFailed {
-                    failure: failure.clone(),
-                });
-            self.failures.push(failure);
-        }
+    pub(crate) fn record_teardown_failure(&mut self, failure: String) {
+        self.log
+            .record_emitter()
+            .emit_or_end(Forensic::TeardownFailed {
+                failure: failure.clone(),
+            });
+        self.failures.push(failure);
+    }
+
+    /// Record the uncertified end of an engine never installed: its line.
+    pub(crate) fn record_unused(&mut self, cause: &LocationError) -> String {
+        let failure = uncertified_unused(cause);
+        self.record_teardown_failure(failure.clone());
+        failure
     }
 }
+
 pub(crate) fn failure(step: EngineStep, lost: &Severed) -> Error {
-    match lost {
-        Severed::Refused(wire) => wire.to_error(),
-        lost => Error::new(Reason::host(&ExarchFailure::Engine(
+    match lost.connection_failure() {
+        Ok(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::Helper {
                 step,
-                cause: EngineCause::Connection(
-                    lost.connection_failure()
-                        .expect("only Refused has no connection failure"),
-                ),
+                cause: EngineCause::Connection(cause),
             },
         ))),
+        Err(refused) => refused.to_error(),
     }
 }
 

@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn a_booting_inlet_holds_messages_until_the_port_is_installed() {
         let run_dir = ral_core::own::OwnDir::for_test("inlet-install").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("done")));
+        let host = scripted_host(&run_dir, Script::new().then(Reply::text("done")));
         let (port, root) = (host.port(), host.children()[0]);
 
         let mut inlet = Inlet::default();
@@ -536,7 +536,7 @@ mod tests {
     fn a_conversation_ended_while_booting_stands_down_at_install_and_forwards_nothing() {
         let run_dir =
             ral_core::own::OwnDir::for_test("inlet-ended-booting").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (port, root) = (host.port(), host.children()[0]);
 
         let mut inlet = Inlet::default();
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn messages_behind_a_folder_change_wait_for_it_and_recall_leaves_it_queued() {
         let run_dir = ral_core::own::OwnDir::for_test("inlet-fifo").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (port, root) = (host.port(), host.children()[0]);
         let mut inlet = Inlet::default();
         inlet.install(port.clone(), root, None).expect("installed");
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn a_rewind_waits_for_nothing_ahead_and_no_message_is_sent_until_it_is_answered() {
         let run_dir = ral_core::own::OwnDir::for_test("inlet-rewind").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (port, root) = (host.port(), host.children()[0]);
         let mut inlet = Inlet::default();
         assert!(inlet.rewind(1).is_err(), "nothing is rewound while booting");
@@ -646,7 +646,7 @@ mod tests {
     fn a_held_message_the_root_refuses_stays_held_for_the_window_to_restore() {
         let run_dir =
             ral_core::own::OwnDir::for_test("inlet-refused-forward").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (port, root) = (host.port(), host.children()[0]);
         let mut inlet = Inlet::default();
         inlet.steer("held".into()).expect("held");
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn a_live_inlet_routes_to_the_agent_until_it_ends() {
         let run_dir = ral_core::own::OwnDir::for_test("inlet-live").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("done")));
+        let host = scripted_host(&run_dir, Script::new().then(Reply::text("done")));
         let (port, root) = (host.port(), host.children()[0]);
 
         let mut inlet = Inlet::default();

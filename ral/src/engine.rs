@@ -21,7 +21,7 @@ use ral_core::engine::EngineInstaller;
 use ral_core::err;
 use ral_core::error::Error;
 use ral_core::io::terminal;
-use ral_core::protocol::{EngineSpec, Root};
+use ral_core::protocol::{EngineSpec, Recipe};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::shell::load::LoadError;
 
@@ -29,13 +29,13 @@ pub(crate) static INSTALLERS: [EngineInstaller; 2] = [
     EngineInstaller {
         tag: REPL,
         runtime: repl_runtime,
-        root: repl_root,
+        recipe: repl_recipe,
         narrow: no_child_engines,
     },
     EngineInstaller {
         tag: BATCH,
         runtime: batch_runtime,
-        root: batch_root,
+        recipe: batch_recipe,
         narrow: no_child_engines,
     },
 ];
@@ -66,7 +66,10 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything an interactive session is before rc.
-fn repl_root(_: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
+fn repl_recipe(
+    _: &Recipe,
+    shell: &mut ral_core::Shell,
+) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_interactive(true);
     let terminal = ral_core::Value::from(shell.terminal().record());
@@ -76,7 +79,8 @@ fn repl_root(_: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
         ral_core::io::terminal::TerminalState::scheme(),
     );
     external_editor::register(shell)?;
-    boot::register(shell)
+    boot::register(shell)?;
+    Ok(None)
 }
 
 /// The batch session's process half.
@@ -85,11 +89,14 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything a script's session is before its boot dispatch.
-fn batch_root(root: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
-    let config = BatchConfig::decode(&root.config).map_err(|cause| {
+fn batch_recipe(
+    recipe: &Recipe,
+    shell: &mut ral_core::Shell,
+) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
+    let config = BatchConfig::decode(&recipe.config).map_err(|cause| {
         Error::new(ral_core::fact::Reason::Protocol(Box::new(
             ral_core::fact::ProtocolFailure::Decode {
-                kind: ral_core::fact::ProtocolData::RootConfig,
+                kind: ral_core::fact::ProtocolData::RecipeConfig,
                 operation: "batch".into(),
                 cause,
             },
@@ -97,7 +104,8 @@ fn batch_root(root: &Root, shell: &mut ral_core::Shell) -> Result<(), Error> {
     })?;
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_args(config.args);
-    boot::register(shell)
+    boot::register(shell)?;
+    Ok(None)
 }
 
 /// The REPL makes no child engines — only exarch spawns agents, and only
@@ -143,8 +151,11 @@ mod tests {
         for installer in &INSTALLERS {
             let spec = EngineSpec::new(installer.tag, EnginePath::Host(dir.path().to_owned()));
             let runtime = (installer.runtime)(&spec).unwrap();
-            let shell =
-                ral_core::Shell::root(runtime.into(), CwdPath::new(dir.path().to_owned()).unwrap());
+            let shell = ral_core::Shell::fresh(
+                runtime.into(),
+                CwdPath::new(dir.path().to_owned()).unwrap(),
+                true,
+            );
             for name in shell.builtin_names() {
                 let entry = shell
                     .lookup_builtin(name)
@@ -165,12 +176,15 @@ mod tests {
     #[test]
     fn hook_natives_are_no_names() {
         let dir = tempfile::tempdir().unwrap();
-        let root = Root::new(EnginePath::Host(dir.path().to_owned()));
+        let recipe = Recipe::new(EnginePath::Host(dir.path().to_owned()));
         for installer in &INSTALLERS {
-            let spec = EngineSpec::new(installer.tag, root.cwd.clone());
+            let spec = EngineSpec::new(installer.tag, recipe.cwd.clone());
             let runtime = (installer.runtime)(&spec).unwrap();
-            let shell =
-                ral_core::Shell::root(runtime.into(), CwdPath::new(dir.path().to_owned()).unwrap());
+            let shell = ral_core::Shell::fresh(
+                runtime.into(),
+                CwdPath::new(dir.path().to_owned()).unwrap(),
+                true,
+            );
             for name in ["_ral-boot", "_external-editor"] {
                 assert!(
                     shell.lookup_builtin(name).is_none(),
@@ -179,15 +193,18 @@ mod tests {
                 );
             }
         }
-        let spec = EngineSpec::new(REPL, root.cwd.clone());
+        let spec = EngineSpec::new(REPL, recipe.cwd.clone());
         let runtime = repl_runtime(&spec).unwrap();
-        let mut shell =
-            ral_core::Shell::root(runtime.into(), CwdPath::new(dir.path().to_owned()).unwrap());
-        repl_root(&root, &mut shell).unwrap();
+        let mut shell = ral_core::Shell::fresh(
+            runtime.into(),
+            CwdPath::new(dir.path().to_owned()).unwrap(),
+            true,
+        );
+        repl_recipe(&recipe, &mut shell).unwrap();
         for hook in ["boot", "external-editor"] {
             assert!(
                 shell.has_hook(&ral_core::HookName::session(hook)),
-                "repl_root registers no `{hook}` hook"
+                "repl_recipe registers no `{hook}` hook"
             );
         }
     }
@@ -195,13 +212,16 @@ mod tests {
     #[test]
     fn booted_repl_has_a_scheme_for_every_session_binding() {
         let dir = tempfile::tempdir().unwrap();
-        let root = Root::new(EnginePath::Host(dir.path().to_owned()));
-        let spec = EngineSpec::new(REPL, root.cwd.clone());
+        let recipe = Recipe::new(EnginePath::Host(dir.path().to_owned()));
+        let spec = EngineSpec::new(REPL, recipe.cwd.clone());
         let runtime = repl_runtime(&spec).unwrap();
-        let mut shell =
-            ral_core::Shell::root(runtime.into(), CwdPath::new(dir.path().to_owned()).unwrap());
+        let mut shell = ral_core::Shell::fresh(
+            runtime.into(),
+            CwdPath::new(dir.path().to_owned()).unwrap(),
+            true,
+        );
         ral_core::shell::boot::seed_host_env(&mut shell);
-        repl_root(&root, &mut shell).unwrap();
+        repl_recipe(&recipe, &mut shell).unwrap();
         shell
             .run(Run::captured(
                 Boot {

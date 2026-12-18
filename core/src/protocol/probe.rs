@@ -8,7 +8,7 @@ use crate::authority::grant::value::LayerValue;
 use crate::authority::policy::{GrantLayer, GrantStack};
 use crate::data::datum::Datum;
 use crate::data::{Bytes, FOValue};
-use crate::fact::{DecodeCause, DecodeFailure, JsonInputFailure};
+use crate::fact::DecodeFailure;
 use crate::{record, variant};
 
 pub use crate::fact::{WorkerRow, WorkerState};
@@ -61,19 +61,15 @@ variant!(HandleStatus {
     Withheld: "withheld",
 });
 
-/// Opaque to ral: the stack crosses in the codec `Root.grants` and a
+/// Opaque to ral: the stack crosses in the codec `Recipe.grants` and a
 /// marshalled parent use.
 impl Datum for GrantStack {
     fn encode(self) -> FOValue {
-        Bytes::from(crate::data::json::to_vec(&self).expect("grant paths use lossless OS strings"))
-            .encode()
+        super::grant_json(&self).encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        crate::data::json::from_slice(&Bytes::decode(v)?).map_err(|why| match why {
-            JsonInputFailure::Syntax(cause) => DecodeFailure::new(DecodeCause::JsonSyntax(cause)),
-            JsonInputFailure::Decode(cause) => cause,
-        })
+        super::grants_of_json(&Bytes::decode(v)?)
     }
 }
 
@@ -137,7 +133,7 @@ mod tests {
     use super::*;
     use crate::data::Finite;
     use crate::environ::EnvVars;
-    use crate::fact::{Done, Owner};
+    use crate::fact::{DecodeCause, Done, Owner};
     use crate::shell::concurrency::Sample;
 
     /// A row missing a field is named, never defaulted.

@@ -343,6 +343,11 @@ pub enum DecodeCause {
         kept: Count,
         total: Count,
     },
+    /// A session's launch-ceiling grant offset exceeds its grant stack length.
+    CeilingOverrun {
+        ceiling_len: Count,
+        grants: Count,
+    },
     UnresolvedRow {
         row: Count,
         defect: RowDefect,
@@ -411,6 +416,7 @@ variant!(DecodeCause {
     ReservedEnvironment { name: "name", reserved: "reserved" }: "reserved-environment",
     DurationOverflow { seconds: "seconds", nanos: "nanos" }: "duration-overflow",
     CaptureOverrun { kept: "kept", total: "total" }: "capture-overrun",
+    CeilingOverrun { ceiling_len: "ceiling-len", grants: "grants" }: "ceiling-overrun",
     UnresolvedRow { row: "row", defect: "defect" }: "unresolved-row",
     UnknownBuiltin(String): "unknown-builtin",
     SaturatedBuiltin { name: "name", arity: "arity", supplied: "supplied" }: "saturated-builtin",
@@ -526,6 +532,13 @@ impl DecodeCause {
             Self::CaptureOverrun { kept, total } => format!(
                 "a capture keeps {} of its stream, which wrote only {total}: a kept prefix is never longer than the total",
                 crate::text::plural(kept.to_u64(), "byte"),
+            ),
+            Self::CeilingOverrun {
+                ceiling_len,
+                grants,
+            } => format!(
+                "ceiling length {ceiling_len} exceeds the grant stack's {}",
+                crate::text::plural(grants.to_u64(), "layer"),
             ),
             Self::UnresolvedRow { row, defect } => {
                 let head = format!("names row {row}");
@@ -913,6 +926,13 @@ mod tests {
             (
                 DecodeCause::TooDeep(count(1)),
                 "the document nests more than 1 level deep",
+            ),
+            (
+                DecodeCause::CeilingOverrun {
+                    ceiling_len: count(3),
+                    grants: count(1),
+                },
+                "ceiling length 3 exceeds the grant stack's 1 layer",
             ),
             (
                 DecodeCause::UnorderedField("a".into()),

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, build_profile, carve]
+verified_at_commit: a31af0f9
+verified_at_date: 2026-12-18
+anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, Hold::rehold, Trace::held, build_profile, carve]
 ---
 
 # Holding a deny
@@ -13,6 +13,7 @@ anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of
 **The denied entry is safe; its parent is not.** Writing, unlinking or hard-linking the entry is refused, but an ancestor lies outside the deny and inside the write prefix's allowance.
 
 - **`pinned_dirs`** names every proper ancestor within a write prefix, the prefix's root included, of every position a deny holds: its name's, its link target's, and, where the grant holds the object, where that object is now (`Excluded::positions`). Each is rendered under every spelling the kernel may present.
+- **`Hold::rehold` reacquires the held spine infallibly.** Across a wire or from `Recipe`, a `Hold` arrives unheld, carrying its `Trace` (`root`, `steps` with `ObjectId`s, and any missing `tail`). On Unix, when no live descriptor already matches `trace.last_id()`, `Hold::rehold` walks `Trace::held()` — the path of the deepest directory or leaf the original walk held (`root` plus `steps`, omitting `tail`) — with `Mode::NoFollow`, `OnMissing::Stop` and `Links::Refuse`, keeping the descriptor only if the walk reaches `trace.held()` with `leaf_id() == Some(trace.last_id())`. Thus an absent-at-birth exclusion (`/work/d/.env`) reacquires `d`'s directory fd even after `.env` is created, a spliced ancestor symlink cannot spoof position identity, and an atomically replaced excluded leaf (such as an updated `credentials.json` or rebuilt binary) stays unheld without failing boot or replacement ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - **Only a pinned directory's name in its parent is frozen**; its entries stay changeable. The cost: a grant that writes a repo and denies `.git/config` also refuses `mv .git .git.bak`.
 - **A Linux mask alone does not suffice.** A mount follows its dentry, so a rename carries the mask along within one envelope; but every launch renders its masks afresh at the deny's name, so the next launch, and ral's own reads under a later grant, would find nothing there and mask nothing. The pin also closes a race: a concurrent command cannot swap a mountpoint for a symlink between planning and mount.
 

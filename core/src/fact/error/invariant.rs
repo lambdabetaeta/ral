@@ -9,14 +9,12 @@ pub enum InvariantFailure {
     UnappliedFunction,
     CaptureNotBytes(ValueShape),
     BoundaryWithoutSite(String),
-    MissingEngineFactory,
 }
 variant!(InvariantFailure {
     AppliedUnforcedValue(ValueShape): "applied-unforced-value",
     UnappliedFunction: "unapplied-function",
     CaptureNotBytes(ValueShape): "capture-not-bytes",
     BoundaryWithoutSite(String): "boundary-without-site",
-    MissingEngineFactory: "missing-engine-factory",
 });
 
 impl InvariantFailure {
@@ -38,7 +36,6 @@ impl InvariantFailure {
             Self::BoundaryWithoutSite(name) => {
                 format!("builtin {name:?} crossed a boundary without a call site")
             }
-            Self::MissingEngineFactory => "the host has no engine factory".into(),
         }
     }
 }
@@ -49,7 +46,7 @@ impl InvariantFailure {
             Self::AppliedUnforcedValue(_) => vec!["the type checker forces every function before it is applied, so this is a fault in ral rather than in your program: please report the source that produced it".into()],
             Self::UnappliedFunction => vec!["the type checker guarantees a producer computation at this boundary, so this is a fault in ral rather than in your program: please report the source that produced it".into()],
             Self::CaptureNotBytes(_) => vec!["only the type checker writes this step, so this is a fault in ral rather than in your program: please report the source that produced it".into()],
-            Self::BoundaryWithoutSite(_) | Self::MissingEngineFactory => Vec::new(),
+            Self::BoundaryWithoutSite(_) => Vec::new(),
         }
     }
 }

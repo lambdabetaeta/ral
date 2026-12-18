@@ -4,7 +4,9 @@
 //! effect abstains, so a check passes unless some layer withholds.
 
 use crate::authority::guard::{Denial, check_device_name, check_flag, fs_denial};
-use crate::authority::policy::{Baseline, Flag, FsOp, GrantLayer, LocateError, Refused};
+use crate::authority::policy::{
+    Baseline, Flag, FsOp, GrantLayer, GrantStack, LocateError, Meet as _, Refused,
+};
 use crate::authority::sandbox::SandboxProjection;
 use crate::fact::{IoOperation, IoSubject, Reason};
 use crate::path::{Dir, Handle, LeafMode, LexicalPath, Located, Op, Trace, is_loop, walk};
@@ -193,7 +195,7 @@ impl Shell {
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
-        self.context.grants.remove(at, 1);
+        self.context.grants.remove(at);
         match result {
             Ok(value) => value,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -202,11 +204,23 @@ impl Shell {
 
     /// Push a layer with no paired pop: it survives to process exit.  Where
     /// `ral --capabilities <file.ral>`'s session-wide ceiling lands, above the
-    /// [`GrantLayer::root`] layer [`Shell::root`] installs.  Lexical
+    /// [`GrantLayer::root`] layer [`Shell::fresh`] installs.  Lexical
     /// attenuation (`grant {}`) is the machine's `Frame::Grant`.
     pub fn push_session_capabilities(&mut self, layer: GrantLayer) {
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();
+    }
+
+    /// Meet `grants` with the session's as independent chains: like
+    /// [`Shell::push_session_capabilities`], they survive to process exit.
+    pub(crate) fn meet_session_capabilities(&mut self, grants: GrantStack) {
+        self.context.grants = std::mem::take(&mut self.context.grants).meet(grants);
+        self.audit_deputy_prefixes();
+    }
+
+    /// The narrowings pushed above this session's launch ceiling.
+    pub(crate) fn recorded_grants(&self) -> GrantStack {
+        self.context.grants.slice_from(self.session.ceiling_len)
     }
 
     /// Observe a `deputy` capability check per flagged prefix of the stack

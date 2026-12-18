@@ -1,11 +1,12 @@
 //! Engines for core's own tests, booted as every engine is.
 
 use super::IdentityTransport;
+use crate::authority::policy::GrantLayer;
 use crate::engine::EngineInstaller;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
-use crate::protocol::{Attach, EngineSpec, Report, Root, Run};
+use crate::protocol::{Attach, EngineSpec, Recipe, Report, Run};
 use crate::shell::runtime::{Runtime, Shell};
 use crate::source::SourceOrigin;
 
@@ -13,12 +14,12 @@ use crate::source::SourceOrigin;
 pub(crate) const fn installer(
     tag: &'static str,
     runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
-    root: fn(&Root, &mut Shell) -> Result<(), Error>,
+    recipe: fn(&Recipe, &mut Shell) -> Result<Option<GrantLayer>, Error>,
 ) -> EngineInstaller {
     EngineInstaller {
         tag,
         runtime,
-        root,
+        recipe,
         narrow: |_, _| {
             Err(Error::new(crate::fact::Reason::State(Box::new(
                 crate::fact::StateFailure::NoChildEngines,
@@ -31,7 +32,7 @@ pub(crate) const fn installer(
 pub(crate) static BARE: [EngineInstaller; 1] = [installer(
     "bare",
     |_| crate::HostSurface::default().runtime(TerminalState::default()),
-    |_, _| Ok(()),
+    |_, _| Ok(None),
 )];
 
 /// An attach to `installers`' first recipe, seated in the temp dir.
@@ -101,7 +102,7 @@ pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::host(&TestCause::Plain("plain host failure".into())),
-        Reason::Invariant(Box::new(InvariantFailure::MissingEngineFactory)),
+        Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
         Reason::host(&TestCause::Advised {
             message: "host failure with unicode ß".into(),
             advice: vec!["first host advice".into(), "second host advice".into()],

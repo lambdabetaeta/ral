@@ -3,7 +3,7 @@
 
 use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::outcome::Outcome;
-use crate::agent::{Admission, Agent, LaunchConfig, Prompt, RootEngine};
+use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, Scratch};
 use crate::bus::{Emitter, Signal, channel};
 use crate::host::Host;
@@ -73,14 +73,13 @@ fn launch_config(run_dir: &OwnDir) -> LaunchConfig {
         disk_warn_bytes: None,
         fuel: 0,
         search: true,
-        factory: None,
         bureau: Arc::new(crate::provider::Bureau::scripted([])),
         roles: crate::provider::roles::Roles::default(),
     }
 }
 
-fn identity_engine(tag: &str) -> RootEngine {
-    RootEngine::Identity {
+fn identity_engine(tag: &str) -> LaunchEngine {
+    LaunchEngine::Identity {
         scratch: Arc::new(Scratch::for_test(EXARCH, tag).expect("scratch dir")),
         cwd: ral_core::host::cwd().expect("test process has a cwd"),
         grants: ral_core::authority::policy::GrantStack::default(),

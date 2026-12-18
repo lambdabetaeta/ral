@@ -1,6 +1,6 @@
 use super::*;
 use crate::carrier::testkit::{assert_normalized, host_error, reason_families};
-use crate::data::datum::tag;
+use crate::data::datum::{Datum as _, tag};
 use crate::data::json::{self, RawFOValue};
 use crate::fact::*;
 use crate::protocol::WireError;
@@ -56,7 +56,6 @@ fn severances() -> Vec<Severed> {
             operation: ProtocolOperation::Answer,
             cause: frame_encoding(),
         },
-        ConnectionFault::WorkersSurvived(u64::MAX.into()),
     ] {
         values.push(Severed::Faulted(cause));
     }
@@ -80,7 +79,7 @@ fn every_severance_keeps_canonical_causes_and_successful_serde_shapes() {
             if let Severed::Refused(wire) = back {
                 let original = host_error(wire.reason.clone());
                 assert_normalized(&original, &wire.to_error());
-                assert!(value.connection_failure().is_none());
+                assert!(value.connection_failure().is_err());
             }
         }
     }
@@ -120,11 +119,12 @@ fn malformed_severance_facts_keep_logical_datum_paths() {
         (
             RawSevered(RawSeveredKind::Faulted(RawDatum::new(
                 RawFOValue::from_value(&tag(
-                    "workers-survived",
+                    "unexpected-frame",
                     Some(crate::data::FOValue::Map {
                         entries: vec![
-                            ("high".into(), crate::data::FOValue::Int { value: -1 }),
-                            ("low".into(), crate::data::FOValue::Int { value: 0 }),
+                            ("actual".into(), FrameKind::Detach.encode()),
+                            ("phase".into(), ProtocolPhase::Attached.encode()),
+                            ("receiver".into(), tag("not-a-peer", None)),
                         ]
                         .into(),
                     }),
@@ -132,8 +132,8 @@ fn malformed_severance_facts_keep_logical_datum_paths() {
             ))),
             vec![
                 DataStep::Payload("Faulted".into()),
-                DataStep::Payload("workers-survived".into()),
-                DataStep::Field("high".into()),
+                DataStep::Payload("unexpected-frame".into()),
+                DataStep::Field("receiver".into()),
             ],
         ),
     ];

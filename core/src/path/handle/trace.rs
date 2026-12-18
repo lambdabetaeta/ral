@@ -351,6 +351,13 @@ impl Trace {
         &self.real
     }
 
+    /// The position of the last object the walk opened: `root` plus `steps`,
+    /// without any unentered `tail`.
+    #[cfg(unix)]
+    pub(super) fn held(&self) -> RealPath {
+        RealPath::assemble(&self.root, self.steps.iter().map(Step::name))
+    }
+
     pub(super) fn into_real(self) -> RealPath {
         self.real
     }

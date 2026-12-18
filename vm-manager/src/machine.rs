@@ -98,3 +98,14 @@ pub trait Machine: Send {
     /// Returns [`Error`] if the machine did not stop cleanly.
     fn shutdown(self: Box<Self>) -> Result<(), Error>;
 }
+
+/// How long a stop waits to hand guest init `Request::Halt` before the hypervisor's own stop.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) const HALT_DIAL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Best-effort one-way `Request::Halt` to guest PID 1; `stop_within` enforces the stop deadline.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn send_halt(mut wire: impl crate::shares::Timed) {
+    let _ = wire.set_timeouts(Some(HALT_DIAL_PATIENCE));
+    let _ = guest_abi::init::write_request(&mut wire, &guest_abi::init::Request::Halt);
+}

@@ -31,8 +31,8 @@ use crate::lifecycle::{
     stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
-    self, Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, UnmountError,
-    Withdrawn,
+    self, Booted, HALT_DIAL_PATIENCE, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket,
+    StopEvidence, UnmountError, Withdrawn, send_halt,
 };
 use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
 use crate::spec::{BootArtifact, SIZE, Share};
@@ -42,8 +42,8 @@ mod queue;
 
 use config::{Plan, build_configuration, directory_share, ns_error, validate};
 use queue::{
-    Ready, SocketReadiness, dial, force_stop, new_listener, on_queue, read_state, request_stop,
-    set_share,
+    Ready, SocketReadiness, dial, dial_within, force_stop, new_listener, on_queue, read_state,
+    request_stop, set_share,
 };
 
 const HYPERVISOR: &str = "Virtualization.framework";
@@ -409,7 +409,12 @@ fn serve(
 fn stop_gracefully(queue: &DispatchQueue, machine: &VZVirtualMachine) -> Result<(), Error> {
     stop_within(
         HYPERVISOR,
-        || request_stop(queue, machine),
+        || {
+            if let Ok(init) = dial_within(queue, machine, ports::INIT, HALT_DIAL_PATIENCE) {
+                send_halt(UnixStream::from(init));
+            }
+            request_stop(queue, machine);
+        },
         || match read_state(queue, machine) {
             VZVirtualMachineState::Stopped => Ok(true),
             VZVirtualMachineState::Error => Err(Error::backend(
@@ -537,8 +542,10 @@ struct Control {
     thread: JoinHandle<()>,
 }
 
-// A healthy worker answers a stop within the guest's grace plus the forced stop's.
-const _: () = assert!(2 * STOP_GRACE.as_nanos() < PLUG_PATIENCE.as_nanos());
+// A healthy worker answers a stop within the init halt budget, the guest's grace, and the forced stop's.
+const _: () = assert!(
+    2 * HALT_DIAL_PATIENCE.as_nanos() + 2 * STOP_GRACE.as_nanos() < PLUG_PATIENCE.as_nanos()
+);
 
 impl Guest {
     /// Stop and join once; shutdown takes the control before Drop. A worker that does not answer

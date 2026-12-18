@@ -1,7 +1,7 @@
 use super::{Pass, drain_signals};
 use crate::agent::testkit::human_child;
 use crate::agent::testkit::{self, scripted};
-use crate::host::{Admission, HELPER_IDLE, Host, LaunchConfig, RootEngine};
+use crate::host::{Admission, HELPER_IDLE, Host, LaunchConfig, LaunchEngine};
 use crate::port::{Command, Read, Signal};
 use crate::provider::{Bureau, Toolset, roles::Roles, scripted::Script};
 use crate::record::{AgentId, Memory, Transient};
@@ -126,12 +126,11 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
         disk_warn_bytes: None,
         fuel: 0,
         search: false,
-        factory: None,
         bureau: Arc::new(Bureau::scripted([])),
         max_tokens: None,
         roles: Roles::default(),
     };
-    let engine = || RootEngine::Identity {
+    let engine = || LaunchEngine::Identity {
         scratch: Arc::new(crate::app::Scratch::for_test(crate::app::EXARCH, "tui-resume").unwrap()),
         cwd: ral_core::host::cwd().unwrap(),
         grants: ral_core::authority::policy::GrantStack::default(),

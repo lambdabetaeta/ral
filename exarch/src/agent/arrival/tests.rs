@@ -116,7 +116,7 @@ fn surface_batch_without_done_event_replays_cards_and_wakes_model() {
     let rx = attach_sink(&session);
 
     let item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![card_value(vec![])],
     };
     assert!(session.admit(item).is_some());
@@ -147,7 +147,7 @@ fn a_claimed_workers_done_is_neither_recorded_nor_woken() {
     let _ = display_facts(&rx);
 
     let item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![card_value(vec![]), done_surface(1, "claimed")],
     };
     assert!(
@@ -220,7 +220,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     let _ = display_facts(&rx);
 
     let stopping_item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![card_value(vec![]), done_surface(stop_id, "stopping")],
     };
     assert!(
@@ -242,7 +242,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     );
 
     let ready_item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![done_surface(ready_id, "ready")],
     };
     assert!(
@@ -257,7 +257,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     );
 
     let running_item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![done_surface(run_id, "running")],
     };
     assert!(
@@ -283,11 +283,13 @@ fn severed_worker_probe_declines_after_replaying_cards() {
     session.engine().transport().sever(cause.clone());
 
     let item = Input::Surface {
-        generation: session.generation,
+        generation: session.generation(),
         values: vec![card_value(vec![]), done_surface(9, "orphaned")],
     };
     assert!(session.admit(item).is_none());
     assert_eq!(session.severance(), Some(cause));
+    assert!(session.handle().is_live());
+    assert_eq!(session.generation(), 0);
 
     let facts = display_facts(&rx);
     assert!(!facts.iter().any(|d| matches!(d, Display::Done { .. })));
@@ -301,7 +303,7 @@ fn severed_worker_probe_declines_after_replaying_cards() {
 fn stale_surface_generation_is_quiet_and_wakeups_render() {
     let session = Agent::for_test("system").unwrap();
     let rx = attach_sink(&session);
-    let generation = session.generation;
+    let generation = session.generation();
     assert!(
         session
             .admit(Input::Surface {

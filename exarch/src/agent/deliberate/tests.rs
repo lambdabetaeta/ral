@@ -153,68 +153,6 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
     );
 }
 
-#[test]
-fn a_severed_engine_cuts_its_batch_short_and_answers_the_loss() {
-    use ral_core::carrier::{Severed, Transport as _};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
-    let exchange = open_for_drain(&session);
-    let crate::agent::engine::EngineKind::Identity(transport) = session.engine().kind() else {
-        panic!("an identity root");
-    };
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    let lost = cause.clone();
-    T2_CANCEL.set(Some(Box::new(move || {
-        transport.sever(lost);
-    })));
-    let ran_second = Arc::new(AtomicBool::new(false));
-    let ran = ran_second.clone();
-    T2_ARRIVAL.set(Some(Box::new(move || ran.store(true, Ordering::Release))));
-    let provider = scripted(
-        "test-model",
-        Script::new()
-            .then(Reply::tool_calls(vec![
-                ral_call("first", "t2-cancel-now"),
-                ral_call("second", "t2-arrive"),
-            ]))
-            .then(Reply::panicking()),
-    );
-    set_provider(&mut session, provider);
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    let result = session.deliberate(&exchange, Prompt::human("run both".into()), &emit);
-    let _ = T2_CANCEL.take();
-    let _ = T2_ARRIVAL.take();
-    assert!(
-        matches!(result, Err(Fault::Severed(ref c)) if *c == cause),
-        "{result:?}"
-    );
-    assert!(!ran_second.load(Ordering::Acquire));
-    assert!(!session.handle().is_live());
-    let records =
-        crate::record::read_records(&session.log_dir().path().join("record.jsonl")).unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|record| matches!(record, Record::Forensic(Forensic::TurnStarted { .. })))
-            .count(),
-        1
-    );
-    let second = records
-        .iter()
-        .find_map(|record| match record {
-            Record::Transcript(Transcript::ToolResults { results }) => {
-                results.iter().find(|result| result.id == "second")
-            }
-            _ => None,
-        })
-        .expect("the second tool result");
-    assert_eq!(
-        second.content,
-        crate::agent::EngineLost::running(&cause, session.run_dir()).to_string()
-    );
-}
-
 thread_local! {
     static T2_CANCEL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static T2_QUEUE: std::cell::RefCell<Option<crate::agent::AgentHandle>> = const { std::cell::RefCell::new(None) };
@@ -922,7 +860,7 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
             .address()
             .post(if surface {
                 Input::Surface {
-                    generation: session.generation,
+                    generation: session.generation(),
                     values: Vec::new(),
                 }
             } else {
@@ -1027,9 +965,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
     )];
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(&ARM_SEVER_BUILTINS));
     let exchange = open_for_drain(&session);
-    let crate::agent::engine::EngineKind::Identity(transport) = session.engine().kind() else {
-        panic!("identity engine")
-    };
+    let transport = Arc::clone(session.engine().identity());
     let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
     {
         use ral_core::sync::LockExt as _;
@@ -1052,7 +988,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
         .mailbox
         .address()
         .post(Input::Surface {
-            generation: session.generation,
+            generation: session.generation(),
             values: vec![card_value(vec![]), done],
         })
         .unwrap();
@@ -1063,16 +999,21 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
                 "c1",
                 "test-arm-sever-on-card",
             )]))
-            .then(Reply::text("unreachable")),
+            .then(Reply::text("recovered")),
     );
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
-    assert!(
-        matches!(outcome, Err(Fault::Severed(ref c)) if *c == cause),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert!(session.handle().is_live());
+    assert_eq!(session.generation(), 1);
+    let records =
+        crate::record::read_records(&session.log_dir().path().join("record.jsonl")).unwrap();
+    assert!(records.iter().any(|r| matches!(
+        r,
+        Record::Forensic(Forensic::EngineReplacing { cause: c }) if *c == cause
+    )));
 }
 
 #[test]
@@ -1453,4 +1394,132 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
         session.log_dir().read(crate::record::RECORD).unwrap(),
         before
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn three_call_batch_mid_run_loss_replaces_preserves_audit_and_skips_trailing_call() {
+    use crate::agent::Factory as _;
+    use crate::test_helper::{FakeFactory, Guest};
+    let factory = FakeFactory::new(Guest::Spawns);
+    let (mut session, _scratch) = Agent::wire_for_test(
+        crate::agent::TestLaunch {
+            returns: false,
+            fuel: 1,
+            search: false,
+            ..crate::agent::TestLaunch::new("system")
+        },
+        factory.engine().unwrap(),
+        factory.clone(),
+    );
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker = marker_dir.path().join("call-3-ran");
+    let test_pid = std::process::id();
+    let call_2_cmd = format!(
+        "exarch-pins `set [key: \"mid\", body: `text [spans: [[text: \"kept\"]]]]\n\
+         /bin/sh -c '[ \"$PPID\" != \"{test_pid}\" ] && kill -9 \"$PPID\"'"
+    );
+    let call_3_cmd = format!(
+        "to-string 'ran' > {}",
+        ral_core::syntax::quote_word(&ral_core::path::shown(&marker))
+    );
+    set_provider(
+        &mut session,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![
+                    ral_call("c1", "$[41 + 1]"),
+                    ral_call("c2", &call_2_cmd),
+                    ral_call("c3", &call_3_cmd),
+                ]))
+                .then(Reply::text("recovered")),
+        ),
+    );
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let outcome = session.deliberate(
+        &DurableRoot::default().child(),
+        Prompt::human("run three".into()),
+        &emit,
+    );
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert!(session.handle().is_live());
+    assert_eq!(session.generation(), 1);
+    assert!(!marker.exists(), "call 3 must not run after replacement");
+    assert!(session.body.pins.contains_key("mid"));
+
+    let records =
+        crate::record::read_records(&session.log_dir().path().join(crate::record::RECORD)).unwrap();
+    assert!(
+        !records.iter().any(|r| matches!(
+            r,
+            Record::Transcript(Transcript::Steering {
+                voice: Voice::Harness,
+                ..
+            })
+        )),
+        "no duplicate steering notice after an in-tool replacement"
+    );
+    let results = records
+        .iter()
+        .find_map(|r| match r {
+            Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+            _ => None,
+        })
+        .expect("batch tool results");
+    let [first, second, third] = &results[..] else {
+        panic!("three results: {results:?}")
+    };
+    assert!(first.content.contains("VALUE:\n42"), "{}", first.content);
+    assert!(
+        second.content.contains("Partial effects"),
+        "{}",
+        second.content
+    );
+    assert_eq!(
+        third.content,
+        crate::agent::EngineLost::UNRUN_AFTER_REPLACEMENT
+    );
+}
+
+#[test]
+fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
+    use crate::agent::{EngineState, Loss};
+    use ral_core::carrier::Severed;
+    use ral_core::fact::ConnectionClosed;
+
+    let mut session = Agent::for_test("system").unwrap();
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let lose = |session: &mut Agent| {
+        session
+            .engine()
+            .transport()
+            .sever(Severed::Closed(ConnectionClosed::TransportDropped));
+        set_provider(
+            session,
+            scripted("test-model", Script::new().then(Reply::text("ok"))),
+        );
+        session.deliberate(
+            &DurableRoot::default().child(),
+            Prompt::human("at rest".into()),
+            &emit,
+        )
+    };
+    let lose_three = |session: &mut Agent| {
+        for losses in 1..=3u8 {
+            assert!(matches!(lose(session), Ok(Outcome::Complete)));
+            assert_eq!(session.losses, losses);
+        }
+    };
+
+    lose_three(&mut session);
+    let ran = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    assert!(!ran.failed, "{}", ran.text);
+    assert_eq!(session.losses, 0, "a completed run resets the count");
+    lose_three(&mut session);
+    assert_eq!(session.generation(), 6);
+
+    assert!(matches!(lose(&mut session), Err(Fault::Severed(_))));
+    assert!(!session.handle().is_live());
+    assert!(matches!(session.state, EngineState::Lost(Loss::Severed(_))));
 }

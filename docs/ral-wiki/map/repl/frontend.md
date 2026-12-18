@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 403ba93c
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/engine/external_editor.rs, core/src/external_editor.rs, ral/src/repl/cursor.rs, ral/src/repl/completion.rs, ral/src/repl/complete.rs, ral/src/repl/highlight_style.rs]
 ---
 

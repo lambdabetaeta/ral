@@ -26,7 +26,7 @@ const RUN_LOCK: &str = "run.lock";
 /// makes a run [resumable](resume_candidates).
 pub const RECORD: &str = "record.jsonl";
 
-/// The engine reads it by name ([`crate::boot::engine_root`]); it is the protocol's,
+/// The engine reads it by name ([`crate::boot::engine_recipe`]); it is the protocol's,
 /// not a product's.
 pub const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 

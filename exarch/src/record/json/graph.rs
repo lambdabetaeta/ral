@@ -4,9 +4,9 @@ use super::{
     DecodeFailure, Display, Done, Fields, Forensic, HelperFailure, JobId, JsonEncodeFailure,
     JsonRef, Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum, RawEviction,
     RawFOValue, RawLinked, RawNonEmpty, RawPath, RawProviderError, RawSelected, RawSettlement,
-    RawSevered, RawSpanRow, RawVia, Reason, Record, Schedule, Serialize, Spent, Started,
-    ToolResult, Transcript, Tuning, UnknownField, Usage, Verdict, Voice, WireError, duplicate,
-    external, length, missing, on_json_stack, required_payload, unit,
+    RawSevered, RawSpanRow, RawVia, Reason, Record, Schedule, SealedGrants, Serialize, Spent,
+    Started, ToolResult, Transcript, Tuning, UnknownField, Usage, Verdict, Voice, WireError,
+    duplicate, external, length, missing, on_json_stack, required_payload, unit,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawStarted {
@@ -17,12 +17,13 @@ pub(crate) struct RawStarted {
     selected: RawSelected,
     log_dir: RawPath,
     at_unix_ms: u64,
+    grants: RawDatum<SealedGrants>,
 }
 impl Mirror for RawStarted {
     type Value = Started;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::product(value)?;
-        read_fields!(fields, true, Self, { session_id: AgentId => required, name: String => required, parent: Option<AgentId> => optional, returns: bool => required, selected: RawSelected => required, log_dir: RawPath => required, at_unix_ms: u64 => required })
+        read_fields!(fields, true, Self, { session_id: AgentId => required, name: String => required, parent: Option<AgentId> => optional, returns: bool => required, selected: RawSelected => required, log_dir: RawPath => required, at_unix_ms: u64 => required, grants: RawDatum<SealedGrants> => required })
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         self.session_id.check().map_err(|e| e.field("session_id"))?;
@@ -32,6 +33,7 @@ impl Mirror for RawStarted {
         self.selected.check().map_err(|e| e.field("selected"))?;
         self.log_dir.check().map_err(|e| e.field("log_dir"))?;
         self.at_unix_ms.check().map_err(|e| e.field("at_unix_ms"))?;
+        self.grants.check().map_err(|e| e.field("grants"))?;
         Ok(())
     }
     fn hydrate(&self) -> Self::Value {
@@ -43,6 +45,7 @@ impl Mirror for RawStarted {
             selected: self.selected.hydrate(),
             log_dir: self.log_dir.hydrate(),
             at_unix_ms: self.at_unix_ms.hydrate(),
+            grants: self.grants.hydrate(),
         }
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
@@ -60,6 +63,8 @@ impl Mirror for RawStarted {
                 .map_err(|e| e.field("log_dir"))?,
             at_unix_ms: <u64 as Mirror>::from_value(&value.at_unix_ms)
                 .map_err(|e| e.field("at_unix_ms"))?,
+            grants: <RawDatum<SealedGrants> as Mirror>::from_value(&value.grants)
+                .map_err(|e| e.field("grants"))?,
         })
     }
 }
@@ -1311,6 +1316,9 @@ pub(crate) enum RawForensic {
     EngineSevered {
         cause: RawSevered,
     },
+    EngineReplacing {
+        cause: RawSevered,
+    },
     TeardownFailed {
         failure: String,
     },
@@ -1373,6 +1381,7 @@ impl Mirror for RawForensic {
                     "session_ended",
                     "session_closed",
                     "engine_severed",
+                    "engine_replacing",
                     "teardown_failed",
                     "turn_started",
                     "usage_delta",
@@ -1396,6 +1405,11 @@ impl Mirror for RawForensic {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
                     (|| read_fields!(fields, true, Self::EngineSevered, { cause: RawSevered => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                }
+                "engine_replacing" => {
+                    let fields = Fields::product(required_payload(payload, tag)?)
+                        .map_err(|e| e.payload(tag))?;
+                    (|| read_fields!(fields, true, Self::EngineReplacing, { cause: RawSevered => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "teardown_failed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -1480,6 +1494,11 @@ impl Mirror for RawForensic {
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("engine_severed")),
+            Self::EngineReplacing { cause } => (|| {
+                cause.check().map_err(|e| e.field("cause"))?;
+                Ok(())
+            })()
+            .map_err(|e: DecodeFailure| e.payload("engine_replacing")),
             Self::TeardownFailed { failure } => (|| {
                 failure.check().map_err(|e| e.field("failure"))?;
                 Ok(())
@@ -1565,6 +1584,9 @@ impl Mirror for RawForensic {
             Self::EngineSevered { cause } => Forensic::EngineSevered {
                 cause: cause.hydrate(),
             },
+            Self::EngineReplacing { cause } => Forensic::EngineReplacing {
+                cause: cause.hydrate(),
+            },
             Self::TeardownFailed { failure } => Forensic::TeardownFailed {
                 failure: failure.hydrate(),
             },
@@ -1625,6 +1647,13 @@ impl Mirror for RawForensic {
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("engine_severed")),
+            Forensic::EngineReplacing { cause } => (|| {
+                Ok(Self::EngineReplacing {
+                    cause: <RawSevered as Mirror>::from_value(cause)
+                        .map_err(|e| e.field("cause"))?,
+                })
+            })()
+            .map_err(|e: JsonEncodeFailure| e.payload("engine_replacing")),
             Forensic::TeardownFailed { failure } => (|| {
                 Ok(Self::TeardownFailed {
                     failure: <String as Mirror>::from_value(failure)

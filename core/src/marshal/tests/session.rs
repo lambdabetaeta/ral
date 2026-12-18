@@ -129,6 +129,7 @@ fn image(shell: &Shell) -> Image {
             scratch: shell.session.scratch.clone(),
             lease: shell.session.bindings.lease(),
             retention: shell.session.workers.retention(),
+            ceiling_len: shell.session.ceiling_len,
         },
         fixings: shell.fixings().snapshot(),
     }
@@ -556,13 +557,14 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
     );
     assert!(matches!(*error.cause, DecodeCause::UnknownTag(_)));
     let mut value = envelope();
-    value["context"]["grants"] = json!([{"not-a-grant-field": null}]);
+    value["context"]["grants"] = json!([[{"not-a-grant-field": null}]]);
     let error = value_failure(&value);
     assert_eq!(
         error.path,
         [
             DataStep::Field("context".into()),
             DataStep::Field("grants".into()),
+            DataStep::Index(0usize.into()),
             DataStep::Index(0usize.into()),
         ]
     );
@@ -617,6 +619,20 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
         }
     );
     let mut value = value;
+    value["terms"]["ceiling_len"] = json!(2);
+    assert_eq!(
+        value_failure(&value),
+        DecodeFailure {
+            path: vec![
+                DataStep::Field("terms".into()),
+                DataStep::Field("ceiling_len".into()),
+            ],
+            cause: Box::new(DecodeCause::CeilingOverrun {
+                ceiling_len: 2usize.into(),
+                grants: 1usize.into(),
+            }),
+        }
+    );
     value.as_object_mut().unwrap().remove("terms");
     assert_eq!(
         value_failure(&value),
@@ -724,12 +740,13 @@ fn raw_context_validates_cwd_and_prefixes_grant_paths() {
     } else {
         json!({"Unix": b"relative".to_vec()})
     };
-    value["grants"] = json!([{"exec": {"allows": [{"File": {"written": "authored", "real": relative}}], "denies": []}}]);
+    value["grants"] = json!([[{"exec": {"allows": [{"File": {"written": "authored", "real": relative}}], "denies": []}}]]);
     let error = context_failure(&value);
     assert_eq!(
         error.path,
         [
             DataStep::Field("grants".into()),
+            DataStep::Index(0usize.into()),
             DataStep::Index(0usize.into()),
             DataStep::Field("exec".into()),
             DataStep::Field("allows".into()),

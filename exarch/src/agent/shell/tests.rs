@@ -316,3 +316,72 @@ fn boot_names_survive_past_the_idle_bound() {
         "baseline bindings never age out"
     );
 }
+
+#[test]
+fn pre_dispatch_severance_answers_replaced_before_run_without_partial_effects() {
+    use ral_core::carrier::Severed;
+
+    let mut session = Agent::for_test("system").unwrap();
+    let (tx, _rx) = crate::bus::channel();
+    let emit = Emitter::new(tx, session.id());
+    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    session.engine().transport().sever(cause);
+
+    let evaluated = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    assert!(evaluated.failed);
+    assert!(evaluated.text.contains("did not run"), "{}", evaluated.text);
+    assert!(
+        !evaluated.text.contains("Partial effects"),
+        "{}",
+        evaluated.text
+    );
+    assert_eq!(session.generation(), 1);
+    assert_eq!(session.losses, 1);
+}
+
+#[test]
+fn post_ran_worker_probe_severance_preserves_output_and_appends_replacement_notice() {
+    use ral_core::carrier::{IdentityTransport, Severed, Transport as _};
+    use std::sync::{Arc, Mutex};
+
+    let engine: Arc<Mutex<Option<Arc<IdentityTransport>>>> = Arc::default();
+    let severs = Arc::clone(&engine);
+    let builtins: Arc<[BuiltinEntry]> = Arc::new([BuiltinEntry::new(
+        Cow::Borrowed("test-sever-after-value"),
+        |_| thunk(pure(Ty::string())),
+        "test-only: sever the engine, then return a value.",
+        BuiltinBody::Captured(Arc::new(move |_, _, _| {
+            let transport = severs.lock().unwrap().take();
+            if let Some(transport) = transport {
+                transport.sever(Severed::Closed(
+                    ral_core::fact::ConnectionClosed::TransportDropped,
+                ));
+            }
+            Ok(Value::string("preserved-ran-value"))
+        })),
+    )]);
+    let mut session = dressed_trunk(move |runtime| runtime.install_captured_builtins(&builtins));
+    *engine.lock().unwrap() = Some(Arc::clone(session.engine().identity()));
+    let (tx, _rx) = crate::bus::channel();
+    let emit = Emitter::new(tx, session.id());
+
+    let evaluated = session.ral(
+        &DurableRoot::default().child(),
+        "test-sever-after-value",
+        5,
+        &emit,
+    );
+    assert!(!evaluated.failed, "{}", evaluated.text);
+    assert!(
+        evaluated.text.contains("VALUE:\npreserved-ran-value"),
+        "{}",
+        evaluated.text
+    );
+    assert!(
+        evaluated.text.contains("lost between commands"),
+        "{}",
+        evaluated.text
+    );
+    assert_eq!(session.generation(), 1);
+    assert_eq!(session.losses, 1);
+}

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 403ba93c
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
@@ -25,7 +25,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/seam.rs`: `Emitter` (the append handle), `Reader` (catch-up, `snapshot`). `record/log.rs`, `record/log/`: `Log`, `LocusReader`, `Snapshot`, `Unavailable`, the seal. `record/non_empty.rs`: `NonEmpty`.
 - `record/json.rs`, `record/json/`: the typed wire form of records.
 - `record/control.rs`, `record/mail.rs`, `record/schedules.rs`, `record/model.rs`: `Folds`, `Replay` and the `Mail`, `Schedules`, `Model` folds.
-- `record/context.rs`, `record/context/`: the context fold ([[internals/context-fold|context-fold]]). `record/session.rs`: `AgentLog`, the owner's handle over the context and the seam. `record/replay.rs`: `replay`, `Refusal`.
+- `record/context.rs`, `record/context/`: the context fold ([[internals/context-fold|context-fold]]). `record/session.rs`: `AgentLog`, the owner's handle over the context and the seam, and over the `grants` its head records (`Started.grants`); `human_children` lists the roots a resume reopens. `record/replay.rs`: `replay`, `Refusal`.
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta`, `BLOCKS_WINDOW`, the view fold every frontend steps. `record/stream.rs`: `Stream`, which cuts prose and reasoning into `Display` records before the seam. `record/fault.rs`: a provider failure's presentation-neutral readout over `crate::failure` ([[map/exarch|exarch]]).
 
 ## Headless

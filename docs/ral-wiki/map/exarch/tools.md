@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 403ba93c
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/desk.rs, exarch/src/agent/desk/]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 - `agent/tools.rs`: `dispatch` matches a name to its module and answers `None` for any other; `required_str` and `input_error` word every malformed input the same way.
 - `agent/tools/ral.rs`: the `ral` call. Its input is a required `command` and a required one-line `description`; `timeout_secs` is optional. It evaluates through `Agent::ral` and [[map/exarch/shell-eval|run_shell]], and emits a `Display::ToolCall` and a `Display::Verdict` addressed by the call's `BlockId` ([[map/exarch/tui|tui]] draws them).
 - `agent/tools/thinking.rs`: offered only under `--thinking-tool`; records its one field, `thought`, as a `Display::Thinking` and answers `relayed`.
-- `agent/spawn.rs`: `Agent::launch` gives one agent its own joined thread, and `human_child` births the human's `/new` and `/branch` children through `Agent::born`. The desk's `` exarch-agents `start `` launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
+- `agent/spawn.rs`: `Agent::launch` gives one agent its own joined thread, and `human_child` births the human's `/new` and `/branch` children through `Agent::born`, each engine booted at the launch's location. The desk's `` exarch-agents `start `` asks the location for a child engine (`desk/agents.rs`) and launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
 - **The advertised toolset is the dispatched set.** The fleet's `Launch` carries one `Toolset`; the provider request puts `Toolset::wire()` on the wire and `Agent::invoke` asks `Toolset::contains` before it dispatches, so an unadvertised name is answered `unknown tool` and noted. Pinned by `an_unoffered_tool_is_answered_as_unknown_and_noted` (`agent/deliberate/tests/unoffered.rs`).
 
 ## The desk

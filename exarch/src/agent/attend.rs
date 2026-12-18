@@ -1,10 +1,9 @@
 //! One life, attending exchanges until teardown joins its helpers.
 
 use crate::agent::arrival::Prompt;
-use crate::agent::engine::Engine;
 use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Agent, EngineLost, nudge};
+use crate::agent::{Agent, EngineState, Loss, nudge};
 use crate::bus::{
     AgentOutcome, Emitter, Next, RebindOutcome, RebindRequest, Rest, WORKER_PANIC_PREFIX, panic_msg,
 };
@@ -76,7 +75,10 @@ impl Agent {
                     reply,
                 }) => {
                     let outcome = self.rebind(grants, cwd, system, mode);
-                    let ended = matches!(outcome, RebindOutcome::LogRefused(_));
+                    let ended = matches!(
+                        outcome,
+                        RebindOutcome::LogRefused(_) | RebindOutcome::Ended { .. }
+                    );
                     let _ = reply.send(outcome);
                     if ended {
                         break;
@@ -133,12 +135,10 @@ impl Agent {
             if exchange.is_cancelled() || self.mailbox.has_input() {
                 return final_outcome;
             }
-            let workers_idle = match self.engine().read(|transport| transport.workers()) {
-                Ok(workers) => workers.is_empty(),
-                Err(cause) => {
-                    return AgentOutcome::Failed(ChildFailure::severed(&cause));
-                }
-            };
+            let workers_idle = self
+                .live_engine()
+                .and_then(|engine| engine.read(|transport| transport.workers()).ok())
+                .is_none_or(|workers| workers.is_empty());
             let facts = nudge::Facts {
                 must_reply,
                 pinned: self.pinned_digest(),
@@ -206,10 +206,15 @@ impl Agent {
     /// Ends the engine once; a later call finds it retired and does nothing.
     pub(crate) fn teardown(&mut self) -> Teardown {
         // Read before the engine ends: its detach's EOF severs it.
-        let Some(severed) = self.engine.as_ref().map(Engine::severed) else {
-            return Teardown {
-                failures: Vec::new(),
-            };
+        let severed = match &self.state {
+            EngineState::Retired => {
+                return Teardown {
+                    failures: Vec::new(),
+                };
+            }
+            EngineState::Live { engine, .. } => engine.severed(),
+            EngineState::Lost(Loss::Severed(cause)) => Some(cause.clone()),
+            EngineState::Lost(Loss::Uncertified) | EngineState::Replacing => None,
         };
         self.body.schedules.clear();
         self.handle.end();
@@ -224,17 +229,14 @@ impl Agent {
             );
             self.report(ChildStatus::Failed(reason));
         }
-        let failures = self.body.nursery.dismiss_all();
-        self.body.failures.extend(failures);
-        if let Some(cause) = severed {
-            if let Some(factory) = &self.fleet.launch.factory {
-                factory.lost(&EngineLost::running(&cause, self.fleet.launch.run_dir()));
-            }
-            self.recorder()
-                .emit_or_end(Forensic::EngineSevered { cause });
+        self.dismiss_helpers();
+        let displaced = std::mem::replace(&mut self.state, EngineState::Retired);
+        if matches!(displaced, EngineState::Live { .. })
+            && let Some(cause) = &severed
+        {
+            self.record_severed(cause);
         }
-        let engine = self.engine.take().expect("teardown found the engine");
-        self.body.retire_engine(&self.handle.0.name, &engine);
+        self.retire(displaced);
         Teardown {
             failures: std::mem::take(&mut self.body.failures),
         }
@@ -311,6 +313,9 @@ impl Agent {
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {
+        if matches!(self.state, EngineState::Replacing) {
+            self.lose(Loss::Uncertified);
+        }
         if !self.body.log.context().is_ready() {
             self.body.log.quiesce(QuiesceReason::Aborted)?;
         }

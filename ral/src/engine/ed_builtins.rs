@@ -676,7 +676,8 @@ mod tests {
         });
         let mut runtime = ral_core::test_helper::core_runtime();
         runtime.install_builtins(ED_BUILTINS);
-        let mut shell = ral_core::Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
+        let mut shell =
+            ral_core::Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         shell.set_interactive(true);
         let report = shell.run(ral_core::shell::run::RunRequest {
             desk: Some(cell.clone()),
@@ -775,7 +776,7 @@ mod tests {
         )];
         let mut runtime = ral_core::test_helper::core_runtime();
         runtime.install_builtins(&ENTRIES);
-        let mut shell = Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
+        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         let report = shell.run(ral_core::shell::run::RunRequest {
             desk: Some(Arc::new(EmptyCell)),
             ..ral_core::shell::run::RunRequest::from(line_run(
@@ -863,7 +864,8 @@ mod tests {
         fn run(answer: Settled<FOValue>) -> Error {
             let mut runtime = ral_core::test_helper::core_runtime();
             runtime.install_builtins(ED_BUILTINS);
-            let mut shell = Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
+            let mut shell =
+                Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
             let ral_core::shell::run::RunReport::Ran { ending, .. } =
                 shell.run(ral_core::shell::run::RunRequest {
                     desk: Some(Arc::new(Desk(answer))),

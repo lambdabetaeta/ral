@@ -13,7 +13,7 @@ use crate::wire::{
     Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Survivors,
     TenureDto, TenureId, Withdrawal,
 };
-use exarch::host::{Admission, HELPER_IDLE, Hold, Host, LaunchConfig, RootEngine};
+use exarch::host::{Admission, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::port::{BusReceiver, Port};
 use exarch::provider::{self, Bureau, Holdings, Pool};
 use exarch::record::AgentId;
@@ -246,8 +246,6 @@ impl Conversation {
             disk_warn_bytes,
             fuel: exarch::host::SPAWN_FUEL,
             search: policy.search,
-            // `Guest::start` installs the machine's factory once the machine exists.
-            factory: None,
             bureau,
             max_tokens: None,
             roles: provider::roles::Roles::default(),
@@ -282,7 +280,7 @@ impl Conversation {
                 .clone();
             let (grants, cwd) = (product.host_workspace)(&options, &shared, &scratch)?;
             config.system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
-            let engine = RootEngine::Identity {
+            let engine = LaunchEngine::Identity {
                 scratch: Arc::clone(&scratch),
                 cwd,
                 grants,

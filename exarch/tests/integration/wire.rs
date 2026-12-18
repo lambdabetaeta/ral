@@ -21,15 +21,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[path = "../../src/test_helper.rs"]
-mod test_helper;
+use exarch::test_helper;
 
 use ral_core::carrier::{Host, Transport, WireTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::fact::ExitCode as _;
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, EngineSpec, Event, Ran, Report, Root, Run};
+use ral_core::protocol::{Attach, DispatchId, EngineSpec, Event, Ran, Recipe, Report, Run};
 use ral_core::source::SourceOrigin;
 
 /// Kills and reaps the engine child on drop, so no engine — and no `sleep`
@@ -52,12 +51,12 @@ fn engine_over_socketpair(liveness: Liveness) -> (WireTransport, EngineChild) {
 /// builtin installer with exarch's own [`exarch::INSTALLERS`] tag.
 fn attach(transport: &WireTransport) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    let attach = Attach::root(
+    let attach = Attach::recipe(
         EngineSpec::new(
             exarch::INSTALLERS[0].tag,
             EnginePath::Host(dir.path().to_path_buf()),
         ),
-        Root::new(EnginePath::Host(dir.path().to_path_buf())).with_env(
+        Recipe::new(EnginePath::Host(dir.path().to_path_buf())).with_env(
             EnvVars::from_pairs([(
                 exarch::app::SCRATCH_VAR.to_owned(),
                 dir.path().to_string_lossy().into_owned(),

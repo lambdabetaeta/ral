@@ -33,6 +33,7 @@ fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLo
             selected,
             system: "sys",
             inherited: None,
+            grants: ral_core::protocol::SealedGrants::default(),
         },
     )
     .unwrap();

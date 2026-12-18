@@ -81,6 +81,14 @@ pub(super) fn image(
                 .collect()
         })
         .map_err(|error| error.field("context"))?;
+    if wire.terms.ceiling_len > context.grants.len() {
+        return Err(DecodeFailure::new(DecodeCause::CeilingOverrun {
+            ceiling_len: wire.terms.ceiling_len.into(),
+            grants: context.grants.len().into(),
+        })
+        .field("ceiling_len")
+        .field("terms"));
+    }
     context.grants.rehold();
     let grant = wire
         .grant

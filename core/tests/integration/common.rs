@@ -23,11 +23,12 @@ pub fn prelude() -> &'static BakedPrelude {
 
 /// A root shell over core's surface and the prelude: no env vars.
 pub fn prelude_shell() -> Shell {
-    Shell::root(
+    Shell::fresh(
         boot_runtime(TerminalState::default(), prelude(), &HostSurface::default())
             .expect(HOST)
             .into(),
         ral_core::test_helper::process_cwd(),
+        true,
     )
 }
 

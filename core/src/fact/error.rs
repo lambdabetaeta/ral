@@ -30,8 +30,8 @@ pub use io::{
     PathIoLeaf,
 };
 pub use protocol::{
-    ConnectionClosed, ConnectionFailure, ConnectionFault, Probe, ProbeFailure, ProtocolData,
-    ProtocolFailure, ProtocolPeer,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, Probe, ProbeFailure,
+    ProtocolData, ProtocolFailure, ProtocolPeer,
 };
 pub use shared::{
     Count, CountRule, DataStep, DurationFact, Expected, Found, JsonSyntaxFailure, Number,
@@ -86,8 +86,7 @@ pub(crate) mod internal {
         WarrantFailure, WarrantField,
     };
     pub(crate) use super::protocol::{
-        ConnectionOperation, FrameEncodeFailure, FrameFailure, FrameKind, FramePart,
-        ProtocolOperation, ProtocolPhase,
+        FrameEncodeFailure, FrameFailure, FrameKind, FramePart, ProtocolOperation, ProtocolPhase,
     };
     pub(crate) use super::shared::{
         DataHead, DataKind, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,

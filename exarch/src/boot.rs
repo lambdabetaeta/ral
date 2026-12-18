@@ -11,7 +11,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
-use ral_core::protocol::{EngineSpec, Root};
+use ral_core::protocol::{EngineSpec, Recipe};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::{Runtime, Shell};
 
@@ -41,52 +41,58 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     Ok(runtime)
 }
 
-/// Exarch's root-only recipe: the agent library, hints, and the root's
-/// environment overlay before the ledgers arm.
+/// Exarch's recipe: the agent library, hints, and the recipe's environment
+/// overlay before the ledgers arm.
 ///
-/// The scratch is the host's, named by the root, and the shell carries its
+/// The scratch is the host's, named by the recipe, and the shell carries its
 /// spelling, so that a `scratch` place in any grant frozen in this session
-/// anchors to it, on the host and in a guest alike.  The root's attach is
+/// anchors to it, on the host and in a guest alike.  The recipe's attach is
 /// authored by the host and is where it is read from, never the overlay, which
 /// a `within [env: …]` could redirect.
 ///
-/// A root whose config is not unit carries the ceiling its host authored for
+/// A recipe whose config is not unit carries the ceiling its host authored for
 /// this engine, a grant value, resolved here against the engine's own anchor
-/// and pushed as a session layer: synod's guest names its places in the
-/// guest's namespace.
+/// and returned for `Engine::make` to install in the launch ceiling:
+/// synod's guest names its places in the guest's namespace.
 ///
 /// # Errors
-/// A root that names no scratch, or whose ceiling does not resolve.
+/// A recipe that names no scratch, or whose ceiling does not resolve.
 ///
 /// # Panics
 /// Panics if the embedded agent library fails to load.
-pub fn engine_root(root: &Root, shell: &mut Shell) -> Result<(), Error> {
-    let Some(scratch) = root.env.get(SCRATCH_VAR) else {
+pub fn engine_recipe(
+    recipe: &Recipe,
+    shell: &mut Shell,
+) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
+    let Some(scratch) = recipe.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
         )))
         .with_context("exarch engine"));
     };
     shell.set_scratch(scratch.as_str());
-    if !matches!(root.config, FOValue::Unit) {
-        // Freeze against the receiving root's env without moving its seeds
+    let ceiling = if matches!(recipe.config, FOValue::Unit) {
+        None
+    } else {
+        // Freeze against the receiving recipe's env without moving its seeds
         // ahead of the library or changing when the session ledgers arm.
         let mut env = shell.env_overrides().clone();
-        env.overlay(&root.env);
-        let layer = shell
-            .decode_grant_with_env(&root.config, "the root's ceiling", env)
-            .map_err(|e| e.with_context("exarch engine"))?;
-        shell.push_session_capabilities(layer);
-    }
+        env.overlay(&recipe.env);
+        Some(
+            shell
+                .decode_grant_with_env(&recipe.config, "the root's ceiling", env)
+                .map_err(|e| e.with_context("exarch engine"))?,
+        )
+    };
     crate::library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
         .unwrap_or_else(|e| panic!("exarch: embedded agent library failed to load: {e:?}"));
     seed_no_color(shell);
     shell.set_exit_hints(ral_core::shell::runtime::ExitHints::from_text(
         include_str!("../../data/exit-hints.txt"),
     ));
-    shell.overlay_env(&root.env);
+    shell.overlay_env(&recipe.env);
     shell_eval::arm_session_ledgers(shell);
-    Ok(())
+    Ok(ceiling)
 }
 
 /// Suppress ANSI colour at the source.  A tool call's stdout is a pipe, never a
@@ -108,20 +114,20 @@ pub(crate) use testkit::{test_shell, test_transport, test_transport_under};
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{SCRATCH_VAR, builtins, engine_root, engine_runtime};
+    use super::{SCRATCH_VAR, builtins, engine_recipe, engine_runtime};
     use ral_core::Shell;
     use ral_core::environ::EnvVars;
-    use ral_core::protocol::{EngineSpec, Root};
+    use ral_core::protocol::{EngineSpec, Recipe};
 
-    /// The engine and root a test attaches, the root naming the scratch.
-    pub(crate) fn test_attach() -> (EngineSpec, Root) {
+    /// The engine and recipe a test attaches, the recipe naming the scratch.
+    pub(crate) fn test_attach() -> (EngineSpec, Recipe) {
         let temp = std::env::temp_dir();
         (
             EngineSpec::new(
                 builtins::INSTALLER_TAG,
                 ral_core::path::EnginePath::Host(temp.clone()),
             ),
-            Root::new(ral_core::path::EnginePath::Host(temp.clone())).with_env(
+            Recipe::new(ral_core::path::EnginePath::Host(temp.clone())).with_env(
                 EnvVars::from_pairs([(
                     SCRATCH_VAR.to_owned(),
                     ral_core::path::utf8(&temp)
@@ -135,15 +141,20 @@ mod testkit {
 
     /// A dressed shell for a test, over no scratch of its own.
     pub(crate) fn test_shell() -> Shell {
-        let (spec, root) = test_attach();
-        let mut shell = Shell::root(
+        let (spec, recipe) = test_attach();
+        let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::test_helper::process_cwd(),
+            true,
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
-        engine_root(&root, &mut shell).expect("test_attach names the scratch");
+        if let Some(layer) =
+            engine_recipe(&recipe, &mut shell).expect("test_attach names the scratch")
+        {
+            shell.push_session_capabilities(layer);
+        }
         shell
     }
 
@@ -156,10 +167,10 @@ mod testkit {
     pub(crate) fn test_transport_under(
         grants: ral_core::authority::policy::GrantStack,
     ) -> ral_core::carrier::IdentityTransport {
-        let (spec, root) = test_attach();
+        let (spec, recipe) = test_attach();
         ral_core::carrier::IdentityTransport::boot(
             &crate::INSTALLERS,
-            &ral_core::protocol::Attach::root(spec, root.with_grants(grants)),
+            &ral_core::protocol::Attach::recipe(spec, recipe.with_grants(grants)),
         )
         .expect("the recipe boots a test engine")
     }
@@ -168,7 +179,7 @@ mod testkit {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{engine_root, engine_runtime};
+    use super::{engine_recipe, engine_runtime};
     use crate::app::SCRATCH_VAR;
     use ral_core::Shell;
     use ral_core::authority::grant::freeze::Anchor;
@@ -176,7 +187,7 @@ mod tests {
     use ral_core::authority::policy::FsOp;
     use ral_core::environ::EnvVars;
     use ral_core::path::EnginePath;
-    use ral_core::protocol::{EngineSpec, Root};
+    use ral_core::protocol::{EngineSpec, Recipe};
 
     /// The shell carries the scratch its root names, as a spelling, so a grant
     /// frozen in that session can anchor a `scratch` place to it: from the
@@ -190,15 +201,16 @@ mod tests {
             crate::shell_eval::builtins::INSTALLER_TAG,
             EnginePath::Host(scratch.clone()),
         );
-        let mut shell = Shell::root(
+        let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::test_helper::process_cwd(),
+            true,
         );
-        let root = Root::new(EnginePath::Host(scratch.clone()))
+        let recipe = Recipe::new(EnginePath::Host(scratch.clone()))
             .with_env(EnvVars::from_pairs([(SCRATCH_VAR, named)]).unwrap());
-        engine_root(&root, &mut shell).expect("the root names a scratch");
+        engine_recipe(&recipe, &mut shell).expect("the recipe names a scratch");
         assert_eq!(shell.scratch(), Some(named));
 
         shell.set_env_var(SCRATCH_VAR, "/elsewhere").unwrap();
@@ -214,22 +226,23 @@ mod tests {
         assert!(!frozen.as_str().contains("elsewhere"), "{frozen:?}");
     }
 
-    /// A shell at `cwd`, as an engine roots one, and a root there naming the
+    /// A shell at `cwd`, as an engine roots one, and a recipe there naming the
     /// scratch and carrying `ceiling`.
-    fn rooted(cwd: &std::path::Path, ceiling: GrantValue) -> (Shell, Root) {
+    fn rooted(cwd: &std::path::Path, ceiling: GrantValue) -> (Shell, Recipe) {
         let at = EnginePath::Host(cwd.to_path_buf());
         let spec = EngineSpec::new(crate::shell_eval::builtins::INSTALLER_TAG, at.clone());
-        let shell = Shell::root(
+        let shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::path::CwdPath::new(cwd.to_path_buf()).expect("an absolute cwd"),
+            true,
         );
         let scratch = ral_core::path::utf8(cwd).expect("a test path is Unicode");
-        let root = Root::new(at)
+        let recipe = Recipe::new(at)
             .with_env(EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap())
             .with_config(ceiling.into());
-        (shell, root)
+        (shell, recipe)
     }
 
     /// The root's ceiling is a grant value, resolved by the one front-end
@@ -249,8 +262,10 @@ mod tests {
             }),
             ..Axes::default()
         };
-        let (mut shell, root) = rooted(&cwd, here.into());
-        engine_root(&root, &mut shell).expect("the ceiling resolves");
+        let (mut shell, recipe) = rooted(&cwd, here.into());
+        if let Some(layer) = engine_recipe(&recipe, &mut shell).expect("the ceiling resolves") {
+            shell.push_session_capabilities(layer);
+        }
         let reads = |path: &std::path::Path| {
             shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(path))
         };
@@ -274,8 +289,11 @@ mod tests {
 
         // Supply a deterministic initial overlay at the recipe boundary,
         // after core has seeded the host env, without mutating process state.
-        fn root_with_initial_env(root: &Root, shell: &mut Shell) -> Result<(), Error> {
-            let ral_core::path::EnginePath::Host(cwd) = &root.cwd else {
+        fn recipe_with_initial_env(
+            recipe: &Recipe,
+            shell: &mut Shell,
+        ) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
+            let ral_core::path::EnginePath::Host(cwd) = &recipe.cwd else {
                 panic!("the fixture attaches on the host");
             };
             for (name, dir) in [("HOME", "initial-home"), ("PATH", "initial-bin")] {
@@ -284,25 +302,28 @@ mod tests {
                     .set_env_var(name, ral_core::path::utf8(&path).expect("a Unicode path"))
                     .unwrap();
             }
-            engine_root(root, shell)?;
+            let ceiling = engine_recipe(recipe, shell)?;
             // Running reads its program. These files are outside both the
             // home read prefix and the scratch write prefix, so this observes
             // the frozen exec allowance without launching a command. The
             // outward grant value deliberately preserves a `name` spelling.
-            for (bin, admitted) in [("root-bin", true), ("initial-bin", false)] {
-                let program = cwd.join(bin).join("root-ceiling-tool");
-                assert_eq!(
-                    shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(program)),
-                    admitted,
-                    "only the root PATH's program is granted"
-                );
-            }
-            Ok(())
+            let layer = ceiling.clone().expect("the fixture carries a ceiling");
+            shell.with_layer(layer, |shell| {
+                for (bin, admitted) in [("root-bin", true), ("initial-bin", false)] {
+                    let program = cwd.join(bin).join("root-ceiling-tool");
+                    assert_eq!(
+                        shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(program)),
+                        admitted,
+                        "only the root PATH's program is granted"
+                    );
+                }
+            });
+            Ok(ceiling)
         }
         static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
             tag: crate::shell_eval::builtins::INSTALLER_TAG,
             runtime: engine_runtime,
-            root: root_with_initial_env,
+            recipe: recipe_with_initial_env,
             narrow: crate::policy::base_layer,
         }];
 
@@ -338,7 +359,7 @@ mod tests {
         }
         .into();
         let at = EnginePath::Host(tree.root().to_path_buf());
-        let root = Root::new(at.clone())
+        let recipe = Recipe::new(at.clone())
             .with_env(
                 EnvVars::from_pairs([
                     (SCRATCH_VAR, tree.at("/scratch")),
@@ -350,9 +371,9 @@ mod tests {
             .with_config(ceiling.into());
         let transport = IdentityTransport::boot(
             &INSTALLERS,
-            &Attach::root(
+            &Attach::recipe(
                 EngineSpec::new(crate::shell_eval::builtins::INSTALLER_TAG, at),
-                root,
+                recipe,
             ),
         )
         .expect("the full root attach resolves its ceiling");
@@ -398,8 +419,8 @@ mod tests {
             }),
             ..Axes::default()
         };
-        let (mut shell, root) = rooted(tmp.path(), program.into());
-        let Err(why) = engine_root(&root, &mut shell) else {
+        let (mut shell, recipe) = rooted(tmp.path(), program.into());
+        let Err(why) = engine_recipe(&recipe, &mut shell) else {
             panic!("a directory is no program");
         };
         assert!(why.describe().contains("is a directory"), "{why}");
@@ -417,13 +438,14 @@ mod tests {
             crate::shell_eval::builtins::INSTALLER_TAG,
             EnginePath::Host(temp.clone()),
         );
-        let mut shell = Shell::root(
+        let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::test_helper::process_cwd(),
+            true,
         );
-        let Err(why) = engine_root(&Root::new(EnginePath::Host(temp)), &mut shell) else {
+        let Err(why) = engine_recipe(&Recipe::new(EnginePath::Host(temp)), &mut shell) else {
             panic!("an unnamed scratch must refuse the attach");
         };
         assert_eq!(

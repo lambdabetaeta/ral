@@ -509,6 +509,43 @@ fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake
     assert_eq!(excluded.holds().next().unwrap().current(), None);
 }
 
+#[test]
+fn an_unheld_absent_name_reacquires_its_directory_after_the_name_is_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = root(&tmp);
+    mkdirs(&dir, &["d"]);
+    let excluded = deny(&dir.join("d/.env"));
+    let wire = json::to_vec(&excluded).unwrap();
+    std::fs::write(dir.join("d/.env"), "KEY=1").unwrap();
+    let mut back: Excluded = json::from_slice(&wire).unwrap();
+    assert_eq!(back.held_ids(), [None]);
+    back.rehold();
+    assert_eq!(back.held_ids(), excluded.held_ids());
+    std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();
+    assert_eq!(by(&back, &dir.join("d2/.env")), Some(MatchedBy::Identity));
+}
+
+#[test]
+fn rehold_refuses_a_spliced_ancestor_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = root(&tmp);
+    mkdirs(&dir, &["a/d", "b"]);
+    std::fs::write(dir.join("a/secret"), "s").unwrap();
+    let present = json::to_vec(&deny(&dir.join("a/secret"))).unwrap();
+    let absent = json::to_vec(&deny(&dir.join("a/d/.env"))).unwrap();
+
+    std::fs::rename(dir.join("a/secret"), dir.join("b/secret")).unwrap();
+    std::fs::rename(dir.join("a/d"), dir.join("b/d")).unwrap();
+    std::fs::remove_dir(dir.join("a")).unwrap();
+    symlink("b", dir.join("a")).unwrap();
+
+    for wire in [present, absent] {
+        let mut back: Excluded = json::from_slice(&wire).unwrap();
+        back.rehold();
+        assert_eq!(back.held_ids(), [None]);
+    }
+}
+
 /// A hold crosses the wire as its trace and arrives unheld.
 #[test]
 fn a_hold_round_trips_as_its_trace_and_arrives_unheld() {

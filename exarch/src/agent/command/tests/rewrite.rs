@@ -51,7 +51,7 @@ fn clear_and_evict_are_refused_while_a_tool_result_is_owed() {
             0
         );
         assert_eq!(session.rendered_messages().len(), before);
-        assert_eq!(session.generation, 0);
+        assert_eq!(session.generation(), 0);
     }
 }
 

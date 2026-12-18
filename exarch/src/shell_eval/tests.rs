@@ -93,7 +93,7 @@ fn run_shell_direct(
         Ok(ral_core::protocol::Report::Checked { .. }) => {
             panic!("a source run must evaluate, not only check")
         }
-        Err(s) => panic!("an identity engine never severs: {s}"),
+        Err(loss) => panic!("an identity engine never severs: {}", loss.into_severed()),
     }
 }
 

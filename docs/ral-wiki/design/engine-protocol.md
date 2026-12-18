@@ -8,7 +8,8 @@ The identity carrier is the wire carrier without the codec. A host facility that
 
 - One engine answers a run and a probe. The identity carrier calls it on the dispatching thread; the wire carrier runs it behind a frame loop over a socketpair, a re-exec'd process or a vsock into a guest.
 - The carriers differ only in the rails a dispatch is given: where its events go and who answers its enquiries. `Control`, reentrancy and every probe class are defined once.
-- Both carriers build a session the same way: an `Attach` names the engine (protocol version, installer tag, terminal, home) and its origin, a root recipe or a marshalled parent. A refusal reaches the host in the engine's own words as `Severed::Refused`, so a transport in hand is one its engine accepted.
+- Both carriers build a session the same way: an `Attach` names the engine (protocol version, installer tag, terminal, home) and its origin, a recipe or a marshalled parent. A recipe carries the cwd, an environment overlay, the launch ceiling, the agent's recorded narrowings sealed, the installer's config, and whether the session owns the console. The installer prepares the session and returns its ceiling layer; the engine alone assembles the stack, the ceiling first and the recorded narrowings met above it ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- Only a recipe that owns the console lends inherited stdin, the hook table and the startup terminal lease; a hook's aside keeps its session's stdin, and a child owns none of them. A refusal reaches the host in the engine's own words as `Severed::Refused`, so a transport in hand is one its engine accepted.
 - A run's host side is one object, `Host`, handed to each dispatch, so its surface and its enquiry desk cannot be bound to two hosts. The mute host `()` renders nothing and refuses every enquiry.
 
 ## Channels
@@ -32,7 +33,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - A payload is typed once for both ends: it is a first-order value on the wire and a Rust type on either side, through one codec (`record!`, `label!`, and `variant!` with unit, tuple and inline struct arms) that refuses an ill-shaped value naming what arrived.
 - Downstream host failures cross as `HostFailure` (`host`, `message`, `advice` computed once from `HostCause`, [[invariants/core-names-no-host|core-names-no-host]]), and `ErrorFact` carries any resolved `WitnessSite` beside its `Reason` and `CallSite`.
 - A child receives its parent as `Marshalled` bytes under either carrier; its IR is admitted before it runs ([[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]]). A live handle is withheld in place ([[invariants/no-live-handle-reaches-a-child|no-live-handle-reaches-a-child]]).
-- Resolved state stays on its host. An authored ceiling crosses as a grant value and is decoded where it lands ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]); a grant goes back out as its value ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- Resolved state stays on its host. An authored ceiling crosses as a grant value and is decoded where it lands; the narrowings above it cross back as opaque `SealedGrants`, which the host keeps unread and returns in a later recipe ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A grant goes back out for display as its value ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - A diagnostic crosses rendered, never as a live error ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
 - A change to a payload's shape bumps the protocol version, because the guest's engine ships in media built before the host ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - Frames are length-prefixed JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end severs `Faulted`, and the wire engine ends the session `Corrupt`.
@@ -63,17 +64,17 @@ The identity carrier is the wire carrier without the codec. A host facility that
 
 - Any frame that arrives is proof of life. Heartbeats exist only to manufacture traffic where the failure mode is silence rather than EOF, as across a vsock. The first `Ping` an engine receives arms its read deadline; a front-end that never pings leaves its patience infinite.
 - A peer is declared dead only by EOF or by unanswered probes this process sent ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]). The one declared exception is a write blocked past the deadline, which reads as the peer's death.
-- Every terminal cause is one `Severed`: the attach refused, the stream closed or a frame failed to cross, silence past the deadline, or the engine answered outside the protocol. It is terminal: first cause wins, and a front-end that observes one ends its session and never retries into it.
+- Every terminal cause is one `Severed`: the attach refused, the stream closed or a frame failed to cross, silence past the deadline, or the engine answered outside the protocol. It is terminal for that transport: first cause wins, and no frame ever retries into a severed transport.
 - A frame the fuse refuses is the writer's fault. It is answered where its writer stands (a `Report` or reading by the engine's refusal, a `Dispatch` by a host-fault `Report`, a `Probe` by a rejection, an `Answer` by `Err`, an `Attach` by a refused attach); a frame with nowhere to refuse into is diagnosed and dropped.
-- The reader severs before it closes the event stream, so a closed stream proves a cause exists to read back. A severed transport refuses a dispatch itself.
-- A front-end may bind a life to the severance; whichever thread severs cancels it. A front-end replacing an engine under a living life unbinds it first.
+- The reader severs before it closes the event stream, so a closed stream proves a cause exists to read back. A severed transport refuses a dispatch and a probe itself.
+- Transport severance binds no host cancellation scope: EOF stops the wire engine's own runs and unblocks in-flight calls on that transport, while the host's life scope stands apart so a location can retire the dead session and boot a replacement.
 
 ## One session, one process, one connection
 
-- The connection is the session, so no frame carries a session address. `Attach` opens it; `Detach` closes it with an `Ended` acknowledgment, emitted only after the engine thread has joined and no session worker remains. EOF initiates teardown and certifies nothing.
+- The connection is the session, so no frame carries a session address. `Attach` opens it; `Detach` closes it with an `Ended` acknowledgment, emitted only after the engine thread has joined and no session worker remains. EOF initiates teardown and certifies nothing, and `Ended` vouches only for the engine's threads: the location's reaper certifies that the engine's process and its session have stopped ([[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]]).
 - The process is the unit of forced termination. Cancellation is polling, not revocation ([[internals/cancellation|cancellation]]): an effect past its last check runs to completion, and only a process's death ends every thread at once. So no session is adopted into another's process; the identity carrier shares its host's process and accepts the weaker bound.
-- No engine spawns an engine. A wire child is spawned by the guest daemon on a connection the host dials, born from an `Attach` carrying `Origin::Child`, and it exists and is attached before the roster names it ([[internals/the-guest|the-guest]]).
-- `/clear` is host lifecycle, not a frame: the host drops the engine and boots a fresh one from the same `Attach`. A seat whose engine this process did not boot refuses with a sentence.
+- No engine spawns an engine. A wire child or replacement is spawned by the guest daemon on a connection the host dials, born from an `Attach` carrying `Origin::Child` or `Origin::Recipe`, and it exists and is attached before the roster names it ([[internals/the-guest|the-guest]]).
+- `/clear` and the replacement of a lost engine are host lifecycle, not frames: once the outgoing session is certified stopped, the host boots a fresh engine from a recipe.
 
 ## Platform neutrality
 

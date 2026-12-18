@@ -23,7 +23,8 @@ use crate::fact::{
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_sever};
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, Origin, Report, Root, Run, SessionEvent, WireError,
+    Attach, DispatchId, EnquiryId, Event, Frame, Origin, Recipe, Report, Run, SessionEvent,
+    WireError,
 };
 use crate::shell::run::ReportFault;
 use crate::shell::runtime::{Break, DeferredSink, EnquiryDesk, Settled};
@@ -291,7 +292,7 @@ pub fn run_engine(installers: &'static [EngineInstaller]) -> ! {
 /// in-process engine attaches with its host's own cwd and HOME, and must not
 /// disturb either. A child restores no cwd: its own crosses with its parent.
 fn restore_process_dirs(attach: &Attach) {
-    if let Origin::Root(Root { cwd, .. }) = &attach.origin
+    if let Origin::Recipe(Recipe { cwd, .. }) = &attach.origin
         && let cwd = cwd.native()
         && crate::host::cwd().is_some_and(|d| d.as_path() != cwd)
         && let Err(e) = site!(Silent::EngineProcessCwd, std::env::set_current_dir(cwd))
@@ -770,7 +771,7 @@ mod engine_session_tests {
                 &crate::shell::boot::HostSurface::default(),
             )
         },
-        |_, _| Ok(()),
+        |_, _| Ok(None),
     )];
 
     #[test]
@@ -788,7 +789,7 @@ mod engine_session_tests {
         static ASK: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
             "ask",
             crate::carrier::testkit::enquiring_runtime,
-            |_, _| Ok(()),
+            |_, _| Ok(None),
         )];
         let _g = REQUEST_SERIAL.lock();
         let _env = env_guard();

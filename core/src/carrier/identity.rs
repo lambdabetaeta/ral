@@ -1,22 +1,22 @@
 //! The in-process carrier: an [`Engine`] behind the session lock, run on the
 //! calling thread, its rails calling the `Host` directly.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::mpsc;
 
 use super::{
-    ControlRoute, ControlSender, Ends, EventReceiver, Host, ProbeError, Severed, Transport,
-    forbid_reentry,
+    ControlRoute, ControlSender, DispatchLoss, Ends, EventReceiver, Host, ProbeError, Severed,
+    Transport, forbid_reentry,
 };
 use crate::data::FOValue;
 use crate::engine::{Engine, EngineInstaller, Rails, Scopes};
 use crate::error::Error;
-use crate::fact::ConnectionFault;
 use crate::fact::Probe;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Marshalled, Run, WireError};
-use crate::shell::runtime::{Runtime, Shell};
+use crate::protocol::{Attach, DispatchId, Event, Origin, Run, WireError};
+use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
 
 /// A session lock that cannot poison-panic, named for the one state it
@@ -38,10 +38,6 @@ pub struct IdentityTransport {
     /// The engine's scopes, outside the lock, so a `Control` lands on a
     /// dispatch still waiting to take it.
     scopes: Arc<Scopes>,
-    installer: &'static EngineInstaller,
-    /// The engine's runtime, shared out before it went behind the lock;
-    /// every child built here shares it.
-    runtime: Arc<Runtime>,
     event_tx: mpsc::Sender<(DispatchId, Event)>,
     ends: Ends,
 }
@@ -58,14 +54,23 @@ impl IdentityTransport {
             .map_err(|refused| Severed::Refused(WireError::of(&refused)))
     }
 
+    /// Make `origin`'s engine on `runtime`, in this process.
+    ///
+    /// # Errors
+    /// As [`Engine::make`].
+    pub fn make(
+        runtime: Arc<Runtime>,
+        installer: &EngineInstaller,
+        origin: &Origin,
+    ) -> Result<Self, Error> {
+        Engine::make(runtime, installer, origin).map(Self::over)
+    }
+
     fn over(engine: Engine) -> Self {
         let (event_tx, event_rx) = mpsc::channel();
         let scopes = engine.scopes().clone();
-        let runtime = engine.runtime().clone();
         let control = ControlSender::new(ControlRoute::Identity(scopes.clone()));
         Self {
-            installer: engine.installer(),
-            runtime,
             scopes,
             engine: SessionLock(std::sync::Mutex::new(engine)),
             event_tx,
@@ -73,34 +78,17 @@ impl IdentityTransport {
         }
     }
 
-    /// Build a child on this transport's runtime, its grant layer narrowed
-    /// against its own cwd under this transport's installer.
-    ///
-    /// # Errors
-    /// The parent does not read, or narrowing its grant refuses it.
-    pub fn child(&self, parent: &Marshalled) -> Result<Self, Error> {
-        let shell = Shell::child_of(Arc::clone(&self.runtime), parent, self.installer.narrow)?;
-        Ok(Self::over(Engine::new(shell, self.installer)))
-    }
-
     /// End the root with `Cancelled`, its host's own teardown, wipe the roster
     /// under the session lock, and count surviving worker threads; idempotent.
     ///
     /// # Errors
-    /// [`Severed::Faulted`] naming how many worker threads outlived the grace
-    /// period.
-    pub fn end(&self) -> Result<(), Severed> {
+    /// How many worker threads outlived the grace period.
+    pub fn end(&self) -> Result<(), NonZeroUsize> {
         forbid_reentry(self);
         self.control().end(crate::process::RootCause::Cancelled);
-        let survivors = {
-            let workers = &self.engine.lock().shell.session.workers;
-            workers.cancel_all();
-            workers.live_workers()
-        };
-        match survivors {
-            0 => Ok(()),
-            n => Err(Severed::Faulted(ConnectionFault::WorkersSurvived(n.into()))),
-        }
+        let workers = &self.engine.lock().shell.session.workers;
+        workers.cancel_all();
+        NonZeroUsize::new(workers.live_workers()).map_or(Ok(()), Err)
     }
 
     /// Read the engine's shell under the session lock.
@@ -158,9 +146,9 @@ impl Transport for IdentityTransport {
         run: Run,
         host: &Arc<dyn Host>,
         within: Option<&Scope>,
-    ) -> Result<(), Severed> {
+    ) -> Result<(), DispatchLoss> {
         if let Some(cause) = self.severed() {
-            return Err(cause);
+            return Err(DispatchLoss::NotSent(cause));
         }
         let scope = self.scopes.open(id, within);
         let events = self.event_tx.clone();

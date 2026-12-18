@@ -39,12 +39,6 @@ impl<T> Fatal<T> {
             latched.life = Some(life);
         }
     }
-
-    /// The bound life, released unended: `None` if none is bound, as after a
-    /// latch, which ended it.
-    pub fn unbind(&self) -> Option<ScopeNode> {
-        self.0.lock_ignore_poison().life.take()
-    }
 }
 
 impl<T: Clone> Fatal<T> {
@@ -96,16 +90,5 @@ mod tests {
         let life = DurableRoot::default().child();
         failure.bind(life.clone());
         assert_eq!(life.cause(), Some(CancelCause::Cancelled));
-    }
-
-    #[test]
-    fn an_unbound_life_outlives_the_latch() {
-        let failure = Fatal::default();
-        let life = DurableRoot::default().child();
-        failure.bind(life.clone());
-        assert!(failure.unbind().is_some());
-        failure.latch(());
-        assert!(!life.is_cancelled());
-        assert!(failure.unbind().is_none());
     }
 }

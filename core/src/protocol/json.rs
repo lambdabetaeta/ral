@@ -2,8 +2,8 @@
 
 use super::{
     Attach, CapturePolicy, Control, DispatchId, Ending, EngineSpec, EnquiryId, Event, Frame,
-    HookName, Marshalled, Origin, Program, Ran, Report, Root, Run, SessionEvent, TitlePolicy,
-    WireError,
+    HookName, Marshalled, Origin, Program, Ran, Recipe, Report, Run, SealedGrants, SessionEvent,
+    TitlePolicy, WireError,
 };
 use crate::authority::policy::json::RawGrantStack;
 use crate::data::FOValue;
@@ -54,16 +54,18 @@ pub(crate) struct RawEngineSpec {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum RawOrigin {
-    Root(RawRoot),
+    Recipe(RawRecipe),
     Child(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct RawRoot {
+pub(crate) struct RawRecipe {
     cwd: RawEnginePath,
     grants: RawGrantStack,
+    under: String,
     env: imbl::HashMap<String, String>,
     config: RawFOValue,
+    console: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -232,35 +234,39 @@ impl RawEngineSpec {
         })
     }
 }
-impl RawRoot {
-    fn validate(self) -> Result<Root, DecodeFailure> {
-        Ok(Root {
+impl RawRecipe {
+    fn validate(self) -> Result<Recipe, DecodeFailure> {
+        Ok(Recipe {
             cwd: self.cwd.validate(),
             grants: self.grants.validate().map_err(|e| e.field("grants"))?,
+            under: SealedGrants::from_base64(&self.under).map_err(|e| e.field("under"))?,
             env: EnvVars::from_json_map(self.env).map_err(|e| e.field("env"))?,
             config: self.config.validate().map_err(|e| e.field("config"))?,
+            console: self.console,
         })
     }
-    fn from_value(value: &Root) -> Result<Self, JsonEncodeFailure> {
+    fn from_value(value: &Recipe) -> Result<Self, JsonEncodeFailure> {
         Ok(Self {
             cwd: RawEnginePath::from_path(&value.cwd).map_err(|e| e.field("cwd"))?,
             grants: (&value.grants).into(),
+            under: value.under.to_base64(),
             env: value
                 .env
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             config: RawFOValue::from_value(&value.config),
+            console: value.console,
         })
     }
 }
 impl RawOrigin {
     fn validate(self) -> Result<Origin, DecodeFailure> {
         match self {
-            Self::Root(root) => root
+            Self::Recipe(recipe) => recipe
                 .validate()
-                .map(Origin::Root)
-                .map_err(|e| e.payload("Root")),
+                .map(Origin::Recipe)
+                .map_err(|e| e.payload("Recipe")),
             Self::Child(parent) => Marshalled::from_base64(&parent)
                 .map(Origin::Child)
                 .map_err(|e| e.payload("Child")),
@@ -268,9 +274,9 @@ impl RawOrigin {
     }
     fn from_value(value: &Origin) -> Result<Self, JsonEncodeFailure> {
         match value {
-            Origin::Root(root) => RawRoot::from_value(root)
-                .map(Self::Root)
-                .map_err(|e| e.payload("Root")),
+            Origin::Recipe(recipe) => RawRecipe::from_value(recipe)
+                .map(Self::Recipe)
+                .map_err(|e| e.payload("Recipe")),
             Origin::Child(parent) => Ok(Self::Child(parent.to_base64())),
         }
     }
@@ -631,7 +637,7 @@ impl JsonEncode for EngineSpec {
     }
 }
 codec!(Origin, RawOrigin);
-codec!(Root, RawRoot);
+codec!(Recipe, RawRecipe);
 impl JsonDecode for Run {
     fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         decode_structural::<RawRun>(value)?.validate()

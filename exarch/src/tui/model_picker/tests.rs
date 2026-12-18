@@ -138,6 +138,7 @@ fn live_model_persistence_waits_for_the_exact_record_watermark() {
         selected: crate::provider::Selected::for_test("initial"),
         log_dir: project.path().to_path_buf(),
         at_unix_ms: 0,
+        grants: ral_core::protocol::SealedGrants::default(),
     };
     app.commit(
         id,
@@ -177,6 +178,7 @@ fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
             selected: &selected,
             system: "system",
             inherited: None,
+            grants: ral_core::protocol::SealedGrants::default(),
         },
     )
     .unwrap();
@@ -262,6 +264,7 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
             selected: &selected,
             system: "system",
             inherited: None,
+            grants: ral_core::protocol::SealedGrants::default(),
         },
     )
     .unwrap();

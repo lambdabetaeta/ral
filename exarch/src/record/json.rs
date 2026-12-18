@@ -25,6 +25,7 @@ use ral_core::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeCause, JsonEncodeFailure,
     JsonShape, Reason, UnknownField, UnknownTag, WriteOutcome,
 };
+use ral_core::protocol::SealedGrants;
 use serde::Serialize;
 
 // Selected raw fields never invoke semantic serde validators.

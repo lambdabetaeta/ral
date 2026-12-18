@@ -724,6 +724,7 @@ fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
         selected: Selected::for_test("fixture-model"),
         log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
         at_unix_ms: 0,
+        grants: ral_core::protocol::SealedGrants::default(),
     };
     let failure = log
         .append(NonEmpty::one(Record::Control(Control::SessionStarted(

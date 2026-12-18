@@ -497,7 +497,7 @@ mod guest {
             crate::io::terminal::TerminalState::default(),
             crate::io::Source::Reader(crate::io::SourceReader::file(std::fs::File::from(stdin))),
         ));
-        Shell::root(runtime.into(), crate::test_helper::process_cwd())
+        Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true)
     }
 
     /// `src` run captured under `scope`, on the shell's stdin, within

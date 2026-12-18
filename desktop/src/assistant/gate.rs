@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn a_change_waits_for_a_taken_release_then_revokes_an_unused_one_and_holds() {
         let run_dir = ral_core::own::OwnDir::for_test("gate-change").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
@@ -740,7 +740,7 @@ mod tests {
     #[test]
     fn a_change_is_prepared_once_and_kept_while_the_hold_is_refused() {
         let run_dir = ral_core::own::OwnDir::for_test("gate-ready").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn a_restart_is_told_with_every_change_until_a_telling_is_read() {
         let run_dir = ral_core::own::OwnDir::for_test("gate-restart").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new());
+        let host = scripted_host(&run_dir, Script::new());
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
@@ -846,7 +846,6 @@ mod tests {
         let run_dir = ral_core::own::OwnDir::for_test("gate-rewind").expect("run directory");
         let host = scripted_host(
             &run_dir,
-            None,
             Script::new()
                 .then(Reply::text("one"))
                 .then(Reply::text("two")),
@@ -929,7 +928,6 @@ mod tests {
         let run_dir = ral_core::own::OwnDir::for_test("gate-two-jobs").expect("run directory");
         let host = scripted_host(
             &run_dir,
-            None,
             Script::new()
                 .then(Reply::text("one"))
                 .then(Reply::text("two")),
@@ -972,7 +970,7 @@ mod tests {
 
     fn settlement() -> (AgentId, exarch::record::Commit) {
         let dir = ral_core::own::OwnDir::for_test("gate-watermark-source").unwrap();
-        let host = scripted_host(&dir, None, Script::new().then(Reply::text("one")));
+        let host = scripted_host(&dir, Script::new().then(Reply::text("one")));
         let root = host.children()[0];
         host.port().submit(root, "work".into(), None).unwrap();
         assert!(host.release(root));
@@ -1198,7 +1196,7 @@ mod tests {
     #[test]
     fn a_window_that_declines_a_job_ends_the_run_without_a_failure() {
         let run_dir = ral_core::own::OwnDir::for_test("gate-declined-job").expect("run directory");
-        let host = scripted_host(&run_dir, None, Script::new().then(Reply::text("one")));
+        let host = scripted_host(&run_dir, Script::new().then(Reply::text("one")));
         let (port, root) = (host.port(), host.children()[0]);
         port.submit(root, "first".into(), None).expect("live root");
         let log = Log::default();

@@ -1,6 +1,6 @@
 //! Admission owns the meaning of inputs, including quiet and stale ones.
 
-use crate::agent::Agent;
+use crate::agent::{Agent, EngineState};
 use crate::bus::{Input, notice, surface_notice};
 use crate::record::{Display, Voice};
 use crate::shell_eval::surface;
@@ -56,12 +56,16 @@ impl Agent {
             }
             Input::Wakeup { text, .. } => (text, Voice::Wakeup, None),
             Input::Surface { generation, values } => {
-                if generation != self.generation {
-                    return None;
-                }
+                let engine = match &self.state {
+                    EngineState::Live {
+                        engine,
+                        generation: live,
+                    } if *live == generation => engine,
+                    _ => return None,
+                };
                 let done = values.iter().rev().find_map(DoneEvent::from_surface);
                 let announced = done.as_ref().is_none_or(|done| {
-                    self.engine()
+                    engine
                         .read(|transport| transport.workers())
                         .is_ok_and(|rows| done.unclaimed_in(&rows))
                 });

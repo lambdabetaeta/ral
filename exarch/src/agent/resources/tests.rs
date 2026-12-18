@@ -105,7 +105,7 @@ fn resource_rows_survey_the_agents_accumulators() {
 
     let before = row(
         &session
-            .resource_rows()
+            .resource_rows(session.engine())
             .expect("an identity engine never severs"),
         "bindings.count",
     )
@@ -117,7 +117,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         &emit,
     );
     let rows = session
-        .resource_rows()
+        .resource_rows(session.engine())
         .expect("an identity engine never severs");
     assert_eq!(
         row(&rows, "bindings.count").current,
@@ -186,7 +186,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         .unwrap();
     let depths_before = session.mailbox.source_depths();
     let rows = session
-        .resource_rows()
+        .resource_rows(session.engine())
         .expect("an identity engine never severs");
     assert_eq!(row(&rows, "inbox[user]").current, 1);
     assert_eq!(row(&rows, "inbox[message]").current, 1);
@@ -219,7 +219,7 @@ fn resource_rows_survey_the_agents_accumulators() {
 fn resource_rows_unknown_window_falls_back_to_capped_log_bytes() {
     let session = Agent::for_test("system").unwrap();
     let rows = session
-        .resource_rows()
+        .resource_rows(session.engine())
         .expect("an identity engine never severs");
     let bytes = row(&rows, "log.bytes");
     assert_eq!(

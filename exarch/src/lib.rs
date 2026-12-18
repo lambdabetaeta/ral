@@ -37,9 +37,10 @@ pub(crate) mod shell_eval;
 pub(crate) mod signals;
 mod site;
 pub(crate) mod skill;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-util")))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-pub(crate) mod test_helper;
+#[doc(hidden)]
+pub mod test_helper;
 pub(crate) mod tui;
 #[cfg(feature = "vm")]
 pub mod vm;
@@ -59,7 +60,7 @@ pub static INSTALLERS: [ral_core::engine::EngineInstaller; 1] =
     [ral_core::engine::EngineInstaller {
         tag: shell_eval::builtins::INSTALLER_TAG,
         runtime: boot::engine_runtime,
-        root: boot::engine_root,
+        recipe: boot::engine_recipe,
         narrow: policy::base_layer,
     }];
 
@@ -248,7 +249,7 @@ pub fn run() -> Result<(), String> {
         &opened.bureau,
         roles,
     );
-    let engine = agent::RootEngine::Identity {
+    let engine = agent::LaunchEngine::Identity {
         scratch,
         cwd: launch_cwd.clone(),
         grants: invocation.stack,
@@ -540,7 +541,6 @@ fn launch_config(
         disk_warn_bytes,
         fuel: agent::SPAWN_FUEL,
         search,
-        factory: None,
         bureau: Arc::clone(bureau),
         roles,
     }
@@ -683,7 +683,7 @@ fn open(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{Declined, Host, launch_config, lock_resumable};
-    use crate::agent::RootEngine;
+    use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::provider::roles::Roles;
     use crate::provider::scripted::Script;
@@ -711,7 +711,7 @@ mod tests {
                 &Arc::new(Bureau::scripted([])),
                 Roles::default(),
             );
-            let engine = RootEngine::Identity {
+            let engine = LaunchEngine::Identity {
                 scratch: Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap()),
                 cwd: ral_core::host::cwd().unwrap(),
                 grants: ral_core::authority::policy::GrantStack::default(),
@@ -798,6 +798,7 @@ mod tests {
                 selected: &Selected::for_test("test-model"),
                 system: "system",
                 inherited: None,
+                grants: ral_core::protocol::SealedGrants::default(),
             },
         )
         .expect("an open session");

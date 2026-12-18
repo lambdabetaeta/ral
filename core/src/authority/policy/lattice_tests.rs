@@ -474,11 +474,11 @@ fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
 /// A stack with `Offline` and partial verb sets crosses the engine protocol
 /// as sequences of tag names and survives it.
 #[test]
-fn a_root_carries_its_grant_stack_across_the_wire() {
+fn a_recipe_carries_its_grant_stack_across_the_wire() {
     let grants = test_helper::stack([layer(witness_a()), layer(witness_b())]);
-    let root = crate::protocol::Root::new(crate::path::EnginePath::Host(std::env::temp_dir()))
+    let recipe = crate::protocol::Recipe::new(crate::path::EnginePath::Host(std::env::temp_dir()))
         .with_grants(grants);
-    let json = String::from_utf8(crate::data::json::to_vec(&root).unwrap()).unwrap();
+    let json = String::from_utf8(crate::data::json::to_vec(&recipe).unwrap()).unwrap();
     assert!(
         json.contains(r#""offline""#)
             && json.contains(r#""withheld""#)
@@ -486,8 +486,8 @@ fn a_root_carries_its_grant_stack_across_the_wire() {
         "{json}"
     );
     assert_eq!(
-        crate::data::json::from_slice::<crate::protocol::Root>(json.as_bytes()).unwrap(),
-        root
+        crate::data::json::from_slice::<crate::protocol::Recipe>(json.as_bytes()).unwrap(),
+        recipe
     );
 }
 
@@ -1140,7 +1140,7 @@ fn rand_verbs<V: VariantArray + Ord + Copy>(rng: &mut Rng) -> Option<BTreeSet<V>
 }
 
 fn exec_permits(stack: &GrantStack, real: &str) -> bool {
-    rules(stack).is_none_or(|r| runs(&r, &trace(real)).permits())
+    rules(stack.layers()).is_none_or(|r| runs(&r, &trace(real)).permits())
 }
 
 /// Law 4 on exec: an allowance never removes authority, an exclusion always
@@ -1307,7 +1307,7 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
     link(&root.join("target"), &root.join("l2"));
     link(&root.join("l2"), &root.join("l1"));
     let allowed = allowing(&spelled(&root.join("l1")));
-    let stack = GrantStack(vec![GrantLayer {
+    let stack = GrantStack::of_chain(vec![GrantLayer {
         fs: Some(super::fs::FsLayer::new([allowed.clone()], [], [])),
         ..GrantLayer::root()
     }]);
@@ -1404,7 +1404,8 @@ fn the_read_and_run_judgments_agree_with_their_regions() {
         }
         let ls = || Program::Tool("ls");
         let tool = stack.admit(&baseline, ls()).is_ok();
-        let tool_exec = rules(&stack).is_none_or(|r| r.evidence(Subject::Tool("ls")).permits());
+        let tool_exec =
+            rules(stack.layers()).is_none_or(|r| r.evidence(Subject::Tool("ls")).permits());
         assert_eq!(tool, tool_exec, "stack = {stack:?}");
     }
 }

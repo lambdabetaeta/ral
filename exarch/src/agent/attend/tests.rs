@@ -104,24 +104,47 @@ fn an_ended_life_takes_nothing_and_announces_no_idle_state() {
 }
 
 #[test]
-fn a_severed_engine_ends_the_life_and_records_its_cause() {
-    let session = Agent::for_test("system").unwrap();
+fn a_severed_engine_at_rest_stays_live_and_is_replaced_on_the_next_turn() {
+    let mut session = Agent::for_test("system").unwrap();
+    set_provider(
+        &mut session,
+        scripted("test-model", Script::new().then(Reply::text("recovered"))),
+    );
     let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
     session.engine().transport().sever(cause.clone());
+    assert!(
+        session.handle().is_live(),
+        "severance is unbound from the agent's life"
+    );
     let (emit, rx) = emitter(&session);
-    let handle = session.handle();
+    session.handle().steer("go".into(), None).unwrap();
+    let _ = session
+        .handle()
+        .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close));
     let _teardown = session.run(&emit);
-    assert!(!handle.is_live());
     let records = crate::bus::drain_records(&rx);
     assert_eq!(
         records
             .iter()
             .filter(|record| matches!(record,
-                Record::Forensic(Forensic::EngineSevered { cause: recorded }) if recorded == &cause
+                Record::Forensic(Forensic::EngineReplacing { cause: recorded }) if recorded == &cause
             ))
             .count(),
         1
     );
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record, Record::Forensic(Forensic::EngineSevered { .. })))
+    );
+    assert!(records.iter().any(|record| matches!(
+        record,
+        Record::Transcript(crate::record::Transcript::Steering {
+            voice: crate::record::Voice::Harness,
+            text,
+            ..
+        }) if text.contains("lost between commands")
+    )));
 }
 
 #[test]
@@ -493,7 +516,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
     let mut session = trunk(false);
     let (emit, _rx) = emitter(&session);
-    let stale = session.generation;
+    let stale = session.generation();
     session.clear().unwrap();
     assert!(
         session
@@ -525,7 +548,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
         .into_iter()
         .find(|worker| worker.title == "ready-job" && matches!(worker.state, WorkerState::Ready(_)))
         .expect("the ready worker is visible");
-    let generation = session.generation;
+    let generation = session.generation();
     let batch = || Input::Surface {
         generation,
         values: vec![
@@ -548,7 +571,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
     );
     let prompt = session
         .admit(Input::Surface {
-            generation: session.generation,
+            generation: session.generation(),
             values: vec![card_value(vec![])],
         })
         .unwrap();
@@ -557,7 +580,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
         ral_core::fact::ConnectionClosed::TransportDropped,
     ));
     assert!(session.admit(batch()).is_none());
-    assert!(!session.handle().is_live());
+    assert!(session.handle().is_live());
 }
 
 #[test]
@@ -762,9 +785,7 @@ fn a_poison_report_then_owner_teardown_delivers_only_one_failure() {
     let mut child = parent.fresh_child().unwrap();
     let handle = child.handle();
     take_task(&handle, &child.mailbox);
-    let crate::agent::engine::EngineKind::Identity(engine) = child.engine().kind() else {
-        panic!("an identity test engine");
-    };
+    let engine = std::sync::Arc::clone(child.engine().identity());
     assert!(parent.mailbox.begin());
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

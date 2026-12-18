@@ -127,9 +127,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("broken.ral");
         std::fs::write(&profile, "let [").unwrap();
-        let mut shell = Shell::root(
+        let mut shell = Shell::fresh(
             ral_core::test_helper::core_runtime().into(),
             ral_core::test_helper::process_cwd(),
+            true,
         );
         register(&mut shell).unwrap();
         let request = Boot {
@@ -158,9 +159,10 @@ mod tests {
     #[test]
     fn boot_refusals_keep_arity_nondata_and_decode_distinct() {
         fn shell() -> Shell {
-            let mut shell = Shell::root(
+            let mut shell = Shell::fresh(
                 ral_core::test_helper::core_runtime().into(),
                 ral_core::test_helper::process_cwd(),
+                true,
             );
             register(&mut shell).unwrap();
             shell

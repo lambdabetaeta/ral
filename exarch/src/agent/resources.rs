@@ -8,7 +8,7 @@
 //! figures. Probing mutates nothing and never delays a helper's idle end.
 
 use crate::agent::Agent;
-use crate::agent::EngineLost;
+use crate::agent::engine::Engine;
 use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger};
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
@@ -101,10 +101,10 @@ impl Agent {
     ///
     /// # Errors
     /// The engine's severance.
-    fn resource_rows(&self) -> Result<Vec<ProbeRow>, Severed> {
+    fn resource_rows(&self, engine: &Engine) -> Result<Vec<ProbeRow>, Severed> {
         let mut rows = Vec::new();
 
-        let entries = self.engine().read(|t| t.workers())?;
+        let entries = engine.read(|t| t.workers())?;
         let mut running = 0u64;
         let mut settled = 0u64;
         let mut nearest_expiry: Option<u64> = None;
@@ -137,7 +137,7 @@ impl Agent {
             nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
         ));
 
-        let remnants = self.engine().read(|t| t.remnants())?;
+        let remnants = engine.read(|t| t.remnants())?;
         rows.push(ProbeRow::new(
             "remnants",
             remnants.len() as u64,
@@ -183,14 +183,14 @@ impl Agent {
 
         rows.push(ProbeRow::new(
             "bindings.count",
-            self.engine().read(|t| t.binding_count())?,
+            engine.read(|t| t.binding_count())?,
             None,
             Policy::Reap,
             Some("baseline (prelude, agent library, host seeds) never expires".to_string()),
         ));
         rows.push(ProbeRow::new(
             "bindings.leased",
-            self.engine().read(|t| t.leased_binding_count())?,
+            engine.read(|t| t.leased_binding_count())?,
             None,
             Policy::Reap,
             Some(format!(
@@ -200,7 +200,7 @@ impl Agent {
         ));
         rows.push(ProbeRow::new(
             "bindings.largest_bytes",
-            self.engine().read(|t| t.largest_binding_bytes())?,
+            engine.read(|t| t.largest_binding_bytes())?,
             Some(shell_eval::LARGE_BINDING_BYTES),
             Policy::Warn,
             Some("shallow estimate; a closure's captures are never chased".to_string()),
@@ -250,10 +250,21 @@ impl Agent {
     /// session fact.  Run by `Agent::read` at whichever boundary drains the
     /// `/resources`; transcript and TUI only, never model-facing.
     pub(crate) fn emit_resources(&self, recorder: &crate::record::Emitter) {
-        let rows = match self.resource_rows() {
-            Ok(rows) => rows,
-            Err(s) => {
-                self.note(EngineLost::running(&s, self.run_dir()).to_string());
+        let rows = match self
+            .state
+            .live(self.run_dir())
+            .map(|engine| self.resource_rows(engine))
+        {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(s)) => {
+                self.note(format!(
+                    "the ral engine was lost ({}): {s}; it will be replaced on the next turn",
+                    s.code()
+                ));
+                return;
+            }
+            Err(ended) => {
+                self.note(ended);
                 return;
             }
         };

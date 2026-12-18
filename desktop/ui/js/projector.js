@@ -259,6 +259,10 @@ export function onDesktopEvent(p) {
     case "stop_reason":
       dialAddNote("[stop: " + p.reason + "]", "muted");
       break;
+    case "warning":
+      setThinking(false);
+      dialAddNote(p.message, "warn");
+      break;
     case "error":
       setThinking(false);
       dialAddNote("error: " + p.message, "bad");

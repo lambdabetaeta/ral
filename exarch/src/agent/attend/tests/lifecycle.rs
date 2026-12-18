@@ -625,9 +625,7 @@ fn ending_a_parent_joins_helper_engines_before_ending_its_own() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
     let helper = child.handle();
-    let crate::agent::engine::EngineKind::Identity(parent_engine) = parent.engine().kind() else {
-        panic!("identity")
-    };
+    let parent_engine = Arc::clone(parent.engine().identity());
     let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = observed.clone();
     parent.body.nursery.adopt(
@@ -646,9 +644,7 @@ fn ending_a_parent_joins_helper_engines_before_ending_its_own() {
             teardown
         })),
     );
-    let crate::agent::engine::EngineKind::Identity(engine) = parent.engine().kind() else {
-        panic!("identity")
-    };
+    let engine = Arc::clone(parent.engine().identity());
     let teardown = parent.teardown();
     assert_eq!(teardown.failures, Vec::<String>::new());
     assert!(observed.load(std::sync::atomic::Ordering::Acquire));
@@ -698,25 +694,17 @@ fn gone_joins_failures_without_recording_them_again_in_the_parent() {
     );
 }
 
-/// Fit the next boot with `worker` and a short drain grace.
-fn dress_held(worker: &HeldWorker) {
-    let builtins = worker.builtins();
-    dressed_over(
-        move |runtime| runtime.install_captured_builtins(&builtins),
-        |shell| shell.set_worker_drain_grace(Duration::from_millis(20)),
-    );
-}
-
 #[test]
 fn an_uncertified_helper_end_is_recorded_once_and_travels_in_parent_teardown() {
+    let worker = HeldWorker::new("test-uncertified-helper-worker");
+    let _release = worker.release_on_drop();
+    let builtins = worker.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(|_| {}),
+        installers: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
     .unwrap();
-    let worker = HeldWorker::new("test-uncertified-helper-worker");
-    let _release = worker.release_on_drop();
-    dress_held(&worker);
+    dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = parent.fresh_child_named("helper").unwrap();
     let log = child.log_dir().path().join(RECORD);
     let (emit, _rx) = emitter(&parent);
@@ -872,14 +860,15 @@ fn clear_joins_a_retiring_helper_before_discarding_its_notification() {
 
 #[test]
 fn a_helper_writer_failure_at_teardown_failed_reaches_died_and_parent() {
+    let worker = HeldWorker::new("test-uncertified-writer-worker");
+    let _release = worker.release_on_drop();
+    let builtins = worker.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(|_| {}),
+        installers: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
     .unwrap();
-    let worker = HeldWorker::new("test-uncertified-writer-worker");
-    let _release = worker.release_on_drop();
-    dress_held(&worker);
+    dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = parent.fresh_child_named("helper").unwrap();
     let (emit, rx) = emitter(&parent);
     let result = child.ral(
@@ -980,17 +969,12 @@ fn dropping_an_unrun_parent_joins_its_working_helper_before_ending_its_engine() 
         ),
     );
     let (emit, _rx) = emitter(&root);
-    let crate::agent::engine::EngineKind::Identity(grand_engine) = grandchild.engine().kind()
-    else {
-        panic!("identity")
-    };
+    let grand_engine = Arc::clone(grandchild.engine().identity());
     let grandchild = launch_child(&mut parent, grandchild, Some("work".into()), &emit);
     wait_until("grandchild did not start work", || {
         grandchild.status().unwrap().job.is_some()
     });
-    let crate::agent::engine::EngineKind::Identity(engine) = parent.engine().kind() else {
-        panic!("identity")
-    };
+    let engine = Arc::clone(parent.engine().identity());
     let order = {
         let (engine, grand_engine) = (engine.clone(), grand_engine.clone());
         std::thread::spawn(move || {

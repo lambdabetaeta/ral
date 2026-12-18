@@ -61,7 +61,8 @@ label!(ProtocolOperation);
 pub enum ProtocolData {
     Request,
     Answer,
-    RootConfig,
+    RecipeConfig,
+    RecordedGrants,
     Parent,
 }
 label!(ProtocolData);
@@ -174,6 +175,8 @@ pub enum Probe {
     /// How many layers the shell's stack holds, the ambient root included:
     /// what a test reads to see a frame leak.
     GrantDepth,
+    /// The narrowings pushed above this session's launch ceiling, sealed.
+    GrantStack,
 }
 variant!(Probe {
     BindingCount: "binding-count",
@@ -193,6 +196,7 @@ variant!(Probe {
     Remnants: "remnants",
     WorkerCount: "worker-count",
     GrantDepth: "grant-depth",
+    GrantStack: "grant-stack",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,7 +250,6 @@ pub enum ConnectionFault {
         operation: ProtocolOperation,
         cause: FrameEncodeFailure,
     },
-    WorkersSurvived(Count),
 }
 variant!(ConnectionFault {
     UnexpectedFrame {
@@ -258,7 +261,6 @@ variant!(ConnectionFault {
     ProbeAnswer { probe: "probe", cause: "cause" }: "probe-answer",
     ProbeRejected { probe: "probe", cause: "cause" }: "probe-rejected",
     Unencodable { operation: "operation", cause: "cause" }: "unencodable",
-    WorkersSurvived(Count): "workers-survived",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,7 +349,9 @@ impl ProtocolFailure {
                     "{operation}: cannot read the image of the parent shell that ral itself wrote for this child: {}. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
                     cause.describe()
                 ),
-                ProtocolData::Request | ProtocolData::RootConfig => format!(
+                ProtocolData::Request
+                | ProtocolData::RecipeConfig
+                | ProtocolData::RecordedGrants => format!(
                     "{operation}: malformed {}: {}",
                     kind.describe(),
                     cause.describe()
@@ -415,6 +419,7 @@ impl Probe {
             Self::Remnants => "remnants".to_owned(),
             Self::WorkerCount => "worker count".to_owned(),
             Self::GrantDepth => "grant depth".to_owned(),
+            Self::GrantStack => "grant stack".to_owned(),
         }
     }
 }
@@ -491,10 +496,6 @@ impl ConnectionFault {
                     cause.describe()
                 )
             }
-            Self::WorkersSurvived(value) => format!(
-                "{} remained after session shutdown",
-                crate::text::plural(value.to_u64(), "worker thread")
-            ),
         }
     }
 }

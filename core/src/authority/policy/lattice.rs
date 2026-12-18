@@ -25,12 +25,13 @@
 //! (`crate::authority::guard`) and the OS sandbox (`crate::authority::sandbox`) are its two
 //! consumers.
 
-use super::exec::ExecRules;
+use super::exec::{ExecRules, rules};
 use super::fs::FsLayer;
 use crate::authority::grant::value::{Axes, GrantValue, LayerValue};
 use crate::path::{FrozenPath, RealPath, Subject, Trace};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::ops::Range;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 // ── Evidence and its operators ────────────────────────────────────────────
@@ -444,32 +445,43 @@ impl GrantLayer {
     }
 }
 
-/// A shell's stack holds the ambient root at index 0, innermost `grant { ... }`
-/// on top; a stack composed for installation, such as a root's grants, holds
-/// only its own layers.
+/// A shell's stack holds independent lexical chains of attenuating layers.
 ///
-/// A newtype so the folds over it live together rather than being respelled
-/// as `iter().any(...)` at each call site.
+/// Within one lexical chain (`grant { ... }` nesting), `fs::region` pairs each
+/// `fs` layer with the running `exec` meet up to that layer; across independent
+/// chains ([`Meet::meet`]), each chain's `fs::region` is computed over its own
+/// `exec` scan and the resulting regions are met.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GrantStack(pub(super) Vec<GrantLayer>);
+pub struct GrantStack {
+    layers: Vec<GrantLayer>,
+    /// Strictly increasing internal chain boundaries (`0 < cut < layers.len()`).
+    cuts: Vec<usize>,
+}
 
 impl GrantStack {
     /// Where every shell starts; `grant { ... }` blocks and the session-wide
     /// `--capabilities` ceiling push attenuating layers on top.
     pub fn root() -> Self {
-        Self(vec![GrantLayer::root()])
+        Self::of_chain(vec![GrantLayer::root()])
+    }
+
+    pub(crate) fn of_chain(layers: Vec<GrantLayer>) -> Self {
+        Self {
+            layers,
+            cuts: Vec::new(),
+        }
     }
 
     /// True iff some layer restricts (denotes other than `t`): what
     /// `Shell::has_active_capabilities` reports.
     pub fn is_restrictive(&self) -> bool {
-        self.0.iter().any(GrantLayer::is_restrictive)
+        self.layers.iter().any(GrantLayer::is_restrictive)
     }
 
     /// Whether every layer is the ambient root: a stack that holds no position
     /// and no identity, so means the same on every host.
     pub fn is_root(&self) -> bool {
-        self.0.iter().all(|l| *l == GrantLayer::root())
+        self.layers.iter().all(|l| *l == GrantLayer::root())
     }
 
     /// Whether no layer restricts exec: the one question of exec denoting `t`.
@@ -482,34 +494,81 @@ impl GrantStack {
         self.fs().all(Axis::is_top)
     }
 
+    /// Push `layer` onto the last chain.
     pub fn push(&mut self, layer: GrantLayer) {
-        self.0.push(layer);
+        self.layers.push(layer);
     }
 
-    /// Remove the `n` layers pushed at `at`, keeping any session layer pushed
-    /// above them meanwhile.
-    pub(crate) fn remove(&mut self, at: usize, n: usize) {
-        self.0.drain(at..at + n);
+    /// Remove the layer pushed at `at`, keeping any session layer or chain
+    /// pushed above it meanwhile.
+    pub(crate) fn remove(&mut self, at: usize) {
+        self.layers.remove(at);
+        for cut in self.cuts.iter_mut().filter(|cut| **cut > at) {
+            *cut -= 1;
+        }
+        let len = self.layers.len();
+        self.cuts.retain(|&cut| 0 < cut && cut < len);
+        self.cuts.dedup();
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.layers.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.layers.is_empty()
     }
 
     pub fn layers(&self) -> impl Iterator<Item = &GrantLayer> {
-        self.0.iter()
+        self.layers.iter()
+    }
+
+    /// Each chain's span of `layers`, oldest first.
+    fn spans(&self) -> impl Iterator<Item = Range<usize>> {
+        let starts = std::iter::once(0).chain(self.cuts.iter().copied());
+        let ends = self.cuts.iter().copied().chain([self.layers.len()]);
+        starts
+            .zip(ends)
+            .map(|(start, end)| start..end)
+            .filter(|span| !span.is_empty())
+    }
+
+    /// Each independent lexical chain of layers, oldest first.
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &[GrantLayer]> {
+        self.spans().map(move |span| &self.layers[span])
+    }
+
+    /// The layers from `offset` on, chain by chain, less the ambient
+    /// [`GrantLayer::root`].
+    #[must_use]
+    pub(crate) fn slice_from(&self, offset: usize) -> Self {
+        self.spans()
+            .filter(|span| span.end > offset)
+            .filter_map(|span| {
+                let (below, above) =
+                    self.layers[span.clone()].split_at(offset.saturating_sub(span.start));
+                let above: Vec<GrantLayer> = above
+                    .iter()
+                    .filter(|l| **l != GrantLayer::root())
+                    .cloned()
+                    .collect();
+                // `fs::region` paired `above` with the exec met `below`; seeding
+                // it makes a replacement read exactly what its original did.
+                let seed = rules(below).map(|exec| GrantLayer {
+                    exec: Some(exec),
+                    ..GrantLayer::root()
+                });
+                (!above.is_empty()).then(|| Self::of_chain(seed.into_iter().chain(above).collect()))
+            })
+            .fold(Self::default(), Meet::meet)
     }
 
     /// Take hold again of every exclusion's object on this host: the one walk
     /// a received stack costs, and the only thing a receiver does to it.  A
-    /// parent's decode and a root's boot call it.  Never fails: an object not
+    /// parent's decode and a recipe's boot call it.  Never fails: an object not
     /// found at its position stays unheld.
     pub fn rehold(&mut self) {
-        self.0.iter_mut().for_each(GrantLayer::rehold);
+        self.layers.iter_mut().for_each(GrantLayer::rehold);
     }
 
     /// The identity of every object the fs exclusions hold, `None` where one
@@ -525,28 +584,44 @@ impl GrantStack {
     /// Layers with no opinion are skipped, here and in `fs` below: the folds
     /// intersect what remains, and an empty run means no attenuation.
     pub(crate) fn exec(&self) -> impl Iterator<Item = &ExecRules> {
-        self.0.iter().filter_map(|l| l.exec.as_ref())
+        self.layers.iter().filter_map(|l| l.exec.as_ref())
     }
 
     pub(crate) fn fs(&self) -> impl Iterator<Item = &FsLayer> {
-        self.0.iter().filter_map(|l| l.fs.as_ref())
+        self.layers.iter().filter_map(|l| l.fs.as_ref())
     }
 
     /// The stack's network veto: any layer's binds the whole stack.
     pub fn net(&self) -> Option<Net> {
-        self.0.iter().find_map(|l| l.net)
+        self.layers.iter().find_map(|l| l.net)
     }
 
     /// The stack's GPU veto: any layer's binds the whole stack.
     pub fn gpu(&self) -> Option<Gpu> {
-        self.0.iter().find_map(|l| l.gpu)
+        self.layers.iter().find_map(|l| l.gpu)
     }
 
     /// A meet over the layers: one `false` vote anywhere withholds `flag`
     /// whatever sits above it, and silence permits.  A verb's gate, not an OS
     /// rule, so it reaches no sandbox projection.
     pub fn permits(&self, flag: Flag) -> bool {
-        self.0.iter().all(|l| flag.vote(l) != Some(false))
+        self.layers.iter().all(|l| flag.vote(l) != Some(false))
+    }
+}
+
+impl Meet for GrantStack {
+    fn meet(mut self, other: Self) -> Self {
+        if other.layers.is_empty() {
+            return self;
+        }
+        if self.layers.is_empty() {
+            return other;
+        }
+        let base = self.layers.len();
+        self.cuts.push(base);
+        self.cuts.extend(other.cuts.into_iter().map(|c| base + c));
+        self.layers.extend(other.layers);
+        self
     }
 }
 
@@ -554,7 +629,7 @@ impl IntoIterator for GrantStack {
     type Item = GrantLayer;
     type IntoIter = std::vec::IntoIter<GrantLayer>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        self.layers.into_iter()
     }
 }
 

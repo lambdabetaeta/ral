@@ -1272,7 +1272,7 @@ fn a_timed_out_workers_done_poll_and_await_records_are_identical() {
         )]
         .into(),
     );
-    let mut shell = Shell::root(runtime.into(), crate::test_helper::process_cwd());
+    let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
     let batches = Arc::new(Mutex::new(Vec::new()));
     let request = crate::shell::run::RunRequest {
         deferred: Some(Arc::new(RecDeferred(batches.clone()))),
@@ -2856,7 +2856,7 @@ fn a_brood_prunes_only_a_claimed_and_ended_child() {
 /// The liveness half; `tests/run/builtins/combinators.ral` pins the value.
 #[test]
 fn first_of_takes_the_winner_and_drains_losers() {
-    let mut shell = crate::Shell::root(
+    let mut shell = crate::Shell::fresh(
         crate::shell::boot::boot_runtime(
             crate::io::terminal::TerminalState::default(),
             crate::shell::boot::BakedPrelude::runtime(),
@@ -2865,6 +2865,7 @@ fn first_of_takes_the_winner_and_drains_losers() {
         .expect("a test host resolves its baseline")
         .into(),
         crate::test_helper::process_cwd(),
+        true,
     );
     let started = std::time::Instant::now();
     let (ended, _) = run_captured(
@@ -3693,7 +3694,7 @@ fn par_surfaces_outside_claim_with_par_prefix() {
         Ok(Value::int(0))
     }
 
-    let mut shell = crate::Shell::root(
+    let mut shell = crate::Shell::fresh(
         crate::shell::boot::boot_runtime(
             crate::io::terminal::TerminalState::default(),
             crate::shell::boot::BakedPrelude::runtime(),
@@ -3702,6 +3703,7 @@ fn par_surfaces_outside_claim_with_par_prefix() {
         .expect("a test host resolves its baseline")
         .into(),
         crate::test_helper::process_cwd(),
+        true,
     );
     let override_entry = BuiltinEntry::new(
         "first-settled".into(),

@@ -348,9 +348,10 @@ mod tests {
     use ral_core::typecheck::table::THEME;
 
     fn prelude_shell() -> Shell {
-        Shell::root(
+        Shell::fresh(
             crate::testkit::prelude_runtime().into(),
             ral_core::test_helper::process_cwd(),
+            true,
         )
     }
 

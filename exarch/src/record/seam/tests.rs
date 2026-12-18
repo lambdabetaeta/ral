@@ -13,6 +13,7 @@ fn opening(dir: &OwnDir, id: AgentId) -> Started {
         selected: crate::record::Selected::for_test("model"),
         log_dir: dir.path().to_path_buf(),
         at_unix_ms: 0,
+        grants: ral_core::protocol::SealedGrants::default(),
     }
 }
 

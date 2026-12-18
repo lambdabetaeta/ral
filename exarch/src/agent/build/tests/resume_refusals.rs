@@ -15,6 +15,7 @@ fn seed_session(sessions: &OwnDir, id: u64, name: &str) {
                 selected: &Selected::for_test("old-model"),
                 system: "system",
                 inherited: None,
+                grants: ral_core::protocol::SealedGrants::default(),
             },
         )
         .unwrap(),
@@ -28,7 +29,7 @@ fn records_of(sessions: &OwnDir, id: u64) -> Vec<Record> {
 fn resume(
     dir: &OwnDir,
     cfg: impl FnOnce(LaunchConfig) -> LaunchConfig,
-    engine: RootEngine,
+    engine: LaunchEngine,
 ) -> io::Result<Vec<(Agent, Resumed)>> {
     Agent::resume(
         cfg(launch_config(dir, 0)),
@@ -58,22 +59,25 @@ fn chat_is_refused_and_the_open_session_is_left_as_it_was() {
 #[cfg(unix)]
 #[test]
 fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
-    use std::os::unix::net::UnixStream;
     let dir = tmp("resume-wire");
     let sessions = dir.make_dir("sessions").unwrap();
     seed_session(&sessions, 0, "main");
     let before = records_of(&sessions, 0).len();
-    let (host, _guest) = UnixStream::pair().unwrap();
-    let (spec, root) = crate::boot::test_attach();
+    let (spec, recipe) = crate::boot::test_attach();
+    let factory = FakeFactory::new(Guest::Closes);
     let refused = resume(
         &dir,
         |cfg| cfg,
-        RootEngine::Wire(WireRoot {
-            transport: Box::new(WireTransport::adopt(host, Liveness::default()).unwrap()),
-            attach: Attach::root(spec, root),
+        LaunchEngine::Wire(WireLaunch {
+            first: factory.engine().unwrap(),
+            factory: factory.clone(),
+            spec,
+            recipe,
         }),
     );
     assert!(refused.is_err());
+    assert_eq!(factory.dialled(), 1, "refused before dialling");
+    assert_eq!(factory.reaped(), 1, "a refused wire resume reaps its first");
     assert_eq!(records_of(&sessions, 0).len(), before);
 }
 

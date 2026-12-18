@@ -101,7 +101,7 @@ pub(crate) fn run_shell(
     timeout_secs: u64,
     host: Arc<dyn ral_core::carrier::Host>,
     within: Option<&ral_core::process::Scope>,
-) -> Result<ral_core::protocol::Report, ral_core::carrier::Severed> {
+) -> Result<ral_core::protocol::Report, ral_core::carrier::DispatchLoss> {
     // Trace-only timing.
     #[cfg(debug_assertions)]
     let tool_start = std::time::Instant::now();

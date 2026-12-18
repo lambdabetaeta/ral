@@ -14,6 +14,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
             selected: &Selected::for_test("old-model"),
             system: "system",
             inherited: None,
+            grants: ral_core::protocol::SealedGrants::default(),
         },
     )
     .unwrap();
@@ -76,6 +77,7 @@ fn resume_seeds_child_ids_past_existing_session_directories() {
             selected: &Selected::for_test("old-model"),
             system: "system",
             inherited: None,
+            grants: ral_core::protocol::SealedGrants::default(),
         },
     )
     .unwrap();
@@ -112,6 +114,7 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
                 selected: &Selected::for_test("old-model"),
                 system: "system",
                 inherited: None,
+                grants: ral_core::protocol::SealedGrants::default(),
             },
         )
         .unwrap();
@@ -159,5 +162,58 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
             })
             .collect::<Vec<_>>();
         assert_eq!(statuses, vec![status]);
+    }
+}
+
+#[test]
+fn resume_reapplies_recorded_sealed_grants_on_every_reopened_root() {
+    let (_tmp, files, ceiling) = two_dirs();
+    let parent = Agent::for_test("system").unwrap();
+    let sealed = |name: &str, file: &std::path::PathBuf| {
+        let grant = format!(
+            "`restrict [fs: [read: [`absolute '{}']]]",
+            ral_core::path::shown(file.parent().unwrap())
+        );
+        let child = marshalled_child(&parent, &format!("narrow-{name}"), &grant);
+        child.body.log.grants().clone()
+    };
+    let dir = tmp("resume-sealed-grants");
+    let sessions = dir.make_dir("sessions").unwrap();
+    for (id, name, file) in [(0, "main", &files[0]), (1, "second", &files[1])] {
+        let (log, _, _, _) = AgentLog::create(
+            &sessions,
+            AgentId::new(id),
+            crate::record::Opening {
+                parent: None,
+                name,
+                returns: false,
+                selected: &Selected::for_test("old-model"),
+                system: "system",
+                inherited: None,
+                grants: sealed(name, file),
+            },
+        )
+        .unwrap();
+        drop(log);
+    }
+
+    let mut reopened = Agent::resume(
+        launch_config(&dir, 0),
+        LaunchEngine::Identity {
+            scratch: Arc::new(
+                Scratch::for_test(crate::app::EXARCH, "resume-sealed-grants").unwrap(),
+            ),
+            cwd: ral_core::host::cwd().unwrap(),
+            grants: ceiling,
+            terminal: ral_core::io::terminal::TerminalState::default(),
+        },
+        &scripted("new-model", Script::new()),
+    )
+    .unwrap();
+    assert_eq!(reopened.len(), 2);
+    for ((agent, _), [own, other]) in reopened.iter_mut().zip([[0, 1], [1, 0]]) {
+        assert!(view_text(agent, &files[own]).is_ok());
+        let denied = view_text(agent, &files[other]).unwrap_err();
+        assert!(denied.contains("does not allow read access"), "{denied}");
     }
 }

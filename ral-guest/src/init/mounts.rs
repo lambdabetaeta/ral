@@ -3,12 +3,11 @@
 
 use std::fs::File;
 use std::os::fd::OwnedFd;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use guest_abi::mounts::{Reply, Request};
 use guest_abi::{packet, ports};
 
-use super::fleet::{Engines, accept_backoff, live};
+use super::fleet::{Engines, accept_backoff, live, thawed};
 use crate::folders::{self, Shared};
 use crate::{maintenance, reap, vsock};
 
@@ -22,28 +21,8 @@ pub(super) fn listen() -> Result<OwnedFd, String> {
     })
 }
 
-pub(super) fn start(listener: OwnedFd, engines: Engines) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("ral-mounts".into())
-        .spawn(move || {
-            if catch_unwind(AssertUnwindSafe(|| serve(&listener, &engines))).is_err() {
-                reap::fail(
-                    "the folder maintenance thread panicked, so the guest cannot tell what is \
-                     mounted; powering the machine off"
-                        .to_owned(),
-                );
-            }
-            // The port stays bound until power-off, lest a guest process take it.
-            loop {
-                std::thread::park();
-            }
-        })
-        .map(drop)
-        .map_err(|err| format!("could not start the folder maintenance thread: {err}"))
-}
-
 /// Returns once the guest must power off.
-fn serve(listener: &OwnedFd, engines: &Engines) {
+pub(super) fn serve(listener: &OwnedFd, engines: &Engines) {
     let mut shared = Shared::new();
     loop {
         match vsock::accept_from_host(listener) {
@@ -115,9 +94,13 @@ fn answer(request: &Request, shared: &mut Shared, engines: &Engines) -> Reply {
             format!("shared the folder `{}`", name.as_str()),
         ),
         Request::Unmount { name, survivors } => (
-            folders::unmount(shared, name, *survivors, || {
-                live(engines).while_open(maintenance::freeze)
-            }),
+            folders::unmount(
+                shared,
+                name,
+                *survivors,
+                || live(engines).freeze_while_open(maintenance::freeze),
+                || maintenance::thaw().map(|()| thawed(engines)),
+            ),
             format!("withdrew the folder `{}`", name.as_str()),
         ),
         Request::Vacated { tag, idle } => (

@@ -15,6 +15,7 @@ pub(crate) mod gauge;
 mod handle;
 pub(crate) mod index;
 pub(crate) mod loan;
+pub(crate) mod location;
 pub mod nudge;
 pub(crate) mod nursery;
 pub mod outcome;
@@ -28,15 +29,16 @@ pub(crate) mod testkit;
 pub(crate) mod tools;
 
 pub use crate::bus::{Admission, RebindMode, RebindOutcome};
+pub use crate::failure::{LocationError, ReapRefusal};
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
 #[cfg(test)]
 pub(crate) use build::fresh_id;
 pub(crate) use build::{FIRST_NAME, Parent};
-pub use build::{LaunchConfig, RootEngine};
+pub use build::{LaunchConfig, LaunchEngine, WireLaunch};
 pub use engine_lost::EngineLost;
-pub use factory::Factory;
+pub use factory::{Dialled, Factory, Reaper};
 pub use handle::{AgentHandle, Ended};
 pub(crate) use shell::Evaluated;
 
@@ -51,10 +53,50 @@ use crate::provider::Provider;
 use crate::record::Unavailable;
 use crate::record::{AgentId, AgentLog};
 use crate::schedule::ScheduleRegistry;
+use ral_core::carrier::Severed;
 use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Engine losses replaced in a row with no run completed between; the next ends the agent.
+const MAX_CONSECUTIVE_LOSSES: u8 = 3;
+
+const ENGINE_ENDED: &str = "the ral engine has ended";
+
+pub(crate) enum EngineState {
+    Live {
+        engine: Engine,
+        generation: u64,
+    },
+    /// Between engines: the outgoing one ended, its successor not yet installed.
+    Replacing,
+    Lost(Loss),
+    Retired,
+}
+
+/// Why an agent's engine is gone for good.
+pub(crate) enum Loss {
+    /// Severed, and not replaced.
+    Severed(Severed),
+    /// Something the agent ran could not be certified stopped.
+    Uncertified,
+}
+
+impl EngineState {
+    /// The live engine, or what a caller hears of its end.
+    pub(crate) fn live(&self, run_dir: &OwnDir) -> Result<&Engine, String> {
+        match self {
+            Self::Live { engine, .. } => Ok(engine),
+            Self::Lost(Loss::Severed(cause)) => {
+                Err(EngineLost::running(cause, run_dir).to_string())
+            }
+            Self::Lost(Loss::Uncertified) | Self::Replacing | Self::Retired => {
+                Err(ENGINE_ENDED.into())
+            }
+        }
+    }
+}
 
 /// An agent, owned by the one thread that attends it.
 pub struct Agent {
@@ -62,8 +104,9 @@ pub struct Agent {
     // Drop order: end home, join helpers, drop engine, release name.
     pub(crate) mailbox: AgentMailbox,
     pub(crate) body: Loanable<Body>,
-    engine: Option<Engine>,
-    generation: u64,
+    pub(crate) state: EngineState,
+    /// Engine losses since the last completed run.
+    losses: u8,
     pub(crate) fleet: Arc<Fleet>,
     _name: Name,
 }
@@ -113,14 +156,33 @@ impl Agent {
     pub fn run_dir(&self) -> &OwnDir {
         self.handle.run_dir()
     }
-    #[cfg(test)]
-    pub(crate) fn severance(&self) -> Option<ral_core::carrier::Severed> {
-        self.engine.as_ref().and_then(Engine::severed)
+    pub(crate) fn live_engine(&self) -> Option<&Engine> {
+        match &self.state {
+            EngineState::Live { engine, .. } => Some(engine),
+            EngineState::Replacing | EngineState::Lost(_) | EngineState::Retired => None,
+        }
     }
+    pub(crate) fn live_generation(&self) -> Option<u64> {
+        match &self.state {
+            EngineState::Live { generation, .. } => Some(*generation),
+            EngineState::Replacing | EngineState::Lost(_) | EngineState::Retired => None,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn severance(&self) -> Option<Severed> {
+        self.live_engine().and_then(Engine::severed)
+    }
+    #[cfg(test)]
     pub(crate) fn engine(&self) -> &Engine {
-        self.engine
-            .as_ref()
-            .expect("an attending agent owns its engine")
+        self.live_engine().expect("expected a live engine")
+    }
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.live_generation().expect("expected a live engine")
+    }
+    /// A root owns the console; a helper never does.
+    fn owns_console(&self) -> bool {
+        self.handle.parent().is_none()
     }
     pub(crate) fn resumes_at_reset(&self) -> bool {
         self.handle.parent().is_none() && self.fleet.launch.resume_on_reset

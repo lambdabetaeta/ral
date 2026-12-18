@@ -1,16 +1,16 @@
 //! Root assembly precedes supervision; networking precedes every engine.
 
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use guest_abi::boot::{Boot, Net};
 use guest_abi::layout;
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, Timespec, clock_settime};
 
-use super::fleet::{Engines, Fleet, make_engines};
+use super::fleet::{admit, make_engines, new_engines};
 use super::halt::{attend, halt};
-use super::mounts;
+use super::{mounts, requests};
 use crate::{engine, mount, net, pump, reap, sysctl, vsock};
 
 pub(crate) fn serve() -> Result<Infallible, String> {
@@ -62,7 +62,8 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         eprintln!("ral-guest: could not take Ctrl-Alt-Del's power to reboot the guest: {err}");
     }
 
-    let requests = mounts::listen()?;
+    let mount_requests = mounts::listen()?;
+    let init_requests = requests::listen()?;
 
     // Control dials first; the engine starts only once its network is ready.
     let control = engine::control_plane(boot.port)?;
@@ -79,33 +80,54 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         )
     })?;
 
-    let (fleet, root) = Fleet::new(|session| engine::spawn(&boot, &control, session))?;
+    // Engine 0 is admitted before any accept thread exists, so it receives Serial(0).
+    let engines = new_engines();
+    let (serial, root) = admit(&engines, &control, |session| {
+        engine::spawn(&boot, &control, session)
+    })
+    .expect("a fresh fleet is open")?;
     // Close the parent's copy so it cannot keep the wire alive past the engine's death.
     drop(control);
     eprintln!(
-        "ral-guest: engine running as pid {} on vsock port {}",
+        "ral-guest: engine {serial} running as pid {} on vsock port {}",
         root.as_raw_nonzero(),
         boot.port
     );
 
-    // The root is enlisted before the accept thread exists, so it is first.
-    let engines: Engines = Arc::new(Mutex::new(fleet));
+    server("ral-engine-factory", "engine factory", {
+        let engines = engines.clone();
+        move || make_engines(&listener, &boot, &engines)
+    })?;
+    server("ral-mounts", "folder maintenance", {
+        let engines = engines.clone();
+        move || mounts::serve(&mount_requests, &engines)
+    })?;
+    server("ral-init", "init request", {
+        let engines = engines.clone();
+        move || requests::serve(&init_requests, &engines)
+    })?;
+
+    halt(&engines, &attend(&engines)?)
+}
+
+/// Runs `serve` on the thread `name`; a panic powers the machine off. The thread then parks, so
+/// its port stays bound until power-off, lest a guest process take it.
+fn server(name: &str, what: &str, serve: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let panicked = format!(
+        "the {what} thread panicked, so the guest's state is unknown; powering the machine off"
+    );
     std::thread::Builder::new()
-        .name("ral-engine-factory".into())
-        .spawn({
-            let engines = engines.clone();
-            move || {
-                make_engines(&listener, &boot, &engines);
-                // The port stays bound until power-off, lest a guest process take it.
-                loop {
-                    std::thread::park();
-                }
+        .name(name.to_owned())
+        .spawn(move || {
+            if catch_unwind(AssertUnwindSafe(serve)).is_err() {
+                reap::fail(panicked);
+            }
+            loop {
+                std::thread::park();
             }
         })
-        .map_err(|err| format!("could not start the engine factory thread: {err}"))?;
-    mounts::start(requests, engines.clone())?;
-
-    halt(&engines, &attend(root, &engines)?)
+        .map(drop)
+        .map_err(|err| format!("could not start the {what} thread: {err}"))
 }
 
 /// Clear resolver state and bring networking up before any engine starts.

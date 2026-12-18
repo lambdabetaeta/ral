@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 21dcee55
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/prompt.rs, ral/src/surface.rs, ral/src/protocol/enquiry.rs, ral/src/protocol/rc.rs, ral/src/engine/boot.rs, ral/src/engine/rc.rs, ral/src/engine/rc/]
 ---
 

@@ -50,7 +50,8 @@ impl Hold {
     }
 
     /// Keep a hold that still reports its recorded identity (macOS revokes on
-    /// unmount); otherwise reacquire it at its recorded position.
+    /// unmount); otherwise reacquire the held object at its recorded position,
+    /// refusing any symlink along the spine.
     #[cfg(unix)]
     pub(crate) fn rehold(&mut self) {
         if self
@@ -60,15 +61,18 @@ impl Hold {
         {
             return;
         }
+        let held = self.trace.held();
         self.handle = finish(
-            self.trace.real().as_path(),
+            held.as_path(),
             Mode::NoFollow,
             OnMissing::Stop,
-            Links::Splice,
+            Links::Refuse,
             |_| true,
         )
         .ok()
-        .filter(|found| found.trace().last_id() == self.trace.last_id())
+        .filter(|found| {
+            found.trace().real() == &held && found.trace().leaf_id() == Some(self.trace.last_id())
+        })
         .and_then(|found| found.into_hold().handle);
     }
 

@@ -52,6 +52,7 @@ fn configured_mailbox(
             selected: Selected::for_test("test-model"),
             log_dir: std::path::PathBuf::default(),
             at_unix_ms: 0,
+            grants: ral_core::protocol::SealedGrants::default(),
         })
         .unwrap();
     AgentMailbox::new(

@@ -181,9 +181,9 @@ pub enum RebindMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RebindOutcome {
-    /// The new engine is in place; each failure is an uncertified teardown of
-    /// a dismissed helper or the old engine.
-    Rebound { teardown_failures: Vec<String> },
+    /// The new engine is in place, and every prior helper and outgoing engine
+    /// retirement was certified.
+    Rebound,
     /// Nothing changed: these workers and helpers still run.
     Busy { workers: Vec<String> },
     /// Nothing changed, and the root lives on.
@@ -191,6 +191,9 @@ pub enum RebindOutcome {
     /// The session log refused the new system prompt: nothing was rebound,
     /// and the root ends, as on any log failure.
     LogRefused(String),
+    /// Something the root ran could not be certified stopped, so it has
+    /// ended unrebound.
+    Ended { teardown_failures: Vec<String> },
 }
 
 pub(crate) struct RebindRequest {

@@ -1,9 +1,10 @@
 //! Fleet names, launch services, and the human's nursery.
 
-use crate::agent::engine::{Engine, Rebirth};
+use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
+use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery, Teardown};
-use crate::agent::{Admission, AgentHandle, EngineLost, Factory};
+use crate::agent::{Admission, AgentHandle};
 use crate::bus::Barrier;
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
@@ -17,13 +18,14 @@ use ral_core::process::{DurableRoot, RootCause};
 use ral_core::sync::LockExt;
 use std::{
     collections::{BTreeMap, HashMap},
-    fmt, io, mem,
+    fmt, mem,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 /// How long a helper rests before ending, unless `--helper-idle` says otherwise.
 pub const HELPER_IDLE: Duration = Duration::from_hours(5);
+
 #[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub(crate) struct Launch {
     pub returns: bool,
@@ -34,7 +36,7 @@ pub(crate) struct Launch {
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
     pub disk_warn_bytes: Option<u64>,
-    pub factory: Option<Arc<dyn Factory>>,
+    pub location: Location,
     pub bureau: Arc<Bureau>,
     pub roles: Roles,
     /// The scratch dir every rendered prompt names.
@@ -48,36 +50,25 @@ pub(crate) struct Launch {
     #[cfg(test)]
     pub(crate) _scratch: Option<TestDir>,
 }
-/// What the launch renders prompts and boots roots from; a rebind replaces both at once.
+
+/// What the launch renders prompts and boots engines from; a rebind replaces both at once.
 #[derive(Clone)]
 pub(crate) struct Recipe {
     /// The system prompt, its scratch and grant placeholders unfilled.
     pub template: Arc<str>,
-    /// `None` for a wire root: this host boots no engine like it.
-    pub rebirth: Option<Rebirth>,
+    pub(crate) engine: ral_core::protocol::Recipe,
 }
-impl Recipe {
-    /// A fresh root engine; its prompt renders from this recipe's template.
-    pub(crate) fn boot(&self, run_dir: &OwnDir) -> io::Result<Engine> {
-        self.rebirth
-            .as_ref()
-            .ok_or_else(|| {
-                io::Error::other(
-                    "this host boots no further engines, so it cannot open another session",
-                )
-            })?
-            .boot()
-            .map_err(|lost| io::Error::other(EngineLost::starting(&lost, run_dir)))
-    }
-}
+
 impl Launch {
     pub(crate) fn run_dir(&self) -> &OwnDir {
         &self.run_dir
     }
+
     /// One reading of the recipe, so a session never boots from one rebind and renders another's.
     pub(crate) fn recipe(&self) -> Recipe {
         self.recipe.lock_ignore_poison().clone()
     }
+
     /// `template` rendered for the agent `name` with `engine`'s grant; its
     /// `parent`, `returns` and `fuel` select the verbs and sections it is taught.
     pub(crate) fn prompt_for(
@@ -110,10 +101,12 @@ impl Launch {
         })
     }
 }
+
 #[cfg(test)]
 impl Launch {
     pub(crate) fn for_test() -> Self {
         let scratch = OwnDir::for_test("launch").expect("a test run directory");
+        let cwd = ral_core::host::cwd().expect("a test cwd");
         Self {
             returns: true,
             admission: Admission::Free,
@@ -123,13 +116,15 @@ impl Launch {
             tools: Toolset::offered(false),
             max_tokens: None,
             disk_warn_bytes: None,
-            factory: None,
+            location: Location::for_test(),
             bureau: Arc::new(Bureau::scripted([])),
             roles: Roles::default(),
             scratch: Arc::from(""),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),
-                rebirth: None,
+                engine: ral_core::protocol::Recipe::new(ral_core::path::EnginePath::Host(
+                    cwd.into_inner(),
+                )),
             }),
             index: BuiltinIndex::resolve(
                 ral_core::test_helper::core_shell()
@@ -145,6 +140,7 @@ impl Launch {
         }
     }
 }
+
 /// The fleet's root scope and its named agents: all a port may reach.
 pub(crate) struct Registry {
     pub(crate) root: DurableRoot,

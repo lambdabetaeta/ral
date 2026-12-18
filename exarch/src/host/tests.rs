@@ -1,7 +1,6 @@
 mod resume;
 
 use super::*;
-use crate::agent::engine::EngineKind;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::human_child;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
@@ -28,10 +27,7 @@ fn dropping_a_host_joins_every_root_without_end() {
     let fleet = roots[0].0.fleet.clone();
     let engines: Vec<_> = roots
         .iter()
-        .map(|(root, _)| match root.engine().kind() {
-            EngineKind::Identity(transport) => Arc::downgrade(&transport),
-            EngineKind::Wire { .. } => panic!("test roots use identity engines"),
-        })
+        .map(|(root, _)| Arc::downgrade(root.engine().identity()))
         .collect();
     let host = Host::adopt(roots).expect("launch both roots");
     let handles: Vec<_> = host
@@ -250,58 +246,34 @@ fn until_settled(host: &Host) -> Vec<Record> {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_retained_port_does_not_retain_the_factory_after_end() {
-    struct UnusedFactory;
-    impl crate::agent::Factory for UnusedFactory {
-        fn engine(
-            &self,
-        ) -> Result<ral_core::protocol::channel::WireStream, crate::failure::EngineFactoryFailure>
-        {
-            panic!("a parked identity root needs no helper engine")
-        }
-    }
-    let factory = Arc::new(UnusedFactory);
+    use crate::agent::Factory as _;
+    use crate::test_helper::{FakeFactory, Guest};
+    let factory = FakeFactory::new(Guest::Spawns);
+    let (root, _scratch) = Agent::wire_for_test(
+        crate::agent::TestLaunch {
+            returns: false,
+            fuel: 0,
+            ..crate::agent::TestLaunch::new("system")
+        },
+        factory.engine().unwrap(),
+        factory.clone(),
+    );
     let weak_factory = Arc::downgrade(&factory);
-    let dir = ral_core::own::OwnDir::for_test("host-factory").unwrap();
-    let cfg = LaunchConfig {
-        system: "system".into(),
-        run_dir: (*dir).clone(),
-        returns: false,
-        admission: crate::agent::Admission::Free,
-        helper_idle: crate::agent::fleet::HELPER_IDLE,
-        max_tokens: None,
-        tools: crate::provider::Toolset::offered(false),
-        allow_schedule: false,
-        resume_on_reset: false,
-        disk_warn_bytes: None,
-        fuel: 0,
-        search: false,
-        factory: Some(factory.clone()),
-        bureau: Arc::new(crate::provider::Bureau::scripted([])),
-        roles: crate::provider::roles::Roles::default(),
-    };
-    let engine = RootEngine::Identity {
-        scratch: Arc::new(
-            crate::app::Scratch::for_test(crate::app::EXARCH, "host-factory").unwrap(),
-        ),
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    };
-    let host = Host::found(cfg, engine, scripted("test-model", Script::new())).unwrap();
+    drop(factory);
+    let host = testkit::host(root);
     let port = host.port();
     let root = host.children()[0];
 
     assert_eq!(host.end(), Vec::<String>::new());
     assert!(port.roster().is_empty());
     assert_eq!(port.queued(root), Err(crate::port::Ended(root)));
-
     assert!(
-        Arc::into_inner(factory).is_some(),
+        weak_factory.upgrade().is_none(),
         "the retained port does not hold the launch's factory"
     );
-    assert!(weak_factory.upgrade().is_none());
 }
 
 #[test]
@@ -467,12 +439,11 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         disk_warn_bytes: None,
         fuel: 0,
         search: false,
-        factory: None,
         bureau: Arc::new(crate::provider::Bureau::scripted([])),
         roles: crate::provider::roles::Roles::default(),
     };
     let _keep_test_dirs = Arc::clone(&scratch);
-    let engine = RootEngine::Identity {
+    let engine = LaunchEngine::Identity {
         scratch,
         cwd: cwd_a,
         grants: grants_a,
@@ -524,12 +495,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         )
         .unwrap()
     };
-    assert_eq!(
-        outcome,
-        RebindOutcome::Rebound {
-            teardown_failures: Vec::new()
-        }
-    );
+    assert_eq!(outcome, RebindOutcome::Rebound);
 
     host.port().submit(root, "turn two".into(), None).unwrap();
     let second = until_settled(&host);
@@ -635,12 +601,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
                 crate::host::RebindMode::DismissAll,
             )
             .unwrap();
-        assert_eq!(
-            rebound,
-            RebindOutcome::Rebound {
-                teardown_failures: Vec::new()
-            }
-        );
+        assert_eq!(rebound, RebindOutcome::Rebound);
     }
     assert_eq!(host.end(), Vec::<String>::new());
 
@@ -687,12 +648,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
                 )
                 .unwrap();
             if !matches!(outcome, RebindOutcome::Busy { .. }) {
-                assert_eq!(
-                    outcome,
-                    RebindOutcome::Rebound {
-                        teardown_failures: Vec::new()
-                    }
-                );
+                assert_eq!(outcome, RebindOutcome::Rebound);
                 break;
             }
         }
@@ -795,4 +751,188 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let _failures = host.end();
+}
+
+#[test]
+#[should_panic(expected = "rebind_engine requires a Hold taken from this Host's fleet barrier")]
+fn rebind_engine_panics_on_foreign_hold() {
+    let host_a = testkit::host(trunk(false));
+    let host_b = testkit::host(trunk(false));
+    let mut foreign_hold = host_b.try_hold().expect("idle host_b can be held");
+    let _ = host_a.rebind_engine(
+        host_a.children()[0],
+        &mut foreign_hold,
+        ral_core::authority::policy::GrantStack::default(),
+        None,
+        None,
+        crate::host::RebindMode::SpareBusy,
+    );
+}
+
+#[test]
+fn rebind_engine_refuses_multi_root_fleet() {
+    let host = Host::adopt(initial_children()).expect("launch two roots");
+    let first = host.children()[0];
+    let second = host.children()[1];
+    let outcome = {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        host.rebind_engine(
+            first,
+            &mut hold,
+            ral_core::authority::policy::GrantStack::default(),
+            None,
+            None,
+            crate::host::RebindMode::DismissAll,
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
+        "expected multi-root refusal, got {outcome:?}"
+    );
+    assert!(host.port().is_live(first));
+    assert!(host.port().is_live(second));
+    assert_eq!(host.end(), Vec::<String>::new());
+}
+
+#[test]
+fn rebind_engine_returns_ended_when_outgoing_retirement_is_uncertified() {
+    let held = testkit::HeldWorker::new("test-rebind-held");
+    let _release = held.release_on_drop();
+    let builtins = held.builtins();
+    let mut root = testkit::dressed_trunk_over(
+        move |rt| rt.install_captured_builtins(&builtins),
+        |shell| shell.set_worker_drain_grace(Duration::from_millis(20)),
+    );
+    set_provider(
+        &mut root,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "w1",
+                    "let h = spawn \"held\" { test-rebind-held }",
+                )]))
+                .then(Reply::text("spawned")),
+        ),
+    );
+    let host = testkit::host(root);
+    let root_id = host.children()[0];
+    let handle = host.fleet().registry.get(root_id).unwrap();
+    host.port().submit(root_id, "start".into(), None).unwrap();
+    let _ = until_settled(&host);
+    held.wait_entered();
+
+    let outcome = {
+        let mut hold = host.try_hold().expect("idle host can be held");
+        host.rebind_engine(
+            root_id,
+            &mut hold,
+            ral_core::authority::policy::GrantStack::default(),
+            None,
+            None,
+            crate::host::RebindMode::DismissAll,
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(
+            &outcome,
+            RebindOutcome::Ended { teardown_failures }
+                if teardown_failures.len() == 1
+                    && teardown_failures[0].contains("ended without certified engine teardown")
+        ),
+        "expected Ended with uncertified teardown failure, got {outcome:?}"
+    );
+
+    let deadline = Instant::now() + WAIT;
+    while handle.is_live() {
+        assert!(Instant::now() < deadline, "root did not end after Ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    held.release();
+    let failures = host.end();
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("ended without certified engine teardown"));
+}
+
+#[test]
+fn rebind_updates_launch_recipe_for_subsequent_replacements_and_clear() {
+    use ral_core::carrier::Severed;
+    use ral_core::fact::ConnectionClosed;
+    let scratch =
+        Arc::new(crate::app::Scratch::for_test(crate::app::EXARCH, "rebind-recipe").unwrap());
+    let [(grants_a, cwd_a, file_a), (grants_b, cwd_b, _)] =
+        [("a", "alpha"), ("b", "beta")].map(|(name, text)| {
+            let dir = scratch.test_sibling(name).unwrap();
+            let file = dir.path().join(format!("{name}.txt"));
+            std::fs::write(&file, text).unwrap();
+            let (grants, cwd) = crate::policy::for_workspace(
+                crate::policy::Base::Reasonable,
+                &[(dir.path().to_path_buf(), false)],
+                &scratch,
+            )
+            .unwrap();
+            (grants, cwd, file)
+        });
+    let run_dir = scratch.test_sibling("run").unwrap();
+    let mut root = Agent::born_for_test(
+        LaunchConfig::for_test(&run_dir),
+        LaunchEngine::Identity {
+            scratch: Arc::clone(&scratch),
+            cwd: cwd_a,
+            grants: grants_a,
+            terminal: ral_core::io::terminal::TerminalState::default(),
+        },
+        scripted("test-model", Script::new()),
+    )
+    .unwrap();
+    let rebound = root.rebind(
+        grants_b,
+        Some(cwd_b),
+        Some("rebound".into()),
+        crate::host::RebindMode::SpareBusy,
+    );
+    assert_eq!(rebound, RebindOutcome::Rebound);
+
+    let assert_rebound = |agent: &mut Agent| {
+        let denied = testkit::view_text(agent, &file_a).unwrap_err();
+        assert!(denied.contains("does not allow read access"), "{denied}");
+        let relative = testkit::view_text(agent, std::path::Path::new("b.txt")).unwrap();
+        assert!(relative.contains("beta"), "{relative}");
+    };
+    let lost = root
+        .engine()
+        .transport()
+        .sever(Severed::Closed(ConnectionClosed::TransportDropped));
+    root.replace_engine(lost).unwrap();
+    assert_rebound(&mut root);
+    root.clear().unwrap();
+    assert_rebound(&mut root);
+}
+
+#[test]
+fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown() {
+    const PRIOR: &str = "agent 'prior-helper' ended without certified engine teardown: survived";
+    let mut root = trunk(false);
+    root.body.failures.push(PRIOR.into());
+    let system = root.body.log.context().system().clone();
+    let outcome = root.rebind(
+        ral_core::authority::policy::GrantStack::default(),
+        None,
+        Some("rebound".into()),
+        crate::host::RebindMode::SpareBusy,
+    );
+    assert_eq!(
+        outcome,
+        RebindOutcome::Ended {
+            teardown_failures: vec![PRIOR.into()],
+        }
+    );
+    assert!(!root.handle().is_live());
+    assert_eq!(
+        root.body.log.context().system(),
+        &system,
+        "a refused rebind records no new prompt"
+    );
 }

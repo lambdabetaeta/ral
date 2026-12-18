@@ -23,6 +23,7 @@ const ADDRESS_LEN: i32 = 110;
 const _: () = assert!(size_of::<SOCKADDR_UN>() == 110);
 
 /// A socket path proved to fit `sun_path` as UTF-8.
+#[derive(Clone)]
 pub(super) struct Address {
     path: PathBuf,
     raw: SOCKADDR_UN,

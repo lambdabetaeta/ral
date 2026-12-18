@@ -11,7 +11,7 @@ use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
 use ral_core::own::UserFile;
 use ral_core::path::{EnginePath, XdgKind};
-use ral_core::protocol::{Attach, EngineSpec, Root};
+use ral_core::protocol::{Attach, EngineSpec, Recipe};
 use ral_core::shell::runtime::ExitHints;
 
 use crate::site::{Silent, site};
@@ -42,9 +42,9 @@ pub(crate) fn local_attach(
     let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
     let cwd = ral_core::host::cwd()
         .ok_or("the working directory is unavailable, so no relative path could be read")?;
-    Ok(Attach::root(
+    Ok(Attach::recipe(
         EngineSpec::new(installer, EnginePath::Host(home.into())),
-        Root::new(EnginePath::Host(cwd.into_inner())).with_config(config),
+        Recipe::new(EnginePath::Host(cwd.into_inner())).with_config(config),
     )
     .with_terminal(terminal))
 }

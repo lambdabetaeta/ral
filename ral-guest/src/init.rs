@@ -1,9 +1,9 @@
-//! PID 1 supervises engines and reaps orphans without interpreting their protocol.
-//! Root exit or a fatal worker failure ends the session; the root is never restarted.
+//! PID 1 supervises engines, reaps orphans, and serves `ports::MOUNTS` and `ports::INIT`.
 
 mod fleet;
 mod halt;
 mod mounts;
+mod requests;
 mod serve;
 
 pub(crate) use serve::serve;

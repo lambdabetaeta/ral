@@ -227,7 +227,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]] — Every proper ancestor of a deny that lies within a write prefix, the prefix's root included, is frozen in its parent on every platform.
 - [[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]] — Under a grant, every filesystem effect is judged in process by the grant stack or performed by a child under the OS sandbox; there is no third path.
 - [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]] — Every displayed grant is its layer's grant value printed by ral's one value printer, and decoding that value on its host yields the layer back.
-- [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts only as a grant value, parsed and frozen where it is enforced; a host freezes its own axes through the same freeze.
+- [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts as a grant value and recorded narrowings as opaque `SealedGrants`, both decoded and held only where enforced.
 - [[invariants/a-handle-is-used-only-as-far-as-it-was-judged|a-handle-is-used-only-as-far-as-it-was-judged]] — A held filesystem handle reads only if its type records a verdict for reading and writes only if for writing; a judged directory's children are unjudged again.
 - [[invariants/a-launch-execs-the-path-it-judged|a-launch-execs-the-path-it-judged]] — A program is exec'd by the real path the guard judged, never by its spelling, so a link retargeted after judgment cannot run another program.
 - [[invariants/a-missing-allowance-is-never-an-exclusion|a-missing-allowance-is-never-an-exclusion]] — Absence of evidence is never stored or composed as an exclusion; a refusal for lack of an allowance names the missing permission.
@@ -299,6 +299,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-returning-agent-returns-only-its-reply|a-returning-agent-returns-only-its-reply]] — A returning agent's value is the argument of its `reply`, never scraped prose; a finish without a reply is re-nudged up to a budget, then fails.
 - [[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]] — An agent's name is its only model-facing identity, and no two live agents share one.
 - [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]] — `edit-hash` resolves every witness against one read before writing, and writes nothing unless each names exactly one line and no two name the same.
+- [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]] — No engine of an agent boots after a loss, or is installed by `/clear` or a rebind, until its predecessor and its session are certified stopped.
 - [[invariants/an-exchange-ends-ready|an-exchange-ends-ready]] — An exchange ends with a new turn admissible or with the session latched unavailable; only outstanding tool calls block a prompt.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates `config.ral` in a throwaway shell under a deny-all grant, so it can compute a value but perform no effect.
 - [[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]] — Only exarch's `record` and `bus` modules construct a control commit, so a control line is appended and its folds stepped in one place.
@@ -415,6 +416,7 @@ Chronological within a topic.
 - [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend addresses agents only through a port; a host owns their launch, feed and joined end.
 - [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]] — One line of `record.jsonl` is one commit, appended whole or not at all and sealed by a sum; a damaged line and all after it are never read.
 - [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]] — An agent owns its conversation and shell on one joined thread; everything else is its state or a message to it.
+- [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]] — An agent's engine lives at a location that makes and reaps engines; a lost engine is replaced in place under the current ceiling and recorded narrowings once certified stopped.
 
 ## map/ — where things live
 

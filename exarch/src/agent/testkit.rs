@@ -46,23 +46,23 @@ fn dressed_runtime(
 
 #[allow(
     clippy::unnecessary_wraps,
-    reason = "must match EngineInstaller::root's signature, which can genuinely refuse"
+    reason = "must match EngineInstaller::recipe's signature, which can genuinely refuse"
 )]
-fn dressed_root(
-    root: &ral_core::protocol::Root,
+fn dressed_recipe(
+    recipe: &ral_core::protocol::Recipe,
     shell: &mut Shell,
-) -> Result<(), ral_core::error::Error> {
-    crate::boot::engine_root(root, shell)?;
+) -> Result<Option<ral_core::authority::policy::GrantLayer>, ral_core::error::Error> {
+    let ceiling = crate::boot::engine_recipe(recipe, shell)?;
     if let Some(dress) = DRESS.take() {
         dress(shell);
     }
-    Ok(())
+    Ok(ceiling)
 }
 
 static DRESSED: [EngineInstaller; 1] = [EngineInstaller {
     tag: crate::shell_eval::builtins::INSTALLER_TAG,
     runtime: dressed_runtime,
-    root: dressed_root,
+    recipe: dressed_recipe,
     narrow: crate::policy::base_layer,
 }];
 
@@ -81,6 +81,11 @@ pub(crate) fn dressed_over(
     RUNTIME_DRESS.set(Some(Box::new(runtime)));
     DRESS.set(Some(Box::new(shell)));
     &DRESSED
+}
+
+/// Fit the next shell booted on an already-dressed [`Location::Identity`].
+pub(crate) fn dress_next_shell(shell: impl FnOnce(&mut Shell) + 'static) {
+    DRESS.set(Some(Box::new(shell)));
 }
 
 /// An [`Agent::for_test`] trunk whose runtime `runtime` fits out at boot.
@@ -103,10 +108,7 @@ pub(crate) fn dressed_trunk_over(
 /// Every worker `session`'s engine holds, handles included, so a test can
 /// watch one outlive the engine.
 pub(crate) fn workers(session: &Agent) -> Vec<ral_core::shell::runtime::WorkerEntry> {
-    let crate::agent::engine::EngineKind::Identity(transport) = session.engine().kind() else {
-        panic!("a test trunk runs an identity engine");
-    };
-    ral_core::test_access::workers(&transport)
+    ral_core::test_access::workers(session.engine().identity())
 }
 
 pub(crate) fn scripted(model: &str, script: Script) -> Arc<Provider> {
@@ -198,6 +200,7 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
             selected: crate::provider::Selected::for_test("test-model"),
             log_dir: fleet.launch.run_dir().path().to_path_buf(),
             at_unix_ms: 0,
+            grants: ral_core::protocol::SealedGrants::default(),
         })
         .expect("a synthetic agent's head");
     let mailbox = AgentMailbox::new(
@@ -262,6 +265,25 @@ pub(crate) fn scope_has(session: &mut Agent, name: &str) -> bool {
         "scope probe for `{name}` neither succeeded nor reported an undefined variable: {text}"
     );
     false
+}
+
+/// `path`'s text as `session` views it, or the refusal.
+pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<String, String> {
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let viewed = session.ral(
+        &ral_core::process::DurableRoot::default().child(),
+        &format!(
+            "view-text {} 1 5",
+            ral_core::syntax::quote_word(&ral_core::path::shown(path))
+        ),
+        5,
+        &emit,
+    );
+    if viewed.failed {
+        Err(viewed.text)
+    } else {
+        Ok(viewed.text)
+    }
 }
 
 /// Seed one closed exchange for context and transcript tests.
@@ -358,7 +380,7 @@ pub(crate) fn chat_trunk() -> Agent {
 
 /// An unlaunched child built from its parent's marshalled shell and narrowed grant.
 pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent {
-    use crate::agent::engine::{Engine, EngineKind};
+    use crate::agent::engine::UninstalledEngine;
     use crate::enquiry::{Agents, Request, Start};
     use crate::record::Memory;
     use ral_core::data::FOValue;
@@ -368,8 +390,8 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     use ral_core::source::SourceOrigin;
 
     struct Capture {
-        transport: Arc<ral_core::carrier::IdentityTransport>,
-        child: std::sync::Mutex<Option<(Engine, Memory)>>,
+        fleet: Arc<Fleet>,
+        child: std::sync::Mutex<Option<(UninstalledEngine, Memory)>>,
     }
 
     impl ral_core::carrier::Host for Capture {
@@ -381,9 +403,10 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
                 panic!("a start request carries its marshalled parent")
             };
             let engine = self
-                .transport
-                .child(&parent)
-                .map(Engine::child)
+                .fleet
+                .launch
+                .location
+                .make(ral_core::protocol::Origin::Child(parent))
                 .expect("the parent this run marshalled");
             *self.child.lock().unwrap() = Some((engine, spec.memory));
             Ok(FOValue::Unit)
@@ -391,11 +414,8 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     }
 
     let reserved = parent.fleet.registry.name(name).expect("a free child name");
-    let EngineKind::Identity(transport) = parent.engine().kind() else {
-        panic!("a test parent runs an identity engine")
-    };
     let host = Arc::new(Capture {
-        transport: transport.clone(),
+        fleet: Arc::clone(&parent.fleet),
         child: std::sync::Mutex::default(),
     });
     let script = format!(
@@ -403,12 +423,12 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
          grant: {grant}, model: `inherit]"
     );
     let report = ral_core::carrier::dispatch_to_report(
-        &*transport,
+        parent.engine().transport(),
         Run::captured(script.as_str(), SourceOrigin::named("<test>")),
         host.clone(),
         None,
     )
-    .expect("an identity engine never severs");
+    .expect("parent engine dispatches marshalled child start");
     let (engine, memory) = host
         .child
         .lock()
@@ -438,9 +458,14 @@ pub(crate) fn human_child(
         .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
         .map_err(|error| error.to_string())?;
     let recipe = session.fleet.launch.recipe();
-    let engine = recipe
-        .boot(session.fleet.launch.run_dir())
-        .map_err(|error| error.to_string())?;
+    let engine = session
+        .fleet
+        .launch
+        .location
+        .make(ral_core::protocol::Origin::Recipe(
+            recipe.engine.with_console(true),
+        ))
+        .map_err(|failure| ral_core::error::Error::from(failure.cause).to_string())?;
     Agent::born(
         &session.fleet,
         Parent::Human,

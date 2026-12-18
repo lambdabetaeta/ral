@@ -29,7 +29,8 @@ use crate::lifecycle::{
     VSOCK, aside_spelling, await_dials, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
-    Booted, Hypervisor, Machine, MountError, Socket, StopEvidence, UnmountError, Withdrawn,
+    Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence,
+    UnmountError, Withdrawn, send_halt,
 };
 use crate::media;
 use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
@@ -441,10 +442,23 @@ impl Guest {
         let Some((vmm, session)) = self.shares.exposure().live.take() else {
             return Ok(());
         };
-        // Every caller has closed the wires, so the guest is already powering off.
+        let vsock = self.vsock.clone();
         let outcome = stop_within(
             HYPERVISOR,
-            || {},
+            move || {
+                // `afunix::connect_to` blocks before socket timeouts apply; bound `request` by
+                // `HALT_DIAL_PATIENCE` on a detached thread so `STOP_GRACE` always starts on time.
+                let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
+                let _ = std::thread::Builder::new()
+                    .name("ral-openvmm-halt".into())
+                    .spawn(move || {
+                        if let Ok(init) = connect_within(&vsock, ports::INIT, HALT_DIAL_PATIENCE) {
+                            send_halt(init);
+                        }
+                        let _ = done_tx.send(());
+                    });
+                let _ = done_rx.recv_timeout(HALT_DIAL_PATIENCE);
+            },
             || match vmm.exited() {
                 Ok(None) => Ok(false),
                 Ok(Some(code)) => match proto::exit(code) {
@@ -522,14 +536,18 @@ impl Drop for Guest {
 
 /// A stream to the guest's `port`, through the relay's `CONNECT`/`OK` handshake.
 fn connect(vsock: &Address, port: u32) -> Result<TcpStream, DialError> {
-    let deadline = Instant::now() + GUEST_DIAL_PATIENCE;
+    connect_within(vsock, port, GUEST_DIAL_PATIENCE)
+}
+
+fn connect_within(vsock: &Address, port: u32, patience: Duration) -> Result<TcpStream, DialError> {
+    let deadline = Instant::now() + patience;
     let stream = TcpStream::from(afunix::connect_to(vsock).map_err(DialError::Io)?);
     let timed_out = DialError::TimedOut {
         port,
-        within: GUEST_DIAL_PATIENCE,
+        within: patience,
     };
     stream
-        .set_write_timeout(Some(GUEST_DIAL_PATIENCE))
+        .set_write_timeout(Some(patience))
         .map_err(DialError::Io)?;
     (&stream)
         .write_all(relay::request(port).as_bytes())

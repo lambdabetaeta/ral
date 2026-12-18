@@ -1156,7 +1156,7 @@ impl Frame {
             Self::Unmask { frame } => shell.context.handlers.restore_matched(*frame),
             Self::Audit { scope, .. } => drop(shell.local.audit.close(scope)),
             Self::Within(undo) => undo.apply(shell),
-            Self::Grant(at) => shell.context.grants.remove(at, 1),
+            Self::Grant(at) => shell.context.grants.remove(at),
             Self::Acquire { prev, .. } | Self::Cleanup { prev, .. } => shell.scope = prev,
             Self::Gather { prev, .. } => shell.local.cradle = prev,
             Self::To { .. }

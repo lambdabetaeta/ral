@@ -101,7 +101,7 @@ mod typed_readings {
             _: Run,
             _: &Arc<dyn Host>,
             _: Option<&Scope>,
-        ) -> Result<(), Severed> {
+        ) -> Result<(), DispatchLoss> {
             self.ends
                 .events
                 .stash
@@ -141,7 +141,9 @@ mod typed_readings {
         );
         assert_eq!(
             report,
-            Err(Severed::Faulted(ConnectionFault::ReadingForDispatch))
+            Err(DispatchLoss::InFlight(Severed::Faulted(
+                ConnectionFault::ReadingForDispatch
+            )))
         );
     }
 }

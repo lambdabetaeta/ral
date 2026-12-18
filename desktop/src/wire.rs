@@ -536,6 +536,9 @@ pub(crate) enum DesktopEvent {
     StopReason {
         reason: String,
     },
+    Warning {
+        message: String,
+    },
     Error {
         message: String,
     },

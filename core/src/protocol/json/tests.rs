@@ -105,7 +105,7 @@ fn reasons() -> Vec<Reason> {
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
         Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
         Reason::host(&TestCause::Plain("plain host failure".into())),
-        Reason::Invariant(Box::new(InvariantFailure::MissingEngineFactory)),
+        Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
         Reason::host(&TestCause::Advised {
             message: "host failure with unicode ß".into(),
             advice: vec!["first host advice".into(), "second host advice".into()],
@@ -345,17 +345,17 @@ fn the_wire_spelling_is_pinned() {
         terminal: crate::io::terminal::TerminalState::default(),
         home: EnginePath::Host("/home".into()),
     };
-    let root = Root::new(EnginePath::Host("/work".into()));
+    let recipe = Recipe::new(EnginePath::Host("/work".into()));
     assert_eq!(
-        text(Frame::Attach(Attach::root(engine, root))),
+        text(Frame::Attach(Attach::recipe(engine, recipe))),
         concat!(
             r#"{"Attach":{"engine":{"proto_version":1,"installer":"recipe","terminal":{"#,
             r#""startup_stdin_tty":false,"startup_stdout_tty":false,"#,
             r#""startup_stderr_tty":false,"startup_foreground":false,"supports_ansi":false,"#,
             r#""stderr_ansi_capable":false,"no_color":false,"is_tmux":false,"#,
             r#""is_asciinema":false,"is_ci":false,"truecolor":false,"modern_osc":false,"#,
-            r#""mode":"Auto"},"home":{"Host":"/home"}},"origin":{"Root":{"cwd":{"Host":"/work"},"#,
-            r#""grants":[],"env":{},"config":"unit"}}}}"#,
+            r#""mode":"Auto"},"home":{"Host":"/home"}},"origin":{"Recipe":{"cwd":{"Host":"/work"},"#,
+            r#""grants":[],"under":"","env":{},"config":"unit","console":true}}}}"#,
         )
     );
     let report = text(Frame::Event(
@@ -548,11 +548,11 @@ fn raw_attach_preserves_positional_optional_unknown_and_duplicate_field_policy()
 }
 
 #[test]
-fn root_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() {
-    let raw = RawRoot::from_value(&Root::new(EnginePath::Host("work".into()))).unwrap();
+fn recipe_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() {
+    let raw = RawRecipe::from_value(&Recipe::new(EnginePath::Host("work".into()))).unwrap();
     let mut value = serde_json::to_value(&raw).unwrap();
     value["env"] = json!({"PWD":"forbidden"});
-    let error = failure::<Root>(&serde_json::to_vec(&value).unwrap());
+    let error = failure::<Recipe>(&serde_json::to_vec(&value).unwrap());
     assert_eq!(error.path, [DataStep::Field("env".into())]);
     assert_eq!(
         *error.cause,
@@ -561,9 +561,9 @@ fn root_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() 
             reserved: ReservedVar::Pwd
         }
     );
-    let bytes =
-        br#"{"cwd":{"Host":"work"},"grants":[],"env":{"A":"first","A":"last"},"config":"unit"}"#;
-    let back: Root = from_slice(bytes).unwrap();
+    let bytes = br#"{"cwd":{"Host":"work"},"grants":[],"under":"","env":{"A":"first","A":"last"},"config":"unit","console":false}"#;
+    let back: Recipe = from_slice(bytes).unwrap();
+    assert!(!back.console);
     assert_eq!(
         back.env
             .iter()
@@ -571,6 +571,10 @@ fn root_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() 
             .collect::<Vec<_>>(),
         vec![("A", "last")]
     );
+    let bad_under = br#"{"cwd":{"Host":"work"},"grants":[],"under":"!","env":{},"config":"unit","console":true}"#;
+    let error = failure::<Recipe>(bad_under);
+    assert_eq!(error.path, [DataStep::Field("under".into())]);
+    assert!(matches!(*error.cause, DecodeCause::Base64(_)));
 }
 
 #[test]
@@ -784,6 +788,7 @@ fn every_probe_crosses_a_frame_whole() {
         Probe::Remnants,
         Probe::WorkerCount,
         Probe::GrantDepth,
+        Probe::GrantStack,
     ] {
         let frame = Frame::Probe(DispatchId(1), probe);
         assert_eq!(
@@ -867,7 +872,10 @@ fn authored_spawn_grants_remain_unresolved_and_keep_map_pair_duplicates() {
 fn a_child_parent_stays_opaque_until_the_child_reads_it() {
     let parent = Marshalled::decode(&crate::data::Bytes::from(&b"not JSON"[..]).encode())
         .expect("bytes are marshalled");
-    let attach = Attach::child(attach().engine, parent);
+    let attach = Attach {
+        engine: attach().engine,
+        origin: Origin::Child(parent),
+    };
     let back: Attach = from_slice(&to_vec(&attach).unwrap()).unwrap();
     assert_eq!(back, attach);
     let Origin::Child(parent) = back.origin else {
@@ -885,7 +893,7 @@ fn grant_stack_datum_ingress_unwraps_syntax_and_preserves_typed_nested_paths() {
     let syntax = GrantStack::decode(&crate::data::Bytes::from(b"[".to_vec()).encode()).unwrap_err();
     assert_eq!(syntax.path, [] as [DataStep; 0]);
     assert!(matches!(*syntax.cause, DecodeCause::JsonSyntax(_)));
-    let bytes = br#"[{"exec":{"allows":[{"File":{"written":"literal","real":{"Unix":[0]},"found_as":null}}],"denies":[]}}]"#;
+    let bytes = br#"[[{"exec":{"allows":[{"File":{"written":"literal","real":{"Unix":[0]},"found_as":null}}],"denies":[]}}]]"#;
     // The exact host's lexical adapter decides the domain cause; Datum must
     // preserve that cause and its full path rather than stringify it.
     let JsonInputFailure::Decode(direct) = from_slice::<GrantStack>(bytes).unwrap_err() else {
@@ -896,6 +904,7 @@ fn grant_stack_datum_ingress_unwraps_syntax_and_preserves_typed_nested_paths() {
     assert_eq!(
         datum.path,
         [
+            DataStep::Index(0usize.into()),
             DataStep::Index(0usize.into()),
             DataStep::Field("exec".into()),
             DataStep::Field("allows".into()),
@@ -947,17 +956,17 @@ fn non_unicode_paths_are_typed_at_every_protocol_path_ancestor() {
         ]
     );
     let mut attach = attach();
-    let Origin::Root(root) = &mut attach.origin else {
-        panic!("root")
+    let Origin::Recipe(recipe) = &mut attach.origin else {
+        panic!("recipe")
     };
-    root.cwd = EnginePath::Host(bad());
+    recipe.cwd = EnginePath::Host(bad());
     let error = to_vec(&Frame::Attach(attach)).unwrap_err();
     assert_eq!(
         error.path,
         [
             DataStep::Payload("Attach".into()),
             DataStep::Field("origin".into()),
-            DataStep::Payload("Root".into()),
+            DataStep::Payload("Recipe".into()),
             DataStep::Field("cwd".into()),
             DataStep::Payload("Host".into())
         ]
@@ -1082,7 +1091,7 @@ fn every_admitted_root_rejects_a_wrong_json_shape_without_a_semantic_serde_fallb
     root!(Attach);
     root!(EngineSpec);
     root!(Origin);
-    root!(Root);
+    root!(Recipe);
     root!(Run);
     root!(Program);
     root!(Event);

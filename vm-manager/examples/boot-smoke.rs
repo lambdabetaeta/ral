@@ -16,11 +16,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
 use ral_core::carrier::{WireTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::path::{EnginePath, GuestPath, shown};
-use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, EngineSpec, Program, Ran, Report, Root, Run};
+use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::{Attach, EngineSpec, Program, Ran, Recipe, Report, Run};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
 use ral_core::{RequestedTerminalAccess, RunIo, RunStdin};
@@ -34,11 +35,20 @@ type NetStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type NetStream = std::net::TcpStream;
 
-/// Chosen by this example; the guest listener and host dial must agree.
-const PROBE_PORT: u32 = 1732;
+/// Chosen by this example; the guest listener and host dial must agree, clear of `guest_abi::ports`.
+const PROBE_PORT: u32 = 1735;
 
 /// No guest process listens here, so a dial must be refused.
 const SILENT_PORT: u32 = 1734;
+
+const _: () = assert!(
+    PROBE_PORT != guest_abi::ports::CONTROL
+        && PROBE_PORT != guest_abi::ports::NET
+        && PROBE_PORT != guest_abi::ports::FACTORY
+        && PROBE_PORT != guest_abi::ports::INIT
+        && PROBE_PORT != guest_abi::ports::MOUNTS
+        && PROBE_PORT != SILENT_PORT
+);
 
 /// The guest listener answers it with `guest-echo:` and itself.
 const GREETING: &str = "hello-from-the-host";
@@ -53,7 +63,7 @@ const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 const GUEST_LISTENER: &str = r#"
 import socket, struct, threading, time
 
-PORT = 1732
+PORT = 1735
 WINDOW = 8.0
 
 srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
@@ -161,13 +171,13 @@ fn main() {
         }
     };
     let workspace = GuestPath::from_static("/work");
-    // Held open until the wire is dropped below, because the pump ends the
-    // session on EOF — nothing needs to be sent on it first.
+    // Kept open across `machine.shutdown()` so `Request::Halt` (not net-wire EOF) stops the guest.
     let net = NetStream::from(wires.net);
 
     let mut failures = match attach(wires.control, workspace) {
         Ok(transport) => {
             let mut failures = prove_the_host_can_dial_in(machine.as_ref(), &transport);
+            failures.extend(dial_and_reap_factory_engine(machine.as_ref()).err());
             failures.extend(share_folders(machine.as_mut(), &transport, folders).err());
             failures
         }
@@ -179,8 +189,6 @@ fn main() {
     println!("press enter to shut the machine down");
     let _ = std::io::stdin().read_line(&mut String::new());
 
-    // Closing the net wire lets the guest power off before shutdown waits.
-    drop(net);
     match machine.shutdown() {
         Ok(()) => println!("stopped cleanly"),
         Err(err) => failures.push(format!(
@@ -188,6 +196,7 @@ fn main() {
             err.worded(|path| shown(path))
         )),
     }
+    drop(net);
     if !failures.is_empty() {
         for failure in &failures {
             eprintln!("FAILED: {failure}");
@@ -204,17 +213,34 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn attach(
-    control: impl Into<ral_core::protocol::channel::WireStream>,
-    workspace: GuestPath,
-) -> Result<WireTransport, String> {
+fn read_serial(stream: impl Into<WireStream>, wire: &str) -> Result<(WireStream, Serial), String> {
+    let mut stream = stream.into();
+    let mut read = || -> std::io::Result<Serial> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let serial = Serial::read_prologue(&mut stream)?;
+        stream.set_read_timeout(None)?;
+        Ok(serial)
+    };
+    let serial =
+        read().map_err(|err| format!("could not read the serial prologue on {wire}: {err}"))?;
+    Ok((stream, serial))
+}
+
+fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTransport, String> {
+    let (control, serial) = read_serial(control, "control")?;
+    if serial != Serial(0) {
+        return Err(format!(
+            "control wire minted engine serial {serial}, expected 0"
+        ));
+    }
+    println!("control wire minted engine serial {serial}");
     let transport = WireTransport::adopt(control, Liveness::default())
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
     let scratch = GuestPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
-    let attach = Attach::root(
+    let attach = Attach::recipe(
         EngineSpec::new(INSTALLER_TAG, EnginePath::Guest(scratch.clone())),
-        Root::new(EnginePath::Guest(workspace))
+        Recipe::new(EnginePath::Guest(workspace))
             .with_env(EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap()),
     );
     transport.attach(attach);
@@ -222,6 +248,40 @@ fn attach(
         .await_attached()
         .map_err(|severed| format!("the guest refused to attach: {severed}"))?;
     Ok(transport)
+}
+
+fn dial_and_reap_factory_engine(machine: &dyn Machine) -> Result<(), String> {
+    println!("\ndialling a factory engine and reaping it through guest init...");
+    let raw = machine
+        .dial_engine()
+        .map_err(|err| format!("could not dial the guest engine factory: {err}"))?;
+    let (_engine_stream, serial) = read_serial(raw, "factory")?;
+    if serial.0 == 0 {
+        return Err("factory wire minted engine serial 0, which belongs to control".to_string());
+    }
+    println!("factory minted engine serial {serial}; reaping via ports::INIT...");
+
+    let init_raw = machine
+        .connect_guest(guest_abi::ports::INIT)
+        .map_err(|err| format!("could not connect to guest init: {err}"))?;
+    let mut init = NetStream::from(init_raw);
+    let timeout = Some(HOST_REAP_TIMEOUT);
+    init.set_read_timeout(timeout)
+        .and_then(|()| init.set_write_timeout(timeout))
+        .map_err(|err| format!("could not arm guest init deadlines: {err}"))?;
+    write_request(&mut init, &Request::Reap(serial))
+        .map_err(|err| format!("could not write Reap({serial}) to guest init: {err}"))?;
+    match read_answer(&mut init)
+        .map_err(|err| format!("could not read guest init answer for Reap({serial}): {err}"))?
+    {
+        Answer::Reaped => {
+            println!("guest init certified engine serial {serial} reaped");
+            Ok(())
+        }
+        Answer::NotReaped(why) => Err(format!(
+            "guest init did not reap engine serial {serial}: {why}"
+        )),
+    }
 }
 
 fn run(source: String) -> Run {
@@ -256,7 +316,10 @@ fn in_guest(transport: &WireTransport, source: &str) -> Result<String, String> {
             | Report::Faulted { rendered, .. },
         ) => Err(format!("the guest ran {source:?} and failed: {rendered}")),
         Ok(Report::Checked { .. }) => Err(format!("the guest only checked {source:?}")),
-        Err(severed) => Err(format!("the guest was lost running {source:?}: {severed}")),
+        Err(lost) => Err(format!(
+            "the guest was lost running {source:?}: {}",
+            lost.into_severed()
+        )),
     }
 }
 
@@ -416,7 +479,7 @@ fn prove_the_host_can_dial_in(machine: &dyn Machine, transport: &WireTransport) 
             Ok(Ok(Report::Faulted { rendered, .. })) => Err(format!(
                 "the guest faulted running the listener: {rendered}"
             )),
-            Ok(Err(severed)) => Err(severed.to_string()),
+            Ok(Err(lost)) => Err(lost.into_severed().to_string()),
             Err(_) => Err("the listening thread panicked".to_string()),
         };
         [echoed, silent, listened]

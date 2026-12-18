@@ -2,6 +2,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
@@ -31,6 +32,15 @@ pub(super) fn dial(
     queue: &DispatchQueue,
     machine: &VZVirtualMachine,
     port: u32,
+) -> Result<OwnedFd, DialError> {
+    dial_within(queue, machine, port, GUEST_DIAL_PATIENCE)
+}
+
+pub(super) fn dial_within(
+    queue: &DispatchQueue,
+    machine: &VZVirtualMachine,
+    port: u32,
+    patience: Duration,
 ) -> Result<OwnedFd, DialError> {
     let machine_ptr = core::ptr::from_ref(machine);
     let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<OwnedFd, DialError>>();
@@ -73,11 +83,11 @@ pub(super) fn dial(
         }
     });
 
-    match done_rx.recv_timeout(GUEST_DIAL_PATIENCE) {
+    match done_rx.recv_timeout(patience) {
         Ok(outcome) => outcome,
         Err(RecvTimeoutError::Timeout) => Err(DialError::TimedOut {
             port,
-            within: GUEST_DIAL_PATIENCE,
+            within: patience,
         }),
         Err(RecvTimeoutError::Disconnected) => Err(DialError::WaitDisconnected { port }),
     }

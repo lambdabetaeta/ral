@@ -117,6 +117,12 @@ pub struct SessionState {
     /// backgrounded, tty-less, or off Unix.  Lent — never moved or cloned — to
     /// the handoff, and only when the run's [`TerminalAccess`](crate::process::TerminalAccess) permits.
     pub(crate) terminal_lease: Option<crate::process::TerminalLease>,
+    /// Whether [`RunStdin::Inherit`](crate::io::RunStdin::Inherit) reads the
+    /// process's stdin: only a console-owning session and its asides do.
+    pub(crate) console_stdin: bool,
+    /// The launch ceiling's length in `context.grants`; `Probe::GrantStack`
+    /// records the layers above it.
+    pub(crate) ceiling_len: usize,
     /// The machine's stack cap: no push takes `stack.len()` past
     /// `stack_limit`.  Counts machine frames, not host stack frames;
     /// `--recursion-limit`/rc's `recursion-limit:` key set it.

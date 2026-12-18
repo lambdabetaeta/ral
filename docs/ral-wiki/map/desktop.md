@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 21dcee55
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [desktop/]
 ---
 
@@ -24,13 +24,13 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 
 ## Wire
 
-- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `WindowReport::of`, `DesktopEvent`, `FolderAccount::{Kept, Unavailable}`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`, `open_as` (the `OPENABLE` list).
+- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `WindowReport::of`, `DesktopEvent` (including `DesktopEvent::Warning`), `FolderAccount::{Kept, Unavailable}`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`, `open_as` (the `OPENABLE` list).
 
 ## Assistant
 
 - `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
 - `assistant/conversation.rs`: `Conversation::begin`, `Tenure`, `Ledger::{ReadOnly, Kept, Void}`, `judge`, `Seat::{ready, change, settled, invalidate}`, `start_vm`; the folder count is bounded by `exarch::vm::room_for`.
-- `assistant/runtime.rs`: `Runtime::{Vm(Guest), Host}`, `Proof`, `Unmade`; `share` and `withdraw`.
+- `assistant/runtime.rs`: `Runtime::{Vm(Guest), Host}`, `Proof`, `Unmade`; `share` and `withdraw`; `apply_rebind_outcome`, a host rebind's `RebindOutcome` as an `Unmade`.
 - `assistant/gate.rs`: `run`, the job loop and ordered ingress; `Seat`, `Stage`, `Release`, `Rewinding`, `Shell`, `Note`, `told`.
 - `assistant/prompt.rs`: `preface`, the harness note ahead of a human message.
 - `assistant/baseline.rs`: `Baseline`, one opening walk's thread; `take`.
@@ -39,7 +39,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; folds the host feed (and `exarch::failure` persistence causes) into `DesktopEvent`s.
+- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; folds the host feed (narrating `Forensic::EngineReplacing` on `Trunk` as `DesktopEvent::Warning`, and `exarch::failure` persistence causes) into `DesktopEvent`s.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
@@ -54,7 +54,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 ## UI
 
 - `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`).
-- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `folders.js`, `withdrawals.js`, `change-report.js`, `sign-in.js`, `live.js` and `live-frame.js` are the screens and pieces; `ui/vendor/` holds the vendored libraries.
+- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `projector.js`, `folders.js`, `withdrawals.js`, `change-report.js`, `sign-in.js`, `live.js` and `live-frame.js` are the screens and pieces; `ui/vendor/` holds the vendored libraries.
 
 ## Rules
 
@@ -64,4 +64,4 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## See also
 
-[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]], [[design/live-page-egress|live-page-egress]].
+[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[design/live-page-egress|live-page-egress]].

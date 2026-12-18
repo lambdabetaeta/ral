@@ -48,6 +48,7 @@ fn export_refuses_to_overwrite() {
             selected: crate::provider::Selected::for_test("test"),
             log_dir: dir.path().to_path_buf(),
             at_unix_ms: 0,
+            grants: ral_core::protocol::SealedGrants::default(),
         })
         .unwrap();
     let _ = recorder

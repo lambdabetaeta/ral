@@ -1,9 +1,10 @@
 use super::super::*;
 use crate::agent::Agent;
 use crate::agent::desk::{Call, ExarchDesk, RunHost};
+use crate::agent::{Dialled, Factory as _};
 use crate::bus::{Admission, AgentMailbox, Drained, Emitter, Input};
 use crate::shell_eval::surface::SurfaceApplier;
-use crate::test_helper::engine_over_socketpair;
+use crate::test_helper::{FakeFactory, Guest};
 use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
 use ral_core::error::Error;
@@ -13,14 +14,16 @@ use ral_core::protocol::{Ran, Report};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn wire_engine(liveness: Liveness) -> (Engine, std::process::Child) {
-    let (transport, child) = engine_over_socketpair(liveness);
-    let (spec, root) = crate::boot::test_attach();
-    (
-        Engine::wire(transport, ral_core::protocol::Attach::root(spec, root))
-            .expect("a freshly spawned engine attaches"),
-        child,
+fn wire_engine(liveness: Liveness) -> Engine {
+    let Dialled { stream, reaper } = FakeFactory::new(Guest::Spawns).engine().unwrap();
+    let (spec, recipe) = crate::boot::test_attach();
+    UninstalledEngine::wire(
+        ral_core::carrier::WireTransport::adopt(stream, liveness).unwrap(),
+        reaper,
+        ral_core::protocol::Attach::recipe(spec, recipe),
     )
+    .unwrap_or_else(|(lost, _)| panic!("a freshly spawned engine attaches: {lost}"))
+    .into_installed()
 }
 
 fn with_wire_host<R>(
@@ -30,9 +33,6 @@ fn with_wire_host<R>(
 ) -> R {
     let call = Call {
         fleet: parent.fleet.clone(),
-        kind: EngineKind::Wire {
-            engine: crate::boot::test_attach().0,
-        },
         handle: parent.handle(),
         home: parent.mailbox.home(),
         emit: emit.clone(),
@@ -65,7 +65,7 @@ impl Host for SurfaceCollector {
 
 #[test]
 fn wire_engine_run_round_trips_and_surfaces_a_value() {
-    let (engine, mut child) = wire_engine(Liveness::default());
+    let engine = wire_engine(Liveness::default());
 
     let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
     let report = ral_core::carrier::dispatch_to_report(
@@ -89,8 +89,6 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
         ),
         "`surface \\`ping` must settle to Report::Ran {{ Ok }}, got {report:?}"
     );
-    // Core also reports an observation per dispatch on this sink; the
-    // kit's own value is the variant among them.
     let surfaced = host.0.lock().unwrap().clone();
     assert!(
         surfaced.contains(&ral_core::data::FOValue::Variant {
@@ -100,15 +98,14 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
         "the live surfaced value must reach on_surface before the Report, got {surfaced:?}"
     );
 
-    let _ = child.kill();
-    let _ = child.wait();
+    engine.end().expect("the reaper certifies retirement");
 }
 
 /// The binding is production's exactly: `Agent::ral` hands its
 /// desk straight to `shell_eval::run_shell`'s closure, not to the engine.
 #[test]
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
-    let (engine, mut child) = wire_engine(Liveness::default());
+    let engine = wire_engine(Liveness::default());
     let (emit, _rx) = crate::bus::dummy_emitter();
     let mut parent = Agent::for_test("system").unwrap();
     let report = with_wire_host(&mut parent, &emit, |host| {
@@ -134,14 +131,13 @@ fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
         }
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
+    engine.end().expect("the reaper certifies retirement");
 }
 
 /// A deferred worker batch crosses the wire with no dispatch in flight.
 #[test]
 fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
-    let (engine, mut child) = wire_engine(Liveness::default());
+    let engine = wire_engine(Liveness::default());
     let id = crate::record::AgentId::new(0);
     let (log, mail, schedules, model) =
         crate::record::AgentLog::for_test(id, "test-model").unwrap();
@@ -193,17 +189,18 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
         panic!("a deferred surface batch")
     };
     assert_eq!(generation, 17);
-    assert!(values.iter().any(|value| matches!(value, ral_core::data::FOValue::Variant { label, .. } if label == "done")),
-        "the batch carries the worker's completion marker: {values:?}");
+    assert!(
+        values.iter().any(|value| matches!(value, ral_core::data::FOValue::Variant { label, .. } if label == "done")),
+        "the batch carries the worker's completion marker: {values:?}"
+    );
 
-    let _ = child.kill();
-    let _ = child.wait();
+    engine.end().expect("the reaper certifies retirement");
 }
 
 #[test]
 fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
     const WAIT: Duration = Duration::from_secs(20);
-    let (engine, mut child) = wire_engine(Liveness::default());
+    let engine = wire_engine(Liveness::default());
     let within = DurableRoot::default().child();
     let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
 
@@ -257,6 +254,5 @@ fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
          term, took {elapsed:?}"
     );
 
-    let _ = child.kill();
-    let _ = child.wait();
+    engine.end().expect("the reaper certifies retirement");
 }

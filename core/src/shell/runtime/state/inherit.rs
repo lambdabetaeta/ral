@@ -31,6 +31,7 @@ struct Holding {
 /// A child's streams and its place among the session's processes.
 struct Seat {
     io: Io,
+    console_stdin: bool,
     interactive: bool,
     stage: Option<Membership>,
 }
@@ -52,6 +53,7 @@ impl Shell {
             seat:
                 Seat {
                     io,
+                    console_stdin,
                     interactive,
                     stage,
                 },
@@ -70,6 +72,8 @@ impl Shell {
                 fixings: Arc::clone(&self.session.fixings),
                 runtime: Arc::clone(&self.session.runtime),
                 terminal_lease: None,
+                console_stdin,
+                ceiling_len: self.session.ceiling_len,
                 stack_limit: self.session.stack_limit,
                 child_limits: self.session.child_limits,
                 hooks: None,
@@ -113,6 +117,7 @@ impl Shell {
                     stdout: self.io.stdout.clone(),
                     stderr: self.io.stderr.clone(),
                 },
+                console_stdin: self.session.console_stdin,
                 interactive: self.local.interactive,
                 stage: self.local.stage.clone(),
             },
@@ -142,6 +147,7 @@ impl Shell {
                 stdout,
                 stderr,
             },
+            console_stdin: false,
             interactive: false,
             stage: None,
         };
@@ -165,6 +171,7 @@ impl Shell {
     {
         let seat = Seat {
             io,
+            console_stdin: false,
             interactive: self.local.interactive,
             stage: Some(membership),
         };
@@ -349,6 +356,14 @@ mod tests {
         assert_eq!(aside.session.root.id(), parent.session.root.id());
         assert_eq!(aside.session.anchor.id(), parent.session.anchor.id());
         assert_eq!(aside.scope.id(), parent.session.anchor.id());
+        assert!(aside.session.console_stdin);
+
+        let headless = Shell::fresh(
+            crate::test_helper::core_runtime().into(),
+            crate::test_helper::process_cwd(),
+            false,
+        );
+        assert!(!headless.join_session().session.console_stdin);
     }
 
     /// The live-thread ticket must outlive both `child` and `mooring` teardown

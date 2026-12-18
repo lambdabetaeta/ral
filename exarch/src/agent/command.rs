@@ -89,10 +89,13 @@ impl Agent {
             Rewrite::Close => {
                 self.recorder().emit_or_end(Forensic::SessionClosed);
                 self.handle.end();
-                return ControlFlow::Break(());
             }
         }
-        ControlFlow::Continue(())
+        if self.handle.is_live() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
     }
 }
 

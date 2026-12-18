@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
+verified_at_commit: a31af0f9
+verified_at_date: 2026-12-18
 anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inlet, Tenure, Ledger, Proof, Shares]
 ---
 
@@ -26,7 +26,7 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 
 - `Seat::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, mints the name, and walks a writable folder's baseline. A prepared change is kept while the hold is refused.
 - `Seat::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
-- In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`; on the host they rebind the root's engine under the product's new stack, and a withdrawal's `Proof` is whether that stack still admits reading the folder.
+- In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Host::rebind_engine`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
 - A withdrawal records its `Proof` and takes a closing walk; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
 ## 4. The machine
@@ -34,7 +34,7 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 `Shares` orders every change ([[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]]).
 
 - **Mount.** Expose on the host, then ask the guest. The guest waits up to 10 s for the tag, mounts it at the root-only stage, on VZ refuses it if it shows the idle mark, moves it onto `/work/<name>`, and checks the other live folders. `Failed` retracts the exposure and refuses; `Done` makes the folder live.
-- **Unmount, in the guest.** Flush the folder; under the fleet lock, and only while the fleet is open, freeze `ral-engine` (2 s to settle); under *stop*, `cgroup.kill` `ral-exec` (5 s to empty); flush again; refuse if the engines have been frozen past `FROZEN_BUDGET`; unmount with no flags. On `EBUSY` the guest scans `/proc` for holders: a holder outside `ral-exec`, such as an engine, is `Failed`, naming it; with no survivor running, `Failed` says a memory mapping may hold it; otherwise `Busy` lists the survivors. Any other error is `InDoubt`. The engines are thawed on every path, and a failed thaw is `InDoubt`.
+- **Unmount, in the guest.** Flush the folder; under the fleet lock, and only while the fleet is open, freeze `ral-engine` (2 s to settle), which pauses engine admission until a thaw succeeds ([[internals/the-guest|the-guest]]); under *stop*, `cgroup.kill` `ral-exec` (5 s to empty); flush again; refuse if the engines have been frozen past `FROZEN_BUDGET`; unmount with no flags. On `EBUSY` the guest scans `/proc` for holders: a holder outside `ral-exec`, such as an engine, is `Failed`, naming it; with no survivor running, `Failed` says a memory mapping may hold it; otherwise `Busy` lists the survivors. Any other error is `InDoubt`. The engines are thawed on every path, and a failed thaw is `InDoubt`.
 - **Unmount, on the host.** Only on `Done` does the host withdraw; on VZ it then asks the guest to confirm `Vacated`. `Busy` under *spare* changes nothing.
 - `InDoubt` is terminal: PID 1 replies and powers off. Anything not definitely refused or done ends the machine, and every later call returns the same refusal.
 

@@ -5,6 +5,7 @@ use crate::bus::{Input, Next, Rest, Signal};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{RECORD, Record, read_records};
 use ral_core::carrier::{Severed, Transport as _};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn wait_until(reason: &str, mut ready: impl FnMut() -> bool) {
@@ -25,7 +26,7 @@ fn next_input(parent: &Agent) -> Input {
 }
 
 #[test]
-fn a_helper_severed_mid_work_reports_failed_then_gone_and_records_the_cause() {
+fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
     let mut parent = Agent::for_test_with(TestLaunch {
         installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
@@ -36,41 +37,52 @@ fn a_helper_severed_mid_work_reports_failed_then_gone_and_records_the_cause() {
         &mut child,
         scripted(
             "test-model",
-            Script::new().then(Reply::tool_calls(vec![ral_call(
-                "block",
-                "test-clear-block-forever",
-            )])),
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "block",
+                    "test-clear-block-forever",
+                )]))
+                .then(Reply::tool_calls(vec![ral_call(
+                    "reply",
+                    "exarch-agents `reply 'recovered-reply'",
+                )])),
         ),
     );
-    let crate::agent::engine::EngineKind::Identity(engine) = child.engine().kind() else {
-        panic!("identity")
-    };
+    let engine = Arc::clone(child.engine().identity());
     let log = child.log_dir().path().join(RECORD);
     let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    let expected_reason = crate::record::ChildFailure::severed(&cause);
-    let (tx, rx) = crate::bus::channel();
+    let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, parent.id());
     let helper = launch_child(&mut parent, child, Some("work".into()), &emit);
     wait_until("helper did not start work", || {
         helper.status().unwrap().job.is_some()
     });
     ral_core::carrier::Transport::sever(&*engine, cause.clone());
-    assert!(
-        matches!(next_input(&parent), Input::Child { id, status: ChildStatus::Failed(reason), .. } if id == helper.id() && reason == expected_reason)
-    );
+    let _ = engine.end();
+    assert!(matches!(
+        next_input(&parent),
+        Input::Child {
+            id,
+            status: ChildStatus::Replied(ral_core::data::FOValue::String { value }),
+            ..
+        } if id == helper.id() && value == "recovered-reply"
+    ));
+    helper.end();
     assert!(matches!(parent.mailbox.next(parent.rest()), Next::Gone(id) if id == helper.id()));
     assert_eq!(parent.body.nursery.join(helper.id()), Vec::<String>::new());
     let records = read_records(&log).unwrap();
-    assert_eq!(records.iter().filter(|record| matches!(record, Record::Forensic(Forensic::EngineSevered { cause: recorded }) if recorded == &cause)).count(), 1);
-    let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-    assert!(signals.iter().any(
-        |signal| matches!(signal, Signal::Transient(id, Transient::Died { .. }) if *id == helper.id())
-    ));
-    assert!(parent.fleet.registry.resolve("helper").is_none());
-    assert!(matches!(
-        helper.status().unwrap().report,
-        Some(ChildStatus::Failed(_))
-    ));
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(record, Record::Forensic(Forensic::EngineReplacing { cause: recorded }) if recorded == &cause))
+            .count(),
+        1
+    );
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record, Record::Forensic(Forensic::EngineSevered { .. })))
+    );
 }
 
 #[test]
@@ -408,9 +420,7 @@ fn a_poisoned_helper_owner_tears_down_delivers_one_failure_and_lets_the_parent_s
         ),
     );
     let handle = child.handle();
-    let crate::agent::engine::EngineKind::Identity(engine) = child.engine().kind() else {
-        panic!("identity")
-    };
+    let engine = Arc::clone(child.engine().identity());
     assert!(parent.mailbox.begin());
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, parent.id());

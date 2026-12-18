@@ -12,7 +12,7 @@
 use super::fs::{Baseline, FsAllow, FsDeny};
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld};
-use super::{GrantStack, Join, Meet};
+use super::{GrantLayer, GrantStack, Join, Meet};
 use crate::authority::grant::value::{ExecTable, Target};
 use crate::path::{
     self, Authority, Depth, Excluded, FrozenPath, Located, MatchedBy, Reading, RealPath, Trace,
@@ -60,7 +60,7 @@ impl GrantStack {
         baseline: &Baseline,
         program: Program,
     ) -> Result<Admitted, ExecDenial> {
-        run_withheld(rules(self).as_ref(), program.subject())?;
+        run_withheld(rules(self.layers()).as_ref(), program.subject())?;
         let program = match program {
             Program::Tool(name) => {
                 self.tool_read(baseline).map_err(ExecDenial::Read)?;
@@ -82,7 +82,7 @@ impl GrantStack {
     /// two judgments at the name's transcript, minting nothing.
     pub(crate) fn admit_name(&self, baseline: &Baseline, trace: &Trace) -> Result<(), ExecDenial> {
         run_withheld(
-            rules(self).as_ref(),
+            rules(self.layers()).as_ref(),
             Subject::Program(path::Subject::Access(trace)),
         )?;
         self.read(baseline, trace).map_err(ExecDenial::Read)
@@ -509,9 +509,13 @@ impl KernelRules {
     }
 }
 
-/// The stack's exec authority; `None` when no layer holds an exec opinion.
-pub(crate) fn rules(grants: &GrantStack) -> Option<ExecRules> {
-    grants.exec().cloned().reduce(Meet::meet)
+/// The exec authority of `layers`; `None` when no layer holds an exec opinion.
+pub(crate) fn rules<'a>(layers: impl IntoIterator<Item = &'a GrantLayer>) -> Option<ExecRules> {
+    layers
+        .into_iter()
+        .filter_map(GrantLayer::exec)
+        .cloned()
+        .reduce(Meet::meet)
 }
 
 #[cfg(test)]

@@ -576,6 +576,9 @@ fn record_json_severances_use_repeated_validation_and_later_checks() {
         round_trip(&Forensic::EngineSevered {
             cause: cause.clone(),
         });
+        round_trip(&Forensic::EngineReplacing {
+            cause: cause.clone(),
+        });
         let raw = RawSevered::from_value(&cause);
         assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
@@ -647,6 +650,7 @@ fn record_json_non_unicode_started_path_is_refused_before_any_body_encoding() {
         selected: selected(),
         log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
         at_unix_ms: 0,
+        grants: SealedGrants::default(),
     };
     let record = Record::Control(Control::SessionStarted(started));
     let error = json::to_vec(&record).unwrap_err();
@@ -756,6 +760,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             selected: selected.clone(),
             log_dir: "session".into(),
             at_unix_ms: u64::MAX,
+            grants: SealedGrants::seal(&ral_core::authority::policy::GrantStack::root()),
         }),
         Control::SessionResumed {
             selected: selected.clone(),
@@ -863,6 +868,9 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
         Forensic::SessionClosed,
         Forensic::EngineSevered {
             cause: Severed::Refused(wire()),
+        },
+        Forensic::EngineReplacing {
+            cause: Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
         },
         Forensic::TeardownFailed {
             failure: "lifecycle evidence".into(),

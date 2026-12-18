@@ -238,7 +238,7 @@ pub fn process_cwd() -> crate::path::CwdPath {
 /// A shell over core's own surface alone at [`process_cwd`]: no env vars, no
 /// prelude.  The scaffold unit tests start from.
 pub fn core_shell() -> crate::Shell {
-    crate::Shell::root(core_runtime().into(), process_cwd())
+    crate::Shell::fresh(core_runtime().into(), process_cwd(), true)
 }
 
 /// Core's surface booted with default env vars and the prelude at [`process_cwd`].

@@ -7,6 +7,7 @@ use crate::bus::Emitter;
 use crate::record::{AgentState, EditAuthority, Forensic, Span, Transient};
 use crate::shell_eval;
 use atomic_refcell::AtomicRefCell;
+use ral_core::carrier::{DispatchLoss, Severed};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
@@ -17,7 +18,23 @@ pub(crate) struct Evaluated {
     pub failed: bool,
 }
 
+fn finish_evaluated(mut text: String, failed: bool, turn: Option<u64>) -> Evaluated {
+    if let Some(turn) = turn {
+        let _ = write!(text, "\nTURN: {turn}");
+    }
+    Evaluated { text, failed }
+}
+
 impl Agent {
+    /// Replace the engine `cause` severed, told as `notice` says; else the
+    /// agent's end.
+    fn replaced(&mut self, cause: &Severed, notice: fn(&Severed) -> String) -> String {
+        match self.replace_engine(cause.clone()) {
+            Ok(()) => notice(cause),
+            Err(lost) => EngineLost::running(&lost, self.run_dir()).to_string(),
+        }
+    }
+
     pub(crate) fn couple(&self, emit: &Emitter) {
         self.body.log.record_emitter().attach(emit.fleet_sink());
     }
@@ -60,17 +77,19 @@ impl Agent {
         }
         // Recorded before its results, so this is the turn this result closes.
         let turn = self.body.log.context().current_turn();
+        let engine = match self.state.live(self.run_dir()) {
+            Ok(engine) => engine,
+            Err(ended) => return finish_evaluated(ended, true, turn),
+        };
         let source = turn.map_or_else(|| "tool call".to_string(), |turn| format!("turn {turn}"));
         let call = Call {
             handle: self.handle.clone(),
             home: self.mailbox.home(),
             fleet: self.fleet.clone(),
-            kind: self.engine().kind(),
             emit: emit.clone(),
             acts: AtomicRefCell::new(Vec::new()),
         };
         recorder.transient(Transient::State(AgentState::Evaluating));
-        let engine = self.engine.as_ref().expect("a shell call owns its engine");
         let (report, host) = self.body.lend(|loan| {
             let host = Arc::new(RunHost {
                 desk: ExarchDesk {
@@ -89,22 +108,33 @@ impl Agent {
             );
             (report, host)
         });
-        // The worker probe is legal only at a run boundary, i.e. now.
-        let lost = |cause| EngineLost::running(&cause, self.run_dir()).to_string();
-        let (mut text, failed) = match report {
-            Ok(Report::Ran(ran)) => match self.engine().read(|transport| transport.workers()) {
-                Ok(workers) => {
-                    let result = shell_eval::report::tool_result(
-                        ran,
-                        &host.apply.births(),
-                        host.desk.call.audit().as_deref(),
-                        &workers,
-                        timeout_secs,
-                    );
-                    (render(&result), result.exit != 0)
+        if report.is_ok() {
+            self.losses = 0;
+        }
+        let audit = host.desk.call.audit();
+        let (text, failed) = match report {
+            Ok(Report::Ran(ran)) => {
+                // The worker probe is legal only at a run boundary, i.e. now.
+                let (workers, lost) = match engine.read(|t| t.workers()) {
+                    Ok(workers) => (workers, None),
+                    Err(cause) => (Vec::new(), Some(cause)),
+                };
+                let result = shell_eval::report::tool_result(
+                    ran,
+                    &host.apply.births(),
+                    audit.as_deref(),
+                    &workers,
+                    timeout_secs,
+                );
+                let mut text = render(&result);
+                if let Some(cause) = lost {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&self.replaced(&cause, EngineLost::replaced_at_rest));
                 }
-                Err(cause) => (lost(cause), true),
-            },
+                (text, result.exit != 0)
+            }
             Ok(Report::Static {
                 rendered, trail, ..
             }) => {
@@ -120,18 +150,25 @@ impl Agent {
                     true,
                 )
             }
-            Ok(Report::Faulted { rendered, .. }) => (
-                shell_eval::report::fault(&rendered, host.desk.call.audit().as_deref()),
-                true,
-            ),
-            Err(cause) => (lost(cause), true),
+            Ok(Report::Faulted { rendered, .. }) => {
+                (shell_eval::report::fault(&rendered, audit.as_deref()), true)
+            }
+            Err(DispatchLoss::NotSent(cause)) => {
+                (self.replaced(&cause, EngineLost::replaced_before_run), true)
+            }
+            Err(DispatchLoss::InFlight(cause)) => {
+                let notice = self.replaced(&cause, EngineLost::replaced_mid_run);
+                let text = match audit {
+                    Some(audit) => format!("{notice}\n{audit}"),
+                    None => notice,
+                };
+                (text, true)
+            }
         };
-        if let Some(turn) = turn {
-            let _ = write!(text, "\nTURN: {turn}");
-        }
-        Evaluated { text, failed }
+        finish_evaluated(text, failed, turn)
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;

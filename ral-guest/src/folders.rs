@@ -122,12 +122,14 @@ pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &Mark) -> Result<(), Ref
     }
 }
 
-/// `freeze` runs under the fleet lock and is `None` once the machine is stopping.
+/// `freeze` runs under the fleet lock and is `None` once the machine is stopping; `thaw` resumes
+/// admission only once the engines have thawed.
 pub(crate) fn unmount(
     shared: &mut Shared,
     name: &FolderName,
     survivors: Survivors,
     freeze: impl FnOnce() -> Option<io::Result<()>>,
+    thaw: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), Refusal> {
     if !shared.contains(name) {
         return Err(Refusal::Failed(format!(
@@ -138,7 +140,7 @@ pub(crate) fn unmount(
     let view = view(name);
     flush(&view)
         .map_err(|err| Refusal::Failed(format!("could not flush the folder to the host: {err}")))?;
-    frozen(freeze, |since| {
+    frozen(freeze, thaw, |since| {
         match survivors {
             Survivors::Spare => {}
             Survivors::Stop => maintenance::stop_survivors().map_err(Refusal::Failed)?,
@@ -180,6 +182,7 @@ pub(crate) fn unmount(
 /// Runs `work` with every engine frozen and thaws on every path; a failed thaw is `InDoubt`.
 fn frozen(
     freeze: impl FnOnce() -> Option<io::Result<()>>,
+    thaw: impl FnOnce() -> Result<(), String>,
     work: impl FnOnce(Instant) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let outcome = match freeze() {
@@ -198,7 +201,7 @@ fn frozen(
                 .and_then(|()| work(since))
         }
     };
-    maintenance::thaw().map_err(Refusal::InDoubt)?;
+    thaw().map_err(Refusal::InDoubt)?;
     outcome
 }
 

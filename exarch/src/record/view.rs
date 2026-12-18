@@ -753,6 +753,12 @@ impl<S: Default> Blocks<S> {
             Forensic::EngineSevered { cause } => self.open(BlockKind::SystemNote {
                 text: format!("the ral engine was lost ({}): {cause}", cause.code()),
             }),
+            Forensic::EngineReplacing { cause } => self.open(BlockKind::SystemNote {
+                text: format!(
+                    "the ral engine was lost ({}): {cause} — replacing",
+                    cause.code()
+                ),
+            }),
             Forensic::TeardownFailed { failure } => self.open(BlockKind::Error {
                 text: failure.clone(),
             }),

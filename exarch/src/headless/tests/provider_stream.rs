@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::{Admission, LaunchConfig, RootEngine};
+use crate::agent::{Admission, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, Scratch};
 use crate::provider::{Billing, Bureau, Pool, Toolset};
 use crate::record::{View, context};
@@ -246,14 +246,13 @@ fn config(run_dir: OwnDir) -> LaunchConfig {
         disk_warn_bytes: None,
         fuel: 0,
         search: false,
-        factory: None,
         bureau: Arc::new(Bureau::scripted([])),
         roles: crate::provider::roles::Roles::default(),
     }
 }
 
-fn engine(scratch: Arc<Scratch>) -> RootEngine {
-    RootEngine::Identity {
+fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
+    LaunchEngine::Identity {
         scratch,
         cwd: ral_core::host::cwd().unwrap(),
         grants: ral_core::authority::policy::GrantStack::default(),

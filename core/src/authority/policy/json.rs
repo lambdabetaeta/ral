@@ -2,7 +2,9 @@
 
 use super::exec::{ExecAllow, ExecDeny, Veto};
 use super::fs::{FsLayer, FsWire};
-use super::lattice::{EditorVerb, Extent, Gpu, GrantLayer, GrantPath, GrantStack, Net, ShellVerb};
+use super::lattice::{
+    EditorVerb, Extent, Gpu, GrantLayer, GrantPath, GrantStack, Meet, Net, ShellVerb,
+};
 use super::table::Table;
 use crate::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, decode_structural, serialize_structural,
@@ -15,7 +17,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct RawGrantStack(Vec<RawGrantLayer>);
+pub(crate) struct RawGrantStack(Vec<Vec<RawGrantLayer>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,14 +282,24 @@ impl RawGrantStack {
         self.0
             .into_iter()
             .enumerate()
-            .map(|(i, l)| l.validate().map_err(|e| e.index(i.into())))
-            .collect::<Result<Vec<_>, _>>()
-            .map(GrantStack)
+            .try_fold(GrantStack::default(), |stack, (i, chain)| {
+                let layers = chain
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, l)| l.validate().map_err(|e| e.index(j.into()).index(i.into())))
+                    .collect::<Result<_, _>>()?;
+                Ok(stack.meet(GrantStack::of_chain(layers)))
+            })
     }
 }
 impl From<&GrantStack> for RawGrantStack {
     fn from(value: &GrantStack) -> Self {
-        Self(value.layers().map(Into::into).collect())
+        Self(
+            value
+                .chains()
+                .map(|chain| chain.iter().map(Into::into).collect())
+                .collect(),
+        )
     }
 }
 impl JsonDecode for GrantStack {
@@ -307,14 +319,14 @@ mod tests {
     use crate::data::json;
 
     fn layer(fs: RawFsLayer) -> RawGrantStack {
-        RawGrantStack(vec![RawGrantLayer {
+        RawGrantStack(vec![vec![RawGrantLayer {
             exec: None,
             fs: Some(fs),
             net: None,
             gpu: None,
             editor: None,
             shell: None,
-        }])
+        }]])
     }
 
     fn walked(p: &str) -> GrantPath<Extent> {
@@ -324,9 +336,10 @@ mod tests {
 
     #[test]
     fn a_grant_stack_round_trips() {
+        use super::super::lattice::Meet as _;
         let nowhere = crate::test_helper::Tree::nowhere();
         let secret = FrozenPath::from_surface(&nowhere.at("/both/secret"));
-        let populated = GrantStack(vec![GrantLayer {
+        let populated = GrantStack::of_chain(vec![GrantLayer {
             fs: Some(FsLayer::new(
                 [walked("/read-only"), walked("/both")],
                 [walked("/both")],
@@ -334,7 +347,18 @@ mod tests {
             )),
             ..GrantLayer::root()
         }]);
-        for stack in [GrantStack::root(), populated] {
+        let multi_chain = populated
+            .clone()
+            .meet(GrantStack::of_chain(vec![GrantLayer {
+                net: Some(Net::Offline),
+                ..GrantLayer::root()
+            }]));
+        for stack in [
+            GrantStack::default(),
+            GrantStack::root(),
+            populated,
+            multi_chain,
+        ] {
             assert_eq!(
                 json::from_slice::<GrantStack>(&json::to_vec(&stack).unwrap()).unwrap(),
                 stack
@@ -351,7 +375,7 @@ mod tests {
             denies: vec![],
         }))
         .unwrap();
-        let written = GrantStack(vec![GrantLayer {
+        let written = GrantStack::of_chain(vec![GrantLayer {
             fs: Some(FsLayer::new([], [prefix], [])),
             ..GrantLayer::root()
         }]);
@@ -377,6 +401,7 @@ mod tests {
             failure.path,
             vec![
                 crate::fact::DataStep::Index(0usize.into()),
+                crate::fact::DataStep::Index(0usize.into()),
                 crate::fact::DataStep::Field("fs".into()),
                 crate::fact::DataStep::Field("write".into()),
                 crate::fact::DataStep::Index(0usize.into()),
@@ -394,9 +419,9 @@ mod tests {
     #[test]
     fn an_unknown_field_is_refused_on_a_layer_and_on_each_axis() {
         for unknown in [
-            &br#"[{"unknown":true}]"#[..],
-            br#"[{"exec":{"allows":[],"denies":[],"unknown":true}}]"#,
-            br#"[{"fs":{"read":[],"write":[],"denies":[],"unknown":true}}]"#,
+            &br#"[[{"unknown":true}]]"#[..],
+            br#"[[{"exec":{"allows":[],"denies":[],"unknown":true}}]]"#,
+            br#"[[{"fs":{"read":[],"write":[],"denies":[],"unknown":true}}]]"#,
         ] {
             assert!(
                 matches!(
@@ -417,7 +442,7 @@ mod tests {
 
     #[test]
     fn raw_grant_stack_validates_nested_paths_with_the_logical_field_path() {
-        let raw = RawGrantStack(vec![RawGrantLayer {
+        let raw = RawGrantStack(vec![vec![RawGrantLayer {
             exec: Some(RawTable {
                 allows: vec![RawExecAllow::File {
                     written: FrozenPath::from_surface("relative"),
@@ -431,11 +456,12 @@ mod tests {
             gpu: None,
             editor: None,
             shell: None,
-        }]);
+        }]]);
         let failure = raw.validate().unwrap_err();
         assert_eq!(
             failure.path,
             vec![
+                crate::fact::DataStep::Index(0usize.into()),
                 crate::fact::DataStep::Index(0usize.into()),
                 crate::fact::DataStep::Field("exec".into()),
                 crate::fact::DataStep::Field("allows".into()),
@@ -452,12 +478,12 @@ mod tests {
 
     #[test]
     fn raw_grant_stack_accepts_positional_layers_and_refuses_duplicate_fields() {
-        let positional = br"[[null,null,null,null,null,null]]";
+        let positional = br"[[[null,null,null,null,null,null]]]";
         assert_eq!(
             json::from_slice::<GrantStack>(positional).unwrap(),
             GrantStack::root()
         );
-        let duplicate = br#"[{"exec":null,"exec":null}]"#;
+        let duplicate = br#"[[{"exec":null,"exec":null}]]"#;
         assert!(matches!(
             json::from_slice::<GrantStack>(duplicate),
             Err(crate::fact::JsonInputFailure::Decode(

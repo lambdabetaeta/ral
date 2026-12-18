@@ -1,35 +1,36 @@
-//! Construction, in-place rebuilding, and owner teardown.
+//! Construction, founding, resumption, and owner teardown.
+
+mod lifecycle;
 
 use crate::agent::EngineLost;
 #[cfg(test)]
 use crate::agent::SPAWN_FUEL;
-use crate::agent::engine::Engine;
-use crate::agent::factory::Factory;
+use crate::agent::engine::{Engine, UninstalledEngine, uncertified_unused};
+use crate::agent::factory::{Dialled, Factory};
 #[cfg(test)]
 use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::fleet::{Fleet, Launch, Name, Recipe};
 use crate::agent::handle::Shared;
 use crate::agent::index::BuiltinIndex;
 use crate::agent::loan::Loanable;
+use crate::agent::location::{self, BootFailure, Location};
 use crate::agent::nursery::Nursery;
-use crate::agent::{Admission, Agent, AgentHandle, Body, Readings, RebindMode, RebindOutcome};
+use crate::agent::{Admission, Agent, AgentHandle, Body, EngineState, Readings};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
-use crate::bus::{AgentMailbox, Emitter};
+use crate::bus::AgentMailbox;
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
 use crate::record::Opening;
 use crate::record::{AgentId, AgentLog, Inherited, Mail, Model, Resumed, Schedules, Selected};
 use crate::shell_eval::builtins;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::{Severed, WireTransport};
+use ral_core::carrier::Severed;
 use ral_core::engine::EngineInstaller;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, GuestPath};
 use ral_core::process::ScopeNode;
-use ral_core::protocol::channel::{Liveness, WireStream};
-use ral_core::protocol::{Attach, EngineSpec, Root};
-use ral_core::sync::LockExt;
+use ral_core::protocol::{Attach, EngineSpec, Origin, SealedGrants};
 use std::{
     collections::BTreeMap,
     io,
@@ -50,20 +51,23 @@ fn seed_id_counter(sessions_root: &OwnDir) -> io::Result<()> {
     }
     Ok(())
 }
-/// `why` a rebind gave up on `fresh`, which never became the agent's engine,
-/// with any failure to certify its teardown.
-fn abandon(fresh: &Engine, why: String) -> String {
-    match fresh.end() {
-        Ok(()) => why,
-        Err(lost) => format!("{why}; the unused new shell could not be confirmed stopped: {lost}"),
-    }
-}
-fn with_teardown_failures(error: io::Error, failures: &[String]) -> io::Error {
+fn with_teardown_failures(
+    error: io::Error,
+    failures: impl IntoIterator<Item = String>,
+) -> io::Error {
+    let failures: Vec<_> = failures.into_iter().collect();
     if failures.is_empty() {
         error
     } else {
         io::Error::other(format!("{error}\n{}", failures.join("\n")))
     }
+}
+/// A boot refused before any session could start, as a front-end hears it.
+fn unstarted(BootFailure { cause, uncertified }: BootFailure, run_dir: &OwnDir) -> io::Error {
+    with_teardown_failures(
+        io::Error::other(EngineLost::starting(&cause.severance(), run_dir)),
+        uncertified.map(|why| uncertified_unused(&why)),
+    )
 }
 pub(crate) const FIRST_NAME: &str = "main";
 const RESUME_NOTE: &str = "session resumed from disk; the shell is fresh: bindings, workers, and \
@@ -111,6 +115,7 @@ impl Parent<'_> {
         }
     }
 }
+
 #[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub struct LaunchConfig {
     pub system: String,
@@ -125,13 +130,13 @@ pub struct LaunchConfig {
     pub disk_warn_bytes: Option<u64>,
     pub fuel: u32,
     pub search: bool,
-    pub factory: Option<Arc<dyn Factory>>,
     pub bureau: Arc<crate::provider::Bureau>,
     pub roles: crate::provider::roles::Roles,
 }
+
 #[cfg(any(test, feature = "test-util"))]
 impl LaunchConfig {
-    /// A gated root without tools, spawn fuel or engine factory, logging under `run_dir`.
+    /// A gated root without tools or spawn fuel, logging under `run_dir`.
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
@@ -147,67 +152,88 @@ impl LaunchConfig {
             disk_warn_bytes: None,
             fuel: 0,
             search: false,
-            factory: None,
             bureau: Arc::new(crate::provider::Bureau::scripted([])),
             roles: crate::provider::roles::Roles::default(),
         }
     }
 }
-/// Where a root's ral engine runs.
-pub enum RootEngine {
+
+/// Where a fleet's ral engines run and how they are made.
+pub enum LaunchEngine {
     Identity {
         scratch: Arc<Scratch>,
         cwd: CwdPath,
         grants: GrantStack,
         terminal: ral_core::io::terminal::TerminalState,
     },
-    Wire(WireRoot),
+    Wire(WireLaunch),
 }
 
-/// A wire engine's control stream and attach, made by [`RootEngine::guest`]:
-/// its ceiling crosses unresolved in `Root::config`, never as grants resolved
-/// on this host, whose objects the engine's host may not have.
-pub struct WireRoot {
-    transport: Box<WireTransport>,
-    attach: Attach,
+/// A wire fleet's pre-dialled first engine, factory for subsequent engines,
+/// spec, and launch recipe.
+pub struct WireLaunch {
+    pub first: Dialled,
+    pub factory: Arc<dyn Factory>,
+    pub spec: EngineSpec,
+    pub recipe: ral_core::protocol::Recipe,
 }
 
-impl RootEngine {
-    /// A guest engine's control stream, its scratch named by `SCRATCH_VAR`,
-    /// and `ceiling`, the grant value its recipe resolves where it runs.
-    ///
-    /// # Errors
-    /// Refuses a control stream that cannot be adopted.
+impl LaunchEngine {
+    /// Reap a wire launch's pre-dialled engine, unused: the line for an end
+    /// that could not be certified.
+    fn discard(self) -> Option<String> {
+        match self {
+            Self::Identity { .. } => None,
+            Self::Wire(wire) => wire
+                .first
+                .reaper
+                .reap()
+                .err()
+                .map(|why| uncertified_unused(&why)),
+        }
+    }
+
+    /// A guest machine's first dialled engine and factory, its scratch named by
+    /// `SCRATCH_VAR`, and `ceiling`, the grant value its recipe resolves where it runs.
+    #[must_use]
     pub fn guest(
-        stream: WireStream,
+        first: Dialled,
+        factory: Arc<dyn Factory>,
         cwd: GuestPath,
         scratch: &GuestPath,
         ceiling: impl Into<ral_core::data::FOValue>,
-    ) -> Result<Self, String> {
-        let transport = WireTransport::adopt(stream, Liveness::default())
-            .map_err(|e| format!("could not take control of the machine: {e}"))?;
-        let root = Root::new(EnginePath::Guest(cwd))
+    ) -> Self {
+        let spec = EngineSpec::new(
+            builtins::INSTALLER_TAG,
+            EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
+        );
+        let recipe = ral_core::protocol::Recipe::new(EnginePath::Guest(cwd))
             .with_env(guest_scratch_env(scratch))
             .with_config(ceiling.into());
-        let attach = Attach::root(
-            EngineSpec::new(
-                builtins::INSTALLER_TAG,
-                EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
-            ),
-            root,
-        );
-        Ok(Self::Wire(WireRoot {
-            transport: Box::new(transport),
-            attach,
-        }))
+        Self::Wire(WireLaunch {
+            first,
+            factory,
+            spec,
+            recipe,
+        })
     }
 }
+
 impl Fleet {
     pub(crate) fn found(
         cfg: LaunchConfig,
-        root_engine: RootEngine,
+        launch_engine: LaunchEngine,
         installers: &'static [EngineInstaller],
-    ) -> io::Result<(Arc<Self>, Engine)> {
+    ) -> io::Result<(Arc<Self>, UninstalledEngine)> {
+        Self::found_under(cfg, launch_engine, installers, SealedGrants::default())
+    }
+
+    pub(crate) fn found_under(
+        cfg: LaunchConfig,
+        launch_engine: LaunchEngine,
+        installers: &'static [EngineInstaller],
+        first_under: SealedGrants,
+    ) -> io::Result<(Arc<Self>, UninstalledEngine)> {
         let LaunchConfig {
             system,
             run_dir,
@@ -221,39 +247,64 @@ impl Fleet {
             disk_warn_bytes,
             fuel,
             search,
-            factory,
             bureau,
             roles,
         } = cfg;
-        if matches!(&root_engine, RootEngine::Wire(_)) && fuel > 0 && factory.is_none() {
-            return Err(io::Error::other(
-                "a wire root with spawn fuel needs an engine factory to make helper engines with: pass one via LaunchConfig::factory, or build this root with fuel: 0",
-            ));
-        }
-        let sessions_root = run_dir.make_dir("sessions")?;
-        run_dir.sync()?;
+        let sessions_root = match run_dir.make_dir("sessions").and_then(|dir| {
+            run_dir.sync()?;
+            Ok(dir)
+        }) {
+            Ok(dir) => dir,
+            Err(err) => return Err(with_teardown_failures(err.into(), launch_engine.discard())),
+        };
         let lost = |s: Severed| io::Error::other(EngineLost::starting(&s, &run_dir));
-        let engine = match root_engine {
-            RootEngine::Identity {
+        let founding = |recipe: &ral_core::protocol::Recipe| {
+            recipe.clone().with_under(first_under).with_console(true)
+        };
+        let (location, engine_recipe, booted) = match launch_engine {
+            LaunchEngine::Identity {
                 scratch,
                 cwd,
                 grants,
                 terminal,
-            } => Engine::root(installers, cwd, grants, terminal, scratch).map_err(lost)?,
-            RootEngine::Wire(WireRoot { transport, attach }) => {
-                Engine::wire(*transport, attach).map_err(lost)?
+            } => {
+                let location = Location::identity(installers, terminal, Arc::clone(&scratch))
+                    .map_err(|cause| unstarted(cause.into(), &run_dir))?;
+                let recipe = ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                    .with_env(scratch.env().clone())
+                    .with_grants(grants);
+                let booted = location.make(Origin::Recipe(founding(&recipe)));
+                (location, recipe, booted)
+            }
+            LaunchEngine::Wire(WireLaunch {
+                first,
+                factory,
+                spec,
+                recipe,
+            }) => {
+                let booted =
+                    location::attach(first, Attach::recipe(spec.clone(), founding(&recipe)));
+                (Location::Wire { spec, factory }, recipe, booted)
             }
         };
-        let index = BuiltinIndex::resolve(engine.read(|t| t.builtin_names()).map_err(lost)?);
-        let scratch: Arc<str> = engine
-            .read(|t| t.env_var(SCRATCH_VAR))
-            .map_err(lost)?
-            .ok_or_else(|| {
-                io::Error::other(format!(
-                    "the engine has no {SCRATCH_VAR} environment variable"
-                ))
-            })?
-            .into();
+        let engine = booted.map_err(|failure| unstarted(failure, &run_dir))?;
+        let names = match engine.read(|t| t.builtin_names()) {
+            Ok(names) => names,
+            Err(s) => return Err(with_teardown_failures(lost(s), engine.discard())),
+        };
+        let index = BuiltinIndex::resolve(names);
+        let scratch: Arc<str> = match engine.read(|t| t.env_var(SCRATCH_VAR)) {
+            Ok(Some(value)) => value.into(),
+            Ok(None) => {
+                return Err(with_teardown_failures(
+                    io::Error::other(format!(
+                        "the engine has no {SCRATCH_VAR} environment variable"
+                    )),
+                    engine.discard(),
+                ));
+            }
+            Err(s) => return Err(with_teardown_failures(lost(s), engine.discard())),
+        };
         let fleet = Self::new(Launch {
             returns,
             admission,
@@ -263,13 +314,13 @@ impl Fleet {
             tools,
             max_tokens,
             disk_warn_bytes,
-            factory,
+            location,
             bureau,
             roles,
             scratch,
             recipe: Mutex::new(Recipe {
                 template: system.into(),
-                rebirth: engine.rebirth(),
+                engine: engine_recipe,
             }),
             index,
             fuel,
@@ -282,6 +333,7 @@ impl Fleet {
         Ok((fleet, engine))
     }
 }
+
 impl Agent {
     #[allow(
         clippy::too_many_arguments,
@@ -305,7 +357,6 @@ impl Agent {
             ..
         } = terms;
         log.record_emitter().bind(home.clone());
-        engine.transport().bind(home.clone());
         let mailbox = AgentMailbox::new(
             log.id(),
             home,
@@ -342,18 +393,22 @@ impl Agent {
                 schedules: crate::schedule::ScheduleRegistry::new(),
                 readings,
             }),
-            engine: Some(engine),
-            generation: 0,
+            state: EngineState::Live {
+                engine,
+                generation: 0,
+            },
+            losses: 0,
             fleet,
             _name: name,
         }
     }
+
     /// A new agent under `parent`, in a fresh log, its prompt rendered from `template`.
     pub(crate) fn born(
         fleet: &Arc<Fleet>,
         parent: Parent<'_>,
         name: Name,
-        engine: Engine,
+        engine: UninstalledEngine,
         template: &str,
         provider: Arc<Provider>,
         inherited: Option<Inherited>,
@@ -363,6 +418,13 @@ impl Agent {
         let parent = terms.parent.as_ref().map(AgentHandle::id);
         let returns = terms.returns;
         let log_name = name.name().to_string();
+        let grants = match engine.read(|t| t.grant_stack()) {
+            Ok(grants) => grants,
+            Err(lost) => {
+                return Err(crate::agent::engine::failure(EngineStep::Starting, &lost)
+                    .with_hints(engine.discard()));
+            }
+        };
         Self::hatch(
             fleet,
             terms,
@@ -381,6 +443,7 @@ impl Agent {
                         selected,
                         system,
                         inherited,
+                        grants,
                     },
                 )
                 .map_err(|error| {
@@ -391,47 +454,62 @@ impl Agent {
             },
         )
     }
+
     /// Reopen the human's children not closed with `/close`, with fresh engines.
     ///
     /// # Errors
     /// Refuses chat, wire engines, missing sessions, or failed construction.
     pub(crate) fn resume(
         cfg: LaunchConfig,
-        engine: RootEngine,
+        engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Vec<(Self, Resumed)>> {
-        if cfg.tools.is_empty() {
-            return Err(io::Error::other(
-                "cannot resume a chat session: chat keeps no resumable harness history",
-            ));
-        }
-        if matches!(engine, RootEngine::Wire(_)) {
-            return Err(io::Error::other(
+        let refusal = if cfg.tools.is_empty() {
+            Some("cannot resume a chat session: chat keeps no resumable harness history")
+        } else if matches!(engine, LaunchEngine::Wire(_)) {
+            Some(
                 "--resume is unavailable for a wire engine: the engine process is gone; resume an identity session instead",
+            )
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err(with_teardown_failures(
+                io::Error::other(refusal),
+                engine.discard(),
             ));
         }
         let sessions_root = cfg.run_dir.dir("sessions")?;
         seed_id_counter(&sessions_root)?;
         let mut live = AgentLog::human_children(&sessions_root)?.into_iter();
-        let Some(first) = live.next() else {
+        let Some((first_id, first_name, first_grants)) = live.next() else {
             return Err(io::Error::other(format!(
                 "cannot resume {}: no session is open there; were they all closed with /close?",
                 cfg.run_dir
             )));
         };
-        let (fleet, first_engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
+        let (fleet, first_engine) =
+            Fleet::found_under(cfg, engine, &crate::INSTALLERS, first_grants.clone())?;
         let recipe = fleet.launch.recipe();
         let mut founding = Some(first_engine);
         let mut roots: Vec<(Self, Resumed)> = Vec::new();
-        for (id, name) in std::iter::once(first).chain(live) {
+        for (id, name, grants) in std::iter::once((first_id, first_name, first_grants)).chain(live)
+        {
             let reopened = (|| {
                 let name = fleet
                     .registry
                     .name(&name)
                     .map_err(|why| io::Error::other(why.to_string()))?;
-                let engine = founding
-                    .take()
-                    .map_or_else(|| recipe.boot(fleet.launch.run_dir()), Ok)?;
+                let engine = match founding.take() {
+                    Some(engine) => engine,
+                    None => fleet
+                        .launch
+                        .location
+                        .make(Origin::Recipe(
+                            recipe.engine.clone().with_under(grants).with_console(true),
+                        ))
+                        .map_err(|failure| unstarted(failure, fleet.launch.run_dir()))?,
+                };
                 Self::reopen(&fleet, name, engine, &recipe.template, id, provider.clone())
             })();
             match reopened {
@@ -441,7 +519,7 @@ impl Agent {
                         .into_iter()
                         .flat_map(|(agent, _)| agent.discard())
                         .collect();
-                    return Err(with_teardown_failures(error, &failures));
+                    return Err(with_teardown_failures(error, failures));
                 }
             }
         }
@@ -451,7 +529,7 @@ impl Agent {
     fn reopen(
         fleet: &Arc<Fleet>,
         name: Name,
-        engine: Engine,
+        engine: UninstalledEngine,
         template: &str,
         id: AgentId,
         provider: Arc<Provider>,
@@ -459,28 +537,37 @@ impl Agent {
         let launch = &fleet.launch;
         let terms = Parent::Human.terms(fleet);
         let returns = terms.returns;
-        let system = launch
-            .prompt_for(
-                template,
-                &engine,
-                name.name(),
-                terms.parent.as_ref(),
-                returns,
-                terms.fuel,
-            )
-            .map_err(|lost| io::Error::other(EngineLost::starting(&lost, launch.run_dir())))?;
-        let (log, mail, schedules, model) = AgentLog::reopen(
+        let system = match launch.prompt_for(
+            template,
+            &engine,
+            name.name(),
+            terms.parent.as_ref(),
+            returns,
+            terms.fuel,
+        ) {
+            Ok(system) => system,
+            Err(lost) => {
+                return Err(with_teardown_failures(
+                    io::Error::other(EngineLost::starting(&lost, launch.run_dir())),
+                    engine.discard(),
+                ));
+            }
+        };
+        let (log, mail, schedules, model) = match AgentLog::reopen(
             &launch.sessions_root,
             id,
             provider.selected(),
             returns,
             &system,
             crate::app::now_unix_ms(),
-        )?;
+        ) {
+            Ok(opened) => opened,
+            Err(err) => return Err(with_teardown_failures(err, engine.discard())),
+        };
         let resumed = log.resumed_summary();
         let mut agent = Self::assemble(
             name,
-            engine,
+            engine.into_installed(),
             log,
             (mail, schedules, model),
             terms,
@@ -494,36 +581,44 @@ impl Agent {
         {
             return Err(with_teardown_failures(
                 io::Error::other(error),
-                &agent.discard(),
+                agent.discard(),
             ));
         }
         Ok((agent, resumed))
     }
+
     fn hatch(
         fleet: &Arc<Fleet>,
         terms: Terms,
         name: Name,
-        engine: Engine,
+        engine: UninstalledEngine,
         template: &str,
         provider: Arc<Provider>,
         open: impl FnOnce(&OwnDir, &Selected, &str) -> Result<(AgentLog, Mail, Schedules, Model), Error>,
     ) -> Result<Self, Error> {
         let launch = &fleet.launch;
-        let system = launch
-            .prompt_for(
-                template,
-                &engine,
-                name.name(),
-                terms.parent.as_ref(),
-                terms.returns,
-                terms.fuel,
-            )
-            .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
+        let system = match launch.prompt_for(
+            template,
+            &engine,
+            name.name(),
+            terms.parent.as_ref(),
+            terms.returns,
+            terms.fuel,
+        ) {
+            Ok(system) => system,
+            Err(lost) => {
+                return Err(crate::agent::engine::failure(EngineStep::Starting, &lost)
+                    .with_hints(engine.discard()));
+            }
+        };
         let (log, mail, schedules, model) =
-            open(&launch.sessions_root, provider.selected(), &system)?;
+            match open(&launch.sessions_root, provider.selected(), &system) {
+                Ok(opened) => opened,
+                Err(err) => return Err(err.with_hints(engine.discard())),
+            };
         Ok(Self::assemble(
             name,
-            engine,
+            engine.into_installed(),
             log,
             (mail, schedules, model),
             terms,
@@ -531,139 +626,18 @@ impl Agent {
             fleet.clone(),
         ))
     }
-    fn swap_engine(&mut self, fresh: Engine) -> Engine {
-        fresh.inherit(self.engine());
-        let outgoing = self
-            .engine
-            .replace(fresh)
-            .expect("swap replaces a live engine");
-        self.generation += 1;
-        self.engine()
-            .install(&self.mailbox.address(), self.generation);
-        outgoing
-    }
 
-    /// Reboot this root's engine under `grants` and `cwd`, its prompt rendered
-    /// from `template` (else the launch's), and record that prompt before
-    /// anything is torn down: a refusal leaves the old engine in place.
-    pub(crate) fn rebind(
-        &mut self,
-        grants: GrantStack,
-        cwd: Option<CwdPath>,
-        template: Option<String>,
-        mode: RebindMode,
-    ) -> RebindOutcome {
-        if mode == RebindMode::SpareBusy {
-            let workers = match self.engine().read(|t| t.workers()) {
-                Ok(workers) => workers,
-                Err(lost) => {
-                    return RebindOutcome::Failed(format!(
-                        "could not ask the shell which commands are still running: {lost}"
-                    ));
-                }
-            };
-            let busy: Vec<_> = workers
-                .into_iter()
-                .map(|w| format!("worker {} ({})", w.id, w.title))
-                .chain(self.body.nursery.unjoined_names())
-                .collect();
-            if !busy.is_empty() {
-                return RebindOutcome::Busy { workers: busy };
-            }
-        }
-        let Some(rebirth) = self.engine().rebirth() else {
-            return RebindOutcome::Failed(
-                "this root's engine runs over a wire, not in this process, so it cannot be rebooted under new grants: Host-mode rebind needs an in-process engine"
-                    .into(),
-            );
-        };
-        let rebirth = rebirth.with_grants_and_cwd(grants, cwd);
-        let fresh = match rebirth.boot() {
-            Ok(fresh) => fresh,
-            Err(lost) => {
-                return RebindOutcome::Failed(format!(
-                    "could not start the shell under its new grants: {lost}"
-                ));
-            }
-        };
-        let launch = &self.fleet.launch;
-        let template = template.map_or_else(|| launch.recipe().template, Arc::from);
-        // Only a root is rebound (`Host::rebind_engine`), and a root returns as its launch says.
-        let system = match launch.prompt_for(
-            &template,
-            &fresh,
-            &self.handle.0.name,
-            self.handle.0.parent.as_ref(),
-            launch.returns,
-            self.handle.0.fuel,
-        ) {
-            Ok(system) => system,
-            Err(lost) => {
-                return RebindOutcome::Failed(abandon(
-                    &fresh,
-                    format!("the restarted shell could not report its grants: {lost}"),
-                ));
-            }
-        };
-        if let Err(why) = self.body.log.set_system(system) {
-            return RebindOutcome::LogRefused(abandon(&fresh, why.to_string()));
-        }
-        let mut teardown_failures = self.body.nursery.dismiss_all();
-        self.body.nursery = Nursery::default();
-        self.mailbox.clear_gone();
-        if let Err(lost) = self.swap_engine(fresh).end() {
-            teardown_failures.push(lost.to_string());
-        }
-        *self.fleet.launch.recipe.lock_ignore_poison() = Recipe {
-            template,
-            rebirth: Some(rebirth),
-        };
-        RebindOutcome::Rebound { teardown_failures }
-    }
-
-    pub(crate) fn clear(&mut self) -> Result<(), String> {
-        self.body
-            .log
-            .prepare_clear()
-            .map_err(|why| why.to_string())?;
-        let fresh = self.engine().prepare_rebirth()?;
-        let failures = self.body.nursery.dismiss_all();
-        self.body.failures.extend(failures);
-        self.body.nursery = Nursery::default();
-        if let Err(failure) = self.body.log.clear() {
-            self.body.retire_engine(&self.handle.0.name, &fresh);
-            return Err(failure.to_string());
-        }
-        let outgoing = self.swap_engine(fresh);
-        self.body.retire_engine(&self.handle.0.name, &outgoing);
-        self.body.pins.clear();
-        #[allow(
-            clippy::redundant_closure_for_method_calls,
-            reason = "the method item is not general enough for try_transact's higher-ranked lifetime"
-        )]
-        let cleared = self.mailbox.try_transact(|txn| txn.clear());
-        self.body.schedules.clear();
-        self.body.readings = self.body.readings.reborn();
-        cleared.map_err(|why| why.to_string())
-    }
-    pub(crate) fn rewind(&mut self, anchor: u64, emit: &Emitter) -> Result<(), String> {
-        self.couple(emit);
-        self.body
-            .log
-            .rewind(anchor)
-            .map_err(|error| error.to_string())?;
-        self.body.readings.nudges = self.body.readings.nudges.reborn();
-        Ok(())
-    }
     #[cfg(test)]
     pub(crate) fn seed(&self, prompt: String) {
         let _ = self.handle.steer(prompt, None);
     }
+
     #[cfg(test)]
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         self.fresh_child_named(&format!("fresh-{}", SEQ.fetch_add(1, Ordering::Relaxed)))
     }
+
     #[cfg(test)]
     pub(crate) fn fresh_child_named(&self, name: &str) -> Result<Self, String> {
         let name = self
@@ -672,9 +646,12 @@ impl Agent {
             .name(name)
             .map_err(|error| error.to_string())?;
         let recipe = self.fleet.launch.recipe();
-        let engine = recipe
-            .boot(self.fleet.launch.run_dir())
-            .map_err(|error| error.to_string())?;
+        let engine = self
+            .fleet
+            .launch
+            .location
+            .make(Origin::Recipe(recipe.engine.with_console(false)))
+            .map_err(|failure| Error::from(failure.cause).to_string())?;
         Self::born(
             &self.fleet,
             Parent::Agent(&self.handle, self.mailbox.home().child()),
@@ -686,12 +663,13 @@ impl Agent {
         )
         .map_err(|error| error.to_string())
     }
+
     /// # Errors
     /// Refuses an engine or session log that cannot be opened.
     #[cfg(test)]
     pub fn born_for_test(
         cfg: LaunchConfig,
-        engine: RootEngine,
+        engine: LaunchEngine,
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
         let (fleet, engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
@@ -711,28 +689,50 @@ impl Agent {
         )
         .map_err(io::Error::other)
     }
+
     /// # Errors
     /// Refuses chat, wire engines, missing sessions, or failed construction.
     #[cfg(test)]
     pub fn resume_for_test(
         cfg: LaunchConfig,
-        engine: RootEngine,
+        engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Vec<(Self, Resumed)>> {
         Self::resume(cfg, engine, provider)
     }
+
     /// # Errors
     /// Refuses a scratch directory or session log that cannot be created.
     #[cfg(test)]
     pub fn for_test(system: &str) -> io::Result<Self> {
         Self::for_test_with(TestLaunch::new(system))
     }
+
     /// # Errors
     /// Refuses a scratch directory or session log that cannot be created.
     /// # Panics
     /// If the test process has no cwd.
     #[cfg(test)]
     pub(crate) fn for_test_with(cfg: TestLaunch) -> io::Result<Self> {
+        Self::launched_for_test(cfg, None).map(|(agent, _scratch)| agent)
+    }
+
+    /// A trunk under `cfg` over `first`, replaced through `factory`; the
+    /// caller keeps the scratch while the trunk runs.
+    #[cfg(all(test, unix))]
+    pub(crate) fn wire_for_test(
+        cfg: TestLaunch,
+        first: Dialled,
+        factory: Arc<dyn Factory>,
+    ) -> (Self, Arc<Scratch>) {
+        Self::launched_for_test(cfg, Some((first, factory))).expect("a wire test trunk")
+    }
+
+    #[cfg(test)]
+    fn launched_for_test(
+        cfg: TestLaunch,
+        wire: Option<(Dialled, Arc<dyn Factory>)>,
+    ) -> io::Result<(Self, Arc<Scratch>)> {
         let TestLaunch {
             system,
             allow_schedule,
@@ -762,15 +762,25 @@ impl Agent {
             disk_warn_bytes,
             fuel,
             search,
-            factory: None,
             bureau: Arc::new(crate::provider::Bureau::scripted([])),
             roles: crate::provider::roles::Roles::default(),
         };
-        let engine = RootEngine::Identity {
-            scratch,
-            cwd: ral_core::host::cwd().expect("test process has a cwd"),
-            grants,
-            terminal: ral_core::io::terminal::TerminalState::default(),
+        let cwd = ral_core::host::cwd().expect("test process has a cwd");
+        let engine = match wire {
+            None => LaunchEngine::Identity {
+                scratch: Arc::clone(&scratch),
+                cwd,
+                grants,
+                terminal: ral_core::io::terminal::TerminalState::default(),
+            },
+            Some((first, factory)) => LaunchEngine::Wire(WireLaunch {
+                first,
+                factory,
+                spec: EngineSpec::new(installers[0].tag, EnginePath::Host(cwd.as_path().into())),
+                recipe: ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                    .with_env(scratch.env().clone())
+                    .with_grants(grants),
+            }),
         };
         let provider = Arc::new(Provider::scripted(
             "test-model",
@@ -791,9 +801,11 @@ impl Agent {
             provider,
             None,
         )
+        .map(|agent| (agent, scratch))
         .map_err(io::Error::other)
     }
 }
+
 #[cfg(test)]
 #[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub(crate) struct TestLaunch {

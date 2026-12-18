@@ -5,7 +5,7 @@ use crate::carrier::{Dispatching, dispatch_to_report};
 use crate::error::Error;
 use crate::path::EnginePath;
 use crate::process::CancelCause;
-use crate::protocol::{Ending, Ran, Report, Root};
+use crate::protocol::{Ending, Ran, Recipe, Report};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::Shell;
 
@@ -262,7 +262,8 @@ mod enquiry_tests {
         install_act(&mut runtime, "ask-desk", move |mooring, shell| {
             *asked.lock().unwrap() = Some(shell.enquire(mooring, FOValue::Int { value: 41 }));
         });
-        let mut shell = crate::Shell::root(runtime.into(), crate::test_helper::process_cwd());
+        let mut shell =
+            crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
         let desk: Desk = Arc::new(IdentityDesk {
             host: Arc::new(IncrementSeam),
             events: no_events(),
@@ -380,7 +381,7 @@ mod durability_tests {
             runtime.install_builtins(&PANIC_BUILTINS_ARR);
             Ok(runtime)
         },
-        |_, _| Ok(()),
+        |_, _| Ok(None),
     )];
 
     /// A panic is a reported ending; the rolled-back session remains usable.
@@ -431,7 +432,6 @@ mod durability_tests {
 
 // ── Teardown certification ───────────────────────────────────────
 mod teardown_tests {
-    use super::*;
     use crate::carrier::testkit::{BARE, boot};
 
     /// A held live ticket stands for a worker that ignores cancellation past
@@ -447,13 +447,7 @@ mod teardown_tests {
             engine.shell.session.workers.live_ticket()
         };
         for _ in 0..2 {
-            let Err(Severed::Faulted(cause)) = transport.end() else {
-                panic!("a worker outliving teardown must fault the end");
-            };
-            assert_eq!(
-                cause,
-                crate::fact::ConnectionFault::WorkersSurvived(1u64.into())
-            );
+            assert_eq!(transport.end(), Err(std::num::NonZeroUsize::MIN));
         }
         drop(ticket);
         assert_eq!(transport.end(), Ok(()));
@@ -475,13 +469,18 @@ mod probe_tests {
         boot(&BARE)
     }
 
+    /// The runtime a bare engine boots on.
+    fn bare_runtime() -> Arc<Runtime> {
+        Arc::new((BARE[0].runtime)(&attach(&BARE).engine).unwrap())
+    }
+
     /// A bare engine seated at `dir`.
     fn at(dir: &std::path::Path) -> IdentityTransport {
         boot_at(
             &BARE,
-            &Attach::root(
+            &Attach::recipe(
                 attach(&BARE).engine,
-                Root::new(EnginePath::Host(dir.to_path_buf())),
+                Recipe::new(EnginePath::Host(dir.to_path_buf())),
             ),
         )
     }
@@ -525,10 +524,7 @@ mod probe_tests {
     static GRANTED: [crate::engine::EngineInstaller; 1] = [crate::carrier::testkit::installer(
         "granted",
         |_| crate::HostSurface::default().runtime(crate::io::terminal::TerminalState::default()),
-        |_, shell| {
-            shell.context.grants.push(granted());
-            Ok(())
-        },
+        |_, _| Ok(Some(granted())),
     )];
 
     /// `Probe::Grants` answers the session's layers as their values, not the
@@ -546,13 +542,20 @@ mod probe_tests {
             shown.withholds_gpu,
             crate::authority::sandbox::WITHHOLDS_GPU
         );
+        assert!(
+            transport
+                .grant_stack()
+                .expect("grant_stack probe")
+                .is_empty(),
+            "installer ceiling is excluded from recorded grants"
+        );
     }
 
     #[test]
     fn env_var_reads_the_overlay() {
-        let attach = Attach::root(
+        let attach = Attach::recipe(
             attach(&BARE).engine,
-            Root::new(EnginePath::Host(std::env::temp_dir()))
+            Recipe::new(EnginePath::Host(std::env::temp_dir()))
                 .with_env(EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap()),
         );
         let transport = boot_at(&BARE, &attach);
@@ -662,7 +665,7 @@ mod probe_tests {
             Arc::new(()),
             None,
         );
-        assert_eq!(refused, Err(first));
+        assert_eq!(refused, Err(DispatchLoss::NotSent(first)));
     }
 
     /// A scoped drain polls rather than blocks, so a refused dispatch must say
@@ -681,24 +684,27 @@ mod probe_tests {
                 &(Arc::new(()) as Arc<dyn Host>),
                 Some(&within),
             ),
-            Err(cause)
+            Err(DispatchLoss::NotSent(cause))
         );
         assert!(transport.events().try_recv().is_none());
     }
 
-    /// A child is narrowed under the parent's own installer, which here has
-    /// no base lexicon.
+    /// A child is narrowed under the installer it is built with, which here
+    /// has no base lexicon.
     #[test]
-    fn a_child_is_narrowed_under_the_parent_installer() {
-        let transport = fresh();
+    fn a_child_is_narrowed_under_its_installer() {
+        let runtime = bare_runtime();
         let shell = crate::test_helper::core_shell();
         let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
-        let child = transport.child(&parent).expect("an inheriting child");
-        assert!(Arc::ptr_eq(&transport.runtime, &child.runtime));
-        let based = transport
-            .child(&shell.marshal(&SpawnGrant::Base("confined".into())).unwrap())
-            .err()
-            .expect("a bare engine has no base lexicon");
+        IdentityTransport::make(Arc::clone(&runtime), &BARE[0], &Origin::Child(parent))
+            .expect("an inheriting child");
+        let based = IdentityTransport::make(
+            runtime,
+            &BARE[0],
+            &Origin::Child(shell.marshal(&SpawnGrant::Base("confined".into())).unwrap()),
+        )
+        .err()
+        .expect("a bare engine has no base lexicon");
         assert_eq!(
             based.reason,
             crate::fact::Reason::State(Box::new(crate::fact::StateFailure::NoChildEngines))
@@ -709,7 +715,6 @@ mod probe_tests {
     fn identity_child_and_boot_read_the_same_parent() {
         use crate::shell::runtime::{HandlerEntry, Value, View};
 
-        let transport = fresh();
         let mut shell = crate::test_helper::core_shell();
         shell
             .run(Run::captured(
@@ -735,8 +740,17 @@ mod probe_tests {
         shell.context.args = vec!["first".into(), String::new()];
         shell.seed_cwd(crate::path::CwdPath::new(std::env::temp_dir()).unwrap());
         let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
-        let child = transport.child(&parent).unwrap();
-        let booted = Engine::boot(&BARE, &Attach::child(attach(&BARE).engine, parent)).unwrap();
+        let child =
+            IdentityTransport::make(bare_runtime(), &BARE[0], &Origin::Child(parent.clone()))
+                .unwrap();
+        let booted = Engine::boot(
+            &BARE,
+            &Attach {
+                engine: attach(&BARE).engine,
+                origin: Origin::Child(parent),
+            },
+        )
+        .unwrap();
         let identity = child.engine.lock();
         let (a, b) = (&identity.shell, &booted.shell);
 
@@ -801,14 +815,14 @@ mod typed_refusal_reports {
     static ASK: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
         "ask",
         crate::carrier::testkit::enquiring_runtime,
-        |_, _| Ok(()),
+        |_, _| Ok(None),
     )];
     static REFUSE: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
         "refuse",
         crate::carrier::testkit::enquiring_runtime,
-        |root, _| {
+        |recipe, _| {
             Err(host_error(
-                Reason::decode(&root.config).expect("fixture reason"),
+                Reason::decode(&recipe.config).expect("fixture reason"),
             ))
         },
     )];
@@ -825,10 +839,10 @@ mod typed_refusal_reports {
     fn every_identity_attach_refusal_family_has_the_wire_normalization() {
         for reason in reason_families() {
             let mut request = crate::carrier::testkit::attach(&REFUSE);
-            let crate::protocol::Origin::Root(root) = &mut request.origin else {
+            let crate::protocol::Origin::Recipe(recipe) = &mut request.origin else {
                 unreachable!()
             };
-            root.config = reason.clone().encode();
+            recipe.config = reason.clone().encode();
             let Err(Severed::Refused(wire)) = IdentityTransport::boot(&REFUSE, &request) else {
                 panic!("the installer refuses before evaluation");
             };

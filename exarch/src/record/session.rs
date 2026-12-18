@@ -25,6 +25,8 @@ use ral_core::fact::{IoOperation, IoSubject, Reason};
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
 use ral_core::path::Kind;
+use ral_core::protocol::SealedGrants;
+use std::path::Path;
 use std::{fmt, io};
 
 /// One line of one message that matched `` exarch-transcript `grep ``'s pattern.
@@ -112,6 +114,7 @@ pub struct Resumed {
 pub struct AgentLog {
     id: AgentId,
     dir: OwnDir,
+    grants: SealedGrants,
     #[cfg(test)]
     sessions_root: OwnDir,
     /// The directory a test's log has to itself, dropped with the log.
@@ -173,6 +176,7 @@ pub(crate) struct Opening<'a> {
     pub selected: &'a Selected,
     pub system: &'a str,
     pub inherited: Option<Inherited>,
+    pub grants: SealedGrants,
 }
 
 impl AgentLog {
@@ -217,6 +221,7 @@ impl AgentLog {
                 selected: &selected,
                 system: "",
                 inherited: None,
+                grants: SealedGrants::default(),
             },
         )?;
         Ok((
@@ -270,10 +275,12 @@ impl AgentLog {
                     ),
                 )
             })?;
+        let grants = started_grants(&dir, &record_path)?;
         let seam = crate::record::Emitter::append_to(&dir)?;
         let mut resumed = Self {
             id: session_id,
             dir,
+            grants,
             #[cfg(test)]
             sessions_root: sessions_root.clone(),
             #[cfg(test)]
@@ -336,7 +343,7 @@ impl AgentLog {
     /// The record seam this session authors through — a cheap clone whoever
     /// couples a live bus, records a display record, or feeds the chopper
     /// takes for themselves.
-    pub fn record_emitter(&self) -> crate::record::Emitter {
+    pub(crate) fn record_emitter(&self) -> crate::record::Emitter {
         self.seam.clone()
     }
 
@@ -346,6 +353,10 @@ impl AgentLog {
 
     pub fn id(&self) -> AgentId {
         self.id
+    }
+
+    pub fn grants(&self) -> &SealedGrants {
+        &self.grants
     }
 
     /// Every session directory under `sessions_root`, in id order.
@@ -366,13 +377,15 @@ impl AgentLog {
     }
 
     /// The human's children a resume reopens: sessions with no recorded parent
-    /// and no `SessionClosed`, in id order, with their recorded names.
+    /// and no `SessionClosed`, in id order, with their recorded names and grants.
     ///
     /// # Errors
     /// `sessions_root` exists but cannot be read, or a session's record
     /// cannot: one unreadable record is named rather than skipped, since
     /// skipping it would resume the others as if it had never been open.
-    pub fn human_children(sessions_root: &OwnDir) -> io::Result<Vec<(AgentId, String)>> {
+    pub fn human_children(
+        sessions_root: &OwnDir,
+    ) -> io::Result<Vec<(AgentId, String, SealedGrants)>> {
         Self::session_ids(sessions_root)?
             .into_iter()
             .filter_map(|id| {
@@ -386,7 +399,7 @@ impl AgentLog {
                         )
                     })
                     .transpose()
-                    .map(|name| name.map(|name| (id, name)))
+                    .map(|found| found.map(|(name, grants)| (id, name, grants)))
             })
             .collect()
     }
@@ -687,6 +700,7 @@ impl AgentLog {
         Ok(Self {
             id: session_id,
             dir,
+            grants: SealedGrants::default(),
             context: Context::new(session_id, sessions_root.clone()),
             #[cfg(test)]
             sessions_root: sessions_root.clone(),
@@ -707,8 +721,10 @@ impl AgentLog {
             selected,
             system,
             inherited,
+            grants,
         }: Opening<'_>,
     ) -> Result<(Mail, Schedules, Model), Error> {
+        self.grants = grants.clone();
         let folds = self
             .seam
             .begin(Started {
@@ -719,6 +735,7 @@ impl AgentLog {
                 selected: selected.clone(),
                 log_dir: self.dir.path().to_path_buf(),
                 at_unix_ms: crate::app::now_unix_ms(),
+                grants,
             })
             .map_err(|failure| recording_error(&failure))?;
         if let Some(Inherited { turns, evictions }) = inherited {
@@ -793,13 +810,30 @@ fn withdrawn_note(pending: &[&Post]) -> Forensic {
     }
 }
 
+fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<SealedGrants> {
+    let mut records = super::log::Log::read(dir.open(RECORD)?, record_path)?;
+    let Some(head) = records.next().transpose()? else {
+        return Err(io::Error::other(format!(
+            "cannot resume {}: no complete session records were found; is the file truncated?",
+            ral_core::path::shown(record_path)
+        )));
+    };
+    let Record::Control(Control::SessionStarted(started)) = head.value() else {
+        return Err(io::Error::other(format!(
+            "cannot resume {}: the first record is not SessionStarted",
+            ral_core::path::shown(record_path)
+        )));
+    };
+    Ok(started.grants.clone())
+}
+
 /// The name session `id`'s record was opened under if it heads a root and was
 /// never closed.  A directory with no record is no session, hence not live.
 ///
 /// # Errors
 /// The record exists but cannot be opened, or holds a line that is not a
 /// record.
-fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<String>> {
+fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<(String, SealedGrants)>> {
     let opened = sessions
         .dir(&id.to_string())
         .and_then(|session| session.open(RECORD).map(|file| (session, file)));
@@ -819,7 +853,10 @@ fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<String>> {
         };
     };
     let Record::Control(Control::SessionStarted(Started {
-        parent: None, name, ..
+        parent: None,
+        name,
+        grants,
+        ..
     })) = head.value()
     else {
         return Ok(None);
@@ -829,7 +866,7 @@ fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<String>> {
             return Ok(None);
         }
     }
-    Ok(Some(name.clone()))
+    Ok(Some((name.clone(), grants.clone())))
 }
 
 /// The four spellings a role crosses under, whether as a message's tag, a

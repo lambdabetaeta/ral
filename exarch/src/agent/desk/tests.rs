@@ -67,7 +67,6 @@ fn with_fleet_desk<R>(
                 handle: (*agent).clone(),
                 home: agent.mailbox.home(),
                 fleet: fleet.clone(),
-                kind: EngineKind::Identity(Arc::new(crate::boot::test_transport())),
                 emit,
                 acts: AtomicRefCell::new(Vec::new()),
             },
@@ -296,16 +295,14 @@ fn parent_by<R: Send + 'static>(
     source: &str,
     f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
 ) -> R {
-    let EngineKind::Identity(parent) = &desk.call.kind else {
-        panic!("this fixture dispatches an identity engine")
-    };
+    let parent = crate::boot::test_transport();
     let host = Arc::new(Capture {
         desk: desk.clone(),
         f: Mutex::new(Some(Box::new(f))),
         out: Mutex::default(),
     });
     let report = ral_core::carrier::dispatch_to_report(
-        &**parent,
+        &parent,
         ral_core::protocol::Run::captured(source, ral_core::source::SourceOrigin::named("<test>")),
         host.clone(),
         None,
@@ -447,15 +444,12 @@ mod wire;
 #[test]
 fn a_desk_dispatch_returns_its_state_and_retained_enquiries_answer_no_desk() {
     let mut agent = crate::agent::Agent::for_test("system").unwrap();
-    let EngineKind::Identity(transport) = agent.engine().kind() else {
-        panic!("the test dispatch runs in process")
-    };
+    let transport = Arc::clone(agent.engine().identity());
     let recorder = agent.recorder();
     let call = Call {
         handle: agent.handle(),
         home: agent.mailbox.home(),
         fleet: agent.fleet.clone(),
-        kind: agent.engine().kind(),
         emit: crate::bus::dummy_emitter().0,
         acts: AtomicRefCell::new(Vec::new()),
     };

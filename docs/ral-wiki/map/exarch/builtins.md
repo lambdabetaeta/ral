@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 403ba93c
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
 
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
   - skills: `skill-list`, `skill`.
 - Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_write`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
-- `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::engine_root`; `agent_library_docs` gives `help` their entries.
+- `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::engine_recipe`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`. A verb decodes the model's argument as a `Request`, enquires through the mooring's desk, and admits the answer only in the shape `Request::owed` names. `exarch-agents`, `exarch-pins` and `exarch-transcript` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
 - `enquiry.rs`: the one vocabulary both sides speak: `Request` has five classes, each a `Family` with its tags, and a `Datum` codec decodes strictly by key. The builtin decodes so the model sees the decoder's message, and the desk decodes again because a guest may send anything.
 - The desk that answers the verbs is on [[map/exarch/tools|tools]]. The behaviour behind them: [[design/agents|agents]], [[design/pins|pins]], [[design/context|context]], [[internals/context-fold|context-fold]].

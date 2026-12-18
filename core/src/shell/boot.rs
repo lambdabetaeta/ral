@@ -85,7 +85,7 @@ impl BakedPrelude {
             TerminalState::default(),
             Source::Empty,
         ));
-        let mut shell = Shell::root(runtime.into(), cwd);
+        let mut shell = Shell::fresh(runtime.into(), cwd, false);
         let ran = run_phrases(
             self.comp(),
             Env::new(),
@@ -278,7 +278,7 @@ impl HostSurface {
     /// # Panics
     /// Panics if a name here collides with a core builtin or repeats.
     pub fn shell(&self, terminal: TerminalState, cwd: CwdPath) -> Result<Shell, Error> {
-        Ok(Shell::root(self.runtime(terminal)?.into(), cwd))
+        Ok(Shell::fresh(self.runtime(terminal)?.into(), cwd, true))
     }
 }
 
@@ -321,7 +321,7 @@ pub fn boot_shell(
     surface: &HostSurface,
     cwd: CwdPath,
 ) -> Result<Shell, Error> {
-    let mut shell = Shell::root(boot_runtime(terminal, prelude, surface)?.into(), cwd);
+    let mut shell = Shell::fresh(boot_runtime(terminal, prelude, surface)?.into(), cwd, true);
     seed_host_env(&mut shell);
     Ok(shell)
 }

@@ -61,21 +61,21 @@ pub(crate) fn engine_at(
     }
     #[allow(
         clippy::unnecessary_wraps,
-        reason = "must match EngineInstaller::root's signature, which can genuinely refuse"
+        reason = "must match EngineInstaller::recipe's signature, which can genuinely refuse"
     )]
-    fn dressed_root(
-        _: &ral_core::protocol::Root,
+    fn dressed_recipe(
+        _: &ral_core::protocol::Recipe,
         shell: &mut ral_core::Shell,
-    ) -> Result<(), ral_core::error::Error> {
+    ) -> Result<Option<ral_core::authority::policy::GrantLayer>, ral_core::error::Error> {
         if let Some(dress) = DRESS.take() {
             dress(shell);
         }
-        Ok(())
+        Ok(None)
     }
     static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
         tag: TEST_TAG,
         runtime: test_runtime,
-        root: dressed_root,
+        recipe: dressed_recipe,
         narrow: |_, _| {
             Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
                 Box::new(ral_core::fact::StateFailure::NoChildEngines),

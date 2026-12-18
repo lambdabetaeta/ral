@@ -299,17 +299,9 @@ impl Baseline {
     }
 }
 
-/// The stack's table for `op`: each opining layer's allowances for `op` and
-/// its exclusions, met; for `Read`, each layer also joined with the run places
-/// of the exec meet over it and the layers beneath it (no layer makes anything
-/// readable for those beneath it), then with the [`Baseline`], which only an
-/// exclusion removes.  `None` exactly when no layer held an `fs` opinion, so
-/// the guard is unrestricted and the projection needs no fs rules; a layer
-/// that opined and admitted nothing withholds support beyond the baseline.
-pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Option<FsRules> {
-    let layers: Vec<&GrantLayer> = grants.layers().collect();
-    let last = layers.iter().rposition(|l| l.fs().is_some())?;
-    let met = layers[..=last]
+fn chain_region(chain: &[GrantLayer], op: FsOp) -> Option<FsRules> {
+    let last = chain.iter().rposition(|l| l.fs().is_some())?;
+    chain[..=last]
         .iter()
         .scan(None::<ExecRules>, |run, layer| {
             if let Some(exec) = layer.exec().cloned() {
@@ -329,6 +321,20 @@ pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Opti
             }))
         })
         .flatten()
+        .reduce(Meet::meet)
+}
+
+/// The stack's table for `op`: each lexical chain's `fs` region (pairing each
+/// opining `fs` layer with the running `exec` meet within that chain), met
+/// across independent chains, and for `Read` joined with the [`Baseline`],
+/// which only an exclusion removes.  `None` exactly when no layer held an `fs`
+/// opinion, so the guard is unrestricted and the projection needs no fs rules;
+/// a layer that opined and admitted nothing withholds support beyond the
+/// baseline.
+pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Option<FsRules> {
+    let met = grants
+        .chains()
+        .filter_map(|chain| chain_region(chain, op))
         .reduce(Meet::meet)?;
     Some(match op {
         FsOp::Read => met.join(Table::new(baseline.allows().cloned(), [])),
@@ -1229,5 +1235,190 @@ mod tests {
         assert_eq!(entry.name().as_os_str(), "ok");
         assert!(entry.listed().is_some());
         assert!(!region.admits(&entry));
+    }
+
+    /// Both enforcers, the in-process guard and the sandbox projection, read
+    /// `target` under `grants` as `expected`.
+    #[track_caller]
+    fn assert_reads(grants: &GrantStack, target: &Trace, expected: bool) {
+        use crate::authority::sandbox::{FsProjection, SandboxProjection};
+        let baseline = Baseline::default();
+        assert_eq!(grants.admits_fs(&baseline, FsOp::Read, target), expected);
+        let proj = SandboxProjection::of(grants, &baseline, None).expect("restricted fs projects");
+        let FsProjection::Restricted(lists) = &proj.fs else {
+            panic!("fs projection must be Restricted");
+        };
+        let projected = FsRules::new(lists.read.iter().cloned(), lists.deny.iter().cloned());
+        assert_eq!(
+            projected.evidence(Subject::Access(target)).permits(),
+            expected
+        );
+    }
+
+    /// Writes an executable file at `path`.
+    fn executable(path: &Path) {
+        std::fs::write(path, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn grant_stack_meet_denies_cross_chain_exec_to_fs_widening_in_both_directions() {
+        let (_tmp, root) = tmp();
+        let secret = root.join("secret");
+        executable(&secret);
+        let secret_trace = trace(&secret);
+        let exec_only = GrantStack::of_chain(vec![layer(Capabilities {
+            exec: Some(ExecGrant::of([ExecKey::Path(spelled(&secret))], [])),
+            fs: None,
+            ..Capabilities::default()
+        })]);
+        let empty_fs = GrantStack::of_chain(vec![layer(Capabilities {
+            exec: None,
+            fs: Some(FsPolicy::default()),
+            ..Capabilities::default()
+        })]);
+
+        // Within one chain, an outer exec allowance feeds an inner fs layer.
+        let mut single_chain = exec_only.clone();
+        for l in empty_fs.clone() {
+            single_chain.push(l);
+        }
+        assert!(single_chain.admits_fs(&Baseline::default(), FsOp::Read, &secret_trace));
+
+        assert_reads(
+            &exec_only.clone().meet(empty_fs.clone()),
+            &secret_trace,
+            false,
+        );
+        assert_reads(&empty_fs.meet(exec_only), &secret_trace, false);
+    }
+
+    #[test]
+    fn grant_stack_meet_is_idempotent_and_slice_from_preserves_chain_boundaries() {
+        use crate::authority::policy::{EditorVerb, Flag, Gpu, Net, ShellVerb};
+        use crate::authority::sandbox::SandboxProjection;
+        let (_tmp, root) = tmp();
+        let a = made(&root, "a");
+        let b = made(&root, "b");
+        let prog = a.join("prog");
+        std::fs::write(&prog, b"x").unwrap();
+        std::fs::write(a.join("secret"), b"s").unwrap();
+        std::fs::write(b.join("other"), b"b").unwrap();
+
+        let baseline = Baseline::default();
+        let chain_one = stack([
+            layer(Capabilities {
+                exec: Some(ExecGrant::of([ExecKey::Path(spelled(&prog))], [])),
+                fs: Some(FsPolicy {
+                    read_prefixes: vec![spelled(&a), spelled(&b)],
+                    write_prefixes: vec![spelled(&a)],
+                    deny_paths: vec![spelled(&a.join("secret"))],
+                }),
+                net: Some(Net::Offline),
+                ..Capabilities::default()
+            }),
+            layer(Capabilities {
+                fs: Some(FsPolicy {
+                    read_prefixes: vec![spelled(&a)],
+                    ..FsPolicy::default()
+                }),
+                gpu: Some(Gpu::Withheld),
+                shell: Some(std::iter::once(ShellVerb::Chdir).collect()),
+                ..Capabilities::default()
+            }),
+        ]);
+        let c = chain_one.meet(GrantStack::of_chain(vec![layer(Capabilities {
+            editor: Some(std::iter::once(EditorVerb::Read).collect()),
+            ..Capabilities::default()
+        })]));
+        let observe = |g: &GrantStack| {
+            let seen = [&prog, &a.join("secret"), &b.join("other")].map(|target| {
+                let spelling = LexicalPath::absolute(target).expect("a temp path is absolute");
+                let located = crate::path::walk(&spelling, crate::path::LeafMode::Follow).unwrap();
+                let program = Program::File {
+                    arg0: target.clone(),
+                    located: Box::new(located),
+                };
+                let t = trace(target);
+                (
+                    g.admits_fs(&baseline, FsOp::Read, &t),
+                    g.admits_fs(&baseline, FsOp::Write, &t),
+                    g.admit(&baseline, program).is_ok(),
+                )
+            });
+            let flags = [
+                Flag::Shell(ShellVerb::Chdir),
+                Flag::Shell(ShellVerb::Detach),
+                Flag::Editor(EditorVerb::Read),
+                Flag::Editor(EditorVerb::Write),
+            ]
+            .map(|flag| g.permits(flag));
+            let projection = SandboxProjection::of(g, &baseline, None);
+            (seen, flags, g.net(), g.gpu(), projection)
+        };
+        assert_eq!(observe(&c.clone().meet(c.clone())), observe(&c));
+
+        // `slice_from(1)` drops the leading `GrantLayer::root()` and keeps the cut between chains.
+        let sliced = c.slice_from(1);
+        assert_eq!(sliced.chains().count(), 2);
+        assert!(sliced.layers().all(|l| *l != GrantLayer::root()));
+    }
+
+    #[test]
+    fn slice_from_preserves_birth_vs_rebirth_equivalence() {
+        let (_tmp, root) = tmp();
+        let work = made(&root, "work");
+        let sub = made(&work, "sub");
+        let tool = made(&root, "opt").join("tool");
+        let secret = root.join("secret");
+        for path in [&tool, &secret, &sub.join("f")] {
+            executable(path);
+        }
+        let (secret_trace, tool_trace, sub_trace) =
+            (trace(&secret), trace(&tool), trace(sub.join("f")));
+        let runs = |path: &Path| ExecGrant::of([ExecKey::Path(spelled(path))], []);
+        let reads = |dir: &Path| FsPolicy {
+            read_prefixes: vec![spelled(dir)],
+            ..FsPolicy::default()
+        };
+        let grant = |exec: Option<ExecGrant>, fs: Option<FsPolicy>| {
+            layer(Capabilities {
+                exec,
+                fs,
+                ..Capabilities::default()
+            })
+        };
+
+        // An exec seed in the narrowing grants no read across the cut.
+        let empty_exec = grant(Some(ExecGrant::default()), None);
+        let birth = stack([
+            empty_exec.clone(),
+            grant(Some(runs(&secret)), Some(FsPolicy::default())),
+        ]);
+        assert_reads(&birth, &secret_trace, false);
+        assert_reads(
+            &stack([empty_exec]).meet(birth.slice_from(2)),
+            &secret_trace,
+            false,
+        );
+
+        // A helper keeps its reads under the same ceiling, and loses the
+        // exec-implied one under a ceiling that withdraws the exec.
+        let same = grant(Some(runs(&tool)), Some(reads(&work)));
+        let birth = stack([same.clone(), grant(None, Some(reads(&sub)))]);
+        assert_reads(&birth, &tool_trace, true);
+        assert_reads(&birth, &sub_trace, true);
+        let recorded = birth.slice_from(2);
+        let replaced = stack([same]).meet(recorded.clone());
+        assert_reads(&replaced, &tool_trace, true);
+        assert_reads(&replaced, &sub_trace, true);
+        let withdrawn = grant(Some(ExecGrant::default()), Some(reads(&work)));
+        let withdrawn = stack([withdrawn]).meet(recorded);
+        assert_reads(&withdrawn, &tool_trace, false);
+        assert_reads(&withdrawn, &sub_trace, true);
     }
 }

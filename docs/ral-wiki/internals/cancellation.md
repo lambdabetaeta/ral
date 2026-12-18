@@ -1,6 +1,6 @@
 ---
-verified_at_commit: f0f06629
-verified_at_date: 2026-12-17
+verified_at_commit: a31af0f9
+verified_at_date: 2026-12-18
 anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
 ---
 
@@ -48,7 +48,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 
 - **`Scope`** reads (`poll`, `cause`, `child`, `shielded`) and has no write.
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
-- **`DurableRoot`** is minted once per `Shell`, and exarch holds one per fleet.
+- **`DurableRoot`** is minted once per `Shell`, and exarch holds one per fleet. In exarch an agent's life `ScopeNode` is bound only to its log recorder's `Fatal<Unavailable>` (`Emitter::bind`), never to its engine transport's `Fatal<Severed>`: transport severance stops the wire engine's own runs on EOF and unblocks in-flight wire calls, while leaving the host's provider stream, helpers and schedules untouched so the owner can replace the engine at its next touch ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 
 The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A write never aims at the current scope.
 

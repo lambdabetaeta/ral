@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 403ba93c
-generated_at_date: 2026-12-17
+generated_at_commit: a31af0f9
+generated_at_date: 2026-12-18
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -25,10 +25,10 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 ## Marshalled parent
 
-- `marshal.rs` — `write` and `read` over `protocol::Marshalled` (re-exported here), one JSON document over a parent's `Image` and a spawn's `SpawnGrant`; the host relays it unread. `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
+- `marshal.rs` — `write` and `read` over `protocol::Marshalled` (re-exported here), one JSON document over a parent's `Image` (carrying `Terms.ceiling_len` so post-ceiling narrowings stay delimited across children) and a spawn's `SpawnGrant`; the host relays it unread, just as it relays `protocol::SealedGrants` (`SealedGrants::{seal, open}`, [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
 - `marshal/wire.rs` — flat-DAG `Wire` (`Row::{Env, List, Map}`, `WireValue { tags, foot }`, `Foot`), generic over `D: IrData`: the writer emits `RuntimeData`, the reader decodes `RawData`, with one spelling.
 - `marshal/write.rs` — one borrowed iterative walk (`NodeKey::{Env, List, Map, Supplied}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines; writing refuses only a non-Unicode cwd ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
-- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs rows in wire order: `admit_val`, `admit_comp` and `admit_module` rebuild pure-syntax IR through its constructors, schemes and sites through their own checks. Row `i` refers only to rows `j < i` of the expected `RowKind`; map rows validate ascending distinct keys; builtins resolve through Σ (refusing empty or saturated `supplied` rows as `SaturatedBuiltin`); handles arrive withheld.
+- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs rows in wire order: `admit_val`, `admit_comp` and `admit_module` rebuild pure-syntax IR through its constructors, schemes and sites through their own checks. Row `i` refers only to rows `j < i` of the expected `RowKind`; map rows validate ascending distinct keys; builtins resolve through Σ (refusing empty or saturated `supplied` rows as `SaturatedBuiltin`); a `ceiling_len` past the stack is `CeilingOverrun`; handles arrive withheld.
 
 ## Spawn grant
 
@@ -38,5 +38,5 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 - `protocol/frame.rs` — `encode`, `put`, `read_frame` and the `MAX_FRAME_LEN` fuse ([[map/core/engine-protocol|engine-protocol]]).
 - `protocol/json.rs`, `carrier/json.rs` — the raw wire graphs, validated before they become values ([[map/core/engine-protocol|engine-protocol]]).
-- The `Raw*` mirrors (those two, `authority/policy/json.rs`, `path/handle/json.rs`, `shell/runtime/state/json.rs`) are each wire type's one schema: the types they stand for carry no serde, and only the leaves they name keep theirs. A leaf keeps serde only where its derive is structural and every value it spells is valid, so a mirror of it would be itself: `fact::Probe` (unit arms and `String` paths, [[map/core/engine-protocol|engine-protocol]]), `Control` and the dispatch and enquiry ids cross whole. A mirror decodes structurally, then `validate` makes each semantic refusal a typed `DecodeFailure` at its path, where serde has only a string; `from_value` refuses what has no JSON, a non-Unicode host path, as a typed `JsonEncodeFailure` before the total `serialize_structural`; a data position is a `RawFOValue`, read by an arena walk. `Severed` and `WireError` keep serde for exarch's record derives.
+- The `Raw*` mirrors (those two, `authority/policy/json.rs` encoding `GrantStack` as independent chains `Vec<Vec<RawGrantLayer>>`, `path/handle/json.rs`, `shell/runtime/state/json.rs` carrying `ceiling_len`) are each wire type's one schema: the types they stand for carry no serde, and only the leaves they name keep theirs. A leaf keeps serde only where its derive is structural and every value it spells is valid, so a mirror of it would be itself: `fact::Probe` (unit arms and `String` paths, [[map/core/engine-protocol|engine-protocol]]), `Control` and the dispatch and enquiry ids cross whole. A mirror decodes structurally, then `validate` makes each semantic refusal a typed `DecodeFailure` at its path, where serde has only a string; `from_value` refuses what has no JSON, a non-Unicode host path, as a typed `JsonEncodeFailure` before the total `serialize_structural`; a data position is a `RawFOValue`, read by an arena walk. `Severed` and `WireError` keep serde for exarch's record derives.
 - A run's captured stream, `Retained`, crosses as `RawRetained`: its kept prefix in base64, as every byte string, and its total. A prefix longer than the total is refused as `CaptureOverrun`, so none is read as whole.

@@ -16,7 +16,7 @@ mod skill;
 pub use agent::HelperFailure;
 pub use context::{ContextFailure, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
-pub use engine::{EngineFactoryFailure, FactoryBackend};
+pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
 pub use provider::{
     GenaiFailure, ProviderFailure, ProviderRefusal, ProviderRefusalCause, ProviderStop,
     ProviderUrlFailure, ReqwestFailure, RetryableProviderCause, ServiceCause, ServiceFailure,
@@ -164,6 +164,7 @@ mod agent_schedule_presentation_tests {
     use ral_core::data::datum::Datum;
     use ral_core::fact::{IoCause, IoKind, IoLeaf, OsFailure, Reason};
     use std::fmt::Write as _;
+    use std::num::NonZeroUsize;
 
     fn check(value: &ExarchFailure, description: &str, advice: &[&str]) {
         let reason = Reason::host(value);
@@ -255,6 +256,70 @@ mod agent_schedule_presentation_tests {
             "exarch: engine: the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach",
             &[],
         );
+    }
+
+    #[test]
+    fn location_errors_describe_every_wire_and_retirement_cause() {
+        let eof = IoCause::new(IoLeaf::Os(OsFailure {
+            kind: IoKind::UnexpectedEof,
+            raw: None,
+            detail: None,
+        }));
+        for (error, expected) in [
+            (
+                LocationError::Dial(EngineFactoryFailure::DialUnanswered(1731)),
+                "no listener in the guest accepted a connection on port 1731",
+            ),
+            (
+                LocationError::Prologue(eof.clone()),
+                "could not read the guest engine's serial prologue: unexpected eof",
+            ),
+            (
+                LocationError::InitIo(eof.clone()),
+                "guest init connection failed: unexpected eof",
+            ),
+            (
+                LocationError::InitProtocol("the peer sent a zero-length frame".into()),
+                "guest init wire protocol error: the peer sent a zero-length frame",
+            ),
+            (
+                LocationError::NotReaped(ReapRefusal::Unknown(9)),
+                "guest init has never minted engine serial 9",
+            ),
+            (
+                LocationError::NotReaped(ReapRefusal::TimedOut),
+                "guest init could not certify that the engine and its session stopped: they \
+                 outlasted its patience, or the machine began to stop first",
+            ),
+            (
+                LocationError::NotReaped(ReapRefusal::Remnants("pid 17".into())),
+                "guest init could not certify that the engine left no remnants: pid 17",
+            ),
+            (
+                LocationError::WorkersSurvived(NonZeroUsize::MIN),
+                "1 worker thread remained after session shutdown",
+            ),
+            (
+                LocationError::WorkersSurvived(NonZeroUsize::new(3).unwrap()),
+                "3 worker threads remained after session shutdown",
+            ),
+            (
+                LocationError::Wait(eof),
+                "could not reap the engine process: unexpected eof",
+            ),
+        ] {
+            assert_eq!(error.describe(), expected);
+            assert_eq!(error.to_string(), expected);
+            let failure = ExarchFailure::Engine(EngineFailure::Helper {
+                step: EngineStep::Factory,
+                cause: EngineCause::Location(error),
+            });
+            check(
+                &failure,
+                &format!("exarch: engine: could not make a helper engine: {expected}"),
+                &[],
+            );
+        }
     }
 }
 

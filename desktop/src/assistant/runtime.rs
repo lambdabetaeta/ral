@@ -188,27 +188,36 @@ fn rebind(
         (h.product.host_workspace)(&h.options, shared, &h.scratch).map_err(Unmade::Refused)?;
     let system =
         (h.product.host_prompt)(&h.options, shared, &stack, &cwd).map_err(Unmade::Refused)?;
+    let outcome = h
+        .host
+        .rebind_engine(h.root, hold, stack.clone(), Some(cwd), Some(system), mode);
+    apply_rebind_outcome(outcome, stack, &mut h.shell_restarted)
+}
+
+fn apply_rebind_outcome(
+    outcome: Result<RebindOutcome, exarch::port::Ended>,
+    stack: GrantStack,
+    shell_restarted: &mut bool,
+) -> Result<GrantStack, Unmade> {
     // Only `host.end()` certifies a root's teardown, and it runs after this outcome is told.
     let unconfirmed = || StopEvidence::Unconfirmed {
         why: "nothing has yet confirmed that the commands it started have stopped".into(),
     };
-    match h
-        .host
-        .rebind_engine(h.root, hold, stack.clone(), Some(cwd), Some(system), mode)
-    {
-        Ok(RebindOutcome::Rebound { teardown_failures }) => {
-            h.shell_restarted = true;
-            if teardown_failures.is_empty() {
-                Ok(stack)
-            } else {
-                Err(Unmade::Ended {
-                    why: "commands from before the change could not be confirmed stopped".into(),
-                    stop: StopEvidence::Unconfirmed {
-                        why: teardown_failures.join("; "),
-                    },
-                })
-            }
+    match outcome {
+        Ok(RebindOutcome::Rebound) => {
+            *shell_restarted = true;
+            Ok(stack)
         }
+        Ok(RebindOutcome::Ended { teardown_failures }) => Err(Unmade::Ended {
+            why: "commands from before the change could not be confirmed stopped".into(),
+            stop: if teardown_failures.is_empty() {
+                unconfirmed()
+            } else {
+                StopEvidence::Unconfirmed {
+                    why: teardown_failures.join("; "),
+                }
+            },
+        }),
         Ok(RebindOutcome::Busy { workers }) => Err(Unmade::Busy(workers.join(", "))),
         Ok(RebindOutcome::Failed(why)) => Err(Unmade::Refused(why)),
         Ok(RebindOutcome::LogRefused(why)) => Err(Unmade::Ended {
@@ -256,5 +265,34 @@ mod tests {
         assert!(reads(&confined, &baseline, &kept));
         assert!(!reads(&confined, &baseline, &gone));
         assert!(reads(&stack(Base::Dangerous), &baseline, &gone));
+    }
+
+    #[test]
+    fn ended_rebind_outcome_maps_to_unmade_ended_without_marking_shell_restarted() {
+        let mut restarted = false;
+        let ended = apply_rebind_outcome(
+            Ok(RebindOutcome::Ended {
+                teardown_failures: vec!["worker survived".into()],
+            }),
+            GrantStack::default(),
+            &mut restarted,
+        );
+        assert!(
+            !restarted,
+            "an uncertified retirement installs no restarted shell"
+        );
+        assert!(matches!(
+            ended,
+            Err(Unmade::Ended {
+                stop: StopEvidence::Unconfirmed { ref why },
+                ..
+            }) if why == "worker survived"
+        ));
+        let rebound = apply_rebind_outcome(
+            Ok(RebindOutcome::Rebound),
+            GrantStack::default(),
+            &mut restarted,
+        );
+        assert!(rebound.is_ok() && restarted);
     }
 }

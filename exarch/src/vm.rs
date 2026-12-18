@@ -1,17 +1,25 @@
-//! One guest session for every front-end: folder admission, boot media, and a machine whose
-//! factory owns it until the host has joined every agent; folder changes share its lock with
-//! engine dials.
+//! One guest session for every front-end: folder admission, boot media, and the machine.
+//!
+//! The factory and its reapers share the machine until the host has joined every agent; folder
+//! changes, engine dials and reaps share its lock.
 
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
 
 use crate::app::App;
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
-use crate::host::{EngineLost, Factory, Host, LaunchConfig, RootEngine};
+use crate::host::{
+    Dialled, EngineLost, Factory, Host, LaunchConfig, LaunchEngine, LocationError, ReapRefusal,
+    Reaper,
+};
 use crate::provider::Provider;
 use crate::record::AgentId;
 use crate::site::{Silent, site};
+use guest_abi::init::{
+    Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
+};
 use ral_core::authority::policy::Ungoverned;
 use ral_core::data::FOValue;
 use ral_core::fact::DurationFact;
@@ -226,17 +234,48 @@ pub fn opening_folders<'a>(
     Ok(admitted)
 }
 
+const PROLOGUE_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl From<NotReaped> for ReapRefusal {
+    fn from(refusal: NotReaped) -> Self {
+        match refusal {
+            NotReaped::Unknown(serial) => Self::Unknown(serial.0),
+            NotReaped::TimedOut => Self::TimedOut,
+            NotReaped::Remnants(why) => Self::Remnants(why),
+        }
+    }
+}
+
+fn read_prologue(mut stream: WireStream) -> Result<(WireStream, Serial), LocationError> {
+    let mut read = || -> std::io::Result<Serial> {
+        stream.set_read_timeout(Some(PROLOGUE_TIMEOUT))?;
+        let serial = Serial::read_prologue(&mut stream)?;
+        stream.set_read_timeout(None)?;
+        Ok(serial)
+    };
+    let serial = read().map_err(|e| LocationError::Prologue(ral_core::io::failure(&e)))?;
+    Ok((stream, serial))
+}
+
+/// Every reaper shares the machine, so it outlives every engine it made.
 struct MachineFactory {
-    machine: Mutex<Box<dyn Machine>>,
+    machine: Arc<Mutex<Box<dyn Machine>>>,
     console: Once,
 }
 
 impl MachineFactory {
-    fn new(machine: Box<dyn Machine>) -> Self {
-        Self {
-            machine: Mutex::new(machine),
+    fn new(machine: Box<dyn Machine>) -> Arc<Self> {
+        Arc::new(Self {
+            machine: Arc::new(Mutex::new(machine)),
             console: Once::new(),
-        }
+        })
+    }
+
+    fn reaper(&self, serial: Serial) -> Box<dyn Reaper> {
+        Box::new(GuestReaper {
+            machine: Arc::clone(&self.machine),
+            serial,
+        })
     }
 
     /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
@@ -249,13 +288,60 @@ impl MachineFactory {
     }
 }
 
+struct GuestReaper {
+    machine: Arc<Mutex<Box<dyn Machine>>>,
+    serial: Serial,
+}
+
+impl Reaper for GuestReaper {
+    fn reap(&self) -> Result<(), LocationError> {
+        let raw = self
+            .machine
+            .lock_ignore_poison()
+            .connect_guest(guest_abi::ports::INIT)
+            .map_err(|e| LocationError::Dial(dial_failure(e)))?;
+        let mut stream = WireStream::from(raw);
+        let timeout = Some(HOST_REAP_TIMEOUT);
+        stream
+            .set_read_timeout(timeout)
+            .and_then(|()| stream.set_write_timeout(timeout))
+            .map_err(|e| LocationError::InitIo(ral_core::io::failure(&e)))?;
+        write_request(&mut stream, &Request::Reap(self.serial)).map_err(init_packet_error)?;
+        match read_answer(&mut stream).map_err(init_read_error)? {
+            Answer::Reaped => Ok(()),
+            Answer::NotReaped(why) => Err(LocationError::NotReaped(why.into())),
+        }
+    }
+}
+
+fn init_packet_error(err: guest_abi::packet::Error) -> LocationError {
+    match err {
+        guest_abi::packet::Error::Io(err) => LocationError::InitIo(ral_core::io::failure(&err)),
+        err @ (guest_abi::packet::Error::Empty | guest_abi::packet::Error::Oversize { .. }) => {
+            LocationError::InitProtocol(err.to_string())
+        }
+    }
+}
+
+fn init_read_error(err: ReadError) -> LocationError {
+    match err {
+        ReadError::Frame(err) => init_packet_error(err),
+        ReadError::Malformed(why) => LocationError::InitProtocol(why),
+    }
+}
+
 impl Factory for MachineFactory {
-    fn engine(&self) -> Result<WireStream, EngineFactoryFailure> {
-        self.machine
+    fn engine(&self) -> Result<Dialled, LocationError> {
+        let raw = self
+            .machine
             .lock_ignore_poison()
             .dial_engine()
-            .map(WireStream::from)
-            .map_err(dial_failure)
+            .map_err(|e| LocationError::Dial(dial_failure(e)))?;
+        let (stream, serial) = read_prologue(WireStream::from(raw))?;
+        Ok(Dialled {
+            stream,
+            reaper: self.reaper(serial),
+        })
     }
 
     fn lost(&self, lost: &EngineLost) {
@@ -310,35 +396,40 @@ impl Guest {
     /// of `folders` under its name.
     ///
     /// # Errors
-    /// Fails if adopting the control wire, founding the host, starting `netgate`, or sharing a
-    /// folder fails. The machine is then ended, and any failure to end it follows the cause.
+    /// Fails if reading the control prologue, adopting the control wire, founding the host,
+    /// starting `netgate`, or sharing a folder fails. The machine is then ended, and any failure
+    /// to end it follows the cause.
     pub fn start<'a>(
         booted: Booted,
-        mut config: LaunchConfig,
+        config: LaunchConfig,
         ceiling: impl Into<FOValue>,
         provider: Arc<Provider>,
         net: netgate::Config,
         folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
     ) -> Result<Self, String> {
         let Booted { machine, wires } = booted;
-        let root_engine = match RootEngine::guest(
-            wires.control.into(),
+        let (control, first_serial) = match read_prologue(WireStream::from(wires.control)) {
+            Ok(pair) => pair,
+            Err(why) => return Err(amid(why.to_string(), halt(machine).err())),
+        };
+        let factory = MachineFactory::new(machine);
+        let first = Dialled {
+            stream: control,
+            reaper: factory.reaper(first_serial),
+        };
+        let launch_engine = LaunchEngine::guest(
+            first,
+            Arc::clone(&factory) as Arc<dyn Factory>,
             GuestPath::from_static(guest_abi::layout::WORK),
             &GuestPath::from_static(guest_abi::layout::SCRATCH),
             ceiling,
-        ) {
-            Ok(engine) => engine,
-            Err(why) => return Err(amid(why, halt(machine).err())),
-        };
-        let factory = Arc::new(MachineFactory::new(machine));
-        config.factory = Some(factory.clone());
-        let host = match Host::found(config, root_engine, provider) {
+        );
+        let host = match Host::found(config, launch_engine, provider) {
             Ok(host) => host,
             Err(why) => {
                 let why = start_failed(&factory, &why);
-                // A machine still held elsewhere stops when its last holder drops it.
-                let unrecovered = Arc::into_inner(factory)
-                    .and_then(|factory| halt(factory.machine.into_inner_ignore_poison()).err());
+                // `Host::found` already reaped and dropped `first` before returning `Err`.
+                let unrecovered = recover(factory).and_then(|machine| halt(machine).err());
                 return Err(amid(why, unrecovered));
             }
         };
@@ -346,7 +437,7 @@ impl Guest {
             Ok(net) => net,
             Err(why) => {
                 let mut failures = host.end();
-                failures.extend(halt(recover(factory)).err());
+                failures.extend(recover(factory).and_then(|machine| halt(machine).err()));
                 return Err(amid(
                     format!("could not start guest networking: {why}"),
                     failures,
@@ -408,7 +499,8 @@ impl Guest {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, net join, and shutdown.
         let mut failures = host.end();
-        let machine = recover(factory);
+        let machine =
+            recover(factory).expect("host teardown must release every guest factory and reaper");
         net.stop();
         failures.extend(net.join().err());
         failures.extend(halt(machine).err());
@@ -420,12 +512,12 @@ impl Guest {
     }
 }
 
-/// The machine, once the host has joined every agent that could dial through `factory`.
-fn recover(factory: Arc<MachineFactory>) -> Box<dyn Machine> {
+/// The machine, once the host has joined every agent that could dial or reap through `factory`;
+/// `None` while one still holds it.
+fn recover(factory: Arc<MachineFactory>) -> Option<Box<dyn Machine>> {
     Arc::into_inner(factory)
-        .expect("host teardown must release every guest factory owner")
-        .machine
-        .into_inner_ignore_poison()
+        .and_then(|factory| Arc::into_inner(factory.machine))
+        .map(LockExt::into_inner_ignore_poison)
 }
 
 fn halt(machine: Box<dyn Machine>) -> Result<(), String> {
@@ -484,8 +576,10 @@ mod tests {
     use super::*;
     use crate::port::Ended;
     use crate::provider::scripted::{Reply, Script};
+    use guest_abi::init::{read_request, write_answer};
+    use std::collections::BTreeMap;
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     #[cfg(windows)]
     use std::net::TcpStream as GuestEnd;
@@ -507,19 +601,44 @@ mod tests {
         Ok((guest, std::os::windows::io::OwnedSocket::from(host)))
     }
 
+    /// Its `n`th engine dial announces `Serial(n)`; guest init answers a reap from
+    /// `init_answers`, else `Reaped`. Clones share what they observe.
+    #[derive(Clone, Default)]
     struct FakeMachine {
+        dials: Arc<AtomicU64>,
         guest_ends: Arc<Mutex<Vec<GuestEnd>>>,
+        init_answers: Arc<Mutex<BTreeMap<Serial, Answer>>>,
+        reap_requests: Arc<Mutex<Vec<Serial>>>,
         shutdown: Arc<AtomicBool>,
     }
 
     impl vm_manager::Machine for FakeMachine {
         fn dial_engine(&self) -> Result<vm_manager::Socket, DialError> {
-            let (guest, host) = local_pair().map_err(DialError::Io)?;
+            let (mut guest, host) = local_pair().map_err(DialError::Io)?;
+            let serial = Serial(self.dials.fetch_add(1, Ordering::SeqCst) + 1);
+            serial.write_prologue(&mut guest).map_err(DialError::Io)?;
             self.guest_ends.lock_ignore_poison().push(guest);
             Ok(host)
         }
-        fn connect_guest(&self, _port: u32) -> Result<vm_manager::Socket, DialError> {
-            unimplemented!("not exercised by these tests")
+        fn connect_guest(&self, port: u32) -> Result<vm_manager::Socket, DialError> {
+            if port != guest_abi::ports::INIT {
+                return Err(DialError::Unanswered { port });
+            }
+            let (mut guest, host) = local_pair().map_err(DialError::Io)?;
+            let answers = Arc::clone(&self.init_answers);
+            let requests = Arc::clone(&self.reap_requests);
+            std::thread::spawn(move || {
+                if let Ok(Request::Reap(serial)) = read_request(&mut guest) {
+                    requests.lock_ignore_poison().push(serial);
+                    let answer = answers
+                        .lock_ignore_poison()
+                        .get(&serial)
+                        .cloned()
+                        .unwrap_or(Answer::Reaped);
+                    let _ = write_answer(&mut guest, &answer);
+                }
+            });
+            Ok(host)
         }
         fn console(&self) -> vm_manager::GuestConsole {
             vm_manager::GuestConsole::Unkept
@@ -536,60 +655,83 @@ mod tests {
         }
     }
 
-    fn machine_factory() -> (Arc<MachineFactory>, Arc<AtomicBool>) {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let factory = Arc::new(MachineFactory::new(Box::new(FakeMachine {
-            guest_ends: Arc::default(),
-            shutdown: shutdown.clone(),
-        })));
-        (factory, shutdown)
-    }
-
-    fn host_with_factory(factory: &Arc<MachineFactory>, run_dir: &OwnDir) -> Host {
+    #[cfg(unix)]
+    fn host_with_factory(
+        factory: &Arc<MachineFactory>,
+        machine: &FakeMachine,
+        run_dir: &OwnDir,
+    ) -> (
+        Host,
+        std::sync::Arc<crate::app::Scratch>,
+        std::process::Child,
+    ) {
         use crate::app::{EXARCH, Scratch};
+        use crate::host::WireLaunch;
+        use ral_core::path::EnginePath;
+        use ral_core::protocol::{EngineSpec, Recipe};
 
-        let config = LaunchConfig {
-            factory: Some(factory.clone()),
-            ..LaunchConfig::for_test(run_dir)
-        };
-        let engine = RootEngine::Identity {
-            scratch: Arc::new(Scratch::for_test(EXARCH, "vm-host").expect("engine scratch")),
-            cwd: ral_core::host::cwd().expect("test cwd"),
-            grants: ral_core::authority::policy::GrantStack::default(),
-            terminal: ral_core::io::terminal::TerminalState::default(),
-        };
+        let scratch = Arc::new(Scratch::for_test(EXARCH, "vm-host").expect("engine scratch"));
+        let first = factory.engine().expect("fake machine dials first engine");
+        let guest = machine
+            .guest_ends
+            .lock_ignore_poison()
+            .pop()
+            .expect("first dial stored guest end");
+        let child = crate::test_helper::spawn_engine_on(&guest);
+        drop(guest);
+        let cwd = ral_core::host::cwd().expect("test cwd");
+        let spec = EngineSpec::new(
+            crate::INSTALLERS[0].tag,
+            EnginePath::Host(cwd.as_path().to_path_buf()),
+        );
+        let recipe =
+            Recipe::new(EnginePath::Host(cwd.into_inner())).with_env(scratch.env().clone());
+        let engine = LaunchEngine::Wire(WireLaunch {
+            first,
+            factory: Arc::clone(factory) as Arc<dyn Factory>,
+            spec,
+            recipe,
+        });
         let provider = Arc::new(Provider::scripted(
             "test-model",
             Script::new().then(Reply::text("done")),
         ));
-        Host::found(config, engine, provider).expect("host launches its root")
+        let host = Host::found(LaunchConfig::for_test(run_dir), engine, provider)
+            .expect("host launches its root");
+        (host, scratch, child)
     }
 
+    #[cfg(unix)]
     #[test]
     fn host_end_joins_the_root_and_makes_the_machine_factory_unique() {
         let run_dir = OwnDir::for_test("guest-factory-join").expect("run directory");
-        let (factory, shutdown) = machine_factory();
-        let host = host_with_factory(&factory, &run_dir);
+        let machine = FakeMachine::default();
+        let factory = MachineFactory::new(Box::new(machine.clone()));
+        let (host, _scratch, mut child) = host_with_factory(&factory, &machine, &run_dir);
         let (port, root) = (host.port(), host.children()[0]);
         assert!(port.is_live(root));
         assert!(Arc::strong_count(&factory) > 1);
 
         assert_eq!(host.end(), Vec::<String>::new());
         assert_eq!(port.queued(root), Err(Ended(root)));
-        let machine = Arc::into_inner(factory)
+        assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
+        recover(factory)
             .expect("joined agents and signal forwarding release every factory owner")
-            .machine
-            .into_inner_ignore_poison();
-        machine.shutdown().expect("recovered machine shuts down");
-        assert!(shutdown.load(Ordering::SeqCst));
+            .shutdown()
+            .expect("recovered machine shuts down");
+        assert!(machine.shutdown.load(Ordering::SeqCst));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
+    #[cfg(unix)]
     #[test]
     fn ending_the_guest_recovers_and_shuts_down_the_machine() {
         let run_dir = OwnDir::for_test("guest-host-migration").expect("run directory");
-        let (factory, shutdown) = machine_factory();
+        let machine = FakeMachine::default();
+        let factory = MachineFactory::new(Box::new(machine.clone()));
         let weak_factory = Arc::downgrade(&factory);
-        let host = host_with_factory(&factory, &run_dir);
+        let (host, _scratch, mut child) = host_with_factory(&factory, &machine, &run_dir);
         let (net_peer, net_wire) = local_pair().expect("network wire");
         let net = netgate::run(
             net_wire.into(),
@@ -604,55 +746,58 @@ mod tests {
         )
         .expect("network session");
         let guest = Guest { factory, host, net };
-        assert!(!shutdown.load(Ordering::SeqCst));
+        assert!(!machine.shutdown.load(Ordering::SeqCst));
 
         guest.end().expect("joined host permits machine recovery");
         assert!(weak_factory.upgrade().is_none());
-        assert!(shutdown.load(Ordering::SeqCst));
+        assert!(machine.shutdown.load(Ordering::SeqCst));
         drop(net_peer);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
+    /// A start whose control wire closes, before or after its prologue, ends the machine,
+    /// reaping the root only if it was announced.
     #[test]
-    fn start_failure_shuts_down_the_booted_machine() {
-        let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let (control_peer, control_wire) = local_pair().expect("control wire");
-        drop(control_peer);
-        let (_net_peer, net_wire) = local_pair().expect("network wire");
-        let booted = Booted {
-            machine: Box::new(FakeMachine {
-                guest_ends: Arc::default(),
-                shutdown: Arc::clone(&shutdown),
-            }),
-            wires: vm_manager::Wires {
-                control: control_wire,
-                net: net_wire,
-            },
-        };
-        let config = LaunchConfig::for_test(&run_dir);
-        let provider = Arc::new(Provider::scripted(
-            "test-model",
-            Script::new().then(Reply::text("done")),
-        ));
-        let net = netgate::Config {
-            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
-            audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
+    fn start_failure_reaps_an_announced_root_and_shuts_down_the_machine() {
+        for prologue in [None, Some(Serial(0))] {
+            let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
+            let machine = FakeMachine::default();
+            let (mut control_peer, control) = local_pair().expect("control wire");
+            if let Some(serial) = prologue {
+                serial
+                    .write_prologue(&mut control_peer)
+                    .expect("control prologue");
+            }
+            drop(control_peer);
+            let (_net_peer, net) = local_pair().expect("network wire");
+            let booted = Booted {
+                machine: Box::new(machine.clone()),
+                wires: vm_manager::Wires { control, net },
+            };
+            let provider = Arc::new(Provider::scripted(
+                "test-model",
+                Script::new().then(Reply::text("done")),
+            ));
+            let net = netgate::Config {
+                policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
+                audit: netgate::AuditLog::open(
+                    run_dir.make_dir("network").expect("audit directory"),
+                )
                 .expect("audit ledger"),
-            dialer: Arc::new(netgate::System),
-        };
-
-        let err = Guest::start(
-            booted,
-            config,
-            FOValue::String {
+                dialer: Arc::new(netgate::System),
+            };
+            let unused = FOValue::String {
                 value: "unused".into(),
-            },
-            provider,
-            net,
-            [],
-        );
-        assert!(err.is_err());
-        assert!(shutdown.load(Ordering::SeqCst));
+            };
+            let config = LaunchConfig::for_test(&run_dir);
+            assert!(Guest::start(booted, config, unused, provider, net, []).is_err());
+            assert_eq!(
+                *machine.reap_requests.lock_ignore_poison(),
+                prologue.as_slice()
+            );
+            assert!(machine.shutdown.load(Ordering::SeqCst));
+        }
     }
 
     #[test]
@@ -666,7 +811,7 @@ mod tests {
     #[test]
     fn the_console_is_captured_at_the_first_loss_only() {
         let run_dir = OwnDir::for_test("guest-capture-once").expect("run directory");
-        let (factory, _) = machine_factory();
+        let factory = MachineFactory::new(Box::new(FakeMachine::default()));
         let cause =
             ral_core::carrier::Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
         factory.lost(&EngineLost::running(&cause, &run_dir));
@@ -677,14 +822,16 @@ mod tests {
 
     #[test]
     fn one_engine_is_dialled_and_the_host_end_returned() {
-        let guest_ends = Arc::new(Mutex::new(Vec::new()));
-        let factory = MachineFactory::new(Box::new(FakeMachine {
-            guest_ends: Arc::clone(&guest_ends),
-            shutdown: Arc::default(),
-        }));
+        let machine = FakeMachine::default();
+        let factory = MachineFactory::new(Box::new(machine.clone()));
 
-        let mut host = factory.engine().expect("the fake machine dials");
-        let mut ends = guest_ends.lock_ignore_poison();
+        let mut host = factory.engine().expect("the fake machine dials").stream;
+        assert_eq!(
+            host.read_timeout().expect("query read timeout"),
+            None,
+            "the prologue read deadline must be cleared before WireTransport adopts the stream"
+        );
+        let mut ends = machine.guest_ends.lock_ignore_poison();
         assert_eq!(ends.len(), 1, "exactly one engine dial was made");
         let mut guest = ends.pop().expect("one dial was made");
         drop(ends);
@@ -693,8 +840,34 @@ mod tests {
         let mut buf = [0u8; 3];
         host.read_exact(&mut buf).expect("the host reads it");
         assert_eq!(&buf, b"ack");
+    }
 
-        drop(factory.machine.into_inner_ignore_poison());
+    #[test]
+    fn guest_reaper_surfaces_every_not_reaped_refusal() {
+        let machine = FakeMachine::default();
+        machine.init_answers.lock_ignore_poison().extend([
+            (Serial(1), Answer::NotReaped(NotReaped::Unknown(Serial(1)))),
+            (Serial(2), Answer::NotReaped(NotReaped::TimedOut)),
+            (
+                Serial(3),
+                Answer::NotReaped(NotReaped::Remnants("pid 42".into())),
+            ),
+        ]);
+        let factory = MachineFactory::new(Box::new(machine));
+
+        for expected in [
+            LocationError::NotReaped(ReapRefusal::Unknown(1)),
+            LocationError::NotReaped(ReapRefusal::TimedOut),
+            LocationError::NotReaped(ReapRefusal::Remnants("pid 42".into())),
+        ] {
+            let Dialled { reaper, .. } = factory.engine().expect("the fake machine dials");
+            assert_eq!(reaper.reap(), Err(expected));
+        }
+
+        assert!(
+            recover(factory).is_some(),
+            "dropped reapers leave the machine unique"
+        );
     }
 
     fn folder(at: &Path) -> Folder {

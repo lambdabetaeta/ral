@@ -15,4 +15,4 @@ path = "src/main.rs"
 [target.'cfg(target_os = "linux")'.dependencies]
 guest-abi = { path = "../guest-abi" }
 libc = { workspace = true }
-rustix = { workspace = true, features = ["process", "mount", "fs", "system", "time", "stdio"] }
+rustix = { workspace = true, features = ["process", "mount", "fs", "net", "system", "time", "stdio"] }

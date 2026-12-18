@@ -333,7 +333,7 @@ impl Shell {
             .unzip();
 
         let stdin = match run.stdin {
-            RunStdin::Inherit => match self.session.runtime.stdin() {
+            RunStdin::Inherit if self.session.console_stdin => match self.session.runtime.stdin() {
                 Ok(stdin) => stdin,
                 Err(e) => {
                     return RunReport::Static {
@@ -346,7 +346,7 @@ impl Shell {
                     };
                 }
             },
-            RunStdin::Empty => Source::Empty,
+            RunStdin::Inherit | RunStdin::Empty => Source::Empty,
         };
 
         let mooring = Mooring {

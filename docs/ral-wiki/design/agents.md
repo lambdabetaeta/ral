@@ -4,14 +4,15 @@
 
 ## What an agent is
 
-- The attending thread owns the conversation and the shell's engine. Everything else about the agent is a fact in its log or a message to its mailbox ([[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]]).
+- The attending thread owns the conversation and the shell's engine; the engine lives at a *location* (in-process or across a wire into a guest or subprocess) that makes and reaps engines behind one seam ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). Everything else about the agent is a fact in its log or a message to its mailbox ([[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]]).
 - An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through a port ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]).
 - A parent is another agent or the human. The human is the fleet's root and has no model, log or engine, so there is no rank to configure: a parent lends its child a fuel, a search setting, an admission rule and whether it returns.
 - Lives nest: the fleet contains the human's children, a parent's life contains its helpers', and a life contains its exchanges.
 
 ## The log is the agent
 
-- **Every fact that outlives the agent's engine and threads is a fold of its log.** The transcript folds to the context; control commits fold to mail, schedules and model. Working memory (readings, a staged reply) starts empty at every launch.
+- **Every fact that outlives the agent's engine and threads is a fold of its log.** The transcript folds to the context; control commits fold to mail, schedules and model, and the head records the narrowings above the launch ceiling, sealed ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). Working memory (readings, a staged reply) starts empty at every launch.
+- **An engine is replaceable; the log endures.** A lost engine ends nothing by itself: once its location certifies it stopped, a successor boots in place under the launch's ceiling met with the narrowings the log recorded at birth. Shell state starts again from the launch recipe; transcript, helpers, pins and schedules stand, and the model is told what the loss cut short ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). `/clear` does the same on request, on every location. `/new` and `/branch` start a child of the human under the launch ceiling alone, since the human, not the tab that typed the command, is its parent.
 - One commit appends its line and steps its folds together, so no fold holds a fact the log lacks ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
 - Replaying the log from its head rebuilds the live state ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]); a resumed agent is that fold with fresh engines, workers, pins and timers ([[internals/session-record|session-record]]).
 
@@ -46,7 +47,7 @@
 
 - **Stop ends an exchange; end ends a life, and with it its helpers'.**
 - Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) cancels the current exchange. Helpers, schedules and loose workers survive, and the agent stays steerable ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
-- End (`/close`, dismissal, the fleet's end, a recording failure, a lost engine) cancels the life's scope; teardown joins children and jobs before it ends the engine.
+- End (`/close`, dismissal, the fleet's end, a recording failure, or an engine loss that cannot be replaced: an uncertified end, a successor that fails to boot, or a fourth loss with no run reaching a report between) cancels the life's scope; teardown joins children and jobs before it ends the engine.
 - Cancellation travels on scopes, never as a message ([[invariants/a-cancellation-is-not-a-message|a-cancellation-is-not-a-message]], [[internals/cancellation|cancellation]]).
 - A job is a recorded busy period, not a scope: it opens when an input is accepted at rest and settles when nothing is queued and nothing is owed.
 

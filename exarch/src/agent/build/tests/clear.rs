@@ -15,6 +15,11 @@ thread_local! {
 static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
     tag: crate::shell_eval::builtins::INSTALLER_TAG,
     runtime: |spec| {
+        let mut runtime = crate::boot::engine_runtime(spec)?;
+        runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS);
+        Ok(runtime)
+    },
+    recipe: |recipe, shell| {
         BOOTS.set(BOOTS.get() + 1);
         if REFUSE_BOOT.replace(false) {
             return Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
@@ -23,23 +28,15 @@ static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
                 )),
             )));
         }
-        let mut runtime = crate::boot::engine_runtime(spec)?;
-        runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS);
-        Ok(runtime)
-    },
-    root: |root, shell| {
-        crate::boot::engine_root(root, shell)?;
+        let ceiling = crate::boot::engine_recipe(recipe, shell)?;
         BOOT_ROOTS.with_borrow_mut(|roots| roots.push(shell.cancel_handle()));
-        Ok(())
+        Ok(ceiling)
     },
     narrow: crate::policy::base_layer,
 }];
 
 fn identity(agent: &Agent) -> Arc<ral_core::carrier::IdentityTransport> {
-    let crate::agent::engine::EngineKind::Identity(transport) = agent.engine().kind() else {
-        panic!("an identity test engine")
-    };
-    transport
+    Arc::clone(agent.engine().identity())
 }
 
 #[test]
@@ -72,7 +69,7 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
         .mailbox
         .address()
         .post(Input::Surface {
-            generation: parent.generation,
+            generation: parent.generation(),
             values: vec![FOValue::Unit],
         })
         .unwrap();
@@ -96,13 +93,13 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
 #[test]
 fn a_batch_from_the_old_generation_is_declined_but_the_new_sink_is_live() {
     let mut agent = Agent::for_test("system").unwrap();
-    let old = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation);
+    let old = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation());
     old.deliver(vec![FOValue::Unit]);
     agent.seed("keep queued".into());
     let outgoing = identity(&agent);
     agent.clear().unwrap();
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
-    assert_eq!(agent.generation, 1);
+    assert_eq!(agent.generation(), 1);
     assert_eq!(agent.handle().queued(), ["keep queued"]);
     let queued = agent.mailbox.drain();
     assert!(matches!(&queued[..], [Drained::Input(Input::Human { .. })]));
@@ -112,7 +109,7 @@ fn a_batch_from_the_old_generation_is_declined_but_the_new_sink_is_live() {
     };
     assert!(agent.admit(input).is_none());
     assert!(agent.handle().status().unwrap().job.is_none());
-    let fresh = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation);
+    let fresh = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation());
     fresh.deliver(vec![FOValue::Unit]);
     let Some(Drained::Input(input)) = agent.mailbox.drain().pop() else {
         panic!("new batch")
@@ -219,7 +216,7 @@ impl Seeded {
     fn assert_state_kept(&mut self) {
         let agent = &mut self.agent;
         assert!(Arc::ptr_eq(&self.outgoing, &identity(agent)));
-        assert_eq!(agent.generation, 0);
+        assert_eq!(agent.generation(), 0);
         assert_eq!(self.outgoing.session_ended().unwrap(), None);
         assert!(
             agent
@@ -334,7 +331,7 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     });
     assert!(!agent.handle().is_live());
     assert!(Arc::ptr_eq(&outgoing, &identity(&agent)));
-    assert_eq!(agent.generation, 0);
+    assert_eq!(agent.generation(), 0);
     assert_eq!(outgoing.session_ended().unwrap(), None);
     assert_eq!(agent.teardown().failures, [] as [String; 0]);
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
@@ -342,40 +339,19 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
 }
 
 #[test]
-fn clear_refuses_a_marshalled_child_engine_before_dismissing_its_helper() {
+fn clear_reboots_a_marshalled_child_engine_under_its_recorded_narrowings() {
+    let (_tmp, files, _) = two_dirs();
     let parent = Agent::for_test("system").unwrap();
-    let mut child = marshalled_child(&parent, "marshalled", "`inherit");
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    let result = child.ral(
-        &DurableRoot::default().child(),
-        r#"let keep = 1
-exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#,
-        5,
-        &emit,
+    let grant = format!(
+        "`restrict [fs: [read: [`absolute '{}']]]",
+        ral_core::path::shown(&files[0])
     );
-    assert!(!result.failed, "{}", result.text);
-    let grandchild = child.fresh_child_named("grandchild").unwrap();
-    take_task(&grandchild.handle(), &grandchild.mailbox);
-    let helper = launch_child(&mut child, grandchild, None, &emit);
-    child.seed("keep queued".into());
-    crate::agent::testkit::schedule(
-        &mut child,
-        crate::schedule::Trigger::After(Duration::from_hours(1)),
-        "ping".into(),
-        "ping".into(),
-    );
-    let before = serde_json::to_vec(&child.rendered_messages()).unwrap();
-    assert!(child.clear().unwrap_err().contains("new conversation"));
-    assert!(helper.is_live());
-    assert!(child.rest().pending);
-    assert_eq!(child.handle().queued(), ["keep queued"]);
-    assert_eq!(crate::agent::testkit::schedules(&child).len(), 1);
-    assert_eq!(child.body.pins.len(), 1);
-    assert!(scope_has(&mut child, "keep"));
-    assert_eq!(
-        serde_json::to_vec(&child.rendered_messages()).unwrap(),
-        before
-    );
+    let mut child = marshalled_child(&parent, "marshalled", &grant);
+    child.clear().unwrap();
+    assert_eq!(child.generation(), 1);
+    assert!(view_text(&mut child, &files[0]).unwrap().contains("alpha"));
+    let denied = view_text(&mut child, &files[1]).unwrap_err();
+    assert!(denied.contains("does not allow read access"), "{denied}");
 }
 
 #[test]
@@ -489,7 +465,7 @@ fn rewind_validates_the_anchor_and_rearms_nudge_edges() {
 }
 
 #[test]
-fn clear_cancels_workers_and_records_the_outgoing_engines_failure_once() {
+fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertified() {
     let held = HeldWorker::new("test-held");
     let _release = held.release_on_drop();
     let builtins = held.builtins();
@@ -510,10 +486,16 @@ fn clear_cancels_workers_and_records_the_outgoing_engines_failure_once() {
     assert!(!result.failed, "{}", result.text);
     let entries = workers(&agent);
     assert_eq!(entries.len(), 1);
-    agent.clear().unwrap();
+    let err = agent
+        .clear()
+        .expect_err("uncertified outgoing retirement refuses /clear");
+    assert!(
+        err.contains("ended without certified engine teardown"),
+        "{err}"
+    );
+    assert!(!agent.handle().is_live());
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
     assert!(entries[0].handle.home.is_cancelled());
-    assert_eq!(probe_count(&agent, ral_core::test_access::worker_count), 0);
     let failures = agent.teardown().failures;
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));
@@ -532,7 +514,7 @@ fn clear_cancels_workers_and_records_the_outgoing_engines_failure_once() {
         .collect::<Vec<_>>();
     assert_eq!(
         recorded, failures,
-        "a clean final engine never loses or duplicates the outgoing failure"
+        "uncertified outgoing retirement is recorded once"
     );
     held.release();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -585,15 +567,18 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
     ready.recv_timeout(Duration::from_secs(10)).unwrap();
     session.seed("discard this old tail".into());
     let outgoing = identity(&session);
-    let old_generation = session.generation;
+    let old_generation = session.generation();
     let (preparing, preparation) = mpsc::channel();
     let (release_boot, finish_boot) = mpsc::channel();
-    let _ = dressed(move |_| {
-        preparing.send(()).unwrap();
-        finish_boot
-            .recv_timeout(Duration::from_secs(10))
-            .expect("release prepared boot");
-    });
+    let _ = dressed_over(
+        |_| {},
+        move |_| {
+            preparing.send(()).unwrap();
+            finish_boot
+                .recv_timeout(Duration::from_secs(10))
+                .expect("release prepared boot");
+        },
+    );
     let handle = session.handle();
     std::thread::scope(|scope| {
         let poster = scope.spawn(move || {
@@ -725,5 +710,93 @@ fn clear_in_one_root_leaves_another_roots_queued_report_alone() {
     let inputs = parent.mailbox.drain();
     assert!(
         matches!(&inputs[..], [Drained::Input(Input::Child { id, status: ChildStatus::Replied(FOValue::Unit), .. })] if *id == helper.id())
+    );
+}
+
+#[cfg(unix)]
+fn wire_trunk(first: Dialled, factory: Arc<FakeFactory>) -> (Agent, Arc<Scratch>) {
+    Agent::wire_for_test(
+        TestLaunch {
+            returns: false,
+            fuel: 0,
+            ..TestLaunch::new("system")
+        },
+        first,
+        factory,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
+    let factory = FakeFactory::new(Guest::Spawns);
+    let (mut agent, _scratch) = wire_trunk(factory.engine().unwrap(), factory.clone());
+    close_exchange(&mut agent, "old", "reply");
+
+    agent.clear().unwrap();
+
+    assert_eq!(factory.dialled(), 2);
+    assert_eq!(factory.reaped(), 1);
+    assert_eq!(agent.generation(), 1);
+    assert!(agent.rendered_messages().is_empty());
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let check = agent.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    assert!(
+        !check.failed && check.text.contains("VALUE:\n2"),
+        "{}",
+        check.text
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_records_both_teardown_failures_and_breaks_command_loop_when_both_outgoing_and_fresh_fail()
+{
+    let outgoing = FakeFactory::uncertified(Guest::Spawns);
+    let fresh = FakeFactory::uncertified(Guest::Spawns);
+    let (mut agent, _scratch) = wire_trunk(outgoing.engine().unwrap(), fresh.clone());
+    let record = agent.log_dir().path().join(RECORD);
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    agent.couple(&emit);
+
+    assert!(agent.rewrite(&crate::bus::Rewrite::Clear, &emit).is_break());
+    assert!(!agent.handle().is_live());
+    assert_eq!(outgoing.reaped(), 1);
+    assert_eq!(fresh.reaped(), 1, "the fresh engine is retired");
+
+    let teardown = agent.teardown();
+    assert_eq!(teardown.failures.len(), 2, "{:?}", teardown.failures);
+    assert!(teardown.failures[0].contains("ended without certified engine teardown"));
+    assert!(teardown.failures[1].contains("an unused engine could not be certified stopped"));
+    assert_eq!(outgoing.reaped(), 1, "a lost engine is not reaped twice");
+    drop(agent);
+    assert_eq!(
+        forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. })),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_with_uncertified_candidate_reap_on_boot_failure_records_failure_and_breaks() {
+    let candidates = FakeFactory::uncertified(Guest::Closes);
+    let (mut agent, _scratch) = wire_trunk(
+        FakeFactory::new(Guest::Spawns).engine().unwrap(),
+        candidates.clone(),
+    );
+    let record = agent.log_dir().path().join(RECORD);
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    agent.couple(&emit);
+
+    assert!(agent.rewrite(&crate::bus::Rewrite::Clear, &emit).is_break());
+    assert!(!agent.handle().is_live());
+    assert_eq!(candidates.reaped(), 1);
+    let teardown = agent.teardown();
+    assert_eq!(teardown.failures.len(), 1);
+    assert!(teardown.failures[0].contains("could not be certified"));
+    drop(agent);
+    assert_eq!(
+        forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. })),
+        1
     );
 }

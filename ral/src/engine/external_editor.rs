@@ -305,9 +305,10 @@ mod tests {
     use super::*;
 
     fn shell() -> Shell {
-        Shell::root(
+        Shell::fresh(
             ral_core::test_helper::core_runtime().into(),
             ral_core::test_helper::process_cwd(),
+            true,
         )
     }
 
@@ -562,7 +563,7 @@ mod tests {
         )];
         let mut runtime = ral_core::test_helper::core_runtime();
         runtime.install_builtins(&TEST_ENTRIES);
-        let mut shell = Shell::root(runtime.into(), ral_core::test_helper::process_cwd());
+        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         let source = format!("test-editor '{script}'");
         let request = ral_core::shell::run::RunRequest::from(crate::repl::line_run(&source));
         let report = shell.with_layer(ral_core::test_helper::layer(caps), |shell| {

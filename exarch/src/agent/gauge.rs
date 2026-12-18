@@ -115,6 +115,11 @@ impl Gauges {
         true
     }
 
+    pub(crate) fn reset_engine_local(&mut self) {
+        self.disk = Latch::default();
+        self.disk_walked = None;
+    }
+
     pub(crate) fn disk(&mut self, total: u64, ceiling: u64) -> Option<Warning> {
         self.disk.cross(total > ceiling).then(|| {
             Warning::User(format!(
@@ -237,18 +242,21 @@ impl Agent {
     /// # Errors
     /// The engine's severance.
     pub(super) fn scratch_bytes(&self) -> Result<Option<(String, u64)>, Severed> {
-        let Some(scratch) = self.engine().read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
+        let Some(engine) = self.live_engine() else {
             return Ok(None);
         };
-        let bytes = self.engine().read(|t| t.path_bytes(&scratch))?;
+        let Some(scratch) = engine.read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
+            return Ok(None);
+        };
+        let bytes = engine.read(|t| t.path_bytes(&scratch))?;
         Ok(Some((scratch, bytes)))
     }
 
     /// Every standing condition newly climbed, for the tool boundary to tell.
     ///
     /// # Errors
-    /// The engine's severance, from the disk probe.
-    pub(super) fn climbed(&mut self) -> Result<Vec<Warning>, crate::agent::outcome::Fault> {
+    /// Recording failed.
+    pub(super) fn climbed(&mut self) -> Result<Vec<Warning>, Unavailable> {
         let pressure = self.pressure()?;
         let mut climbed: Vec<Warning> = self
             .body
@@ -257,7 +265,8 @@ impl Agent {
             .pressure(pressure)
             .into_iter()
             .collect();
-        climbed.extend(self.disk_warning()?);
+        // A severed probe latches its transport, for the boundary to replace.
+        climbed.extend(self.disk_warning().ok().flatten());
         let provider = self.body.client.clone();
         let account = provider.account();
         climbed.extend(ration::told(

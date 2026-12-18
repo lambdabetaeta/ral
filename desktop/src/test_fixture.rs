@@ -49,22 +49,18 @@ pub(crate) fn workshop(tag: &str) -> tempfile::TempDir {
         .expect("temp workshop")
 }
 
-/// A gated root over the identity engine; the factory is the machine's, when it has one.
+/// A gated root over the identity engine.
 pub(crate) fn scripted_host(
     run_dir: &ral_core::own::OwnDir,
-    factory: Option<std::sync::Arc<dyn exarch::host::Factory>>,
     script: exarch::provider::scripted::Script,
 ) -> exarch::host::Host {
     use exarch::app::{SYNOD, Scratch};
-    use exarch::host::{LaunchConfig, RootEngine};
+    use exarch::host::{LaunchConfig, LaunchEngine};
     use exarch::provider::Provider;
     use std::sync::Arc;
 
-    let config = LaunchConfig {
-        factory,
-        ..LaunchConfig::for_test(run_dir)
-    };
-    let engine = RootEngine::Identity {
+    let config = LaunchConfig::for_test(run_dir);
+    let engine = LaunchEngine::Identity {
         scratch: Arc::new(Scratch::for_test(SYNOD, "synod-host").expect("engine scratch")),
         cwd: ral_core::host::cwd().expect("test cwd"),
         grants: ral_core::authority::policy::GrantStack::default(),

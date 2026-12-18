@@ -51,6 +51,12 @@ impl Drop for Activity {
     }
 }
 
+impl Hold {
+    pub(crate) fn belongs_to(&self, barrier: &Arc<Barrier>) -> bool {
+        Arc::ptr_eq(&self.0, barrier)
+    }
+}
+
 impl Drop for Hold {
     fn drop(&mut self) {
         // Seen at the next `PARK_POLL`: waking parked owners needs the registry above `bus`.

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [AgentMailbox, Txn, Mail, Agent::run, Agent::teardown, Parent::terms, Nursery, Loanable, Barrier, Host::try_hold, PARK_POLL, HELPER_IDLE]
+verified_at_commit: a31af0f9
+verified_at_date: 2026-12-18
+anchors: [AgentMailbox, Txn, Mail, Agent::run, Agent::teardown, Agent::replace_engine, EngineState, Parent::terms, Nursery, Loanable, Barrier, Host::try_hold, PARK_POLL, HELPER_IDLE]
 ---
 
 # An agent's life
@@ -10,8 +10,8 @@ anchors: [AgentMailbox, Txn, Mail, Agent::run, Agent::teardown, Parent::terms, N
 
 ## The owner and its cell
 
-- `Agent` is owned by the one thread that attends it. Its fields drop in the order that ends life: the mailbox (which cancels the agent's home scope), then the body's nursery (which joins helpers), then the engine, then the reserved name.
-- The body holds the conversation (`AgentLog`, whose `Context` is a fold of the transcript), the provider client, the nursery, the schedule registry, pins, the staged reply and teardown failures. The engine and its generation sit beside it.
+- `Agent` is owned by the one thread that attends it. Its fields drop in the order that ends life: the mailbox (which cancels the agent's home scope), then the body's nursery (which joins helpers), then the engine state, then the reserved name.
+- The body holds the conversation (`AgentLog`, whose `Context` is a fold of the transcript and whose `grants()` are the narrowings recorded at birth), the provider client, the nursery, the schedule registry, pins, the staged reply and teardown failures. Beside it sit `EngineState` (`Live { engine, generation }`, `Replacing` between two engines, `Lost` with a `Loss` of `Severed` or `Uncertified`, or `Retired`) and `losses`, the replacements since a run last reached a report. An agent owns the console iff it has no parent. The fleet's `Launch` holds the `Location` that makes and reaps every engine ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - The cell, under one mutex in `AgentMailbox`, holds the three control folds (`Mail`, `Schedules`, `Model`) and the queue of pending payloads. `AgentAddress` is the cloneable face of the cell; timers hold a `WeakAgentAddress`.
 - A frontend, a parent or a timer reaches an agent only through its address. Retaining one retains neither the owner nor the engine.
 
@@ -59,16 +59,35 @@ A job is the recorded busy period from `JobOpened` to `JobSettled`; it is not a 
 - Input arriving mid-job opens no second job. A stale or absent job id does nothing.
 - `AgentAddress::stop(job)` (TUI and Synod, through `Port::stop`) marks that job stopped, cancels the latest exchange with `Interrupted` and recalls queued human text, all under the cell lock. `stop_current` (the desk's `` `stop ``, SIGINT through `signals::face`) stops whatever job is open and leaves the queue.
 - Stop leaves helpers, schedules and loose shell workers alone; further input may run inside the same stopped job, and a helper's report can wake the agent within it.
-- Ending a life is separate: `AgentHandle::end`, `/close`, `Host::end`, a writer failure or a severed engine cancels the home scope with `Cancelled`. Homes nest, so a parent's end ends its helpers'.
+- Ending a life is separate: `AgentHandle::end`, `/close`, `Host::end`, a writer failure or an unrecoverable engine loss (`Agent::lose`) cancels the home scope with `Cancelled`. Transport severance itself binds no host `ScopeNode`, so a drop during a provider stream, helper wait or idle period cancels nothing. Homes nest, so a parent's end ends its helpers'.
 - A job that settles while the agent owes its parent reports `Stopped` if it was stopped, otherwise the last outcome's reason, which is `NoReply` for a finish without `reply`.
 
-## The hold and engine generations
+## Engine replacement
+
+**A severed engine is replaced where its owner next touches it; transcript, helpers, pins and schedules stand.** The law is [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]].
+
+- Where a loss is met, and how the model hears it:
+  - `Agent::ral` dispatches through `dispatch_to_report`. `DispatchLoss::NotSent`, a transport severed before the frame left, answers that the command did not run; `DispatchLoss::InFlight` keeps the call's audit and answers that its effects are unknown; a run that reached `Report::Ran` and whose `workers()` probe then severs keeps its rendered result and appends the notice.
+  - `replace_severed` runs at deliberation entry, after `append_user`, and after a batch, once tool results, due schedules, the mailbox drain and the gauges' probes (`climbed`) are in. Its notice is a `Voice::Harness` steering line.
+  - An arrival's worker probe, `/resources` and the end-of-exchange nudge probe never replace: a failed probe leaves the transport severed, and the next boundary replaces it.
+- `Agent::replace_engine`, through `successor`:
+  1. If `losses` already stands at `MAX_CONSECUTIVE_LOSSES` (3), end instead.
+  2. Tell the location (`EngineLost::replacing`; a guest's factory captures its console at the first loss only), then commit and sync `EngineReplacing` ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). A failed record ends instead.
+  3. Retire the outgoing engine, the state `Replacing` meanwhile. An uncertified end ends instead.
+  4. Boot the successor at the location under `log.grants()`, the launch's current recipe and the agent's console. A failed boot records any uncertified reap of the half-made engine and a `Forensic::Error`, and ends instead.
+  5. Install it at the next generation, reset the gauges' engine-local latches, and count the loss.
+- Ending instead is `Agent::lose(Loss::Severed)`: it retires any engine still live, records `EngineSevered`, tells the location, leaves the state `Lost` and ends the home scope. The model's call hears that the engine stopped.
+- Any dispatch that reaches a `Report` resets `losses`.
+- `run_batch` reads the generation before each call: once a call has replaced the engine, every later call in the batch answers `UNRUN_AFTER_REPLACEMENT`; once the engine is lost, or the exchange cancelled, the rest answer unrun.
+
+## The hold, rebind and `/clear`
 
 - `Host::try_hold` takes the `Barrier` only while no lease is out and never waits. While the `Hold` lives no agent takes up an item, so no exchange or command runs and no engine is dialled; an open job may still settle. A parked owner sees the release at its next `PARK_POLL`.
 - Synod gates each job across its folders' baseline and closing walks: a `Gated` root opens a job per release, and `Host::revoke` withdraws an unused one, answering `Busy` while an input that may open a job is in hand or a job is open ([[decisions/261125_hot-shared-folders|hot-shared-folders]], [[internals/a-folder-change|a-folder-change]]).
-- `Host::rebind_engine` takes `&mut Hold`: the request waits in the root's cell and `next` answers `Rebind` before any item ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]). `Agent::rebind` boots the new engine, renders and records the new system prompt, and only then dismisses helpers, swaps engines and stores the new recipe. Any earlier failure changes nothing; a log that refuses the prompt ends the root.
-- `/clear` follows the same order: preflight the context, prepare an engine, dismiss helpers, commit `Cleared`, swap, retire the old engine, reset working memory and withdraw queued reports, wakeups and surfaces. Human text, messages and commands stay queued.
-- Every swap advances the agent's generation. The engine's deferred sink stamps each worker batch with it, and `admit` drops a `Surface` input of an earlier generation.
+- `Host::rebind_engine` takes `&mut Hold`, asserts that it is its own fleet's (`Hold::belongs_to`), and refuses a helper and a fleet with more than one root; the request waits in the root's cell and `next` answers `Rebind` before any item ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
+- `Agent::rebind` answers `Busy` under `SpareBusy` while workers or helpers run, and refuses a wire location with `Failed`. A teardown failure already recorded ends the root unrebound (`RebindOutcome::Ended`). Otherwise it boots the fresh engine in process from the recipe with the new grants and cwd, renders and records its prompt, dismisses helpers, then retires the outgoing engine. If a helper or the outgoing engine went uncertified it retires the fresh one unused and ends the root with `Ended`; else it installs the fresh engine and stores the new recipe. Before the swap, a prompt the fresh engine cannot render is `Failed` and one the log refuses is `LogRefused`, each retiring the fresh engine unused; an uncertified retirement there ends the root too.
+- `/clear` runs on any location: preflight the context, boot the fresh engine at the location under `log.grants()`, dismiss helpers, commit `Cleared`, retire the outgoing engine, install the fresh one, then clear pins and schedules, reset working memory and withdraw queued reports, wakeups and surfaces; human text, messages and commands stay queued. An uncertified end of the outgoing engine, or of a half-made or fresh one retired unused, ends the agent; a helper's is kept as a failure.
+- Every replacement and swap advances the generation. The engine's deferred sink stamps each worker batch with it, and `admit` drops a `Surface` input of an earlier generation.
 
 ## Births
 
@@ -83,10 +102,10 @@ Every agent is born through `Agent::born` (a fresh log) or reopened from one; `P
 | home scope | under the fleet root | under the parent's home |
 
 1. The name is reserved before anything is built ([[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]]).
-2. A helper's `` exarch-agents `start `` refuses at zero fuel, builds the child's engine from the marshalled parent (in process through `IdentityTransport::child`, or from the factory attached with `Attach::child`) then opens the child's log under the same terms ([[design/engine-protocol|engine-protocol]]).
+2. An engine is acquired as an `UninstalledEngine` and installed only by `Agent::assemble`; every failure before then (attach, probes, prompt, log) reaps it, and an uncertified reap joins the error. `Fleet::found` boots the first root's engine from the launch recipe, or attaches the engine its guest started on the control wire. A helper's `` exarch-agents `start `` refuses at zero fuel and asks the location for a child of the marshalled parent (`Location::make` with `Origin::Child`: in process, or a factory engine attached with that origin). `Agent::born` probes the engine's `grant_stack` and records it as `Started.grants` ([[design/engine-protocol|engine-protocol]]).
 3. `Agent::launch` starts the thread, announces `Born`, queues the first input (a helper's `Input::Task`) and hands the agent over. A failed thread start tears the agent down on the caller.
 4. The parent's `Nursery` adopts the helper's join handle. The human's children are adopted by the fleet's own nursery, which `Host::end` drains repeatedly so births racing the end are joined too.
-5. `/new` and `/branch` are births of the human's children with fresh engines; `/branch` imports the transcript, not shell state. `Agent::resume` reopens a log, folds it, and commits one line that withdraws pending posts, settles an open job and retires schedules. Shell state, workers, pins and timers start empty; debt for input taken but unanswered survives.
+5. `/new` and `/branch` boot a child of the human at the launch's location, with the console and no recorded narrowings; `/branch` imports the transcript, not shell state. `Agent::resume`, for in-process launches only, reopens each root not closed with its engine booted under the grants its `Started` head records, folds the log, and commits one line that withdraws pending posts, settles an open job and retires schedules. Shell state, workers, pins and timers start empty; debt for input taken but unanswered survives.
 
 ## The report owed to a parent
 
@@ -100,12 +119,12 @@ Debt is `Mail::owes`: the agent returns, and either took up a parent's post sinc
 
 ## Teardown
 
-`Agent::teardown` runs once; a repeat finds no engine and does nothing.
+`Agent::teardown` leaves the state `Retired`, so a repeat or `Drop` does nothing.
 
 1. Clear the schedule registry and cancel the home scope.
 2. If the agent still owes, report `Failed` (`EndedBeforeReporting`, or the engine's severance).
 3. `Nursery::dismiss_all` ends every helper and joins its thread, collecting teardown failures.
-4. Record `EngineSevered` if the engine was lost, then take the engine and end it once, recording `TeardownFailed` for an uncertified end.
+4. A live engine found severed records `EngineSevered`; a live engine is retired once, an uncertified end recorded as `TeardownFailed`. A lost engine was retired by `Agent::lose`.
 5. The thread's terminal guard publishes `Died` with the failures, then posts `Gone` to the parent; the human receives none. A panic reports `Failed` through the surviving address.
 6. On unwind `Agent::drop` skips teardown, and the field order cancels the home and joins the helpers, so no thread is orphaned.
 

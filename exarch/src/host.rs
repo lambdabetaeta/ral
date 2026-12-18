@@ -4,7 +4,8 @@ use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::spawn::LaunchError;
 pub use crate::agent::{
-    Admission, EngineLost, Factory, LaunchConfig, RebindMode, RebindOutcome, RootEngine, SPAWN_FUEL,
+    Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
+    ReapRefusal, Reaper, RebindMode, RebindOutcome, SPAWN_FUEL, WireLaunch,
 };
 use crate::agent::{FIRST_NAME, Parent};
 use ral_core::sync::LockExt;
@@ -33,7 +34,7 @@ impl Host {
     /// The agent's engine, log, or thread could not be started.
     pub fn found(
         cfg: LaunchConfig,
-        engine: RootEngine,
+        engine: LaunchEngine,
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
         let (fleet, engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
@@ -63,7 +64,7 @@ impl Host {
     /// An agent could not be reopened or its thread could not be started.
     pub fn resume(
         cfg: LaunchConfig,
-        engine: RootEngine,
+        engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Self> {
         Self::adopt(
@@ -154,24 +155,40 @@ impl Host {
     }
 
     /// Reboot a root's in-process engine under `grants`, at `cwd` if given, its
-    /// prompt rendered from the `system` template if given. A helper is refused.
+    /// prompt rendered from the `system` template if given. A helper or a
+    /// multi-root fleet is refused.
+    ///
+    /// # Panics
+    /// If `hold` was not acquired from this `Host`'s fleet barrier.
     ///
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn rebind_engine(
         &self,
         root: AgentId,
-        _hold: &mut Hold,
+        hold: &mut Hold,
         grants: ral_core::authority::policy::GrantStack,
         cwd: Option<ral_core::path::CwdPath>,
         system: Option<String>,
         mode: RebindMode,
     ) -> Result<RebindOutcome, Ended> {
+        assert!(
+            hold.belongs_to(&self.fleet.barrier),
+            "rebind_engine requires a Hold taken from this Host's fleet barrier"
+        );
         let handle = self.fleet.registry.get(root).ok_or(Ended(root))?;
         if handle.parent().is_some() {
             return Ok(RebindOutcome::Failed(format!(
                 "agent '{}' is a helper, not a root: only a root's engine can be rebound",
                 handle.0.name
+            )));
+        }
+        let roots = self.fleet.registry.human_children();
+        if roots.len() > 1 {
+            return Ok(RebindOutcome::Failed(format!(
+                "cannot rebind agent '{}': {} roots share this fleet, and launch grants belong to the whole fleet",
+                handle.0.name,
+                roots.len()
             )));
         }
         handle.rebind(grants, cwd, system, mode)

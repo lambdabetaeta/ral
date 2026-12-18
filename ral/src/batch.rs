@@ -1,6 +1,6 @@
 //! Non-interactive execution for script, stdin, and `-c` modes.
 
-use ral_core::carrier::{IdentityTransport, Transport as _, dispatch_to_report};
+use ral_core::carrier::{DispatchLoss, IdentityTransport, Transport as _, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::data::json::{self, write::Spelling};
@@ -179,7 +179,10 @@ pub(crate) fn run_source(
         capabilities,
     };
     let booted = run(boot.program(), None);
-    if let Err(status) = settle(dispatch_to_report(&transport, booted, Arc::new(()), None)) {
+    if let Err(status) = settle(
+        dispatch_to_report(&transport, booted, Arc::new(()), None)
+            .map_err(DispatchLoss::into_severed),
+    ) {
         return ExitCode::from(status);
     }
     tick("boot");
@@ -206,8 +209,8 @@ pub(crate) fn run_source(
 fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 {
     let report = match dispatch_to_report(transport, run, Arc::new(()), None) {
         Ok(report) => report,
-        Err(severed) => {
-            errln!("ral: {severed}");
+        Err(lost) => {
+            errln!("ral: {}", lost.into_severed());
             return 1;
         }
     };

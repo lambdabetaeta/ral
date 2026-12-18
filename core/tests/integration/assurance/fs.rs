@@ -144,14 +144,14 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     use ral_core::engine::EngineInstaller;
     use ral_core::io::terminal::TerminalState;
     use ral_core::path::EnginePath;
-    use ral_core::protocol::{Attach, EngineSpec, Ran, Report, Root, Run};
+    use ral_core::protocol::{Attach, EngineSpec, Ran, Recipe, Report, Run};
     use ral_core::source::SourceOrigin;
     use std::sync::Arc;
 
     static ENGINES: [EngineInstaller; 1] = [EngineInstaller {
         tag: "bare",
         runtime: |_| HostSurface::default().runtime(TerminalState::default()),
-        root: |_, _| Ok(()),
+        recipe: |_, _| Ok(None),
         narrow: |_, _| {
             Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
                 Box::new(ral_core::fact::StateFailure::NoChildEngines),
@@ -188,9 +188,9 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::rename(&absent, work.join("absent")).unwrap();
     let transport = IdentityTransport::boot(
         &ENGINES,
-        &Attach::root(
+        &Attach::recipe(
             EngineSpec::new("bare", EnginePath::Host(work.clone())),
-            Root::new(EnginePath::Host(work)).with_grants(grants),
+            Recipe::new(EnginePath::Host(work)).with_grants(grants),
         ),
     )
     .unwrap();

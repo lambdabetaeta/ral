@@ -120,13 +120,25 @@ fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
 
 fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
     match forensic {
-        Forensic::Error { .. } | Forensic::ProviderError { .. } if role == Role::Helper => None,
+        Forensic::Error { .. }
+        | Forensic::ProviderError { .. }
+        | Forensic::EngineReplacing { .. }
+            if role == Role::Helper =>
+        {
+            None
+        }
         // An unreported turn carries no figures; the stall readout says what happened.
         Forensic::UsageDelta { usage, .. } if usage.unreported == 0 => Some(DesktopEvent::Usage {
             input: usage.input,
             output: usage.output,
             dollars: usage.dollars,
             unmetered: usage.unmetered,
+        }),
+        Forensic::EngineReplacing { cause } => Some(DesktopEvent::Warning {
+            message: format!(
+                "the ral engine was lost ({}): {cause} — replacing",
+                cause.code()
+            ),
         }),
         Forensic::Error { text } => Some(DesktopEvent::Error {
             message: text.clone(),
@@ -606,6 +618,23 @@ mod tests {
         assert_eq!(
             wire(forensic(Role::Trunk, &error)),
             serde_json::json!({ "type": "error", "message": "boom" })
+        );
+    }
+
+    #[test]
+    fn engine_replacing_warns_only_for_the_trunk() {
+        use ral_core::carrier::Severed;
+        use ral_core::fact::{ConnectionClosed, ProtocolPeer};
+        let cause = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+        let expected = format!(
+            "the ral engine was lost ({}): {cause} — replacing",
+            cause.code()
+        );
+        let replacing = Forensic::EngineReplacing { cause };
+        assert!(forensic(Role::Helper, &replacing).is_none());
+        assert_eq!(
+            wire(forensic(Role::Trunk, &replacing)),
+            serde_json::json!({ "type": "warning", "message": expected })
         );
     }
 

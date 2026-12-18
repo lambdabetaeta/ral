@@ -13,7 +13,7 @@ fn dressed_shell(extra: &[&'static [BuiltinEntry]]) -> Shell {
     for set in extra {
         runtime.install_builtins(set);
     }
-    Shell::root(runtime.into(), ral_core::test_helper::process_cwd())
+    Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true)
 }
 
 #[test]
@@ -212,26 +212,15 @@ fn detach_is_absent_from_the_host_surface() {
     );
 }
 
-/// `/clear` reboots through the same recipe, so the fresh engine re-gains
-/// the verb.
+/// `/clear` reboots through the same location and recipe, so the fresh engine
+/// re-gains the verb.
 #[cfg(unix)]
 #[test]
 fn clear_reboots_a_shell_that_still_carries_detach() {
-    let scratch = std::sync::Arc::new(
-        crate::app::Scratch::for_test(crate::app::EXARCH, "detach-clear").expect("scratch dir"),
-    );
-    let cwd = ral_core::host::cwd().expect("test process has a cwd");
-    let engine = crate::agent::engine::Engine::root(
-        &crate::INSTALLERS,
-        cwd,
-        ral_core::authority::policy::GrantStack::default(),
-        ral_core::io::terminal::TerminalState::default(),
-        scratch,
-    )
-    .expect("the recipe boots");
-
-    let engine = engine.prepare_rebirth().expect("an identity root reboots");
-    let names = engine
+    let mut agent = crate::agent::Agent::for_test("system").expect("the recipe boots");
+    agent.clear().expect("an identity root reboots on /clear");
+    let names = agent
+        .engine()
         .read(|t| t.builtin_names())
         .expect("an identity engine never severs");
     assert!(

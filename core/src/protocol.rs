@@ -5,12 +5,14 @@
 //! teardown, while EOF initiates it. Dispatch carries one whole run, Event flows
 //! engine to front-end, and Control flows front-end to engine. The carriers
 //! that interpret the algebra are [`crate::carrier`]'s.
+use crate::authority::policy::GrantStack;
 use crate::data::datum::Datum;
 use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookRef, Probe, ProbeFailure, Reason,
+    DecodeCause, DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookRef, JsonInputFailure,
+    Probe, ProbeFailure, ProtocolData, ProtocolFailure, Reason,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
@@ -29,7 +31,7 @@ pub use frame::{FrameDump, FrameReadError};
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 58;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -138,6 +140,77 @@ impl Marshalled {
     }
 }
 
+/// Narrowings recorded above a session's launch ceiling, opaque until opened on
+/// the enforcing engine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SealedGrants(pub(crate) Bytes);
+
+impl Datum for SealedGrants {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
+        Bytes::decode(value).map(Self)
+    }
+}
+
+impl SealedGrants {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `stack`, sealed; empty for an empty stack.
+    #[must_use]
+    pub fn seal(stack: &GrantStack) -> Self {
+        Self(if stack.is_empty() {
+            Bytes::default()
+        } else {
+            grant_json(stack)
+        })
+    }
+
+    /// The narrowings, opened on the engine that enforces them.
+    ///
+    /// # Errors
+    /// [`ProtocolFailure::Decode`] under [`ProtocolData::RecordedGrants`] when
+    /// the bytes are malformed or name another host's paths.
+    pub fn open(&self) -> Result<GrantStack, Error> {
+        if self.is_empty() {
+            return Ok(GrantStack::default());
+        }
+        grants_of_json(&self.0).map_err(|cause| {
+            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+                kind: ProtocolData::RecordedGrants,
+                operation: "attach".into(),
+                cause,
+            })))
+        })
+    }
+
+    pub(crate) fn from_base64(value: &str) -> Result<Self, DecodeFailure> {
+        Bytes::from_base64(value).map(Self)
+    }
+
+    pub(crate) fn to_base64(&self) -> String {
+        self.0.to_base64()
+    }
+}
+
+/// `stack` as JSON, as a sealed stack and a grant-stack datum carry it.
+fn grant_json(stack: &GrantStack) -> Bytes {
+    Bytes::from(crate::data::json::to_vec(stack).expect("grant paths are lossless OS strings"))
+}
+
+/// [`grant_json`]'s inverse.
+fn grants_of_json(bytes: &[u8]) -> Result<GrantStack, DecodeFailure> {
+    crate::data::json::from_slice(bytes).map_err(|why| match why {
+        JsonInputFailure::Syntax(cause) => DecodeFailure::new(DecodeCause::JsonSyntax(cause)),
+        JsonInputFailure::Decode(cause) => cause,
+    })
+}
+
 // ── Dispatch identity ─────────────────────────────────────────────────
 
 /// Correlation token for one outstanding dispatch.
@@ -235,29 +308,36 @@ pub struct EngineSpec {
     pub home: EnginePath,
 }
 
-/// How the engine's session comes to be: a root from a recipe, a child from
-/// its parent. A child's cwd and env are marshalled, so nothing else is named.
+/// How the engine's session comes to be: from a recipe, or as a child from its
+/// marshalled parent. A child's cwd and env are marshalled, so nothing else is
+/// named.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
-    Root(Root),
+    Recipe(Recipe),
     /// A child's parent, marshalled.
     Child(Marshalled),
 }
 
-/// What only a root is told: the session it starts from.
+/// What a recipe-booted session starts from.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Root {
+pub struct Recipe {
     /// The session's logical cwd, on the machine the engine runs on.
     pub cwd: EnginePath,
-    /// Layers the engine pushes once its recipe has run, oldest first, as permanent
-    /// session layers: resolved on the engine's host, so they mean nothing on another.
-    /// Empty for none.
-    pub grants: crate::authority::policy::GrantStack,
+    /// Launch ceiling layers the engine pushes once its recipe has run, oldest
+    /// first, as permanent session layers: resolved on the engine's host, so
+    /// they mean nothing on another. Empty for none.
+    pub grants: GrantStack,
+    /// Recorded narrowings pushed above the launch ceiling in a prior engine of
+    /// this session, met independently after the launch ceiling is installed.
+    pub under: SealedGrants,
     /// Per-session variables the host seeds into the engine's environment.
     pub env: EnvVars,
     /// The installer's own settings: its recipe decodes them, and refuses
     /// ill-shaped ones in its own words. Core never reads them.
     pub config: FOValue,
+    /// Whether this session owns the console (inherited stdin, hooks, and any
+    /// startup foreground terminal lease).
+    pub console: bool,
 }
 
 impl EngineSpec {
@@ -272,21 +352,31 @@ impl EngineSpec {
     }
 }
 
-impl Root {
-    /// A root at `cwd`, seeding no variables and configuring nothing.
+impl Recipe {
+    /// A console-owning recipe at `cwd`, seeding no variables and configuring
+    /// nothing.
     pub fn new(cwd: EnginePath) -> Self {
         Self {
             cwd,
-            grants: crate::authority::policy::GrantStack::default(),
+            grants: GrantStack::default(),
+            under: SealedGrants::default(),
             env: EnvVars::new(),
             config: FOValue::Unit,
+            console: true,
         }
     }
 
-    /// Install these layers permanently after the root recipe.
+    /// Install these ceiling layers permanently after the installer recipe.
     #[must_use]
-    pub fn with_grants(mut self, grants: crate::authority::policy::GrantStack) -> Self {
+    pub fn with_grants(mut self, grants: GrantStack) -> Self {
         self.grants = grants;
+        self
+    }
+
+    /// Meet these recorded narrowings above the launch ceiling.
+    #[must_use]
+    pub fn with_under(mut self, under: SealedGrants) -> Self {
+        self.under = under;
         self
     }
 
@@ -303,30 +393,29 @@ impl Root {
         self.config = config;
         self
     }
+
+    /// Set whether this session owns the console.
+    #[must_use]
+    pub fn with_console(mut self, console: bool) -> Self {
+        self.console = console;
+        self
+    }
 }
 
 impl Attach {
-    /// A root's attach, seeding no variables and configuring nothing.
+    /// A recipe attach, seeding no variables and configuring nothing.
     pub fn new(installer: impl Into<String>, cwd: EnginePath, home: EnginePath) -> Self {
         Self {
             engine: EngineSpec::new(installer, home),
-            origin: Origin::Root(Root::new(cwd)),
+            origin: Origin::Recipe(Recipe::new(cwd)),
         }
     }
 
-    /// A root's attach: `engine`, then the session it starts from.
-    pub fn root(engine: EngineSpec, root: Root) -> Self {
+    /// A recipe attach: `engine`, then the session it starts from.
+    pub fn recipe(engine: EngineSpec, recipe: Recipe) -> Self {
         Self {
             engine,
-            origin: Origin::Root(root),
-        }
-    }
-
-    /// A child's attach: `engine`, then its parent, marshalled.
-    pub fn child(engine: EngineSpec, parent: Marshalled) -> Self {
-        Self {
-            engine,
-            origin: Origin::Child(parent),
+            origin: Origin::Recipe(recipe),
         }
     }
 

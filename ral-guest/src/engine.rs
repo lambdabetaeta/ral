@@ -1,5 +1,4 @@
-//! Engines receive a closed command/environment and an unread protocol stream on fd 3.
-//! The root is never restarted: its lost memory held the host's session state.
+//! Engines receive a closed command/environment and a protocol stream on fd 3.
 
 use std::fs::File;
 use std::io;
@@ -10,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::Pid;
 
-use crate::reap::{self, Death};
+use crate::reap;
 use crate::vsock;
 use guest_abi::boot::Boot;
 use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, HOME, SCRATCH, WORK};
@@ -138,17 +137,6 @@ pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd, session: &str) -> Result<
     Ok(Pid::from_child(&child))
 }
 
-pub(crate) fn epitaph(death: Death) -> String {
-    match death {
-        Death::Exited(0) => {
-            "the engine exited cleanly; the session is over, powering the machine off".to_string()
-        }
-        death => format!(
-            "the engine {death}; the session cannot be resumed in place, powering the machine off"
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,16 +201,5 @@ mod tests {
                 .all(|(n, _)| *n != "HTTP_PROXY" && *n != "http_proxy"),
             "HTTP_PROXY is deliberately never set"
         );
-    }
-
-    #[test]
-    fn the_epitaph_distinguishes_an_ending_from_a_death() {
-        let ended = epitaph(Death::Exited(0));
-        assert!(ended.contains("exited cleanly"), "{ended}");
-        assert!(!ended.contains("cannot be resumed"), "{ended}");
-
-        let crashed = epitaph(Death::Signalled(11));
-        assert!(crashed.contains("killed by signal 11"), "{crashed}");
-        assert!(crashed.contains("cannot be resumed"), "{crashed}");
     }
 }

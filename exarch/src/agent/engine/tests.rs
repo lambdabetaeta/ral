@@ -15,7 +15,7 @@ fn a_rejected_probe_severs_with_its_fault() {
 
     let probe = Probe::PathBytes("/scratch".into());
     let cause = ProbeFailure::Busy;
-    let engine = Engine::child(crate::boot::test_transport());
+    let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     let failure = engine
         .read::<()>(|_| {
             Err(ProbeError::Rejected {
@@ -48,7 +48,7 @@ fn read_severance_and_computation_refusal_keep_the_original_envelope() {
     .with_hint("second");
     let wire = WireError::of(&original);
     let lost = Severed::Refused(wire);
-    let engine = Engine::child(crate::boot::test_transport());
+    let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     assert_eq!(
         engine.read::<()>(|_| Err(ProbeError::Severed(lost.clone()))),
         Err(lost.clone())

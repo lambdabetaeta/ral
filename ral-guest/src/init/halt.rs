@@ -7,16 +7,16 @@ use guest_abi::layout::EXEC_CGROUP;
 use rustix::process::{Pid, Signal};
 use rustix::system::{RebootCommand, reboot};
 
-use super::fleet::{Engine, Engines, end, live};
+use super::fleet::{Engine, Engines, bury, close, live, spawn_or_inline};
 use crate::cgroup::Cgroup;
-use crate::engine::{self, ENGINE_CGROUP};
+use crate::engine::ENGINE_CGROUP;
 use crate::maintenance::{self, PULSE};
 use crate::reap::{self, Waking};
 
 const GRACE: Duration = Duration::from_secs(5);
 
-/// Reap until the root exits or a stop signal arrives; [`reap::failure`] names fatal stops.
-pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
+/// Reap engines and orphans until a stop signal arrives; [`reap::failure`] names fatal stops.
+pub(super) fn attend(engines: &Engines) -> Result<String, String> {
     loop {
         let signal = reap::next_signal()
             .map_err(|err| format!("waiting for the guest's signals failed: {err}"))?;
@@ -24,7 +24,7 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
             return Ok(reap::failure()
                 .unwrap_or_else(|| "the host asked for this machine to stop".to_string()));
         }
-        // Drain under the spawn lock; end sessions only after releasing it.
+        // Drain under the spawn lock; bury sessions concurrently only after releasing it.
         let mut dead = Vec::new();
         let mut fleet = live(engines);
         loop {
@@ -32,19 +32,14 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
                 .map_err(|err| format!("reaping the guest's processes failed: {err}"))?;
             let (pid, death) = match waking {
                 Waking::Reaped { pid, death } => (pid, death),
-                Waking::Idle => break,
-                Waking::Childless => {
-                    return Ok(
-                        "nothing is left running in the guest, not even the engine".to_string()
-                    );
-                }
+                Waking::Idle | Waking::Childless => break,
             };
-            if pid == root {
-                return Ok(engine::epitaph(death));
-            }
-            if let Some(session) = fleet.forget(pid) {
-                eprintln!("ral-guest: engine pid {} {death}", pid.as_raw_nonzero());
-                dead.push((pid, session));
+            if let Some((serial, session)) = fleet.reaped(pid) {
+                eprintln!(
+                    "ral-guest: engine {serial} (pid {}) {death}",
+                    pid.as_raw_nonzero()
+                );
+                dead.push((serial, pid, session));
             } else {
                 eprintln!(
                     "ral-guest: reaped orphan pid {}, which {death}",
@@ -53,8 +48,11 @@ pub(super) fn attend(root: Pid, engines: &Engines) -> Result<String, String> {
             }
         }
         drop(fleet);
-        for (pid, session) in dead {
-            end(pid, session);
+        for (serial, pid, session) in dead {
+            let engines = engines.clone();
+            spawn_or_inline(&format!("ral-bury-{serial}"), move || {
+                bury(&engines, serial, pid, session);
+            });
         }
     }
 }
@@ -68,7 +66,7 @@ fn kill(cgroup: &str) {
 
 pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     eprintln!("ral-guest: {why}");
-    let all = live(engines).close();
+    let all = close(engines);
     // After the close, no freeze can follow this thaw.
     if let Err(why) = maintenance::thaw() {
         eprintln!("ral-guest: {why}");
@@ -99,27 +97,35 @@ pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
     Err("the kernel accepted the power-off and the machine is still running".to_string())
 }
 
-/// Each group is named by its original leader's pidfd, so a reused number reaches no stranger.
-/// `ESRCH` means the group is already empty.
 fn signal_engine_groups(engines: &[Engine], signal: Signal) {
     for (engine, pidfd, _) in engines {
-        match pidfd_send_signal(
-            pidfd.as_fd(),
-            signal.as_raw(),
-            libc::PIDFD_SIGNAL_PROCESS_GROUP,
-        ) {
-            Err(err) if err.raw_os_error() != Some(libc::ESRCH) => eprintln!(
-                "ral-guest: could not send {signal:?} to the process group of engine pid {}, so \
-                 its commands may outlive the shutdown until the cgroup kill: {err}",
+        let _ = signal_engine_group(*engine, pidfd.as_fd(), signal);
+    }
+}
+
+/// Each group is named by its original leader's pidfd, so a reused number reaches no stranger.
+/// `ESRCH` means the group is already empty.
+pub(super) fn signal_engine_group(
+    engine: Pid,
+    pidfd: BorrowedFd<'_>,
+    signal: Signal,
+) -> Result<(), String> {
+    match pidfd_send_signal(pidfd, signal.as_raw(), libc::PIDFD_SIGNAL_PROCESS_GROUP) {
+        Err(err) if err.raw_os_error() != Some(libc::ESRCH) => {
+            let why = format!(
+                "could not send {signal:?} to the process group of engine pid {}, so \
+                 its commands may outlive it until the cgroup kill: {err}",
                 engine.as_raw_nonzero()
-            ),
-            _ => {}
+            );
+            eprintln!("ral-guest: {why}");
+            Err(why)
         }
+        _ => Ok(()),
     }
 }
 
 /// rustix's `pidfd_send_signal` takes no flags.
-fn pidfd_send_signal(
+pub(super) fn pidfd_send_signal(
     pidfd: BorrowedFd<'_>,
     signal: libc::c_int,
     flags: libc::c_uint,

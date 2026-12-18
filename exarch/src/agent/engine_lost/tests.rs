@@ -16,12 +16,19 @@ fn run_dir() -> TestDir {
     OwnDir::for_test("engine-lost").expect("a run directory")
 }
 
-/// A start failure and a death must not read alike.
+/// Starting, replacing, and terminal death must all read distinctly, and
+/// replacing must stay neutral rather than declaring the conversation over.
 #[test]
-fn a_start_failure_and_a_death_read_differently() {
-    let starting = EngineLost::starting(&closed(), &run_dir()).to_string();
-    let running = EngineLost::running(&closed(), &run_dir()).to_string();
+fn a_start_failure_a_replacement_and_a_death_read_differently() {
+    let dir = run_dir();
+    let starting = EngineLost::starting(&closed(), &dir).to_string();
+    let replacing = EngineLost::replacing(&closed(), &dir).to_string();
+    let running = EngineLost::running(&closed(), &dir).to_string();
+    assert_ne!(starting, replacing);
+    assert_ne!(replacing, running);
     assert_ne!(starting, running);
+    assert!(!replacing.contains("cannot go on"), "{replacing}");
+    assert_eq!(replacing.lines().count(), 1, "{replacing}");
 }
 
 /// A user's line carries somewhere to go and nothing else: no code and no

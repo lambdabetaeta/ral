@@ -16,7 +16,7 @@ use std::path::PathBuf;
 pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
 
-/// The `batch` installer's `Root.config`.
+/// The `batch` installer's `Recipe.config`.
 pub(crate) struct BatchConfig {
     pub(crate) args: Vec<String>,
 }

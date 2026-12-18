@@ -1,22 +1,20 @@
 //! The agents family of the desk.
 
 use crate::agent::build::Parent;
-use crate::agent::engine::{Engine, EngineKind};
+use crate::agent::location::BootFailure;
 use crate::agent::roster::summary;
 use crate::agent::{Agent, Body};
 use crate::bus::{AgentMessage, Input, Refused};
 use crate::enquiry::{Deposit, Message, Name, Selection, Start};
-use crate::failure::{
-    AgentFailure, EngineCause, EngineFailure, EngineStep, ExarchFailure, HelperFailure,
-};
+use crate::failure::{AgentFailure, ExarchFailure, HelperFailure};
 use crate::provider::Provider;
 use crate::record::{Born, ChildFailure, ChildStatus, Memory};
 use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{InvariantFailure, IoOperation, IoSubject, Reason};
-use ral_core::protocol::Marshalled;
+use ral_core::fact::{IoOperation, IoSubject};
+use ral_core::protocol::Origin;
 use ral_core::shell::runtime::no_desk;
 use std::sync::Arc;
 
@@ -41,11 +39,19 @@ impl ExarchDesk {
             .map_err(|why| agent_failure(why.failure()).with_context("exarch-agents `start"))?;
         let provider = self.child_provider(&body, &spec.model)?;
         let inherited = (spec.memory == Memory::Mnemon).then(|| body.log.inherited_context());
+        let child_engine = match call.fleet.launch.location.make(Origin::Child(parent)) {
+            Ok(engine) => engine,
+            Err(BootFailure { cause, uncertified }) => {
+                return Err(Error::from(cause)
+                    .with_context("`` exarch-agents `start `` refused")
+                    .with_hints(uncertified.map(|why| body.record_unused(&why))));
+            }
+        };
         let child = Agent::born(
             &call.fleet,
             Parent::Agent(&call.handle, call.home.child()),
             reserved,
-            self.child_engine(parent)?,
+            child_engine,
             &call.fleet.launch.recipe().template,
             provider,
             inherited,
@@ -71,51 +77,6 @@ impl ExarchDesk {
                 .get(name)
                 .map_err(|why| agent_failure(why).with_context("exarch-agents `start")),
         }
-    }
-
-    /// Build the child from the marshalled parent on either engine.
-    fn child_engine(&self, parent: Marshalled) -> Result<Engine, Error> {
-        match &self.call.kind {
-            EngineKind::Identity(transport) => transport.child(&parent).map(Engine::child),
-            EngineKind::Wire { engine } => self.make_engine(engine, parent),
-        }
-        .map_err(|why| why.with_context("`` exarch-agents `start `` refused"))
-    }
-
-    /// The wire arm: one factory engine attached to the marshalled parent.
-    /// The child is attached before the roster names it.
-    pub(super) fn make_engine(
-        &self,
-        engine: &ral_core::protocol::EngineSpec,
-        parent: Marshalled,
-    ) -> Result<Engine, Error> {
-        let s = &self.call;
-        let factory = s.fleet.launch.factory.as_ref().ok_or_else(|| {
-            Error::new(Reason::Invariant(Box::new(
-                InvariantFailure::MissingEngineFactory,
-            )))
-        })?;
-        let stream = factory.engine().map_err(|cause| {
-            super::failure(&ExarchFailure::Engine(EngineFailure::Helper {
-                step: EngineStep::Factory,
-                cause: EngineCause::Factory(cause),
-            }))
-        })?;
-        let transport = ral_core::carrier::WireTransport::adopt(
-            stream,
-            ral_core::protocol::channel::Liveness::default(),
-        )
-        .map_err(|e| {
-            super::failure(&ExarchFailure::Engine(EngineFailure::Helper {
-                step: EngineStep::Adopt,
-                cause: EngineCause::Io(ral_core::io::failure(&e)),
-            }))
-        })?;
-        Engine::wire(
-            transport,
-            ral_core::protocol::Attach::child(engine.clone(), parent),
-        )
-        .map_err(|lost| crate::agent::engine::failure(EngineStep::Attach, &lost))
     }
 
     fn spawn_child(

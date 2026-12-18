@@ -101,51 +101,24 @@ fn a_chat_prompt_resolves_the_grant_but_teaches_no_family() {
     );
 }
 
-/// A guest root carries its ceiling unresolved in `Root::config`, beside no
+/// A guest root carries its ceiling unresolved in `Recipe::config`, beside no
 /// grants resolved on this host: the only wire root there is.
 #[cfg(unix)]
 #[test]
 fn a_guest_root_carries_its_ceiling_unresolved() {
     use ral_core::authority::grant::value::{Axes, GrantValue};
-    use std::os::unix::net::UnixStream;
-    let (host, _guest) = UnixStream::pair().unwrap();
+    let factory = FakeFactory::new(Guest::Closes);
     let ceiling = GrantValue::from(Axes::deny_all());
-    let engine = RootEngine::guest(
-        host,
+    let engine = LaunchEngine::guest(
+        factory.engine().unwrap(),
+        factory,
         GuestPath::from_static("/work"),
         &GuestPath::from_static("/tmp"),
         ceiling.clone(),
-    )
-    .unwrap();
-    let RootEngine::Wire(WireRoot { attach, .. }) = engine else {
+    );
+    let LaunchEngine::Wire(WireLaunch { recipe, .. }) = engine else {
         panic!("a guest engine is a wire engine");
     };
-    let ral_core::protocol::Origin::Root(root) = attach.origin else {
-        panic!("a guest attach is a root's");
-    };
-    assert!(root.grants.is_empty(), "{:?}", root.grants);
-    assert_eq!(root.config, ral_core::data::FOValue::from(ceiling));
-}
-
-/// The refusal precedes every effect: no run directory content is made.
-#[cfg(unix)]
-#[test]
-fn a_wire_root_with_fuel_needs_an_engine_factory() {
-    use std::os::unix::net::UnixStream;
-    let dir = tmp("found-no-factory");
-    let (host, _guest) = UnixStream::pair().unwrap();
-    let transport = WireTransport::adopt(host, Liveness::default()).unwrap();
-    let (spec, root) = crate::boot::test_attach();
-    let Err(error) = Fleet::found(
-        launch_config(&dir, 1),
-        RootEngine::Wire(WireRoot {
-            transport: Box::new(transport),
-            attach: Attach::root(spec, root),
-        }),
-        &crate::INSTALLERS,
-    ) else {
-        panic!("a fuelled wire root without a factory must be refused");
-    };
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert!(!dir.path().join("sessions").exists());
+    assert!(recipe.grants.is_empty(), "{:?}", recipe.grants);
+    assert_eq!(recipe.config, ral_core::data::FOValue::from(ceiling));
 }

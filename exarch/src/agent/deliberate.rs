@@ -6,10 +6,11 @@
 //! warnings ride the steering channel at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
+use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, Prompt};
+use crate::agent::{Agent, EngineLost, EngineState, Loss, Prompt};
 use crate::bus::{Drained, Emitter};
 use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
 use crate::record::ToolResult as SessionToolResult;
@@ -64,6 +65,14 @@ impl Agent {
             continues,
         } = prompt;
         self.body.log.append_user(text, continues, voice, preface)?;
+        if self.live_engine().is_none() {
+            return self.halted();
+        }
+        if let Some(notice) = self.replace_severed()? {
+            self.body
+                .log
+                .append_steering(notice, Voice::Harness, None)?;
+        }
         let mut retried = false;
         loop {
             // Every turn boundary is weighed, this one included: the turn a
@@ -256,9 +265,9 @@ impl Agent {
         self.body.log.append_tool_results(results)?;
         self.body.readings.nudges.reset();
         let reply = self.body.reply.take();
-        // A cancelled batch admits nothing: a read run or a steer recorded
+        // A cancelled or lost batch admits nothing: a read run or a steer recorded
         // here would belong to the exchange being dropped.
-        if exchange.is_cancelled() {
+        if exchange.is_cancelled() || self.live_engine().is_none() {
             return self.halted().map(ControlFlow::Break);
         }
         // A reply leaves arrivals queued for the next exchange.
@@ -291,13 +300,30 @@ impl Agent {
             return self.halted().map(ControlFlow::Break);
         }
         let climbed = self.climbed()?;
-        let steering = self.tell(climbed);
+        // After the gauges, whose probes may meet the loss.
+        let steering: Vec<_> = self
+            .replace_severed()?
+            .into_iter()
+            .chain(self.tell(climbed))
+            .collect();
         if !steering.is_empty() {
             self.body
                 .log
                 .append_steering(steering.join("\n"), Voice::Harness, None)?;
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// Replace an engine found severed at rest: the model's notice of it.
+    ///
+    /// # Errors
+    /// The severance, where the agent has ended instead.
+    fn replace_severed(&mut self) -> Result<Option<String>, Fault> {
+        let Some(cause) = self.live_engine().and_then(Engine::severed) else {
+            return Ok(None);
+        };
+        self.replace_engine(cause.clone())?;
+        Ok(Some(EngineLost::replaced_at_rest(&cause)))
     }
 
     /// Note each user line; word each model one as a reminder, returned as
@@ -337,24 +363,37 @@ impl Agent {
         true
     }
 
-    /// Run a batch of tool calls in order; once the exchange is cancelled, the
-    /// rest answer why, unrun. Every call answers synchronously — a `spawn`
-    /// returns a start receipt, not a join handle.
+    /// Run a batch of tool calls in order; once the exchange is cancelled or
+    /// the engine is replaced or lost, the rest answer why, unrun. Every call
+    /// answers synchronously — a `spawn` returns a start receipt, not a join
+    /// handle.
     fn run_batch(
         &mut self,
         exchange: &Scope,
         tool_calls: Vec<ToolCall>,
         emit: &Emitter,
     ) -> Vec<SessionToolResult> {
+        let generation = self.live_generation();
         let mut results = Vec::with_capacity(tool_calls.len());
         let mut it = tool_calls.into_iter();
         for call in it.by_ref() {
-            if exchange.is_cancelled() {
-                let content = self.unrun();
-                results.extend(std::iter::once(call).chain(it).map(|r| SessionToolResult {
-                    id: r.call_id,
-                    content: content.clone(),
-                }));
+            let unrun = match self.live_generation() {
+                None => Some(self.unrun()),
+                Some(now) if Some(now) != generation => {
+                    Some(EngineLost::UNRUN_AFTER_REPLACEMENT.to_string())
+                }
+                Some(_) if exchange.is_cancelled() => Some(self.unrun()),
+                Some(_) => None,
+            };
+            if let Some(content) = unrun {
+                results.extend(
+                    std::iter::once(call)
+                        .chain(it)
+                        .map(|call| SessionToolResult {
+                            id: call.call_id,
+                            content: content.clone(),
+                        }),
+                );
                 break;
             }
             results.push(self.invoke(exchange, call, emit));
@@ -402,24 +441,29 @@ impl Agent {
         Ok(Outcome::Replied)
     }
 
-    /// The exchange halted: its engine was lost, which ended the home, or it
-    /// was cancelled. A cancellation's `Forensic::Cancelled` comes from
-    /// `quiesce` itself; the view fold draws it.
+    /// The exchange halted: its engine was terminally lost, or it was cancelled.
+    /// A cancellation's `Forensic::Cancelled` comes from `quiesce` itself; the
+    /// view fold draws it.
     fn halted(&mut self) -> Result<Outcome, Fault> {
-        if let Some(lost) = self.engine().severed() {
-            return Err(lost.into());
+        if let EngineState::Lost(Loss::Severed(lost)) = &self.state {
+            return Err(lost.clone().into());
         }
         self.body.log.quiesce(QuiesceReason::Cancelled)?;
         Ok(Outcome::Cancelled)
     }
 
-    /// What a call its halted exchange never ran answers: the engine's loss,
+    /// What a call its halted exchange never ran answers: terminal engine loss,
     /// or an interruption.
     fn unrun(&self) -> String {
-        self.engine().severed().map_or_else(
-            || INTERRUPTED.to_string(),
-            |lost| crate::agent::EngineLost::running(&lost, self.run_dir()).to_string(),
-        )
+        match &self.state {
+            EngineState::Lost(Loss::Severed(lost)) => {
+                EngineLost::running(lost, self.run_dir()).to_string()
+            }
+            EngineState::Lost(Loss::Uncertified)
+            | EngineState::Replacing
+            | EngineState::Retired
+            | EngineState::Live { .. } => INTERRUPTED.to_string(),
+        }
     }
 }
 
@@ -466,4 +510,5 @@ thread_local! {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
